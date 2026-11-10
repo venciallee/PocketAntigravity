@@ -1,0 +1,41 @@
+{
+  "stateId": "S08_LIVE_ACTIVITY_LOCKSCREEN",
+  "viewportWidth": 393,
+  "viewportHeight": 852,
+  "scrollWidth": 393,
+  "scrollHeight": 852,
+  "elements": {
+    "#dynamic-island-expanded": {
+      "exists": true,
+      "x": 16,
+      "y": 178,
+      "width": 361,
+      "height": 93,
+      "text": "Antigravity \u00b7 Island\n#24/28 \u00b7 01:24\nWaiting on mac09x8y7z-golden-star"
+    },
+    "#lockscreen-live-activity-card": {
+      "exists": true,
+      "x": 16,
+      "y": 287,
+      "width": 361,
+      "height": 165,
+      "text": "LIVE ACTIVITY \u00b7 WAITING\n\u2387 feat/connect-rpc\nNative Connect-RPC & Live Activity\n$ python3 verification/esdd-verify.py --su"
+    },
+    "#btn-live-activity-approve": {
+      "exists": true,
+      "x": 33,
+      "y": 387,
+      "width": 177,
+      "height": 48,
+      "text": "Approve via AppIntent"
+    },
+    "#btn-live-activity-open": {
+      "exists": true,
+      "x": 220,
+      "y": 387,
+      "width": 140,
+      "height": 48,
+      "text": "Open Cascade"
+    }
+  }
+}
