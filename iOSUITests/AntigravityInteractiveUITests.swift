@@ -77,6 +77,29 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                     ["workspaceFolderAbsoluteUri": "file:///Users/dev/sample_app_ai"]
                 ]
             ],
+            // Synthetic probe session that MUST be filtered out on iOS
+            "cid-synthetic-probe": [
+                "summary": "iOS Connect-RPC Handshake Confirmation",
+                "stepCount": 1,
+                "status": "CASCADE_RUN_STATUS_DONE",
+                "lastModifiedTime": "2026-11-11T08:59:00.000000000Z",
+                "workspaces": [
+                    ["workspaceFolderAbsoluteUri": "file:///Users/dev/iOSAntigravity"]
+                ]
+            ],
+            // Running Cloud session (`venciallee/iOSAntigravity` -> `Antigravity iOS App Architecture Research` with 2x2 four-dot loading indicator)
+            "cid-arch-research": [
+                "summary": "Antigravity iOS App Architecture Research",
+                "stepCount": 3,
+                "status": "CASCADE_RUN_STATUS_RUNNING",
+                "lastModifiedTime": "2026-11-11T08:58:00.000000000Z",
+                "workspaces": [
+                    [
+                        "workspaceFolderAbsoluteUri": "cloud://venciallee/iOSAntigravity",
+                        "gitBranch": "main"
+                    ]
+                ]
+            ],
             // Unread completed Desktop session
             "cid-sample-review": [
                 "summary": "Sample Tag Code Review",
@@ -107,6 +130,27 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                         "workspaceFolderAbsoluteUri": "file:///Users/dev/sample_app_ai",
                         "gitBranch": "main"
                     ]
+                ]
+            ]
+        ]
+
+        trajectoriesByCascadeId["cid-arch-research"] = [
+            [
+                "stepIndex": 0,
+                "type": "CORTEX_STEP_TYPE_USER_INPUT",
+                "status": "CORTEX_STEP_STATUS_DONE",
+                "userInput": [
+                    "items": [
+                        ["text": "调研 Antigravity iOS App 与 PC language_server 的实时同步架构"]
+                    ]
+                ]
+            ],
+            [
+                "stepIndex": 1,
+                "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                "status": "CORTEX_STEP_STATUS_IN_PROGRESS",
+                "plannerResponse": [
+                    "response": "正在通过 JetboxSubscribeToSummaries 与 ProjectUpdatesStream 同步全部项目会话..."
                 ]
             ]
         ]
@@ -187,6 +231,38 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 ]
             ]
         ]
+    }
+
+    /// Simulates a new message sent from Antigravity Desktop (PC) while iOS is viewing the conversation.
+    func injectPCMessage(cascadeId: String, userText: String, assistantReply: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var steps = trajectoriesByCascadeId[cascadeId] ?? []
+        let baseIdx = steps.count
+        steps.append([
+            "stepIndex": baseIdx,
+            "type": "CORTEX_STEP_TYPE_USER_INPUT",
+            "status": "CORTEX_STEP_STATUS_DONE",
+            "userInput": [
+                "items": [["text": userText]]
+            ]
+        ])
+        steps.append([
+            "stepIndex": baseIdx + 1,
+            "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+            "status": "CORTEX_STEP_STATUS_DONE",
+            "plannerResponse": [
+                "modifiedResponse": "",
+                "response": assistantReply
+            ]
+        ])
+        trajectoriesByCascadeId[cascadeId] = steps
+        if var summary = summariesMap[cascadeId] {
+            summary["stepCount"] = steps.count
+            summary["status"] = "CASCADE_RUN_STATUS_DONE"
+            summary["lastModifiedTime"] = "2026-11-11T09:05:00.000000000Z"
+            summariesMap[cascadeId] = summary
+        }
     }
 
     private func acceptLoop() {
@@ -273,8 +349,15 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
         let jsonBody = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
 
         if path.hasSuffix("/JetboxSubscribeToSummaries") {
-            // Return valid 5-byte Connect end-stream frame (`flags=0x02`, length=2, `{}`)
-            var frame = Data([0x02, 0x00, 0x00, 0x00, 0x02])
+            lock.lock()
+            let payloadDict: [String: Any] = ["updates": summariesMap, "deletes": []]
+            lock.unlock()
+            let jsonBytes = (try? JSONSerialization.data(withJSONObject: payloadDict)) ?? Data("{}".utf8)
+            var frame = Data([0x00])
+            var lenBE = UInt32(jsonBytes.count).bigEndian
+            withUnsafeBytes(of: &lenBE) { frame.append(contentsOf: $0) }
+            frame.append(jsonBytes)
+            frame.append(contentsOf: [0x02, 0x00, 0x00, 0x00, 0x02])
             frame.append(contentsOf: "{}".utf8)
             return (200, "application/connect+json", frame)
         }
@@ -287,11 +370,11 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             responseDict = [
                 "workspaceInfos": [
                     [
-                        "workspaceUri": "file:///Users/dev/sample_app_ai",
+                        "workspaceUri": "cloud://venciallee/iOSAntigravity",
                         "gitBranch": "main"
                     ],
                     [
-                        "workspaceUri": "file:///Users/dev/iOSAntigravity",
+                        "workspaceUri": "file:///Users/dev/sample_app_ai",
                         "gitBranch": "main"
                     ]
                 ]
@@ -371,8 +454,8 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
 final class AntigravityInteractiveUITests: XCTestCase {
 
     /// End-to-end real UI touch/click test on iOS Simulator against a live Connect-RPC Desktop server:
-    /// 1. Taps a live conversation row on `Agents` home and verifies `CascadeChatViewController` opens & renders steps.
-    /// 2. Verifies 0-step blank tabs are hidden and zero mock `@ratelimit.go` / `+128` artifacts leak into live mode.
+    /// 1. Verifies cloud project (`venciallee/iOSAntigravity` -> `Antigravity iOS App Architecture Research`) and its 2×2 four-dot loading indicator (`loading-four-dots-cid-arch-research`), while filtering out 0-step blank tabs and synthetic `iOS Connect-RPC Handshake` probes.
+    /// 2. Taps a live conversation row on `Agents` home and verifies `CascadeChatViewController` opens & renders steps, then injects a live PC message and verifies iOS receives it automatically without user interaction.
     /// 3. Navigates back, opens `ProjectDetailViewController`, taps a conversation row inside the project, and returns.
     /// 4. Taps the Periwinkle Compose FAB, types a prompt, taps Send, and verifies live `StartCascade` + `SendUserCascadeMessage` round-trip.
     func testLiveConversationRowTapProjectNavigationAndSendMessage() throws {
@@ -387,15 +470,29 @@ final class AntigravityInteractiveUITests: XCTestCase {
         app.launchEnvironment["no_proxy"] = "127.0.0.1,localhost,::1"
         app.launch()
 
-        // 1. Verify live Desktop sessions load on Agents Home & 0-step placeholder is filtered out
+        // 1. Verify live Desktop sessions load on Agents Home, 2x2 four-dot loading indicator is present, and synthetic probe / 0-step placeholder are filtered out
         let reviewRow = app.buttons["conv-row-cid-sample-review"]
         XCTAssertTrue(
             reviewRow.waitForExistence(timeout: 12),
             "Live Desktop conversation row 'Sample Tag Code Review' must render as a tappable Button on Agents Home"
         )
+        let archResearchRow = app.buttons["conv-row-cid-arch-research"]
+        XCTAssertTrue(
+            archResearchRow.waitForExistence(timeout: 6),
+            "Cloud project conversation 'Antigravity iOS App Architecture Research' must render on Agents Home"
+        )
+        let fourDotIndicator = app.descendants(matching: .any)["loading-four-dots-cid-arch-research"].firstMatch
+        XCTAssertTrue(
+            fourDotIndicator.waitForExistence(timeout: 5),
+            "Running conversation row MUST render the authentic Antigravity 2x2 four-dot loading indicator"
+        )
         XCTAssertFalse(
             app.buttons["conv-row-cid-blank-placeholder"].exists,
             "Unused 0-step Desktop tab placeholders must not appear on Agents Home"
+        )
+        XCTAssertFalse(
+            app.buttons["conv-row-cid-synthetic-probe"].exists,
+            "Synthetic 'iOS Connect-RPC Handshake' probe sessions must be filtered out"
         )
         attachScreenshot(named: "01_Live_Agents_Home")
 
@@ -418,6 +515,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             waitForTextContaining("已完成 Sample Tag 模块审查", in: app, timeout: 6),
             "Real Desktop plannerResponse must render even when modifiedResponse is empty"
+        )
+
+        // 2b. Simulate PC sending a new message while iOS is viewing this conversation -> verify iOS auto-updates in real time!
+        server.injectPCMessage(
+            cascadeId: "cid-sample-review",
+            userText: "PC 端新增的实时追问消息：请补充单元测试",
+            assistantReply: "已为您补充 ValidateTagPayload 的边界单元测试。"
+        )
+        XCTAssertTrue(
+            waitForTextContaining("PC 端新增的实时追问消息：请补充单元测试", in: app, timeout: 6),
+            "New message added on PC must automatically appear on iOS within seconds without touching the screen"
+        )
+        XCTAssertTrue(
+            waitForTextContaining("已为您补充 ValidateTagPayload 的边界单元测试", in: app, timeout: 6),
+            "New assistant reply from PC must automatically appear on iOS"
         )
 
         // Verify zero offline ESDD mock artifacts leak into live conversation view
