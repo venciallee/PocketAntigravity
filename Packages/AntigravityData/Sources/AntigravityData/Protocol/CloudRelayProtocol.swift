@@ -56,6 +56,18 @@ public struct RelayInstanceInfo: Codable, Sendable, Equatable, Identifiable {
         self.updatedAt = updatedAt
     }
 
+    /// Returns a copy of this Relay instance with an updated lifecycle `status` (e.g. after end-to-end `ProxyCommand` probe).
+    public func withStatus(_ nextStatus: RelayInstanceStatus) -> RelayInstanceInfo {
+        RelayInstanceInfo(
+            uuid: uuid,
+            name: name,
+            version: version,
+            supportsChunking: supportsChunking,
+            status: nextStatus,
+            updatedAt: updatedAt
+        )
+    }
+
     /// Matches either the full relay UUID (`a1b2c3d4-0001-4000-8000-000000000001-v2`),
     /// human-readable device slug (`mac09x8y7z-golden-star`), or UUID prefix.
     public func matches(identifier rawIdentifier: String) -> Bool {
@@ -546,7 +558,7 @@ public enum CloudRelayJSPBCodec: Sendable {
                     return true
                 }()
 
-                let status = row.count > 2 ? decodeStatus(row[2]) : .connected
+                let status = row.count > 2 ? decodeStatus(row[2]) : .unknown
                 let updatedAt = row.count > 3 ? decodeTimestamp(row[3]) : nil
 
                 return RelayInstanceInfo(
