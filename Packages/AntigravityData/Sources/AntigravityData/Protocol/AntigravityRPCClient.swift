@@ -356,6 +356,11 @@ public actor AntigravityRPCClient {
         return cachedRelayInstances.first(where: \.status.isReachable)
     }
 
+    /// Returns the latest Cloud Relay instance list observed from `ApiService/ListInstances`.
+    public func currentCachedRelayInstances() -> [RelayInstanceInfo] {
+        cachedRelayInstances
+    }
+
     /// Resolves a scanned Remote Control device slug (`mac09x8y7z-golden-star`) or UUID (`a1b2c3d4-...-v2`)
     /// to an online `RelayInstanceInfo`, automatically failing over across open windows on the same Mac/account
     /// and probing `X-Goog-AuthUser` `0..4` for multi-account sessions.
