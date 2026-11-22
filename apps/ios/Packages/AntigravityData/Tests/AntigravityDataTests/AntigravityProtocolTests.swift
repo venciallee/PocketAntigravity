@@ -4147,6 +4147,38 @@ final class AntigravityProtocolTests: XCTestCase {
             )
         )
     }
+
+    @MainActor
+    func testCancelPendingConnectionAttemptClearsConnectingPhase() {
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.beginOptimisticConnectingSession(
+            hostName: "Studio Mac",
+            channel: .cloudRelay,
+            endpointURLString: "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
+            instanceId: "a1b2c3d4-0001-4000-8000-000000000001-v2"
+        )
+        XCTAssertTrue(store.isConnectingToBackend)
+        XCTAssertEqual(store.connectionLifecyclePhase, .connecting)
+
+        store.cancelPendingConnectionAttempt()
+        XCTAssertFalse(store.isConnectingToBackend)
+        XCTAssertFalse(store.hasPairedBackend)
+        XCTAssertEqual(store.connectionLifecyclePhase, .disconnected)
+    }
+
+    func testAntigravityRPCErrorProvidesLocalizedDescriptions() {
+        let httpErr = AntigravityRPCError.httpError(statusCode: 503, body: "No active backend connection")
+        XCTAssertTrue(httpErr.localizedDescription.contains("HTTP 503"))
+        XCTAssertTrue(httpErr.localizedDescription.contains("No active backend connection"))
+        XCTAssertFalse(httpErr.localizedDescription.contains("The operation couldn't be completed"))
+
+        let authErr = AntigravityRPCError.unauthorized("HTTP 403 [ListInstances]")
+        XCTAssertTrue(authErr.localizedDescription.contains("HTTP 403"))
+        XCTAssertFalse(authErr.localizedDescription.contains("The operation couldn't be completed"))
+
+        let emptyHttpErr = AntigravityRPCError.httpError(statusCode: 502, body: "   ")
+        XCTAssertEqual(emptyHttpErr.localizedDescription, "HTTP 502")
+    }
 }
 
 private final class AtomicTestString: @unchecked Sendable {
