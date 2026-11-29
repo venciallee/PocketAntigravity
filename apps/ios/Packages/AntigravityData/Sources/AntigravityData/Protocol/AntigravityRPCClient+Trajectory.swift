@@ -364,18 +364,21 @@ extension AntigravityRPCClient {
         if profile.isMethodKnownUnsupported("RequestAgentStatePageUpdate") {
             return false
         }
-        var stepPageBounds: [String: JSONValue] = [
-            "startIndex": .int(max(0, startIndex))
-        ]
-        if let endIndexExclusive, endIndexExclusive > startIndex {
-            stepPageBounds["endIndexExclusive"] = .int(endIndexExclusive)
-        }
+        let stepPageBounds: [String: JSONValue] = {
+            var bounds: [String: JSONValue] = [
+                "startIndex": .int(max(0, startIndex))
+            ]
+            if let endIndexExclusive, endIndexExclusive > startIndex {
+                bounds["endIndexExclusive"] = .int(endIndexExclusive)
+            }
+            return bounds
+        }()
         let cidTag = String(cascadeId.prefix(16))
         let targetTag = targetUuid.map { String($0.prefix(8)) } ?? "direct"
         let reqStart = Date()
 
-        func sendWithBoundsKey(_ boundsKey: String) async throws {
-            let body: [String: JSONValue] = [
+        func makePageBody(boundsKey: String) -> [String: JSONValue] {
+            [
                 "conversationId": .string(cascadeId),
                 "subscriberId": .string(subscriberId),
                 boundsKey: .object(stepPageBounds),
@@ -388,14 +391,6 @@ extension AntigravityRPCClient {
                     "endIndexExclusive": .int(0)
                 ])
             ]
-            // `subscriberId` belongs strictly to the exact instance holding the open stream.
-            _ = try await callUnaryJSON(
-                method: "RequestAgentStatePageUpdate",
-                body: body,
-                instanceUuidOverride: targetUuid,
-                allowCrossHostFailover: false,
-                timeoutInterval: 4.0
-            )
         }
 
         let strippedPageFields = profile.strippedFieldsByMethod["RequestAgentStatePageUpdate"] ?? []
@@ -403,7 +398,14 @@ extension AntigravityRPCClient {
             ? "stepsPageBounds"
             : "stepPageBounds"
         do {
-            try await sendWithBoundsKey(primaryKey)
+            // `subscriberId` belongs strictly to the exact instance holding the open stream.
+            _ = try await callUnaryJSON(
+                method: "RequestAgentStatePageUpdate",
+                body: makePageBody(boundsKey: primaryKey),
+                instanceUuidOverride: targetUuid,
+                allowCrossHostFailover: false,
+                timeoutInterval: 4.0
+            )
             let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
             Self.logStepSyncDiagnostic(
                 "StepSync PageUpdate cid=\(cidTag) target=\(targetTag) range=\(startIndex)..\(endIndexExclusive ?? -1) ok=true t=\(elapsedMs)ms"
@@ -425,7 +427,13 @@ extension AntigravityRPCClient {
                 mutateCapabilityProfile(for: targetUuid) { p in
                     p.recordStrippedField(unknownField, forMethod: "RequestAgentStatePageUpdate")
                 }
-                if (try? await sendWithBoundsKey("stepsPageBounds")) != nil {
+                if (try? await callUnaryJSON(
+                    method: "RequestAgentStatePageUpdate",
+                    body: makePageBody(boundsKey: "stepsPageBounds"),
+                    instanceUuidOverride: targetUuid,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 4.0
+                )) != nil {
                     let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
                     Self.logStepSyncDiagnostic(
                         "StepSync PageUpdate cid=\(cidTag) target=\(targetTag) range=\(startIndex)..\(endIndexExclusive ?? -1) ok=true key=stepsPageBounds t=\(elapsedMs)ms"
