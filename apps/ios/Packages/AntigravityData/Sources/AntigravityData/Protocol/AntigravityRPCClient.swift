@@ -2640,10 +2640,20 @@ private final class URLSessionChunkStreamDelegate: NSObject, URLSessionDataDeleg
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         var contToFail: CheckedContinuation<HTTPURLResponse, Error>?
-        let finalErr: Error = error ?? AntigravityRPCError.invalidEndpoint
+        var wasCancelled = false
         lock.lock()
         didComplete = true
-        completionError = error
+        wasCancelled = didCancelEarly
+        let mappedError: Error? = {
+            if let error {
+                if wasCancelled || (error as? URLError)?.code == .cancelled {
+                    return CancellationError()
+                }
+                return error
+            }
+            return wasCancelled ? CancellationError() : nil
+        }()
+        completionError = mappedError
         activeTask = nil
         if resolvedResponse == nil, let cont = responseContinuation {
             responseContinuation = nil
@@ -2651,9 +2661,10 @@ private final class URLSessionChunkStreamDelegate: NSObject, URLSessionDataDeleg
         }
         lock.unlock()
 
+        let finalErr: Error = mappedError ?? AntigravityRPCError.invalidEndpoint
         contToFail?.resume(throwing: finalErr)
-        if let error {
-            chunkContinuation.finish(throwing: error)
+        if let mappedError {
+            chunkContinuation.finish(throwing: mappedError)
         } else {
             chunkContinuation.finish()
         }

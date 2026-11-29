@@ -907,6 +907,9 @@ extension AntigravityRPCClient {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
+                }
                 if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
                     cloudStreamWasUnsupported = true
                 } else {
@@ -1448,6 +1451,9 @@ extension AntigravityRPCClient {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                        throw CancellationError()
+                    }
                     if ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
                         if let deadUuid = targetUuid {
                             markRelayInstanceDead(deadUuid, reasonIsUnregistered: true)
@@ -1937,6 +1943,14 @@ extension AntigravityRPCClient {
                 throw CancellationError()
             }
             // Bounded snapshot timeout or settle elapsed cleanly; return whatever frames were collected.
+        } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+        if Task.isCancelled {
+            throw CancellationError()
         }
         return state.snapshot()
     }
