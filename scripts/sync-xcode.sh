@@ -348,6 +348,8 @@ sync_local_signing_config() {
   local explicit_prefix="$4"
   local allow_auto_detect="${5:-1}"
   python3 - "$pbx_path" "$local_xcconfig" "$explicit_team" "$explicit_prefix" "$allow_auto_detect" <<'PY'
+# Keep annotations lazy so macOS system /usr/bin/python3 (3.9) accepts PEP 604 `X | None`.
+from __future__ import annotations
 from collections import Counter
 from datetime import datetime, timezone
 import os
