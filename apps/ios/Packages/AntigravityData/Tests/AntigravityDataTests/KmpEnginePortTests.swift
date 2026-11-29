@@ -1175,6 +1175,118 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(store.summaries.first(where: { $0.cascadeId == cid })?.status, .inProgress)
         XCTAssertFalse(store.isLoadingSteps)
     }
+
+    @MainActor
+    func testNewCloudConversationSurvivesSyncLagAndPreservesSendErrorAndPhotoOutbox() async throws {
+        let realCloudCid = "v1/default/jetski_remote_agents_3p_devbox/new-cloud-photo-chat"
+        let engine = SendRecoveryKmpEngineDouble()
+        await engine.setNextResult(
+            KmpSendMessageResult(
+                resolvedCascadeId: realCloudCid,
+                dispatchedLive: false,
+                queuedInOutbox: false,
+                errorMessage: "HTTP 413: payload too large"
+            )
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-cloud-send-guard-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        let cloudProj = ProjectWorkspace(
+            id: "proj-pocket-cloud",
+            name: "venciallee/PocketAntigravity",
+            pathDisplay: "cloud://venciallee/PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            runtime: .cloud,
+            hostName: "Antigravity",
+            activeBranch: "main",
+            isExpandedInHome: true,
+            cloudProjectId: "proj-pocket-cloud"
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost = RemoteHostInstance(
+            instanceId: "relay-cloud-guard",
+            hostname: "MacBook Pro",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/relay-cloud-guard")!,
+            isOnline: true
+        )
+        store.hosts = [store.activeHost]
+        store.projects = [cloudProj]
+
+        let photoChip = ComposerAttachmentChip(
+            id: "photo-guard-1",
+            kind: .imageScreenshot,
+            label: "photo-1.jpg",
+            targetUri: "attachment://photo/1/photo-1.jpg",
+            mimeType: "image/jpeg",
+            byteSize: 16,
+            inlineBase64Data: "iVBORw0KGgo="
+        )
+        _ = store.createConversationInProject(
+            cloudProj.id,
+            title: "顶部的刘海是53/53是什么",
+            initialPrompt: "顶部的刘海是53/53是什么",
+            initialAttachments: [photoChip],
+            isCloudOverride: true
+        )
+
+        // Wait for failed send migration (`cas-*` -> `realCloudCid`) & error banner
+        for _ in 0..<40 {
+            if store.activeCascadeId == realCloudCid && store.stepLoadErrorText != nil { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(store.activeCascadeId, realCloudCid)
+        XCTAssertNotNil(store.stepLoadErrorText, "Failed send must display an actionable error banner")
+        XCTAssertNotNil(store.activeFailedSend)
+        XCTAssertEqual(store.activeFailedSend?.attachments.first?.label, "photo-1.jpg")
+
+        // 1. Triggering syncStepsForCascade (as SwiftUI `.task(id: store.activeCascadeId)` does) MUST NOT wipe the send error!
+        store.syncStepsForCascade(realCloudCid, pollUntilIdle: false)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertNotNil(store.stepLoadErrorText, "syncStepsForCascade must not wipe an active failed-send banner")
+
+        // 2. A Cloud summary refresh that does not yet list `realCloudCid` MUST preserve `activeSummary` (never falling back to "Conversation")!
+        store.hostRefreshExecutorOverrideForTesting = { _ in
+            ScopedWorkspaceSyncResult(
+                workspaces: [],
+                summaries: [],
+                cloudProjects: [cloudProj],
+                refreshedCloud: true
+            )
+        }
+        _ = await store.refreshConversationsForHostScope(.antigravityCloud, forceFullSync: true)
+        let activeSummary = try XCTUnwrap(store.activeSummary, "Newly created Cloud conversation must not be dropped by summary sync lag")
+        XCTAssertEqual(activeSummary.cascadeId, realCloudCid)
+        XCTAssertEqual(activeSummary.title, "顶部的刘海是53/53是什么")
+        XCTAssertTrue(activeSummary.isCloud)
+
+        // 3. OutboxEntry Codable round-trip preserves attachments & Cloud routing metadata
+        let outboxEntry = OutboxEntry(
+            cascadeId: "cas-offline-1",
+            kind: .userMessage,
+            messageText: "Queued photo turn",
+            attachments: [photoChip],
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            isCloud: true,
+            cloudProjectId: "proj-pocket-cloud",
+            permissionPresetRaw: AgentPermissionPreset.turbo.rawValue,
+            isOptimisticDraft: true
+        )
+        let encoded = try JSONEncoder().encode(outboxEntry)
+        let decoded = try JSONDecoder().decode(OutboxEntry.self, from: encoded)
+        XCTAssertEqual(decoded.attachments.first?.inlineBase64Data, "iVBORw0KGgo=")
+        XCTAssertEqual(decoded.isCloud, true)
+        XCTAssertEqual(decoded.cloudProjectId, "proj-pocket-cloud")
+        XCTAssertTrue(decoded.isOptimisticDraft)
+    }
 }
 
 private actor DeltaAndLiveStreamKmpEngineDouble: AntigravityKmpEnginePort {

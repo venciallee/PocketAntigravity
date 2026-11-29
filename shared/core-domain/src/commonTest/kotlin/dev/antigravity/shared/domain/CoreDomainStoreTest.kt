@@ -2262,6 +2262,268 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testNewlyCreatedCloudSummarySurvivesBackgroundSyncLagAndPreservesFailedSendErrorAcrossSyncSteps() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyCLOUDSENDGUARD0000000000000000000"
+            val hostUuid = "inst-cloud-send-guard"
+            val realCloudCid = "v1/default/jetski_remote_agents_3p_devbox/new-cloud-chat-99"
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook Pro","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        when {
+                            bodyText.contains("StartCascade") -> {
+                                val b64 = ByteString.of(*"""{"cascadeId":"$realCloudCid"}""".encodeToByteArray()).base64()
+                                respond(
+                                    content = """["$b64",[["content-type","application/json"]]]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            bodyText.contains("SendUserCascadeMessage") -> {
+                                val b64 = ByteString.of(*"""{"code":"invalid_argument","message":"media payload rejected"}""".encodeToByteArray()).base64()
+                                respond(
+                                    content = """["$b64",[["content-type","application/json"]]]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            bodyText.contains("GetAllCascadeTrajectories") -> {
+                                // Server trajectory list has NOT indexed realCloudCid yet
+                                val b64 = ByteString.of(*"""{"trajectorySummaries":{}}""".encodeToByteArray()).base64()
+                                respond(
+                                    content = """["$b64",[["content-type","application/json"]]]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            else -> {
+                                val b64 = ByteString.of(*"""{"workspaceInfos":[],"steps":[]}""".encodeToByteArray()).base64()
+                                respond(
+                                    content = """["$b64",[["content-type","application/json"]]]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                projectSlug = "venciallee/PocketAntigravity",
+                title = "顶部的刘海是53/53是什么",
+                isCloud = true,
+                cloudProjectId = "proj-pocket-cloud-1",
+            )
+            val outcome = coordinator.sendMessage(
+                cascadeId = draftId,
+                message = "顶部的刘海是53/53是什么",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                isCloud = true,
+                cloudProjectId = "proj-pocket-cloud-1",
+                isOptimisticDraft = true,
+            )
+
+            assertEquals(realCloudCid, outcome.resolvedCascadeId)
+            assertFalse(outcome.dispatchedLive)
+            assertFalse(outcome.queuedInOutbox)
+            assertNotNull(coordinator.chatState.value.stepLoadErrorText, "Failed send must surface an error banner")
+            assertNotNull(coordinator.chatState.value.lastFailedSendByCascadeId[realCloudCid])
+
+            // 1. Background summary refresh that omits realCloudCid MUST NOT drop the newly created Cloud summary!
+            coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+            val preserved = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == realCloudCid }
+            assertNotNull(preserved, "Newly migrated Cloud summary must survive background summary refresh lag")
+            assertEquals("顶部的刘海是53/53是什么", preserved.title)
+            assertTrue(preserved.isCloud)
+
+            // 2. Subsequent syncSteps triggered on activeCascadeId migration MUST NOT wipe stepLoadErrorText!
+            runCatching {
+                coordinator.syncSteps(cascadeId = realCloudCid, knownStepCount = 0, isCloud = true)
+            }
+            assertNotNull(
+                coordinator.chatState.value.stepLoadErrorText,
+                "syncSteps must NOT wipe an active failed-send error banner when remote steps did not advance",
+            )
+            assertTrue(coordinator.isSummaryCloudRuntime(realCloudCid, null), "Known Cloud cascade ID must remain Cloud even without summary")
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testOutboxReplayMaterializesOptimisticCloudDraftWithPhotoAttachments() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyOUTBOXPHOTO0000000000000000000000"
+            val hostUuid = "inst-outbox-photo-host"
+            val createdCloudCid = "v1/default/jetski_remote_agents_3p_devbox/replayed-photo-1"
+            var startPayload: String? = null
+            var sendPayload: String? = null
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook Pro","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val parsed = kotlinx.serialization.json.Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonArray
+                        val rpcPath = (parsed[1] as kotlinx.serialization.json.JsonPrimitive).content
+                        val innerB64 = (parsed[2] as kotlinx.serialization.json.JsonPrimitive).content
+                        val innerJson = dev.antigravity.shared.protocol.CloudRelayJspbCodec.decodeBase64Flexible(innerB64)
+                            ?.decodeToString().orEmpty()
+                        when {
+                            rpcPath.endsWith("/StartCascade") -> {
+                                startPayload = innerJson
+                                val b64 = ByteString.of(*"""{"cascadeId":"$createdCloudCid"}""".encodeToByteArray()).base64()
+                                respond(
+                                    content = """["$b64",[["content-type","application/json"]]]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            rpcPath.endsWith("/SendUserCascadeMessage") -> {
+                                sendPayload = innerJson
+                                val b64 = ByteString.of(*"""{}""".encodeToByteArray()).base64()
+                                respond(
+                                    content = """["$b64",[["content-type","application/json"]]]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            else -> {
+                                val b64 = ByteString.of(*"""{"workspaceInfos":[],"trajectorySummaries":{}}""".encodeToByteArray()).base64()
+                                respond(
+                                    content = """["$b64",[["content-type","application/json"]]]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            // 1. User sends a Cloud draft with photo BEFORE connection completes (`activeClient() == null`)
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                projectSlug = "venciallee/PocketAntigravity",
+                title = "Inspect photo",
+                isCloud = true,
+                cloudProjectId = "proj-pocket-cloud-1",
+            )
+            val photo = dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "photo-queued-1",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+                label = "photo-1.jpg",
+                targetUri = "attachment://photo/1/photo-1.jpg",
+                mimeType = "image/jpeg",
+                inlinePayload = "iVBORw0KGgo=",
+            )
+            val queuedOutcome = coordinator.sendMessage(
+                cascadeId = draftId,
+                message = "Inspect photo",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                attachments = listOf(photo),
+                isCloud = true,
+                cloudProjectId = "proj-pocket-cloud-1",
+                isOptimisticDraft = true,
+            )
+            assertTrue(queuedOutcome.queuedInOutbox)
+            assertFalse(coordinator.isCascadeActivelyStreaming(draftId), "Queued outbox message must not report active streaming")
+            assertEquals(1, storage.loadPendingOutbox().size)
+
+            // 2. Connect & replay outbox -> MUST call StartCascade with cloudProjectId and SendUserCascadeMessage with photo-1.jpg!
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+            // Wait briefly for post-connect outbox replay coroutine (or invoke idempotently)
+            for (i in 0 until 20) {
+                if (sendPayload != null) break
+                delay(25L)
+            }
+            if (sendPayload == null) {
+                coordinator.replayPendingOutbox()
+            }
+
+            assertNotNull(startPayload, "Outbox replay on optimistic draft must call StartCascade")
+            assertTrue(startPayload.orEmpty().contains("proj-pocket-cloud-1"), "StartCascade must preserve cloudProjectId: $startPayload")
+            assertNotNull(sendPayload, "Outbox replay must dispatch SendUserCascadeMessage")
+            assertTrue(sendPayload.orEmpty().contains(createdCloudCid), "SendUserCascadeMessage must target server cascadeId: $sendPayload")
+            assertTrue(sendPayload.orEmpty().contains("iVBORw0KGgo="), "SendUserCascadeMessage must preserve photo inlineData across outbox replay: $sendPayload")
+            assertEquals(0, storage.loadPendingOutbox().size)
+            assertNotNull(
+                coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == createdCloudCid },
+                "Migrated summary must remain visible after outbox replay",
+            )
+            assertTrue(coordinator.isCascadeActivelyStreaming(createdCloudCid))
+            coordinator.close()
+        }
+    }
 }
 
 

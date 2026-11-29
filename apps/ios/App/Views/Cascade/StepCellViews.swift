@@ -11,15 +11,19 @@ public struct UserPromptContextBubbleView: View {
     public let promptText: String?
     public let contextChips: [String]
     public let store: AntigravitySessionStore?
+    public let isQueuedInOutbox: Bool
+    @Environment(\.appLanguage) private var lang
 
     public init(
         promptText: String? = nil,
         contextChips: [String] = ["@transfers.go", "Skill · go-testing"],
-        store: AntigravitySessionStore? = nil
+        store: AntigravitySessionStore? = nil,
+        isQueuedInOutbox: Bool = false
     ) {
         self.promptText = promptText
         self.contextChips = contextChips
         self.store = store
+        self.isQueuedInOutbox = isQueuedInOutbox
     }
 
     public var body: some View {
@@ -44,6 +48,17 @@ public struct UserPromptContextBubbleView: View {
                             }
                         }
                     }
+                }
+
+                if isQueuedInOutbox {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(lang.t("Queued · Waiting for connection", "已排队 · 等待重连"))
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(AntigravityTheme.statusWaiting)
+                    .accessibilityIdentifier("step-user-queued-badge")
                 }
             }
             .padding(.horizontal, 14)
@@ -773,7 +788,8 @@ public struct CascadeStepCellView: View {
                 UserPromptContextBubbleView(
                     promptText: step.userInput,
                     contextChips: step.attachedMentions,
-                    store: store
+                    store: store,
+                    isQueuedInOutbox: step.isQueuedInOutbox
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("step-user-\(step.stepIndex)")

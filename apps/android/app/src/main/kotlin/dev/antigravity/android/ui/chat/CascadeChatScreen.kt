@@ -162,14 +162,16 @@ fun CascadeChatScreen(
     val scope = rememberCoroutineScope()
 
     val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
+    val isLiveOrPaired = !coordinator.isVerificationMode && (connectionState.hasPairedBackend || connectionState.isConnected)
     val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
-        ?: syncState.summaries.firstOrNull()
+        ?: if (isLiveOrPaired) null else syncState.summaries.firstOrNull()
     val resolvedIsCloud = remember(activeCascadeId, activeSummary, workspaceState.projects, syncState.projects) {
         coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
     }
 
     val isHeaderTitleLoading = activeSummary != null && coordinator.isSummaryTitleLoading(activeSummary)
-    val rawTitle = activeSummary?.let { coordinator.displayTitleForSummary(it) } ?: "Add rate limiter"
+    val rawTitle = activeSummary?.let { coordinator.displayTitleForSummary(it) }
+        ?: if (isLiveOrPaired) tr("Conversation", "对话") else "Add rate limiter"
     val headerTitle = if (rawTitle == "Add rate limiter to /transfers") "Add rate limiter" else rawTitle
     val rawHostLabel = activeSummary?.originHostName
         ?: connectionState.activeHost?.hostname
@@ -563,11 +565,7 @@ fun CascadeChatScreen(
             }
         },
     ) { innerPadding ->
-        val isCascadeStreaming = activeSummary?.status == CortexStepStatus.IN_PROGRESS ||
-            activeSummary?.status == CortexStepStatus.PENDING ||
-            chatState.activeSteps.any {
-                it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING
-            }
+        val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
         var visibleTailLimit by remember(activeCascadeId) { mutableIntStateOf(60) }
         var isLoadingOlderMessages by remember(activeCascadeId) { mutableStateOf(false) }
         var hasSettledInitialScroll by remember(activeCascadeId) { mutableStateOf(false) }

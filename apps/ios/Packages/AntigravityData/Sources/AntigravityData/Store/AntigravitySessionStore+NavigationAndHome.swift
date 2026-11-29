@@ -462,11 +462,12 @@ extension AntigravitySessionStore {
     }
 
     public var isCascadeStreaming: Bool {
+        let hasQueuedOutbox = activeSteps.contains(where: \.isQueuedInOutbox)
         if let summary = activeSummary {
             if summary.status == .pending {
                 if !isSummaryHostOnline(summary)
                     || activeSteps.isEmpty
-                    || activeSteps.contains(where: \.isQueuedInOutbox) {
+                    || hasQueuedOutbox {
                     return false
                 }
                 return true
@@ -475,10 +476,20 @@ extension AntigravitySessionStore {
                 if hasPairedBackend && !isSummaryHostOnline(summary) {
                     return false
                 }
-                return !activeSteps.isEmpty
+                return !activeSteps.isEmpty && !hasQueuedOutbox
             }
         }
-        return activeSteps.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) })
+        if activeSteps.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
+            return true
+        }
+        if let optimisticUntil = optimisticActiveUntilByCascadeId[activeCascadeId],
+           optimisticUntil > Date(),
+           !activeSteps.isEmpty,
+           !hasQueuedOutbox,
+           lastFailedSendByCascadeId[activeCascadeId] == nil {
+            return true
+        }
+        return false
     }
 
     public var currentQuestionStep: StructuredQuestionStepItem? {
@@ -1022,10 +1033,15 @@ extension AntigravitySessionStore {
             return copy
         }
 
-        // Preserve optimistic iOS sessions (`cas-*`) and ALL cached conversations belonging to untouched/offline hosts
+        // Preserve optimistic iOS sessions (`cas-*`), recently created/migrated/active chats,
+        // and ALL cached conversations belonging to untouched/offline hosts.
+        let scopeRefreshNow = Date()
+        for cid in remoteIds {
+            recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
+        }
         for existing in summaries where !remoteIds.contains(existing.cascadeId)
             && !Self.esddFixtureCascadeIds.contains(existing.cascadeId) {
-            if existing.cascadeId.hasPrefix("cas-") {
+            if shouldPreserveLocalSummaryDuringRefresh(existing, now: scopeRefreshNow) {
                 mergedList.insert(existing, at: 0)
             } else if existing.isCloud {
                 if !result.refreshedCloud {

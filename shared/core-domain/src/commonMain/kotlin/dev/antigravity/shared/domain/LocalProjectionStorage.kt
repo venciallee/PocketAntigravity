@@ -1,7 +1,9 @@
 package dev.antigravity.shared.domain
 
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
+import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.protocol.currentTimeMillis
@@ -26,6 +28,14 @@ public data class DurableOutboxEntry(
     public val messageText: String? = null,
     public val stepIndex: Int? = null,
     public val createdAtEpochMs: Long = currentTimeMillis(),
+    public val workspaceUri: String = "",
+    public val attachments: List<ComposerAttachmentChip> = emptyList(),
+    public val isCloud: Boolean = false,
+    public val cloudProjectId: String? = null,
+    public val permissionPreset: AgentPermissionPreset? = null,
+    public val instanceUuidOverride: String? = null,
+    public val isOptimisticDraft: Boolean = false,
+    public val agentPersona: String = "Default",
 )
 
 /**

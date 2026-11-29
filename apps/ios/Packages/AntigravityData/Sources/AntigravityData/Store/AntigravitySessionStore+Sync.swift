@@ -1150,7 +1150,9 @@ extension AntigravitySessionStore {
             return
         }
 
-        stepLoadErrorText = nil
+        if lastFailedSendByCascadeId[cascadeId] == nil {
+            stepLoadErrorText = nil
+        }
 
         // Local optimistic IDs (`cas-<8hex>`) have not been materialized on the server via `StartCascade` yet.
         // Never show a stuck "Loading conversation history..." spinner or `not_found` error on them.
@@ -1161,7 +1163,8 @@ extension AntigravitySessionStore {
 
         let initialSummary = summaries.first(where: { $0.cascadeId == cascadeId })
         let initialSummaryIsCloud = initialSummary.map { isSummaryCloudRuntime($0) }
-            ?? AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId)
+            ?? (knownCloudCascadeIds.contains(cascadeId)
+                || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
         let withinInitialOptimisticSend = (optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
         let isBrandNewEmptySession = locallyCreatedEmptyCascadeIds.contains(cascadeId)
             && !withinInitialOptimisticSend
@@ -1329,13 +1332,16 @@ extension AntigravitySessionStore {
                     }
                     if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
                         self.isLoadingSteps = false
-                        self.stepLoadErrorText = nil
+                        if self.lastFailedSendByCascadeId[cascadeId] == nil {
+                            self.stepLoadErrorText = nil
+                        }
                     }
                     if self.activeStepSyncPollsUntilIdle,
                        let engine = self.kmpEngine,
                        engine.supportsNativeLiveChatStream {
                         let isCloudChat = currentSummary.map { self.isSummaryCloudRuntime($0) }
-                            ?? AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId)
+                            ?? (self.knownCloudCascadeIds.contains(cascadeId)
+                                || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
                         engine.startLiveChatStream(
                             cascadeId: cascadeId,
                             isCloud: isCloudChat,
@@ -1351,6 +1357,7 @@ extension AntigravitySessionStore {
                 let preloadedSteps = await inFlightPreload.value
                 guard !Task.isCancelled, self.stepSyncGeneration == generation else { return }
                 if !preloadedSteps.isEmpty {
+                    let prevCount = self.stepsByCascadeId[cascadeId]?.count ?? 0
                     if (self.stepsByCascadeId[cascadeId] ?? []) != preloadedSteps {
                         self.stepsByCascadeId[cascadeId] = preloadedSteps
                         self.harvestEmbedResources(from: preloadedSteps)
@@ -1358,7 +1365,12 @@ extension AntigravitySessionStore {
                     self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: preloadedSteps, persist: false)
                     if self.activeCascadeId == cascadeId {
                         self.isLoadingSteps = false
-                        self.stepLoadErrorText = nil
+                        if preloadedSteps.count > prevCount {
+                            self.lastFailedSendByCascadeId.removeValue(forKey: cascadeId)
+                            self.stepLoadErrorText = nil
+                        } else if self.lastFailedSendByCascadeId[cascadeId] == nil {
+                            self.stepLoadErrorText = nil
+                        }
                     }
                     let refreshedSummary = self.summaries.first(where: { $0.cascadeId == cascadeId })
                     let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
@@ -1381,7 +1393,8 @@ extension AntigravitySessionStore {
                            let engine = self.kmpEngine,
                            engine.supportsNativeLiveChatStream {
                             let isCloudChat = refreshedSummary.map { self.isSummaryCloudRuntime($0) }
-                                ?? AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId)
+                                ?? (self.knownCloudCascadeIds.contains(cascadeId)
+                                    || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
                             engine.startLiveChatStream(
                                 cascadeId: cascadeId,
                                 isCloud: isCloudChat,
@@ -1399,7 +1412,8 @@ extension AntigravitySessionStore {
                 attempts += 1
                 let summaryMeta = self.summaries.first(where: { $0.cascadeId == cascadeId })
                 let summaryIsCloud = summaryMeta.map { self.isSummaryCloudRuntime($0) }
-                    ?? AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId)
+                    ?? (self.knownCloudCascadeIds.contains(cascadeId)
+                        || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
                 if let summaryMeta,
                    !summaryIsCloud,
                    self.hasPairedBackend,
@@ -1497,7 +1511,13 @@ extension AntigravitySessionStore {
                         && (!self.isLiveBackendConnected || !self.activeHost.isOnline) {
                         self.markBackendReconnected()
                     }
-                    self.stepLoadErrorText = nil
+                    let remoteAdvanced = remoteSteps.count > existingStepsSnapshot.count
+                    if remoteAdvanced {
+                        self.lastFailedSendByCascadeId.removeValue(forKey: cascadeId)
+                        self.stepLoadErrorText = nil
+                    } else if self.lastFailedSendByCascadeId[cascadeId] == nil {
+                        self.stepLoadErrorText = nil
+                    }
                     if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
                         self.isLoadingSteps = false
                     }

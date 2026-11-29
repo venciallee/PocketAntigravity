@@ -170,7 +170,7 @@ public final class AntigravitySessionStore {
     /// Determines accurately whether a conversation summary targets Antigravity Cloud vs a paired local Mac/PC,
     /// without letting a same-name Cloud project or stale Home selection hijack a local workspace.
     public func isSummaryCloudRuntime(_ summary: CascadeSummary) -> Bool {
-        if summary.isCloud { return true }
+        if summary.isCloud || knownCloudCascadeIds.contains(summary.cascadeId) { return true }
         if AntigravityCloudDetector.isCloudWorkspaceURI(summary.workspaceUri, cascadeId: summary.cascadeId) {
             return true
         }
@@ -555,6 +555,24 @@ public final class AntigravitySessionStore {
     internal var activeRefreshCount: Int = 0
     internal var locallyViewedAtByCascadeId: [String: Date] = [:]
     internal var optimisticActiveUntilByCascadeId: [String: Date] = [:]
+    internal var recentlyCreatedCascadeExpiryById: [String: Date] = [:]
+    internal var knownCloudCascadeIds: Set<String> = []
+
+    /// Returns `true` when an existing local summary should be preserved across summary refreshes
+    /// or initial handshakes even if the server's `GetAllCascadeTrajectories` index has not caught up yet
+    /// (e.g. optimistic `cas-*` drafts, freshly materialized Cloud UUIDs, active viewed chats, or failed sends).
+    internal func shouldPreserveLocalSummaryDuringRefresh(_ summary: CascadeSummary, now: Date = Date()) -> Bool {
+        let cid = summary.cascadeId
+        guard !cid.isEmpty, !Self.esddFixtureCascadeIds.contains(cid) else { return false }
+        if cid.hasPrefix("cas-") { return true }
+        if let expiry = recentlyCreatedCascadeExpiryById[cid], expiry > now { return true }
+        if let optimisticUntil = optimisticActiveUntilByCascadeId[cid], optimisticUntil > now { return true }
+        if lastFailedSendByCascadeId[cid] != nil { return true }
+        if cid == activeCascadeId && activeRoute == .cascadeChat(cid) && !(stepsByCascadeId[cid] ?? []).isEmpty {
+            return true
+        }
+        return false
+    }
     internal var consecutiveSyncFailures: Int = 0
     internal var backgroundPollCounter: Int = 0
     internal var lastAutomationsSyncAt: Date? = nil
@@ -664,7 +682,13 @@ public final class AntigravitySessionStore {
                 if !isTailFirstPartialSlice {
                     self.isLoadingSteps = false
                 }
-                self.stepLoadErrorText = nil
+                let remoteAdvanced = mergedSteps.count > existing.count
+                if remoteAdvanced {
+                    self.lastFailedSendByCascadeId.removeValue(forKey: cid)
+                    self.stepLoadErrorText = nil
+                } else if self.lastFailedSendByCascadeId[cid] == nil {
+                    self.stepLoadErrorText = nil
+                }
             }
         }
 

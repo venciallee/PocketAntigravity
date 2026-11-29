@@ -2969,4 +2969,167 @@ class AdaptiveTrajectorySyncTest {
             assertEquals("Tail step 179", steps.last().plannerResponse?.response)
         }
     }
+
+    @Test
+    fun testCloudSendUserCascadeMessageVariantRetrySelfHealsUnknownFieldAndPreservesBackend() = runTest {
+        withContext(Dispatchers.Default) {
+            val instanceUuid = "inst-cloud-send-variant-heal"
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/photo-send-test"
+            val observedSendPayloads = mutableListOf<String>()
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = (request.body as? ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instanceUuid",["MacBook Pro","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val jspbArr = Json.parseToJsonElement(bodyText) as JsonArray
+                        val rpcPath = (jspbArr[1] as JsonPrimitive).content
+                        val innerB64 = (jspbArr[2] as JsonPrimitive).content
+                        val innerJson = CloudRelayJspbCodec.decodeBase64Flexible(innerB64)?.decodeToString().orEmpty()
+                        when {
+                            rpcPath.endsWith("/LoadTrajectory") -> respond(
+                                content = encodeJspbProxyResponse("""{}"""),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            rpcPath.endsWith("/SendUserCascadeMessage") -> {
+                                observedSendPayloads.add(innerJson)
+                                val hasBackend = innerJson.contains(""""backend":"BACKEND_TYPE_REMOTE_AICODE"""")
+                                val hasThinkingEffort = innerJson.contains(""""thinkingEffort"""")
+                                when {
+                                    !hasBackend -> respond(
+                                        content = encodeJspbProxyResponse("""{"code":"not_found","message":"trajectory not found"}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                    hasThinkingEffort -> respond(
+                                        content = encodeJspbProxyResponse("""{"code":"invalid_argument","message":"unknown field \"thinkingEffort\""}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                    else -> respond(
+                                        content = encodeJspbProxyResponse("""{}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            else -> respond(
+                                content = encodeJspbProxyResponse("""{}"""),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instanceUuid,
+                    hostname = "MacBook Pro",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instanceUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            val photo = dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "photo-1",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+                label = "photo-1.jpg",
+                targetUri = "attachment://photo/1/photo-1.jpg",
+                mimeType = "image/jpeg",
+                inlinePayload = "iVBORw0KGgo=",
+            )
+            client.sendUserCascadeMessage(
+                cascadeId = cloudCid,
+                message = "Check screenshot",
+                attachments = listOf(photo),
+                isCloud = true,
+            )
+
+            val lastPayload = observedSendPayloads.last()
+            assertTrue(lastPayload.contains(""""backend":"BACKEND_TYPE_REMOTE_AICODE""""), "Must keep Cloud backend field after self-healing: $lastPayload")
+            assertFalse(lastPayload.contains(""""thinkingEffort""""), "Must strip unknown thinkingEffort on same Cloud backend variant: $lastPayload")
+            assertTrue(lastPayload.contains(""""inlineData":"iVBORw0KGgo=""""), "Must preserve photo media payload across retry: $lastPayload")
+        }
+    }
+
+    @Test
+    fun testSendUserCascadeMessageTimeoutDoesNotBlacklistOnlineRelayHost() = runTest {
+        withContext(Dispatchers.Default) {
+            val instanceUuid = "inst-slow-photo-host"
+            var workspaceCalls = 0
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = (request.body as? ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instanceUuid",["MacBook Pro","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        if (bodyText.contains("SendUserCascadeMessage")) {
+                            respond(
+                                content = "Gateway Timeout",
+                                status = HttpStatusCode.GatewayTimeout,
+                                headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                            )
+                        } else {
+                            workspaceCalls += 1
+                            respond(
+                                content = encodeJspbProxyResponse("""{"workspaceInfos":[]}"""),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instanceUuid,
+                    hostname = "MacBook Pro",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instanceUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            var thrown: Throwable? = null
+            try {
+                client.sendUserCascadeMessage(
+                    cascadeId = "cas-slow-send",
+                    message = "Upload photo",
+                    isCloud = true,
+                )
+            } catch (e: Throwable) {
+                thrown = e
+            }
+            assertNotNull(thrown)
+
+            // Host must remain reachable for subsequent workspace calls (NOT put in 45s dead cooldown)
+            val workspaces = client.getWorkspaceInfos(instanceUuidOverride = instanceUuid)
+            assertEquals(0, workspaces.size)
+            assertEquals(1, workspaceCalls, "Slow SendUserCascadeMessage 504 must NOT blacklist online Relay host")
+        }
+    }
 }

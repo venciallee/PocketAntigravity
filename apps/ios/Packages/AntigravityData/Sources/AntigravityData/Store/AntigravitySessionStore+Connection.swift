@@ -1281,6 +1281,10 @@ extension AntigravitySessionStore {
             summaries = []
             automations = []
             stepsByCascadeId = [:]
+            recentlyCreatedCascadeExpiryById.removeAll()
+            knownCloudCascadeIds.removeAll()
+            optimisticActiveUntilByCascadeId.removeAll()
+            lastFailedSendByCascadeId.removeAll()
             activeArtifacts = []
             activeTurnDiffs = []
             planChanges = []
@@ -2403,8 +2407,15 @@ extension AntigravitySessionStore {
             }
             return copy
         }
+        let now = Date()
         let preservedOfflineSummaries = existingSummariesBeforeConnect.filter { existing in
-            guard !incomingSummaryIds.contains(existing.cascadeId) else { return false }
+            if incomingSummaryIds.contains(existing.cascadeId) {
+                recentlyCreatedCascadeExpiryById.removeValue(forKey: existing.cascadeId)
+                return false
+            }
+            if shouldPreserveLocalSummaryDuringRefresh(existing, now: now) {
+                return true
+            }
             let key = Self.projectionHostKey(
                 isCloud: existing.isCloud,
                 instanceId: existing.originInstanceUuid,
@@ -2487,7 +2498,9 @@ extension AntigravitySessionStore {
         composerWorkflowCommand = nil
         composerDraftText = ""
         composerAttachments = []
-        stepLoadErrorText = nil
+        if lastFailedSendByCascadeId[activeCascadeId] == nil {
+            stepLoadErrorText = nil
+        }
         automationsErrorText = nil
         isAutomationsAuthExpired = false
         lastAutomationsSyncAt = nil
