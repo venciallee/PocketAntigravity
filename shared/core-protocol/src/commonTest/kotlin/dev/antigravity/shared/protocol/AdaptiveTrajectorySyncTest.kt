@@ -2857,6 +2857,120 @@ class AdaptiveTrajectorySyncTest {
     }
 
     @Test
+    fun testCloudUnknownStepCountUsesMetadataFirstTailProbeAndFallsBackOn501() = runTest {
+        withContext(Dispatchers.Default) {
+            val instanceUuid = "inst-cloud-meta-probe"
+            val cloudCid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
+            val json = Json { ignoreUnknownKeys = true }
+            val streamChannel = ByteChannel(autoFlush = true)
+            val observedStreamReq = CompletableDeferred<JsonObject>()
+            val pageUpdateRanges = mutableListOf<Pair<Int, Int?>>()
+            val partialPaintCounts = mutableListOf<Int>()
+
+            val probeFrame = """{"update":{"conversationId":"$cloudCid","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0],"totalLength":180,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Initial user prompt"}}]}}}}"""
+            val tailStepsJson = (140 until 180).joinToString(",") { idx ->
+                """{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Tail step $idx"}}"""
+            }
+            val tailIndicesJson = (140 until 180).joinToString(",")
+            val tailFrame = """{"update":{"conversationId":"$cloudCid","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[$tailIndicesJson],"totalLength":180,"steps":[$tailStepsJson]}}}}"""
+
+            val probeBoq = """[["${ConnectEnvelope.encode(probeFrame.encodeToByteArray()).toByteString().base64()}",[["content-type","application/connect+json"]]]"""
+            val tailBoq = """,["${ConnectEnvelope.encode(tailFrame.encodeToByteArray()).toByteString().base64()}",[]]]"""
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = ((request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)).decodeToString()
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instanceUuid",["Mac Mini","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/StreamProxyCommand") -> {
+                        val jspbArr = json.parseToJsonElement(bodyText) as JsonArray
+                        val framed = CloudRelayJspbCodec.decodeBase64Flexible((jspbArr[2] as JsonPrimitive).content) ?: ByteArray(0)
+                        val innerJson = if (framed.size > 5) framed.copyOfRange(5, framed.size).decodeToString() else "{}"
+                        if (!observedStreamReq.isCompleted) {
+                            observedStreamReq.complete(json.parseToJsonElement(innerJson) as JsonObject)
+                        }
+                        streamChannel.writeFully(probeBoq.encodeToByteArray())
+                        respond(
+                            content = streamChannel,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val jspbArr = json.parseToJsonElement(bodyText) as JsonArray
+                        val rpcPath = (jspbArr[1] as JsonPrimitive).content
+                        if (rpcPath.endsWith("/RequestAgentStatePageUpdate")) {
+                            val decoded = CloudRelayJspbCodec.decodeBase64Flexible((jspbArr[2] as JsonPrimitive).content)
+                                ?.decodeToString()
+                                .orEmpty()
+                            val pageObj = json.parseToJsonElement(decoded) as JsonObject
+                            val bounds = pageObj["stepPageBounds"] as? JsonObject
+                            val s = (bounds?.get("startIndex") as? JsonPrimitive)?.intOrNull ?: -1
+                            val e = (bounds?.get("endIndexExclusive") as? JsonPrimitive)?.intOrNull
+                            pageUpdateRanges.add(s to e)
+                            if (s == 140) {
+                                launch {
+                                    streamChannel.writeFully(tailBoq.encodeToByteArray())
+                                    streamChannel.flushAndClose()
+                                }
+                            }
+                            val okB64 = "{}".encodeToByteArray().toByteString().base64()
+                            respond(
+                                content = """["$okB64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            respond("""[5,"not_found"]""", HttpStatusCode.NotFound)
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instanceUuid,
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instanceUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            val steps = client.fetchAllTrajectorySteps(
+                cascadeId = cloudCid,
+                knownStepCount = 0,
+                isCloud = true,
+                onPartialSteps = { partial -> partialPaintCounts.add(partial.size) },
+            )
+
+            val streamReq = observedStreamReq.await()
+            val initBounds = streamReq["initialStepsPageBounds"] as? JsonObject
+            assertEquals(0, (initBounds?.get("startIndex") as? JsonPrimitive)?.intOrNull)
+            assertEquals(1, (initBounds?.get("endIndexExclusive") as? JsonPrimitive)?.intOrNull)
+            assertTrue(
+                pageUpdateRanges.firstOrNull() == (140 to 180),
+                "Phase 1 must immediately request latest 40 steps (140..180), got $pageUpdateRanges",
+            )
+            assertTrue(
+                partialPaintCounts.none { it <= 1 },
+                "Must NOT flash Step 0 alone before tail 40 steps arrive, got $partialPaintCounts",
+            )
+            assertTrue(steps.size >= 40, "Must return latest 40 tail steps cleanly, got ${steps.size}")
+            assertEquals("Tail step 179", steps.last().plannerResponse?.response)
+        }
+    }
+
+    @Test
     fun testCloudSendUserCascadeMessageVariantRetrySelfHealsUnknownFieldAndPreservesBackend() = runTest {
         withContext(Dispatchers.Default) {
             val instanceUuid = "inst-cloud-send-variant-heal"

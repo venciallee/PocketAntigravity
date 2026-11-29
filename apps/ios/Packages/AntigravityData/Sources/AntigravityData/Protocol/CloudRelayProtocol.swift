@@ -671,6 +671,34 @@ public enum CloudRelayJSPBCodec: Sendable {
 
     /// Flexible Base64 / Base64URL decoder handling missing `=` padding and whitespace.
     public static func decodeBase64Flexible(_ raw: String) -> Data? {
+        if raw.isEmpty {
+            return Data()
+        }
+        // Fast path: standard RFC 4648 Base64 without URL-safe chars or whitespace (99.9% of Boq payloads).
+        // Avoids allocating 4 intermediate full-length String copies on 200KB–4MB frames.
+        var needsNormalize = false
+        var utf8Count = 0
+        for byte in raw.utf8 {
+            utf8Count += 1
+            if byte == UInt8(ascii: "-")
+                || byte == UInt8(ascii: "_")
+                || byte == UInt8(ascii: "\r")
+                || byte == UInt8(ascii: "\n")
+                || byte == UInt8(ascii: " ")
+                || byte == UInt8(ascii: "\t") {
+                needsNormalize = true
+                break
+            }
+        }
+        if !needsNormalize {
+            let rem = utf8Count % 4
+            if rem == 1 { return nil }
+            if rem == 0 {
+                return Data(base64Encoded: raw)
+            }
+            return Data(base64Encoded: raw + String(repeating: "=", count: 4 - rem))
+        }
+
         let cleaned = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\r", with: "")
@@ -1194,13 +1222,40 @@ public struct StreamingBase64Decoder: Sendable {
     }
 
     public mutating func feed(_ bytes: Data) -> Data {
-        var out = Data()
-        for byte in bytes {
-            if let decoded = feedByte(byte) {
-                out.append(decoded)
+        guard !bytes.isEmpty else { return Data() }
+        var normalized = [UInt8]()
+        normalized.reserveCapacity(quartet.count + bytes.count)
+        if !quartet.isEmpty {
+            normalized.append(contentsOf: quartet)
+            quartet.removeAll(keepingCapacity: true)
+        }
+        bytes.withUnsafeBytes { rawBuf in
+            guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            let count = rawBuf.count
+            for i in 0..<count {
+                let byte = ptr[i]
+                switch byte {
+                case UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                     UInt8(ascii: "a")...UInt8(ascii: "z"),
+                     UInt8(ascii: "0")...UInt8(ascii: "9"),
+                     UInt8(ascii: "+"), UInt8(ascii: "/"), UInt8(ascii: "="):
+                    normalized.append(byte)
+                case UInt8(ascii: "-"):
+                    normalized.append(UInt8(ascii: "+"))
+                case UInt8(ascii: "_"):
+                    normalized.append(UInt8(ascii: "/"))
+                default:
+                    continue
+                }
             }
         }
-        return out
+        let rem = normalized.count % 4
+        let fullCount = normalized.count - rem
+        if rem > 0 {
+            quartet.append(contentsOf: normalized[fullCount..<normalized.count])
+        }
+        guard fullCount > 0 else { return Data() }
+        return Data(base64Encoded: Data(normalized[0..<fullCount])) ?? Data()
     }
 
     public mutating func flush() -> Data {
@@ -1340,10 +1395,34 @@ public struct CloudRelayJSPBStreamParser: Sendable {
     }
 
     public mutating func feed(_ bytes: Data) -> [Data] {
+        guard !bytes.isEmpty else { return [] }
         var emitted: [Data] = []
-        for byte in bytes {
-            if let chunks = feedByte(byte) {
-                emitted.append(contentsOf: chunks)
+        bytes.withUnsafeBytes { rawBuf in
+            guard let ptr = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            let count = rawBuf.count
+            var idx = 0
+            while idx < count {
+                if inString && !isEscaped {
+                    var scan = idx
+                    while scan < count {
+                        let b = ptr[scan]
+                        if b == UInt8(ascii: "\\") || b == UInt8(ascii: "\"") {
+                            break
+                        }
+                        scan += 1
+                    }
+                    if scan > idx {
+                        if captureCurrentString {
+                            stringBytes.append(contentsOf: UnsafeBufferPointer(start: ptr.advanced(by: idx), count: scan - idx))
+                        }
+                        idx = scan
+                        if idx >= count { break }
+                    }
+                }
+                if let chunks = feedByte(ptr[idx]) {
+                    emitted.append(contentsOf: chunks)
+                }
+                idx += 1
             }
         }
         return emitted

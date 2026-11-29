@@ -2143,10 +2143,12 @@ public actor AntigravityRPCClient {
                             activeApiKey = await self.resolveRelayApiKey()
                         }
 
-                        var (bytes, response) = try await session.bytes(for: makeStreamRequest(apiKey: activeApiKey))
-                        guard var http = response as? HTTPURLResponse else {
-                            throw AntigravityRPCError.invalidEndpoint
-                        }
+                        var streamHandle = try await AntigravityChunkStream.open(
+                            session: session,
+                            request: makeStreamRequest(apiKey: activeApiKey)
+                        )
+                        defer { streamHandle.cancel() }
+                        var http = streamHandle.response
                         if traceStream {
                             let openMs = Int(Date().timeIntervalSince(streamStartDate) * 1000)
                             let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "?"
@@ -2156,22 +2158,22 @@ public actor AntigravityRPCClient {
                             )
                         }
                         if http.statusCode == 400 || http.statusCode == 403 {
-                            var errBytes: [UInt8] = []
-                            for try await byte in bytes {
-                                errBytes.append(byte)
-                                if errBytes.count >= 2048 { break }
+                            var errData = Data()
+                            for try await chunk in streamHandle.chunks {
+                                errData.append(chunk)
+                                if errData.count >= 2048 { break }
                             }
-                            let errText = String(decoding: errBytes, as: UTF8.self)
+                            let errText = String(decoding: errData.prefix(2048), as: UTF8.self)
                             if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText),
                                let refreshedKey = await self.resolveRelayApiKey(forceRefresh: true),
                                refreshedKey != activeApiKey {
                                 activeApiKey = refreshedKey
-                                let retryResult = try await session.bytes(for: makeStreamRequest(apiKey: activeApiKey))
-                                bytes = retryResult.0
-                                guard let retryHTTP = retryResult.1 as? HTTPURLResponse else {
-                                    throw AntigravityRPCError.invalidEndpoint
-                                }
-                                http = retryHTTP
+                                streamHandle.cancel()
+                                streamHandle = try await AntigravityChunkStream.open(
+                                    session: session,
+                                    request: makeStreamRequest(apiKey: activeApiKey)
+                                )
+                                http = streamHandle.response
                             } else if http.statusCode == 403 {
                                 throw AntigravityRPCError.unauthorized(
                                     errText.isEmpty ? "StreamProxyCommand HTTP 403" : errText
@@ -2202,6 +2204,8 @@ public actor AntigravityRPCClient {
                         var sniffBuffer: [UInt8] = []
                         var yieldedAny = false
                         var totalBytesRead: Int = 0
+                        var totalNetChunks: Int = 0
+                        var firstChunkMs: Int = -1
                         var totalJspbChunks: Int = 0
                         var totalEmittedFrames: Int = 0
                         var droppedFrames: Int = 0
@@ -2220,15 +2224,15 @@ public actor AntigravityRPCClient {
                                     ?? boqErr.map(String.init)
                                     ?? (Task.isCancelled ? "cancelled" : "none")
                                 Self.logStepSyncDiagnostic(
-                                    "StepSync StreamProxy end cid=\(cidTag) method=\(method) target=\(targetPrefix) mode=\(outerMode) bytes=\(totalBytesRead) chunks=\(totalJspbChunks) c1Len=\(firstChunkLen) c1Hex=\(firstChunkHex) buf=\(connectParser.bufferedByteCount) frames=\(totalEmittedFrames) drop=\(droppedFrames) keys=\(firstFrameKeys ?? "-") err=\(errStr) t=\(elapsedMs)ms"
+                                    "StepSync StreamProxy end cid=\(cidTag) method=\(method) target=\(targetPrefix) mode=\(outerMode) bytes=\(totalBytesRead) netChunks=\(totalNetChunks) firstMs=\(firstChunkMs) chunks=\(totalJspbChunks) c1Len=\(firstChunkLen) c1Hex=\(firstChunkHex) buf=\(connectParser.bufferedByteCount) frames=\(totalEmittedFrames) drop=\(droppedFrames) keys=\(firstFrameKeys ?? "-") err=\(errStr) t=\(elapsedMs)ms"
                                 )
                             }
                         }
 
-                        func processStreamByte(_ decodedByte: UInt8) throws -> Bool {
-                            guard let chunks = jspbStreamParser.feedByte(decodedByte) else {
-                                return true
-                            }
+                        func processStreamData(_ decodedData: Data) throws -> Bool {
+                            guard !decodedData.isEmpty else { return true }
+                            let chunks = jspbStreamParser.feed(decodedData)
+                            guard !chunks.isEmpty else { return true }
                             for rawChunk in chunks {
                                 totalJspbChunks += 1
                                 let chunkData = CloudRelayJSPBCodec.decompressPayloadIfNeeded(rawChunk)
@@ -2280,48 +2284,64 @@ public actor AntigravityRPCClient {
                         }
 
                         var didMarkHealthy = false
-                        for try await byte in bytes {
-                            totalBytesRead += 1
+                        for try await chunk in streamHandle.chunks {
+                            guard !chunk.isEmpty else { continue }
+                            totalNetChunks += 1
+                            totalBytesRead += chunk.count
+                            if firstChunkMs < 0 {
+                                firstChunkMs = Int(Date().timeIntervalSince(streamStartDate) * 1000)
+                            }
                             if outerMode == 1 {
-                                if !(try processStreamByte(byte)) { return }
+                                if !(try processStreamData(chunk)) { return }
                             } else if outerMode == 2 {
-                                if let decodedChunk = outerB64Decoder.feedByte(byte) {
-                                    for db in decodedChunk {
-                                        if !(try processStreamByte(db)) { return }
+                                let decodedChunk = outerB64Decoder.feed(chunk)
+                                if !(try processStreamData(decodedChunk)) { return }
+                            } else {
+                                var offset = 0
+                                let count = chunk.count
+                                while offset < count && outerMode == 0 {
+                                    let byte = chunk[chunk.index(chunk.startIndex, offsetBy: offset)]
+                                    offset += 1
+                                    if sniffBuffer.isEmpty,
+                                       byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t")
+                                        || byte == UInt8(ascii: "\r") || byte == UInt8(ascii: "\n") {
+                                        continue
+                                    }
+                                    if sniffBuffer.isEmpty,
+                                       byte == UInt8(ascii: "[") || byte == UInt8(ascii: "{")
+                                        || byte == UInt8(ascii: ")") || byte == UInt8(ascii: "(")
+                                        || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) {
+                                        outerMode = 1
+                                        let sliceStart = chunk.index(chunk.startIndex, offsetBy: offset - 1)
+                                        if !(try processStreamData(Data(chunk[sliceStart..<chunk.endIndex]))) { return }
+                                        offset = count
+                                        break
+                                    } else {
+                                        sniffBuffer.append(byte)
+                                        if sniffBuffer.count == 4 {
+                                            let candidateStr = String(decoding: sniffBuffer, as: UTF8.self)
+                                            if let decodedPrefix = CloudRelayJSPBCodec.decodeBase64Flexible(candidateStr),
+                                               let firstByte = decodedPrefix.first,
+                                               firstByte == UInt8(ascii: ")") || firstByte == UInt8(ascii: "[")
+                                                || firstByte == UInt8(ascii: "{") || firstByte == UInt8(ascii: " ")
+                                                || firstByte == UInt8(ascii: "\n") {
+                                                outerMode = 2
+                                                if !(try processStreamData(decodedPrefix)) { return }
+                                            } else {
+                                                outerMode = 1
+                                                if !(try processStreamData(Data(sniffBuffer))) { return }
+                                            }
+                                            sniffBuffer.removeAll(keepingCapacity: false)
+                                        }
                                     }
                                 }
-                            } else {
-                                if sniffBuffer.isEmpty,
-                                   byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t")
-                                    || byte == UInt8(ascii: "\r") || byte == UInt8(ascii: "\n") {
-                                    continue
-                                }
-                                if sniffBuffer.isEmpty,
-                                   byte == UInt8(ascii: "[") || byte == UInt8(ascii: "{")
-                                    || byte == UInt8(ascii: ")") || byte == UInt8(ascii: "(")
-                                    || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) {
-                                    outerMode = 1
-                                    if !(try processStreamByte(byte)) { return }
-                                } else {
-                                    sniffBuffer.append(byte)
-                                    if sniffBuffer.count == 4 {
-                                        let candidateStr = String(decoding: sniffBuffer, as: UTF8.self)
-                                        if let decodedPrefix = CloudRelayJSPBCodec.decodeBase64Flexible(candidateStr),
-                                           let firstByte = decodedPrefix.first,
-                                           firstByte == UInt8(ascii: ")") || firstByte == UInt8(ascii: "[")
-                                            || firstByte == UInt8(ascii: "{") || firstByte == UInt8(ascii: " ")
-                                            || firstByte == UInt8(ascii: "\n") {
-                                            outerMode = 2
-                                            for db in decodedPrefix {
-                                                if !(try processStreamByte(db)) { return }
-                                            }
-                                        } else {
-                                            outerMode = 1
-                                            for rb in sniffBuffer {
-                                                if !(try processStreamByte(rb)) { return }
-                                            }
-                                        }
-                                        sniffBuffer.removeAll(keepingCapacity: false)
+                                if offset < count {
+                                    let rest = Data(chunk[chunk.index(chunk.startIndex, offsetBy: offset)..<chunk.endIndex])
+                                    if outerMode == 1 {
+                                        if !(try processStreamData(rest)) { return }
+                                    } else if outerMode == 2 {
+                                        let decodedRest = outerB64Decoder.feed(rest)
+                                        if !(try processStreamData(decodedRest)) { return }
                                     }
                                 }
                             }
@@ -2333,13 +2353,9 @@ public actor AntigravityRPCClient {
 
                         if outerMode == 2 {
                             let trailing = outerB64Decoder.flush()
-                            for db in trailing {
-                                if !(try processStreamByte(db)) { return }
-                            }
+                            if !(try processStreamData(trailing)) { return }
                         } else if !sniffBuffer.isEmpty {
-                            for rb in sniffBuffer {
-                                if !(try processStreamByte(rb)) { return }
-                            }
+                            if !(try processStreamData(Data(sniffBuffer))) { return }
                         }
 
                         if !yieldedAny {
@@ -2374,32 +2390,36 @@ public actor AntigravityRPCClient {
         let url = endpointURL.appendingPathComponent("\(Self.servicePrefix)/\(method)")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 300
+        request.timeoutInterval = (method == "StreamAgentStateUpdates") ? 30 : 300
         request.setValue("application/connect+json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
         request.setValue("gzip", forHTTPHeaderField: "Connect-Accept-Encoding")
         applyAuthHeaders(to: &request)
         request.httpBody = framedPayload
 
-        let session = self.streamingURLSession
+        let session = (method == "StreamAgentStateUpdates")
+            ? self.interactiveStreamURLSession
+            : self.streamingURLSession
         let immutableRequest = request
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await session.bytes(for: immutableRequest)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw AntigravityRPCError.invalidEndpoint
-                    }
+                    let streamHandle = try await AntigravityChunkStream.open(
+                        session: session,
+                        request: immutableRequest
+                    )
+                    defer { streamHandle.cancel() }
+                    let http = streamHandle.response
                     if http.statusCode == 401 || http.statusCode == 403 {
                         throw AntigravityRPCError.unauthorized("Stream HTTP \(http.statusCode)")
                     }
                     guard (200..<300).contains(http.statusCode) else {
-                        var errBytes: [UInt8] = []
-                        for try await byte in bytes {
-                            errBytes.append(byte)
-                            if errBytes.count >= 2048 { break }
+                        var errData = Data()
+                        for try await chunk in streamHandle.chunks {
+                            errData.append(chunk)
+                            if errData.count >= 2048 { break }
                         }
-                        let errText = String(decoding: errBytes, as: UTF8.self)
+                        let errText = String(decoding: errData.prefix(2048), as: UTF8.self)
                         throw AntigravityRPCError.httpError(
                             statusCode: http.statusCode,
                             body: errText.isEmpty ? "Stream HTTP \(http.statusCode)" : errText
@@ -2407,8 +2427,9 @@ public actor AntigravityRPCClient {
                     }
                     var parser = ConnectStreamParser()
                     let decoder = JSONDecoder()
-                    for try await byte in bytes {
-                        if let frame = parser.feedByte(byte) {
+                    for try await chunk in streamHandle.chunks {
+                        guard !chunk.isEmpty else { continue }
+                        for frame in parser.feed(chunk) {
                             let frameBytes = frame.isCompressed
                                 ? CloudRelayJSPBCodec.decompressPayloadIfNeeded(frame.payload)
                                 : frame.payload
@@ -2443,3 +2464,217 @@ public actor AntigravityRPCClient {
     }
 
 }
+
+// MARK: - High-Throughput Chunked URLSession Streaming Helper
+
+/// Delivers raw `URLSession` response `Data` chunks directly via per-task `URLSessionDataDelegate`
+/// instead of Swift `URLSession.bytes(for:)` 1-byte-at-a-time async iteration (which runs at ~30 KB/s
+/// in unoptimized Debug builds and stalls 185KB–4MB Cloud Relay frames for 6–60+ seconds).
+private struct AntigravityChunkStream: Sendable {
+    let response: HTTPURLResponse
+    let chunks: AsyncThrowingStream<Data, Error>
+    let cancel: @Sendable () -> Void
+
+    static func open(
+        session: URLSession,
+        request: URLRequest
+    ) async throws -> AntigravityChunkStream {
+        try Task.checkCancellation()
+        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
+        let (stream, chunkCont) = AsyncThrowingStream.makeStream(of: Data.self, throwing: Error.self)
+        let delegate = URLSessionChunkStreamDelegate(chunkContinuation: chunkCont)
+        chunkCont.onTermination = { _ in
+            delegate.cancelTask()
+        }
+        do {
+            let http = try await delegate.startAndAwaitResponse(session: session, request: request)
+            return AntigravityChunkStream(
+                response: http,
+                chunks: stream,
+                cancel: { delegate.cancelTask() }
+            )
+        } catch {
+            delegate.cancelTask()
+            chunkCont.finish(throwing: error)
+            throw error
+        }
+        #else
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw AntigravityRPCError.invalidEndpoint
+        }
+        let stream = AsyncThrowingStream<Data, Error> { cont in
+            let task = Task {
+                do {
+                    var buf: [UInt8] = []
+                    buf.reserveCapacity(16_384)
+                    for try await byte in bytes {
+                        buf.append(byte)
+                        if buf.count >= 16_384 {
+                            cont.yield(Data(buf))
+                            buf.removeAll(keepingCapacity: true)
+                        }
+                    }
+                    if !buf.isEmpty {
+                        cont.yield(Data(buf))
+                    }
+                    cont.finish()
+                } catch {
+                    cont.finish(throwing: error)
+                }
+            }
+            cont.onTermination = { _ in task.cancel() }
+        }
+        return AntigravityChunkStream(response: http, chunks: stream, cancel: {})
+        #endif
+    }
+}
+
+#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
+private final class URLSessionChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let chunkContinuation: AsyncThrowingStream<Data, Error>.Continuation
+    private var activeTask: URLSessionDataTask?
+    private var responseContinuation: CheckedContinuation<HTTPURLResponse, Error>?
+    private var resolvedResponse: HTTPURLResponse?
+    private var completionError: Error?
+    private var didComplete: Bool = false
+    private var didCancelEarly: Bool = false
+
+    init(chunkContinuation: AsyncThrowingStream<Data, Error>.Continuation) {
+        self.chunkContinuation = chunkContinuation
+        super.init()
+    }
+
+    func startAndAwaitResponse(session: URLSession, request: URLRequest) async throws -> HTTPURLResponse {
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                var immediateResponse: HTTPURLResponse?
+                var immediateError: Error?
+                var taskToResume: URLSessionDataTask?
+                lock.lock()
+                if didCancelEarly {
+                    immediateError = CancellationError()
+                } else if let resp = resolvedResponse {
+                    immediateResponse = resp
+                } else if didComplete {
+                    immediateError = completionError ?? AntigravityRPCError.invalidEndpoint
+                } else {
+                    responseContinuation = cont
+                    let task = session.dataTask(with: request)
+                    task.delegate = self
+                    activeTask = task
+                    taskToResume = task
+                }
+                lock.unlock()
+
+                if let immediateResponse {
+                    cont.resume(returning: immediateResponse)
+                } else if let immediateError {
+                    cont.resume(throwing: immediateError)
+                } else {
+                    taskToResume?.resume()
+                }
+            }
+        } onCancel: {
+            self.cancelTask()
+        }
+    }
+
+    func cancelTask() {
+        var taskToCancel: URLSessionDataTask?
+        var contToFail: CheckedContinuation<HTTPURLResponse, Error>?
+        lock.lock()
+        didCancelEarly = true
+        taskToCancel = activeTask
+        activeTask = nil
+        if let cont = responseContinuation {
+            responseContinuation = nil
+            contToFail = cont
+        }
+        lock.unlock()
+
+        taskToCancel?.cancel()
+        contToFail?.resume(throwing: CancellationError())
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            var contToFail: CheckedContinuation<HTTPURLResponse, Error>?
+            lock.lock()
+            didComplete = true
+            completionError = AntigravityRPCError.invalidEndpoint
+            contToFail = responseContinuation
+            responseContinuation = nil
+            activeTask = nil
+            lock.unlock()
+            contToFail?.resume(throwing: AntigravityRPCError.invalidEndpoint)
+            chunkContinuation.finish(throwing: AntigravityRPCError.invalidEndpoint)
+            return
+        }
+
+        var contToResume: CheckedContinuation<HTTPURLResponse, Error>?
+        var cancelled = false
+        lock.lock()
+        cancelled = didCancelEarly
+        if !cancelled {
+            resolvedResponse = http
+            contToResume = responseContinuation
+            responseContinuation = nil
+        }
+        lock.unlock()
+
+        if cancelled {
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+        contToResume?.resume(returning: http)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if !data.isEmpty {
+            chunkContinuation.yield(data)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        var contToFail: CheckedContinuation<HTTPURLResponse, Error>?
+        var wasCancelled = false
+        lock.lock()
+        didComplete = true
+        wasCancelled = didCancelEarly
+        let mappedError: Error? = {
+            if let error {
+                if wasCancelled || (error as? URLError)?.code == .cancelled {
+                    return CancellationError()
+                }
+                return error
+            }
+            return wasCancelled ? CancellationError() : nil
+        }()
+        completionError = mappedError
+        activeTask = nil
+        if resolvedResponse == nil, let cont = responseContinuation {
+            responseContinuation = nil
+            contToFail = cont
+        }
+        lock.unlock()
+
+        let finalErr: Error = mappedError ?? AntigravityRPCError.invalidEndpoint
+        contToFail?.resume(throwing: finalErr)
+        if let mappedError {
+            chunkContinuation.finish(throwing: mappedError)
+        } else {
+            chunkContinuation.finish()
+        }
+    }
+}
+#endif
