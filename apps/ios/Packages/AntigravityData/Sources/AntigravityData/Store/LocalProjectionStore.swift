@@ -16,19 +16,62 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var kind: PayloadKind
     public var messageText: String?
     public var createdAt: Date
+    public var attachments: [ComposerAttachmentChip]
+    public var workspaceUri: String?
+    public var isCloud: Bool?
+    public var cloudProjectId: String?
+    public var permissionPresetRaw: String?
+    public var instanceUuidOverride: String?
+    public var isOptimisticDraft: Bool
 
     public init(
         id: UUID = UUID(),
         cascadeId: String,
         kind: PayloadKind,
         messageText: String? = nil,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        attachments: [ComposerAttachmentChip] = [],
+        workspaceUri: String? = nil,
+        isCloud: Bool? = nil,
+        cloudProjectId: String? = nil,
+        permissionPresetRaw: String? = nil,
+        instanceUuidOverride: String? = nil,
+        isOptimisticDraft: Bool = false
     ) {
         self.id = id
         self.cascadeId = cascadeId
         self.kind = kind
         self.messageText = messageText
         self.createdAt = createdAt
+        self.attachments = attachments
+        self.workspaceUri = workspaceUri
+        self.isCloud = isCloud
+        self.cloudProjectId = cloudProjectId
+        self.permissionPresetRaw = permissionPresetRaw
+        self.instanceUuidOverride = instanceUuidOverride
+        self.isOptimisticDraft = isOptimisticDraft
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, cascadeId, kind, messageText, createdAt
+        case attachments, workspaceUri, isCloud, cloudProjectId
+        case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.cascadeId = try c.decode(String.self, forKey: .cascadeId)
+        self.kind = try c.decode(PayloadKind.self, forKey: .kind)
+        self.messageText = try c.decodeIfPresent(String.self, forKey: .messageText)
+        self.createdAt = try c.decode(Date.self, forKey: .createdAt)
+        self.attachments = try c.decodeIfPresent([ComposerAttachmentChip].self, forKey: .attachments) ?? []
+        self.workspaceUri = try c.decodeIfPresent(String.self, forKey: .workspaceUri)
+        self.isCloud = try c.decodeIfPresent(Bool.self, forKey: .isCloud)
+        self.cloudProjectId = try c.decodeIfPresent(String.self, forKey: .cloudProjectId)
+        self.permissionPresetRaw = try c.decodeIfPresent(String.self, forKey: .permissionPresetRaw)
+        self.instanceUuidOverride = try c.decodeIfPresent(String.self, forKey: .instanceUuidOverride)
+        self.isOptimisticDraft = try c.decodeIfPresent(Bool.self, forKey: .isOptimisticDraft) ?? false
     }
 }
 

@@ -50,8 +50,10 @@ internal actual fun createPlatformHttpClient(
         expectSuccess = false
         engine {
             configureSession {
-                timeoutIntervalForRequest = config.requestTimeoutMs / 1000.0
-                timeoutIntervalForResource = maxOf(25.0, (config.requestTimeoutMs * 2) / 1000.0)
+                // Allow 45s StartCascade & 60s photo SendUserCascadeMessage calls to finish;
+                // individual RPCs enforce exact tighter deadlines via withSafeTimeoutOrNull.
+                timeoutIntervalForRequest = maxOf(65.0, config.requestTimeoutMs / 1000.0)
+                timeoutIntervalForResource = maxOf(90.0, (config.requestTimeoutMs * 3) / 1000.0)
                 HTTPMaximumConnectionsPerHost = 12L
                 HTTPShouldSetCookies = false
                 HTTPCookieStorage = null

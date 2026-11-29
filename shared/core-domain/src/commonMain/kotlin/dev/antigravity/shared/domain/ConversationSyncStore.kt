@@ -7,6 +7,7 @@ import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeSummaryTitleResolver
 import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -57,6 +58,16 @@ public class ConversationSyncStore(
     public val state: StateFlow<ConversationSyncState> = _state.asStateFlow()
 
     private var summaryStreamJob: Job? = null
+    private val protectedSummaryExpiryMs = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    public fun protectSummaryTemporarily(cascadeId: String, ttlMs: Long = 120_000L) {
+        if (cascadeId.isBlank()) return
+        val expiry = currentTimeMillis() + ttlMs
+        protectedSummaryExpiryMs.update { prev ->
+            val current = prev[cascadeId] ?: 0L
+            if (current >= expiry) prev else prev + (cascadeId to expiry)
+        }
+    }
 
     @Throws(Throwable::class)
     public suspend fun hydrateFromCache() {
@@ -439,12 +450,24 @@ public class ConversationSyncStore(
             else -> null
         }
 
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val hasCompletedAssistantReply = turnTail.any { step ->
+            (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
+                step.status == CortexStepStatus.DONE &&
+                !step.plannerResponse?.response.isNullOrBlank()
+        }
+        val endsWithPendingUserTurn = lastUserIdx >= 0 && !hasCompletedAssistantReply &&
+            steps.lastOrNull()?.status != CortexStepStatus.ERROR &&
+            steps.lastOrNull()?.status != CortexStepStatus.CANCELLED
+
         val resolvedStatus = when {
             waitingStep != null -> CortexStepStatus.WAITING
             hasInProgressStep -> CortexStepStatus.IN_PROGRESS
             parsedRunStatus != null -> parsedRunStatus
             steps.lastOrNull()?.status == CortexStepStatus.ERROR -> CortexStepStatus.ERROR
             steps.lastOrNull()?.status == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
+            endsWithPendingUserTurn -> null
             steps.isNotEmpty() -> CortexStepStatus.DONE
             else -> null
         }
@@ -455,7 +478,12 @@ public class ConversationSyncStore(
             val idx = prev.summaries.indexOfFirst { it.cascadeId == cascadeId }
             if (idx < 0) return@update prev
             val current = prev.summaries[idx]
-            val nextStatus = resolvedStatus ?: current.status
+            val nextStatus = when {
+                resolvedStatus != null -> resolvedStatus
+                endsWithPendingUserTurn && (current.status == CortexStepStatus.IN_PROGRESS || current.status == CortexStepStatus.PENDING) ->
+                    CortexStepStatus.IN_PROGRESS
+                else -> current.status
+            }
             isRunning = nextStatus == CortexStepStatus.IN_PROGRESS || nextStatus == CortexStepStatus.PENDING
             val nextStepCount = maxOf(current.stepCount, steps.size)
             val shouldUpdateTitle = current.needsTitleHydration && !derivedTitle.isNullOrBlank()
@@ -501,6 +529,13 @@ public class ConversationSyncStore(
     }
 
     public fun upsertSummary(summary: CascadeSummary) {
+        if (summary.cascadeId.startsWith("cas-") ||
+            summary.cascadeId.startsWith("cascade-new-") ||
+            summary.status == CortexStepStatus.IN_PROGRESS ||
+            summary.status == CortexStepStatus.PENDING
+        ) {
+            protectSummaryTemporarily(summary.cascadeId)
+        }
         _state.update { prev ->
             val byId = prev.summaries.associateBy { it.cascadeId }.toMutableMap()
             byId[summary.cascadeId] = summary
@@ -513,6 +548,10 @@ public class ConversationSyncStore(
 
     public fun replaceCascadeId(oldId: String, newId: String) {
         if (oldId == newId || newId.isEmpty()) return
+        val expiry = currentTimeMillis() + 120_000L
+        protectedSummaryExpiryMs.update { prev ->
+            (prev - oldId) + (newId to maxOf(prev[newId] ?: 0L, expiry))
+        }
         _state.update { prev ->
             val next = prev.summaries.map { s ->
                 if (s.cascadeId == oldId) s.copy(cascadeId = newId) else s
@@ -522,6 +561,7 @@ public class ConversationSyncStore(
     }
 
     public fun removeSummary(cascadeId: String) {
+        protectedSummaryExpiryMs.update { it - cascadeId }
         _state.update { prev ->
             prev.copy(
                 summaries = prev.summaries.filterNot { it.cascadeId == cascadeId },
@@ -740,6 +780,7 @@ public class ConversationSyncStore(
 
     public fun clear() {
         stopSummarySubscriptionStream()
+        protectedSummaryExpiryMs.value = emptyMap()
         _state.value = ConversationSyncState()
     }
 
@@ -756,11 +797,18 @@ public class ConversationSyncStore(
             mergeIncomingSummary(existing = existingById[incoming.cascadeId], incoming = incoming)
         }
         val incomingIds = reconciledIncomingSummaries.map { it.cascadeId }.toSet()
+        val nowMs = currentTimeMillis()
+        protectedSummaryExpiryMs.update { map ->
+            map.filter { (cid, expiry) -> cid !in incomingIds && expiry > nowMs }
+        }
+        val activeProtectedIds = protectedSummaryExpiryMs.value.keys
 
-        // Preserve local optimistic drafts (not yet upgraded to a server UUID) and summaries belonging to offline/unrefreshed host shards
+        // Preserve local optimistic drafts, recently created/migrated conversations not yet indexed by
+        // GetAllCascadeTrajectories (e.g. brand-new Cloud conversations), and summaries belonging to offline/unrefreshed host shards.
         val preservedSummaries = prev.summaries.filter { existing ->
             if (existing.cascadeId in incomingIds) return@filter false
             if (existing.cascadeId.startsWith("cas-") || existing.cascadeId.startsWith("cascade-new-")) return@filter true
+            if (existing.cascadeId in activeProtectedIds) return@filter true
             val key = HostProjectionKey.compute(
                 isCloud = existing.isCloud,
                 instanceId = existing.originInstanceUuid,

@@ -53,9 +53,11 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val MAX_IMAGE_DIMENSION_PX = 2048
-private const val MAX_PASSTHROUGH_IMAGE_BYTES = 2 * 1024 * 1024
-private const val MAX_ENCODED_IMAGE_BYTES = 2_500_000
+// Keep raw image bytes <= 900 KB so double Base64 encoding (`media[].inlineData` inside
+// JSON + outer JSPB `ProxyCommand` payload) stays well under gRPC's 4 MB message ceiling.
+private const val MAX_IMAGE_DIMENSION_PX = 1600
+private const val MAX_PASSTHROUGH_IMAGE_BYTES = 900 * 1024
+private const val MAX_ENCODED_IMAGE_BYTES = 900 * 1024
 private const val MAX_GENERIC_FILE_BYTES = 8 * 1024 * 1024
 
 private val MODEL_EFFORT_SUFFIXES = listOf(
@@ -198,7 +200,7 @@ private fun prepareImageBytes(rawBytes: ByteArray, preferredMime: String?): Prep
 
     try {
         var bestBytes: ByteArray? = null
-        for (quality in listOf(84, 72, 58)) {
+        for (quality in listOf(80, 68, 54, 42)) {
             val out = ByteArrayOutputStream()
             if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
                 val candidate = out.toByteArray()

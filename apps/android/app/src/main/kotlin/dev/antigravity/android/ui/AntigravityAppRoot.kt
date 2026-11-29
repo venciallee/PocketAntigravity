@@ -278,6 +278,9 @@ fun AntigravityAppRoot(
         if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
         val isManualRetry = stepSyncRetryNonce != lastHandledStepRetryNonce
         lastHandledStepRetryNonce = stepSyncRetryNonce
+        if (!isManualRetry && coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) {
+            return@LaunchedEffect
+        }
         val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
         val resolvedIsCloud = isCloudConversation(cid, summary)
         val hasExistingSteps = !chatState.stepsByCascadeId[cid].isNullOrEmpty()
@@ -309,6 +312,7 @@ fun AntigravityAppRoot(
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
         if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
+        if (coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) return@LaunchedEffect
         if (!connectionState.isConnected && !hasAnyReachableRelayHost) return@LaunchedEffect
         val summary = activeChatSummary ?: return@LaunchedEffect
         if (coordinator.chatState.value.isLoadingSteps) return@LaunchedEffect

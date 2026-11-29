@@ -43,9 +43,11 @@ internal actual fun createPlatformHttpClient(
                 )
                 cookieJar(CookieJar.NO_COOKIES)
                 connectTimeout(config.connectTimeoutMs, TimeUnit.MILLISECONDS)
-                readTimeout(config.requestTimeoutMs, TimeUnit.MILLISECONDS)
-                writeTimeout(config.requestTimeoutMs, TimeUnit.MILLISECONDS)
-                callTimeout(maxOf(25_000L, config.requestTimeoutMs * 2), TimeUnit.MILLISECONDS)
+                // Allow 45s StartCascade & 60s photo SendUserCascadeMessage calls to finish;
+                // individual RPCs enforce exact tighter deadlines via withSafeTimeoutOrNull.
+                readTimeout(maxOf(65_000L, config.requestTimeoutMs), TimeUnit.MILLISECONDS)
+                writeTimeout(maxOf(65_000L, config.requestTimeoutMs), TimeUnit.MILLISECONDS)
+                callTimeout(maxOf(90_000L, config.requestTimeoutMs * 3), TimeUnit.MILLISECONDS)
                 if (config.bypassProxyForLocalHosts && isLocalHost) {
                     proxy(Proxy.NO_PROXY)
                 }

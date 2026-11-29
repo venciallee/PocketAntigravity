@@ -214,6 +214,10 @@ extension AntigravitySessionStore {
             summaries = nextSummaries
         }
         stepsByCascadeId[optimisticId] = []
+        recentlyCreatedCascadeExpiryById[optimisticId] = Date().addingTimeInterval(120)
+        if isCloudProj {
+            knownCloudCascadeIds.insert(optimisticId)
+        }
         if !hasInitialPayload {
             locallyCreatedEmptyCascadeIds.insert(optimisticId)
         }
@@ -293,6 +297,11 @@ extension AntigravitySessionStore {
                     self.markBackendReconnected()
                 }
                 let wasEmptyNew = self.locallyCreatedEmptyCascadeIds.remove(optimisticId) != nil
+                self.recentlyCreatedCascadeExpiryById.removeValue(forKey: optimisticId)
+                self.recentlyCreatedCascadeExpiryById[realCascadeId] = Date().addingTimeInterval(120)
+                if isCloudProj || self.knownCloudCascadeIds.remove(optimisticId) != nil {
+                    self.knownCloudCascadeIds.insert(realCascadeId)
+                }
                 let existingSteps = self.stepsByCascadeId.removeValue(forKey: optimisticId) ?? []
                 if wasEmptyNew && existingSteps.isEmpty {
                     self.locallyCreatedEmptyCascadeIds.insert(realCascadeId)
@@ -725,18 +734,25 @@ extension AntigravitySessionStore {
                 return copy
             }
 
-            // Preserve any in-flight optimistic iOS sessions (`cas-*`) not yet returned by `GetAllCascadeTrajectories`
+            // Preserve in-flight optimistic iOS sessions (`cas-*`) AND recently created/migrated/active
+            // conversations not yet indexed by `GetAllCascadeTrajectories` (e.g. brand-new Cloud chats).
+            let refreshNow = Date()
+            var preservedIds = Set<String>()
             for local in summaries where !remoteIds.contains(local.cascadeId)
-                && local.cascadeId.hasPrefix("cas-")
-                && !Self.esddFixtureCascadeIds.contains(local.cascadeId)
-                && (hasPairedBackend || isLiveBackendConnected) {
+                && (hasPairedBackend || isLiveBackendConnected)
+                && shouldPreserveLocalSummaryDuringRefresh(local, now: refreshNow) {
+                preservedIds.insert(local.cascadeId)
                 mergedList.insert(local, at: 0)
+            }
+            for cid in remoteIds {
+                recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
             }
 
             // On Cloud Relay, scoped syncs only replace the hosts/cloud partition that actually succeeded;
             // cached conversations from other hosts or Cloud stay intact so switching back is instantaneous.
             if isRelay {
                 for existing in summaries where !remoteIds.contains(existing.cascadeId)
+                    && !preservedIds.contains(existing.cascadeId)
                     && !existing.cascadeId.hasPrefix("cas-")
                     && !Self.esddFixtureCascadeIds.contains(existing.cascadeId) {
                     if existing.isCloud {
