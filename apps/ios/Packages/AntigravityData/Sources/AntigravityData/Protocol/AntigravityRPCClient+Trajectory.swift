@@ -2983,6 +2983,29 @@ extension AntigravityRPCClient {
                             mutateCapabilityProfile(for: targetUuid) { profile in
                                 profile.recordStrippedField(unknownField, forMethod: "SendUserCascadeMessage")
                             }
+                            let isBackendKey = unknownField.caseInsensitiveCompare("backend") == .orderedSame
+                                || unknownField.caseInsensitiveCompare("backendType") == .orderedSame
+                            if !isBackendKey {
+                                do {
+                                    _ = try await callUnaryJSON(
+                                        method: "SendUserCascadeMessage",
+                                        body: taggedBody,
+                                        instanceUuidOverride: targetUuid,
+                                        allowCrossHostFailover: allowCrossHostFailover,
+                                        timeoutInterval: 300.0,
+                                        allowStripUnknownFields: true
+                                    )
+                                    recordPreferredCloudBackendField(variant, for: "SendUserCascadeMessage", targetUuid: targetUuid)
+                                    return
+                                } catch let AntigravityRPCError.unauthorized(msg) {
+                                    throw AntigravityRPCError.unauthorized(msg)
+                                } catch let AntigravityRPCError.httpError(healStatus, healBody) {
+                                    if ProtocolCompatibilityEngine.isTrajectoryNotFoundResponse(statusCode: healStatus, body: healBody) {
+                                        continue
+                                    }
+                                    throw AntigravityRPCError.httpError(statusCode: healStatus, body: healBody)
+                                }
+                            }
                         }
                         if unknownField != nil
                             || statusCode == 400

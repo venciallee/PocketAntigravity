@@ -438,7 +438,8 @@ public struct CascadeChatViewController: View {
             hasSettledInitialScroll = false
             visibleTailLimit = 60
             if (store.hasPairedBackend || store.isLiveBackendConnected)
-                && !store.activeCascadeId.isEmpty {
+                && !store.activeCascadeId.isEmpty
+                && store.lastFailedSendByCascadeId[store.activeCascadeId] == nil {
                 if (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
                     && !store.isLocallyCreatedEmptyCascade(store.activeCascadeId) {
                     store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)

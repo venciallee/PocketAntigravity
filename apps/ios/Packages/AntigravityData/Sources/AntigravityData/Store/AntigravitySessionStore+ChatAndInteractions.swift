@@ -304,7 +304,28 @@ extension AntigravitySessionStore {
             return isVerificationMode ? "file:///Users/wl/code/ledger-svc" : ""
         }()
 
-        let outboxEntry = OutboxEntry(cascadeId: cid, kind: .userMessage, messageText: messageBody)
+        let isOptimisticCid = cid.isEmpty
+            || (cid.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cid))
+        if shouldSendLive && !cid.isEmpty {
+            recentlyCreatedCascadeExpiryById[cid] = Date().addingTimeInterval(120)
+            optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(60)
+            if summaryIsCloud {
+                knownCloudCascadeIds.insert(cid)
+            }
+        }
+
+        let outboxEntry = OutboxEntry(
+            cascadeId: cid,
+            kind: .userMessage,
+            messageText: messageBody,
+            attachments: attachmentsSnapshot,
+            workspaceUri: workspaceUri,
+            isCloud: summaryIsCloud,
+            cloudProjectId: summaryCloudProjId,
+            permissionPresetRaw: effectivePreset.rawValue,
+            instanceUuidOverride: summaryOriginUuid,
+            isOptimisticDraft: isOptimisticCid
+        )
 
         Task { [weak self] in
             await storeRef.enqueueOutbox(outboxEntry)
@@ -316,6 +337,7 @@ extension AntigravitySessionStore {
             }
 
             if let self, !self.isDeviceNetworkReachable {
+                self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
                 self.markStepQueuedInOutbox(cascadeId: cid, stepIndex: nextIndex)
                 self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
                 if let updated = self.stepsByCascadeId[cid] {
@@ -362,13 +384,17 @@ extension AntigravitySessionStore {
                     }
                     if !outcome.dispatchedLive {
                         if outcome.queuedInOutbox {
+                            // KMP CascadeChatDomainStore already persisted the full DurableOutboxEntry
+                            // (with attachments & Cloud routing); remove the duplicate Swift entry so
+                            // reconnect never dispatches the same turn twice.
+                            await storeRef.removeOutboxEntry(id: outboxEntry.id)
                             if let self {
                                 self.optimisticActiveUntilByCascadeId.removeValue(forKey: targetCascadeId)
                                 self.markStepQueuedInOutbox(cascadeId: targetCascadeId, stepIndex: nextIndex)
                                 if let updated = self.stepsByCascadeId[targetCascadeId] {
                                     await storeRef.saveProjectedSteps(updated, for: targetCascadeId)
                                 }
-                                self.pendingOutboxCount = await storeRef.loadPendingOutbox().count
+                                self.pendingOutboxCount = max(1, await storeRef.loadPendingOutbox().count)
                                 if let sumIdx = self.summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
                                     self.summaries[sumIdx].status = .pending
                                     self.summaries[sumIdx].statusSubtitle = "Queued · Will send when back online"
@@ -409,7 +435,11 @@ extension AntigravitySessionStore {
                     if let self, !targetCascadeId.isEmpty {
                         self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
-                        self.optimisticActiveUntilByCascadeId[targetCascadeId] = Date().addingTimeInterval(45)
+                        self.recentlyCreatedCascadeExpiryById[targetCascadeId] = Date().addingTimeInterval(120)
+                        self.optimisticActiveUntilByCascadeId[targetCascadeId] = Date().addingTimeInterval(60)
+                        if summaryIsCloud {
+                            self.knownCloudCascadeIds.insert(targetCascadeId)
+                        }
                         self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
                     }
                 } else if let clientRef {
@@ -622,6 +652,14 @@ extension AntigravitySessionStore {
         locallyCreatedEmptyCascadeIds.remove(newId)
         syncedStepsMarkerByCascadeId.removeValue(forKey: oldId)
         syncedStepsMarkerByCascadeId.removeValue(forKey: newId)
+        recentlyCreatedCascadeExpiryById.removeValue(forKey: oldId)
+        recentlyCreatedCascadeExpiryById[newId] = Date().addingTimeInterval(120)
+        if let activeUntil = optimisticActiveUntilByCascadeId.removeValue(forKey: oldId) {
+            optimisticActiveUntilByCascadeId[newId] = activeUntil
+        }
+        if knownCloudCascadeIds.remove(oldId) != nil {
+            knownCloudCascadeIds.insert(newId)
+        }
         let existing = stepsByCascadeId.removeValue(forKey: oldId) ?? fallbackSteps
         if let existing {
             stepsByCascadeId[newId] = existing.map { step in
@@ -641,6 +679,9 @@ extension AntigravitySessionStore {
         syncedConfigCascadeIds.insert(newId)
         if let idx = summaries.firstIndex(where: { $0.cascadeId == oldId }) {
             summaries[idx].cascadeId = newId
+            if summaries[idx].isCloud {
+                knownCloudCascadeIds.insert(newId)
+            }
         }
         if activeCascadeId == oldId || activeCascadeId.isEmpty {
             activeCascadeId = newId
@@ -676,11 +717,28 @@ extension AntigravitySessionStore {
 
         let cfg = selectedModelConfig
         if let engine = kmpEngine {
-            _ = await engine.replayPendingOutbox(
+            let replayedByKmp = await engine.replayPendingOutbox(
                 modelId: cfg.modelId,
                 effort: cfg.effort,
                 mode: cfg.mode
             )
+            if replayedByKmp > 0 {
+                lastBackendActivityAt = Date()
+                for cid in Array(stepsByCascadeId.keys) {
+                    if var steps = stepsByCascadeId[cid], steps.contains(where: \.isQueuedInOutbox) {
+                        for idx in steps.indices where steps[idx].isQueuedInOutbox {
+                            steps[idx].isQueuedInOutbox = false
+                        }
+                        stepsByCascadeId[cid] = steps
+                        await projectionStore.saveProjectedSteps(steps, for: cid)
+                    }
+                }
+                if !activeCascadeId.isEmpty && !activeCascadeId.hasPrefix("cas-") {
+                    syncedStepsMarkerByCascadeId.removeValue(forKey: activeCascadeId)
+                    optimisticActiveUntilByCascadeId[activeCascadeId] = Date().addingTimeInterval(60)
+                    syncStepsForCascade(activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                }
+            }
         }
 
         let pending = await projectionStore.loadPendingOutbox()
@@ -699,21 +757,30 @@ extension AntigravitySessionStore {
             var targetCascadeId = entry.cascadeId
             let currentSummary = summaries.first(where: { $0.cascadeId == targetCascadeId })
             let currentProj = projects.first(where: { $0.id == (currentSummary?.projectSlug ?? selectedProjectId) })
-            let summaryIsCloud = currentSummary.map { isSummaryCloudRuntime($0) } ?? (currentProj?.runtime == .cloud)
-            let summaryCloudProjId = currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
-            let summaryOriginUuid = currentSummary?.originInstanceUuid ?? currentProj?.originInstanceUuid
-            let workspaceUri = currentSummary?.workspaceUri ?? currentProj?.workspaceUri ?? selectedWorkspaceUri
-            let replayPreset = effectivePermissionPreset(for: targetCascadeId, isRemoteOverride: summaryIsCloud)
+            let summaryIsCloud = entry.isCloud
+                ?? currentSummary.map { isSummaryCloudRuntime($0) }
+                ?? (currentProj?.runtime == .cloud)
+            let summaryCloudProjId = entry.cloudProjectId ?? currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
+            let summaryOriginUuid = entry.instanceUuidOverride ?? currentSummary?.originInstanceUuid ?? currentProj?.originInstanceUuid
+            let workspaceUri = entry.workspaceUri ?? currentSummary?.workspaceUri ?? currentProj?.workspaceUri ?? selectedWorkspaceUri
+            let replayPreset: AgentPermissionPreset = {
+                if let raw = entry.permissionPresetRaw, let parsed = AgentPermissionPreset(rawValue: raw) {
+                    return parsed
+                }
+                return effectivePermissionPreset(for: targetCascadeId, isRemoteOverride: summaryIsCloud)
+            }()
+            let entryAttachments = entry.attachments
 
             do {
                 if let engine = kmpEngine {
-                    let isOptimistic = targetCascadeId.isEmpty
+                    let isOptimistic = entry.isOptimisticDraft
+                        || targetCascadeId.isEmpty
                         || (targetCascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(targetCascadeId))
                     let outcome = try await engine.sendMessage(
                         cascadeId: targetCascadeId,
                         message: messageBody,
                         workspaceUri: workspaceUri,
-                        attachments: [],
+                        attachments: entryAttachments,
                         modelId: cfg.modelId,
                         effort: cfg.effort,
                         mode: cfg.mode,
@@ -730,13 +797,40 @@ extension AntigravitySessionStore {
                         targetCascadeId = resolvedId
                     }
                     if !outcome.dispatchedLive {
-                        throw AntigravityRPCError.httpError(
-                            statusCode: outcome.queuedInOutbox ? 503 : 500,
-                            body: outcome.errorMessage ?? "KMP outbox replay failed"
+                        if outcome.queuedInOutbox {
+                            throw AntigravityRPCError.httpError(
+                                statusCode: 503,
+                                body: outcome.errorMessage ?? "Host is offline"
+                            )
+                        }
+                        await projectionStore.removeOutboxEntry(id: entry.id)
+                        let rawDetail = (outcome.errorMessage ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let formatted = rawDetail.isEmpty ? "Message dispatch failed" : rawDetail
+                        let queuedStepIdx = stepsByCascadeId[targetCascadeId]?
+                            .lastIndex(where: { $0.isQueuedInOutbox && $0.userInput == messageBody })
+                        if var steps = stepsByCascadeId[targetCascadeId], let idx = queuedStepIdx {
+                            steps[idx].isQueuedInOutbox = false
+                            stepsByCascadeId[targetCascadeId] = steps
+                            await projectionStore.saveProjectedSteps(steps, for: targetCascadeId)
+                        }
+                        let stepIndex = queuedStepIdx.flatMap { stepsByCascadeId[targetCascadeId]?[$0].stepIndex } ?? 0
+                        lastFailedSendByCascadeId[targetCascadeId] = FailedSendSnapshot(
+                            cascadeId: targetCascadeId,
+                            stepIndex: stepIndex,
+                            message: messageBody,
+                            attachments: entryAttachments
                         )
+                        if activeCascadeId == targetCascadeId {
+                            stepLoadErrorText = Self.formatSendBannerMessage(formatted)
+                        }
+                        if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
+                            summaries[sumIdx].status = .done
+                            summaries[sumIdx].statusSubtitle = "Send failed · Tap to retry"
+                        }
+                        continue
                     }
                 } else if let clientRef = rpcClient {
-                    if targetCascadeId.isEmpty || targetCascadeId.hasPrefix("cas-") {
+                    if entry.isOptimisticDraft || targetCascadeId.isEmpty || targetCascadeId.hasPrefix("cas-") {
                         let createdId = try await clientRef.startCascade(
                             workspaceUri: workspaceUri,
                             initialPrompt: "",
@@ -745,25 +839,8 @@ extension AntigravitySessionStore {
                             isCloud: summaryIsCloud,
                             instanceUuidOverride: summaryOriginUuid
                         )
-                        if !createdId.isEmpty {
-                            locallyCreatedEmptyCascadeIds.remove(targetCascadeId)
-                            locallyCreatedEmptyCascadeIds.remove(createdId)
-                            if let existing = stepsByCascadeId.removeValue(forKey: targetCascadeId) {
-                                stepsByCascadeId[createdId] = existing.map { step in
-                                    var copy = step
-                                    copy.cascadeId = createdId
-                                    return copy
-                                }
-                            }
-                            if let idx = summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
-                                summaries[idx].cascadeId = createdId
-                            }
-                            if activeCascadeId == targetCascadeId || activeCascadeId.isEmpty {
-                                activeCascadeId = createdId
-                                if case .cascadeChat = activeRoute {
-                                    activeRoute = .cascadeChat(createdId)
-                                }
-                            }
+                        if !createdId.isEmpty && createdId != targetCascadeId {
+                            migrateCascadeSession(from: targetCascadeId, to: createdId)
                             targetCascadeId = createdId
                         }
                     }
@@ -771,7 +848,7 @@ extension AntigravitySessionStore {
                     try await clientRef.sendUserCascadeMessage(
                         cascadeId: targetCascadeId,
                         message: messageBody,
-                        attachments: [],
+                        attachments: entryAttachments,
                         modelId: cfg.modelId,
                         effort: cfg.effort,
                         mode: cfg.mode,
@@ -799,7 +876,11 @@ extension AntigravitySessionStore {
                 }
                 if !targetCascadeId.isEmpty {
                     syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
-                    optimisticActiveUntilByCascadeId[targetCascadeId] = Date().addingTimeInterval(45)
+                    recentlyCreatedCascadeExpiryById[targetCascadeId] = Date().addingTimeInterval(120)
+                    optimisticActiveUntilByCascadeId[targetCascadeId] = Date().addingTimeInterval(60)
+                    if summaryIsCloud {
+                        knownCloudCascadeIds.insert(targetCascadeId)
+                    }
                     syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
                 }
             } catch {
@@ -808,6 +889,28 @@ extension AntigravitySessionStore {
                     break
                 } else {
                     await projectionStore.removeOutboxEntry(id: entry.id)
+                    let formatted = ProtocolCompatibilityEngine.formatUserFacingSendError(error)
+                    let queuedStepIdx = stepsByCascadeId[targetCascadeId]?
+                        .lastIndex(where: { $0.isQueuedInOutbox && $0.userInput == messageBody })
+                    if var steps = stepsByCascadeId[targetCascadeId], let idx = queuedStepIdx {
+                        steps[idx].isQueuedInOutbox = false
+                        stepsByCascadeId[targetCascadeId] = steps
+                        await projectionStore.saveProjectedSteps(steps, for: targetCascadeId)
+                    }
+                    let stepIndex = queuedStepIdx.flatMap { stepsByCascadeId[targetCascadeId]?[$0].stepIndex } ?? 0
+                    lastFailedSendByCascadeId[targetCascadeId] = FailedSendSnapshot(
+                        cascadeId: targetCascadeId,
+                        stepIndex: stepIndex,
+                        message: messageBody,
+                        attachments: entryAttachments
+                    )
+                    if activeCascadeId == targetCascadeId {
+                        stepLoadErrorText = Self.formatSendBannerMessage(formatted)
+                    }
+                    if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
+                        summaries[sumIdx].status = .done
+                        summaries[sumIdx].statusSubtitle = "Send failed · Tap to retry"
+                    }
                 }
             }
         }

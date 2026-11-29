@@ -1784,10 +1784,23 @@ public class AntigravityKmpRpcClient(
 
         val sanitized = sanitizeCloudRelayPayload(method, body)
         val currentProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
-        var workingBody = if (allowStripUnknownFields) {
-            ProtocolCompatibilityEngine.applyKnownDowngrades(sanitized, method, currentProfile)
-        } else {
-            sanitized
+        var workingBody = ProtocolCompatibilityEngine.applyKnownDowngrades(sanitized, method, currentProfile).let { downgraded ->
+            if (!allowStripUnknownFields) {
+                val probedBackend = sanitized["backend"]
+                val probedBackendType = sanitized["backendType"]
+                if (probedBackend != null || probedBackendType != null) {
+                    JsonObject(
+                        downgraded.toMutableMap().apply {
+                            if (probedBackend != null) put("backend", probedBackend)
+                            if (probedBackendType != null) put("backendType", probedBackendType)
+                        }
+                    )
+                } else {
+                    downgraded
+                }
+            } else {
+                downgraded
+            }
         }
         val requestCascadeId = (body["cascadeId"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
 
@@ -2086,11 +2099,13 @@ public class AntigravityKmpRpcClient(
             if (e is CancellationException) throw e
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isTransportTimeout = isTransportTimeoutError(e)
+            val isHeavyInteractiveWrite = method == "SendUserCascadeMessage" || method == "StartCascade"
             if (isInstanceUnregistered) {
                 markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered = true)
-            } else if (isTransportTimeout && !ignoreCachedOfflineStatus) {
+            } else if (isTransportTimeout && !ignoreCachedOfflineStatus && !isHeavyInteractiveWrite) {
                 markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered = false)
-            } else if (e !is AntigravityRpcError ||
+            } else if (isTransportTimeout ||
+                e !is AntigravityRpcError ||
                 (e is AntigravityRpcError.HttpError && e.statusCode in setOf(502, 503, 504))
             ) {
                 invalidateRelayInstanceVerification(initialTargetUuid)
@@ -5349,6 +5364,7 @@ public class AntigravityKmpRpcClient(
         val protoModel = JsonStepAndSummaryDecoder.normalizeProtoModelEnum(modelId)
         val clientCid = randomUuidV4()
         val isCloudRequest = isCloud || !cloudProjectId.isNullOrEmpty()
+        val startMs = currentTimeMillis()
 
         fun buildStartBody(cloudField: CloudTrajectoryBackendField?): JsonObject = buildJsonObject {
             if (channel != RemoteConnectionChannel.CLOUD_RELAY) {
@@ -5398,6 +5414,7 @@ public class AntigravityKmpRpcClient(
                 }
                 break
             } catch (e: AntigravityRpcError.Unauthorized) {
+                logProtocolDiagnostic("ChatSend StartCascade unauthorized isCloud=$isCloudRequest t=${currentTimeMillis() - startMs}ms")
                 throw e
             } catch (e: CancellationException) {
                 throw e
@@ -5429,6 +5446,10 @@ public class AntigravityKmpRpcClient(
                         break
                     }
                 }
+                logProtocolDiagnostic("ChatSend StartCascade fail isCloud=$isCloudRequest hasCloudProj=${!cloudProjectId.isNullOrEmpty()} status=${e.statusCode} err=${e.body.take(140)} t=${currentTimeMillis() - startMs}ms")
+                throw e
+            } catch (e: Throwable) {
+                logProtocolDiagnostic("ChatSend StartCascade throw isCloud=$isCloudRequest err=${(e.message ?: e::class.simpleName).orEmpty().take(140)} t=${currentTimeMillis() - startMs}ms")
                 throw e
             }
         }
@@ -5436,9 +5457,11 @@ public class AntigravityKmpRpcClient(
         val responseObj = res ?: throw (lastError ?: AntigravityRpcError.HttpError(502, "StartCascade failed"))
         val returnedId = extractServerCascadeId(responseObj)
         if (!returnedId.isNullOrEmpty()) {
+            logProtocolDiagnostic("ChatSend StartCascade ok cid=${returnedId.take(8)} isCloud=$isCloudRequest hasCloudProj=${!cloudProjectId.isNullOrEmpty()} t=${currentTimeMillis() - startMs}ms")
             return returnedId
         }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            logProtocolDiagnostic("ChatSend StartCascade emptyId isCloud=$isCloudRequest t=${currentTimeMillis() - startMs}ms")
             throw AntigravityRpcError.HttpError(502, "StartCascade did not return a conversation ID")
         }
         return clientCid
@@ -5660,6 +5683,33 @@ public class AntigravityKmpRpcClient(
                                 mutateCapabilityProfile(targetUuid) { p ->
                                     p.recordStrippedField(unknownField, forMethod = "SendUserCascadeMessage")
                                 }
+                                val isBackendKey = unknownField.equals("backend", ignoreCase = true) ||
+                                    unknownField.equals("backendType", ignoreCase = true)
+                                if (!isBackendKey) {
+                                    // Unrelated unknown field (e.g. thinkingEffort / permissionPreset) on a cold
+                                    // capability profile: retry on the SAME Cloud backend variant with self-healing.
+                                    try {
+                                        callUnaryJson(
+                                            method = "SendUserCascadeMessage",
+                                            body = taggedBody,
+                                            instanceUuidOverride = targetUuid,
+                                            allowCrossHostFailover = allowCrossHostFailover,
+                                            allowStripUnknownFields = true,
+                                            perCallTimeoutMs = 60_000L,
+                                        )
+                                        recordPreferredCloudBackendField("SendUserCascadeMessage", targetUuid, variant)
+                                        return
+                                    } catch (healErr: AntigravityRpcError.Unauthorized) {
+                                        throw healErr
+                                    } catch (healErr: CancellationException) {
+                                        throw healErr
+                                    } catch (healErr: AntigravityRpcError.HttpError) {
+                                        if (ProtocolCompatibilityEngine.isTrajectoryNotFoundError(healErr)) {
+                                            continue
+                                        }
+                                        throw healErr
+                                    }
+                                }
                             }
                             if (unknownField != null || ve.statusCode == 400 || ProtocolCompatibilityEngine.isTrajectoryNotFoundError(ve)) {
                                 continue
@@ -5672,9 +5722,22 @@ public class AntigravityKmpRpcClient(
             }
         }
 
+        val sendStartMs = currentTimeMillis()
+        val mediaCount = mediaEntries.size
+        val mediaChars = mediaEntries.sumOf { (it["inlineData"] as? JsonPrimitive)?.contentOrNull?.length ?: 0 }
+        val cidTag = cascadeId.take(8)
+
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) {
-            sendToSingleInstance(instanceUuidOverride, allowCrossHostFailover = false)
-            return
+            try {
+                sendToSingleInstance(instanceUuidOverride, allowCrossHostFailover = false)
+                logProtocolDiagnostic("ChatSend SendMsg ok cid=$cidTag direct isCloud=$isRemoteCloud media=$mediaCount mediaKB=${mediaChars / 1024} t=${currentTimeMillis() - sendStartMs}ms")
+                return
+            } catch (e: Throwable) {
+                if (e !is CancellationException) {
+                    logProtocolDiagnostic("ChatSend SendMsg fail cid=$cidTag direct isCloud=$isRemoteCloud media=$mediaCount err=${(e.message ?: e::class.simpleName).orEmpty().take(140)} t=${currentTimeMillis() - sendStartMs}ms")
+                }
+                throw e
+            }
         }
 
         val pinnedTarget = pinnedInstanceForCascade(cascadeId)
@@ -5684,13 +5747,16 @@ public class AntigravityKmpRpcClient(
         )
         val primaryError: Throwable = try {
             sendToSingleInstance(primaryTarget ?: instanceUuidOverride, allowCrossHostFailover = isRemoteCloud)
+            logProtocolDiagnostic("ChatSend SendMsg ok cid=$cidTag relay isCloud=$isRemoteCloud media=$mediaCount mediaKB=${mediaChars / 1024} t=${currentTimeMillis() - sendStartMs}ms")
             return
         } catch (e: AntigravityRpcError.Unauthorized) {
+            logProtocolDiagnostic("ChatSend SendMsg unauthorized cid=$cidTag isCloud=$isRemoteCloud t=${currentTimeMillis() - sendStartMs}ms")
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             if (!ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
+                logProtocolDiagnostic("ChatSend SendMsg fail cid=$cidTag relay isCloud=$isRemoteCloud media=$mediaCount mediaKB=${mediaChars / 1024} err=${(e.message ?: e::class.simpleName).orEmpty().take(140)} t=${currentTimeMillis() - sendStartMs}ms")
                 throw e
             }
             e
@@ -5720,6 +5786,7 @@ public class AntigravityKmpRpcClient(
                     if (instanceUuidOverride == null && !isRemoteCloud) {
                         stateMutex.withLock { resolvedInstanceUuidState = peer.uuid }
                     }
+                    logProtocolDiagnostic("ChatSend SendMsg ok-peer cid=$cidTag peer=${peer.uuid.take(8)} isCloud=$isRemoteCloud media=$mediaCount t=${currentTimeMillis() - sendStartMs}ms")
                     return true
                 } catch (e: AntigravityRpcError.Unauthorized) {
                     throw e
@@ -5727,6 +5794,7 @@ public class AntigravityKmpRpcClient(
                     throw e
                 } catch (e: Throwable) {
                     if (!ProtocolCompatibilityEngine.isTrajectoryNotFoundError(e)) {
+                        logProtocolDiagnostic("ChatSend SendMsg fail-peer cid=$cidTag peer=${peer.uuid.take(8)} err=${(e.message ?: e::class.simpleName).orEmpty().take(140)} t=${currentTimeMillis() - sendStartMs}ms")
                         throw e
                     }
                 }
@@ -5752,6 +5820,7 @@ public class AntigravityKmpRpcClient(
             }
         }
 
+        logProtocolDiagnostic("ChatSend SendMsg exhausted cid=$cidTag isCloud=$isRemoteCloud err=${(primaryError.message ?: primaryError::class.simpleName).orEmpty().take(140)} t=${currentTimeMillis() - sendStartMs}ms")
         throw primaryError
     }
 

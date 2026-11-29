@@ -960,13 +960,19 @@ public actor AntigravityRPCClient {
 
         let sanitized = try await sanitizeCloudRelayPayload(method: method, body: body)
         let profile = capabilityProfile(forHostKey: capabilityHostKey(for: instanceUuidOverride))
-        var workingBody = allowStripUnknownFields
-            ? ProtocolCompatibilityEngine.applyKnownDowngrades(
-                to: sanitized,
-                method: method,
-                profile: profile
-            )
-            : sanitized
+        var workingBody = ProtocolCompatibilityEngine.applyKnownDowngrades(
+            to: sanitized,
+            method: method,
+            profile: profile
+        )
+        if !allowStripUnknownFields {
+            if let probedBackend = sanitized["backend"] {
+                workingBody["backend"] = probedBackend
+            }
+            if let probedBackendType = sanitized["backendType"] {
+                workingBody["backendType"] = probedBackendType
+            }
+        }
         let requestCascadeId = body["cascadeId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         for attempt in 1...8 {
@@ -1313,11 +1319,12 @@ public actor AntigravityRPCClient {
                 }
                 return false
             }()
+            let isHeavyInteractiveWrite = (method == "SendUserCascadeMessage" || method == "StartCascade")
             if isInstanceUnregistered {
                 self.markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered: true)
-            } else if isTransportTimeout && !ignoreCachedOfflineStatus {
+            } else if isTransportTimeout && !ignoreCachedOfflineStatus && !isHeavyInteractiveWrite {
                 self.markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered: false)
-            } else if error is URLError {
+            } else if isTransportTimeout || error is URLError {
                 self.lastEndToEndVerifiedAtByUuid.removeValue(forKey: initialTargetUuid)
             } else if case let AntigravityRPCError.httpError(code, _) = error,
                       code == 502 || code == 503 || code == 504 {

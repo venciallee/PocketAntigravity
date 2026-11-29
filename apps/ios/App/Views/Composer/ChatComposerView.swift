@@ -1097,7 +1097,11 @@ public struct ChatComposerView: View {
     ) -> PreparedMediaPayload? {
         #if canImport(UIKit)
         guard let image = UIImage(data: rawData) else { return nil }
-        let maxDimension: CGFloat = 2048
+        // Keep raw image bytes <= 900 KB so double Base64 encoding (`media[].inlineData` inside
+        // JSON + outer JSPB `ProxyCommand` payload) stays well under gRPC's 4 MB message ceiling.
+        let maxDimension: CGFloat = 1600
+        let maxPassthroughBytes = 900 * 1024
+        let maxEncodedBytes = 900 * 1024
         let pixelWidth = image.size.width * image.scale
         let pixelHeight = image.size.height * image.scale
         let largest = max(pixelWidth, pixelHeight)
@@ -1105,7 +1109,7 @@ public struct ChatComposerView: View {
         let lowerMime = (preferredMimeType ?? "").lowercased()
         let isStandardWebImage = lowerMime == "image/png" || lowerMime == "image/jpeg" || lowerMime == "image/jpg"
         let hasUpOrientation = image.imageOrientation == .up
-        if isStandardWebImage && hasUpOrientation && largest <= maxDimension && rawData.count <= 2 * 1024 * 1024 {
+        if isStandardWebImage && hasUpOrientation && largest <= maxDimension && rawData.count <= maxPassthroughBytes {
             let normalizedMime = lowerMime == "image/png" ? "image/png" : "image/jpeg"
             let ext = normalizedMime == "image/png" ? "png" : "jpg"
             return PreparedMediaPayload(
@@ -1129,12 +1133,12 @@ public struct ChatComposerView: View {
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
 
-        let qualities: [CGFloat] = [0.84, 0.72, 0.58]
+        let qualities: [CGFloat] = [0.80, 0.68, 0.54, 0.42]
         var encoded: Data? = nil
         for quality in qualities {
             if let jpeg = normalizedImage.jpegData(compressionQuality: quality) {
                 encoded = jpeg
-                if jpeg.count <= 2_500_000 {
+                if jpeg.count <= maxEncodedBytes {
                     break
                 }
             }
