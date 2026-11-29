@@ -764,8 +764,7 @@ public class AntigravityCoreCoordinator(
     ) {
         if (isVerificationMode ||
             cascadeId.isBlank() ||
-            cascadeId.startsWith("cascade-new-") ||
-            cascadeId.startsWith("cas-")
+            isOptimisticLocalDraftId(cascadeId)
         ) return
         val effectiveCloudHint = isCloud || cascadeId in knownCloudCascadeIds.value
         if (effectiveCloudHint) {

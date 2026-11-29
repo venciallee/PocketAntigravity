@@ -133,13 +133,15 @@ public class CascadeChatDomainStore(
             val hasCachedSteps = !prev.stepsByCascadeId[cascadeId].isNullOrEmpty()
             val nextLoading = when {
                 hasCachedSteps -> false
-                markLoadingIfEmpty && cascadeId.isNotBlank() && !cascadeId.startsWith("cascade-new-") -> true
+                markLoadingIfEmpty && cascadeId.isNotBlank() && !isOptimisticLocalDraftId(cascadeId) -> true
                 else -> prev.activeCascadeId == cascadeId && prev.isLoadingSteps
             }
+            val keepFailedSendError = prev.activeCascadeId == cascadeId &&
+                prev.lastFailedSendByCascadeId.containsKey(cascadeId)
             prev.copy(
                 activeCascadeId = cascadeId,
                 isLoadingSteps = nextLoading,
-                stepLoadErrorText = null,
+                stepLoadErrorText = if (keepFailedSendError) prev.stepLoadErrorText else null,
             )
         }
     }
@@ -874,7 +876,7 @@ public class CascadeChatDomainStore(
             permissionPreset = permissionPreset,
             instanceUuidOverride = instanceUuidOverride,
             isOptimisticDraft = isOptimisticDraft || targetCascadeId.isEmpty() ||
-                targetCascadeId.startsWith("cas-") || targetCascadeId.startsWith("cascade-new-"),
+                isOptimisticLocalDraftId(targetCascadeId),
             agentPersona = agentPersona,
         )
         if (client == null || !isDeviceNetworkReachable) {
@@ -1190,8 +1192,7 @@ public class CascadeChatDomainStore(
             }
             var targetCascadeId = migratedIdMap[entry.cascadeId] ?: entry.cascadeId
             val needsStartCascade = targetCascadeId.isBlank() ||
-                targetCascadeId.startsWith("cas-") ||
-                targetCascadeId.startsWith("cascade-new-") ||
+                isOptimisticLocalDraftId(targetCascadeId) ||
                 (entry.isOptimisticDraft && entry.cascadeId !in migratedIdMap)
             var didStart = false
             try {
@@ -1357,4 +1358,23 @@ public class CascadeChatDomainStore(
         is AntigravityRpcError.InvalidEndpoint -> false
         else -> true
     }
+}
+
+/**
+ * Matches only unsynced client-side optimistic draft IDs:
+ * - KMP / Android drafts: `cascade-new-<timestamp>-<rand>`
+ * - iOS drafts: `cas-<8hex>` (12 chars, generated via `UUID().uuidString.prefix(8)`)
+ * Does NOT match server or fixture IDs like `cas-rate-limiter` or `cas-coordinator-stream-1`.
+ */
+internal fun isOptimisticLocalDraftId(cascadeId: String): Boolean {
+    if (cascadeId.startsWith("cascade-new-")) return true
+    if (cascadeId.length == 12 && cascadeId.startsWith("cas-")) {
+        for (i in 4 until 12) {
+            val c = cascadeId[i]
+            val isHex = (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F')
+            if (!isHex) return false
+        }
+        return true
+    }
+    return false
 }
