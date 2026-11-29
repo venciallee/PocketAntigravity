@@ -2873,7 +2873,7 @@ class AdaptiveTrajectorySyncTest {
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
                     path.endsWith("/ProxyCommand") -> {
-                        val jspbArr = json.parseToJsonElement(bodyText) as JsonArray
+                        val jspbArr = Json.parseToJsonElement(bodyText) as JsonArray
                         val rpcPath = (jspbArr[1] as JsonPrimitive).content
                         val innerB64 = (jspbArr[2] as JsonPrimitive).content
                         val innerJson = CloudRelayJspbCodec.decodeBase64Flexible(innerB64)?.decodeToString().orEmpty()
