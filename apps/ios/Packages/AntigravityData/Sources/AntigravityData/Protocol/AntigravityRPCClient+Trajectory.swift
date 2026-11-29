@@ -299,6 +299,7 @@ extension AntigravityRPCClient {
         subscriberId: String,
         strippedFields: Set<String>,
         tailStartIndex: Int? = nil,
+        tailEndIndexExclusive: Int? = nil,
         legacyBackendField: String? = nil
     ) -> [String: JSONValue] {
         var body: [String: JSONValue] = [
@@ -328,12 +329,19 @@ extension AntigravityRPCClient {
                 "endIndexExclusive": .int(0)
             ])
         }
-        if let tailStartIndex,
-           tailStartIndex > 0,
-           !isStreamFieldStripped(strippedFields, camelName: "initialStepsPageBounds", snakeName: "initial_steps_page_bounds") {
-            body["initialStepsPageBounds"] = .object([
-                "startIndex": .int(tailStartIndex)
-            ])
+        if !isStreamFieldStripped(strippedFields, camelName: "initialStepsPageBounds", snakeName: "initial_steps_page_bounds") {
+            if let tailStartIndex, tailStartIndex > 0 {
+                var bounds: [String: JSONValue] = ["startIndex": .int(tailStartIndex)]
+                if let tailEndIndexExclusive, tailEndIndexExclusive > tailStartIndex {
+                    bounds["endIndexExclusive"] = .int(tailEndIndexExclusive)
+                }
+                body["initialStepsPageBounds"] = .object(bounds)
+            } else if let tailEndIndexExclusive, tailEndIndexExclusive > 0 {
+                body["initialStepsPageBounds"] = .object([
+                    "startIndex": .int(0),
+                    "endIndexExclusive": .int(tailEndIndexExclusive)
+                ])
+            }
         }
         if let legacyBackendField {
             body[legacyBackendField] = .string("BACKEND_TYPE_REMOTE_AICODE")
@@ -362,26 +370,43 @@ extension AntigravityRPCClient {
         if let endIndexExclusive, endIndexExclusive > startIndex {
             stepPageBounds["endIndexExclusive"] = .int(endIndexExclusive)
         }
-        let body: [String: JSONValue] = [
-            "conversationId": .string(cascadeId),
-            "subscriberId": .string(subscriberId),
-            "stepPageBounds": .object(stepPageBounds),
-            "generatorMetadatasPageBounds": .object([
-                "startIndex": .int(0),
-                "endIndexExclusive": .int(0)
-            ]),
-            "executorMetadatasPageBounds": .object([
-                "startIndex": .int(0),
-                "endIndexExclusive": .int(0)
-            ])
-        ]
-        do {
+        let cidTag = String(cascadeId.prefix(16))
+        let targetTag = targetUuid.map { String($0.prefix(8)) } ?? "direct"
+        let reqStart = Date()
+
+        func sendWithBoundsKey(_ boundsKey: String) async throws {
+            let body: [String: JSONValue] = [
+                "conversationId": .string(cascadeId),
+                "subscriberId": .string(subscriberId),
+                boundsKey: .object(stepPageBounds),
+                "generatorMetadatasPageBounds": .object([
+                    "startIndex": .int(0),
+                    "endIndexExclusive": .int(0)
+                ]),
+                "executorMetadatasPageBounds": .object([
+                    "startIndex": .int(0),
+                    "endIndexExclusive": .int(0)
+                ])
+            ]
+            // `subscriberId` belongs strictly to the exact instance holding the open stream.
             _ = try await callUnaryJSON(
                 method: "RequestAgentStatePageUpdate",
                 body: body,
                 instanceUuidOverride: targetUuid,
-                allowCrossHostFailover: isRemoteCloud,
+                allowCrossHostFailover: false,
                 timeoutInterval: 4.0
+            )
+        }
+
+        let strippedPageFields = profile.strippedFieldsByMethod["RequestAgentStatePageUpdate"] ?? []
+        let primaryKey = Self.isStreamFieldStripped(strippedPageFields, camelName: "stepPageBounds", snakeName: "step_page_bounds")
+            ? "stepsPageBounds"
+            : "stepPageBounds"
+        do {
+            try await sendWithBoundsKey(primaryKey)
+            let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
+            Self.logStepSyncDiagnostic(
+                "StepSync PageUpdate cid=\(cidTag) target=\(targetTag) range=\(startIndex)..\(endIndexExclusive ?? -1) ok=true t=\(elapsedMs)ms"
             )
             return true
         } catch let AntigravityRPCError.unauthorized(msg) {
@@ -389,6 +414,29 @@ extension AntigravityRPCClient {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+                mutateCapabilityProfile(for: targetUuid) { p in
+                    p.recordMethodUnsupported("RequestAgentStatePageUpdate")
+                }
+            } else if primaryKey == "stepPageBounds",
+                      case let AntigravityRPCError.httpError(_, body) = error,
+                      let unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(from: body),
+                      unknownField.lowercased() == "steppagebounds" || unknownField.lowercased() == "step_page_bounds" {
+                mutateCapabilityProfile(for: targetUuid) { p in
+                    p.recordStrippedField(unknownField, forMethod: "RequestAgentStatePageUpdate")
+                }
+                if (try? await sendWithBoundsKey("stepsPageBounds")) != nil {
+                    let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
+                    Self.logStepSyncDiagnostic(
+                        "StepSync PageUpdate cid=\(cidTag) target=\(targetTag) range=\(startIndex)..\(endIndexExclusive ?? -1) ok=true key=stepsPageBounds t=\(elapsedMs)ms"
+                    )
+                    return true
+                }
+            }
+            let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
+            Self.logStepSyncDiagnostic(
+                "StepSync PageUpdate cid=\(cidTag) target=\(targetTag) range=\(startIndex)..\(endIndexExclusive ?? -1) ok=false err=\(String(error.localizedDescription.prefix(80))) t=\(elapsedMs)ms"
+            )
             return false
         }
     }
@@ -870,7 +918,7 @@ extension AntigravityRPCClient {
                 throw deadErr
             }
 
-            if !cloudStreamWasUnsupported && cloudStreamTimedOut && cloudStreamSawResponse {
+            if !cloudStreamWasUnsupported && cloudStreamTimedOut && (cloudStreamSawResponse || channel == .cloudRelay) {
                 throw cloudStreamError ?? AntigravityRPCError.httpError(
                     statusCode: 504,
                     body: "\(Self.cloudStreamTimeoutDiagnosticPrefix) waiting for Antigravity Desktop to hydrate Cloud trajectory history. Tap Retry."
@@ -1289,7 +1337,7 @@ extension AntigravityRPCClient {
         var lastError: Error? = nil
         var variantIndex = 0
         var appendedBackendTypeFallback = false
-        var allowTailPagingForCanonical = knownStepCount >= 60
+        var allowTailPagingForCanonical = (knownStepCount >= 60 || (isRemoteCloud && knownStepCount == 0))
             && onPartialSteps != nil
             && !isBackgroundPreload
             && !initialProfile.isMethodKnownUnsupported("RequestAgentStatePageUpdate")
@@ -1308,21 +1356,29 @@ extension AntigravityRPCClient {
                 let currentProfile = capabilityProfile(forHostKey: capabilityHostKey(for: targetUuid))
                 let currentStripped = currentProfile.strippedFieldsByMethod["StreamAgentStateUpdates"] ?? []
                 let subscriberId = "pocket-\(UUID().uuidString.lowercased())"
+                let canUsePageBounds = legacyBackendField == nil
+                    && allowTailPagingForCanonical
+                    && !currentProfile.isMethodKnownUnsupported("RequestAgentStatePageUpdate")
+                    && !Self.isStreamFieldStripped(currentStripped, camelName: "initialStepsPageBounds", snakeName: "initial_steps_page_bounds")
                 let activeTailStartIndex: Int? = {
-                    guard legacyBackendField == nil,
-                          allowTailPagingForCanonical,
-                          !currentProfile.isMethodKnownUnsupported("RequestAgentStatePageUpdate"),
-                          !Self.isStreamFieldStripped(currentStripped, camelName: "initialStepsPageBounds", snakeName: "initial_steps_page_bounds") else {
-                        return nil
-                    }
+                    guard canUsePageBounds, knownStepCount >= 60 else { return nil }
                     let start = max(0, knownStepCount - 50)
                     return start > 0 ? start : nil
+                }()
+                let activeTailEndExclusive: Int? = {
+                    guard canUsePageBounds, activeTailStartIndex == nil, isRemoteCloud, knownStepCount == 0 else {
+                        return nil
+                    }
+                    // 1-step metadata probe `[0, 1)`: learns exact `totalLength` without forcing Desktop
+                    // to serialize a multi-MB Cloud conversation before flushing Frame 1.
+                    return 1
                 }()
                 let variant = Self.buildAgentStateUpdatesRequestBody(
                     cascadeId: cascadeId,
                     subscriberId: subscriberId,
                     strippedFields: currentStripped,
                     tailStartIndex: activeTailStartIndex,
+                    tailEndIndexExclusive: activeTailEndExclusive,
                     legacyBackendField: legacyBackendField
                 )
 
@@ -1334,6 +1390,7 @@ extension AntigravityRPCClient {
                         isRemoteCloud: isRemoteCloud,
                         knownStepCount: knownStepCount,
                         activeTailStartIndex: activeTailStartIndex,
+                        activeTailEndExclusive: activeTailEndExclusive,
                         targetUuid: targetUuid,
                         timeoutSeconds: timeoutSeconds,
                         onPartialSteps: onPartialSteps
@@ -1460,6 +1517,7 @@ extension AntigravityRPCClient {
         isRemoteCloud: Bool,
         knownStepCount: Int,
         activeTailStartIndex: Int?,
+        activeTailEndExclusive: Int?,
         targetUuid: String?,
         timeoutSeconds: TimeInterval,
         onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)? = nil
@@ -1470,10 +1528,12 @@ extension AntigravityRPCClient {
             instanceUuidOverride: targetUuid,
             allowCrossHostFailover: isRemoteCloud
         )
+        let isMetadataProbe = (activeTailStartIndex == nil && activeTailEndExclusive != nil)
 
         enum FrameAction: Sendable {
             case completeNow
-            case emitPartial(steps: [CascadeStep], shouldRequestBackfill: Bool, totalLen: Int?, useBackfillWindow: Bool)
+            case requestPageRange(startIndex: Int, endIndexExclusive: Int, isProbeFallbackOnFailure: Bool)
+            case emitPartial(steps: [CascadeStep], backfillStartIndex: Int?, backfillEndExclusive: Int?, settleWindowSeconds: TimeInterval?)
             case requestTailOvershootExpand(totalLen: Int)
             case armEmptyZeroGrace
             case keepWaiting
@@ -1488,7 +1548,8 @@ extension AntigravityRPCClient {
             private var emptyGraceArmed: Bool = false
             private var settledByEmptyGrace: Bool = false
             private var outerTimedOut: Bool = false
-            private var didRequestBackfill: Bool = false
+            private var didRequestTailSlice: Bool = false
+            private var didRequestFullBackfill: Bool = false
             private var backfillFailed: Bool = false
             private var needsTailOvershootRetry: Bool = false
             private var lastPartialEmitTime: TimeInterval = 0
@@ -1498,6 +1559,7 @@ extension AntigravityRPCClient {
                 isRemoteCloud: Bool,
                 knownStepCount: Int,
                 activeTailStartIndex: Int?,
+                isMetadataProbe: Bool,
                 hasPartialCallback: Bool
             ) -> FrameAction {
                 lock.lock()
@@ -1523,6 +1585,26 @@ extension AntigravityRPCClient {
                     } else {
                         return .completeNow
                     }
+
+                    // Metadata-probe Phase 1: Frame 1 returned only Step 0 + exact `totalLength`.
+                    // Do not flash Step 0 alone; immediately pull the latest 40 steps (or all if <= 50).
+                    if isMetadataProbe,
+                       !didRequestTailSlice,
+                       let total = reportedTotalLength,
+                       total > 1,
+                       stepsByIndex.count <= 1 {
+                        didRequestTailSlice = true
+                        let pageStart = total <= 50 ? 0 : max(0, total - 40)
+                        if pageStart == 0 {
+                            didRequestFullBackfill = true
+                        }
+                        return .requestPageRange(
+                            startIndex: pageStart,
+                            endIndexExclusive: total,
+                            isProbeFallbackOnFailure: true
+                        )
+                    }
+
                     let sorted: [CascadeStep]
                     let now = Date().timeIntervalSince1970
                     if hasPartialCallback && (lastPartialEmitTime == 0 || (now - lastPartialEmitTime) >= 0.06) {
@@ -1531,28 +1613,56 @@ extension AntigravityRPCClient {
                     } else {
                         sorted = []
                     }
-                    var shouldRequestBackfill = false
-                    if activeTailStartIndex != nil,
-                       !didRequestBackfill,
+
+                    var backfillStart: Int? = nil
+                    var backfillEnd: Int? = nil
+                    var customSettle: TimeInterval? = nil
+                    if (activeTailStartIndex != nil || (isMetadataProbe && didRequestTailSlice)),
+                       !didRequestFullBackfill,
                        let total = reportedTotalLength,
                        stepsByIndex.count < total {
-                        didRequestBackfill = true
-                        shouldRequestBackfill = true
+                        didRequestFullBackfill = true
+                        backfillStart = 0
+                        backfillEnd = total
+                        if isMetadataProbe && total > 50 {
+                            // Tail 40 steps are already painted; keep Phase 2 full-history backfill bounded
+                            // so multi-MB Cloud chats settle smoothly instead of stalling.
+                            customSettle = 2.5
+                        }
                     }
-                    let useBackfillWindow = didRequestBackfill && !backfillFailed
+                    let effectiveSettle: TimeInterval? = {
+                        if let customSettle { return customSettle }
+                        if didRequestFullBackfill && !backfillFailed { return -1 } // sentinel for backfillSettleSeconds
+                        return nil
+                    }()
                     return .emitPartial(
                         steps: sorted,
-                        shouldRequestBackfill: shouldRequestBackfill,
-                        totalLen: reportedTotalLength,
-                        useBackfillWindow: useBackfillWindow
+                        backfillStartIndex: backfillStart,
+                        backfillEndExclusive: backfillEnd,
+                        settleWindowSeconds: effectiveSettle
+                    )
+                }
+                if isMetadataProbe,
+                   let total = reportedTotalLength,
+                   total > 0,
+                   !didRequestTailSlice {
+                    didRequestTailSlice = true
+                    let pageStart = total <= 50 ? 0 : max(0, total - 40)
+                    if pageStart == 0 {
+                        didRequestFullBackfill = true
+                    }
+                    return .requestPageRange(
+                        startIndex: pageStart,
+                        endIndexExclusive: total,
+                        isProbeFallbackOnFailure: true
                     )
                 }
                 if let tailStart = activeTailStartIndex,
                    let total = reportedTotalLength,
                    total > 0,
                    total <= tailStart,
-                   !didRequestBackfill {
-                    didRequestBackfill = true
+                   !didRequestFullBackfill {
+                    didRequestFullBackfill = true
                     return .requestTailOvershootExpand(totalLen: total)
                 }
                 if sawMainTrajectory && reportedTotalLength == 0 {
@@ -1687,23 +1797,63 @@ extension AntigravityRPCClient {
                     isRemoteCloud: isRemoteCloud,
                     knownStepCount: knownStepCount,
                     activeTailStartIndex: activeTailStartIndex,
+                    isMetadataProbe: isMetadataProbe,
                     hasPartialCallback: onPartialSteps != nil
                 )
                 switch action {
                 case .completeNow:
                     state.cancelSettleTimer()
                     return
-                case .emitPartial(let partialSteps, let shouldRequestBackfill, let totalLen, let useBackfillWindow):
+                case .requestPageRange(let pageStart, let pageEnd, let isProbeFallbackOnFailure):
+                    if isProbeFallbackOnFailure {
+                        let ok = (try? await capturedSelf.requestAgentStatePageUpdate(
+                            cascadeId: cascadeId,
+                            subscriberId: subscriberId,
+                            startIndex: pageStart,
+                            endIndexExclusive: pageEnd,
+                            isRemoteCloud: isRemoteCloud,
+                            targetUuid: targetUuid
+                        )) ?? false
+                        if !ok {
+                            state.markNeedsTailOvershootRetry()
+                            state.cancelSettleTimer()
+                            return
+                        }
+                        state.armSettleTimer(delaySeconds: backfillSettleSeconds, isEmptyGrace: false) {
+                            cancelBox.cancel()
+                        }
+                    } else {
+                        let pageTask = Task {
+                            let ok = (try? await capturedSelf.requestAgentStatePageUpdate(
+                                cascadeId: cascadeId,
+                                subscriberId: subscriberId,
+                                startIndex: pageStart,
+                                endIndexExclusive: pageEnd,
+                                isRemoteCloud: isRemoteCloud,
+                                targetUuid: targetUuid
+                            )) ?? false
+                            if !ok {
+                                state.markBackfillFailed()
+                                state.cancelSettleTimer()
+                                cancelBox.cancel()
+                            }
+                        }
+                        cancelBox.trackBackfill(pageTask)
+                        state.armSettleTimer(delaySeconds: backfillSettleSeconds, isEmptyGrace: false) {
+                            cancelBox.cancel()
+                        }
+                    }
+                case .emitPartial(let partialSteps, let backfillStart, let backfillEnd, let settleWindow):
                     if !partialSteps.isEmpty, let onPartialSteps {
                         await onPartialSteps(partialSteps)
                     }
-                    if shouldRequestBackfill {
+                    if let backfillStart {
                         let backfillTask = Task {
                             let ok = (try? await capturedSelf.requestAgentStatePageUpdate(
                                 cascadeId: cascadeId,
                                 subscriberId: subscriberId,
-                                startIndex: 0,
-                                endIndexExclusive: totalLen,
+                                startIndex: backfillStart,
+                                endIndexExclusive: backfillEnd,
                                 isRemoteCloud: isRemoteCloud,
                                 targetUuid: targetUuid
                             )) ?? false
@@ -1715,7 +1865,12 @@ extension AntigravityRPCClient {
                         }
                         cancelBox.trackBackfill(backfillTask)
                     }
-                    let delaySecs = useBackfillWindow ? backfillSettleSeconds : partialStepsSettleSeconds
+                    let delaySecs: TimeInterval
+                    if let settleWindow {
+                        delaySecs = settleWindow < 0 ? backfillSettleSeconds : settleWindow
+                    } else {
+                        delaySecs = partialStepsSettleSeconds
+                    }
                     state.armSettleTimer(delaySeconds: delaySecs, isEmptyGrace: false) {
                         cancelBox.cancel()
                     }
@@ -1761,8 +1916,18 @@ extension AntigravityRPCClient {
         }
 
         do {
-            try await readerTask.value
+            try await withTaskCancellationHandler {
+                try await readerTask.value
+            } onCancel: {
+                state.cancelSettleTimer()
+                cancelBox.cancelBackfillTasks()
+                timeoutTask.cancel()
+                cancelBox.cancel()
+            }
         } catch is CancellationError {
+            if Task.isCancelled {
+                throw CancellationError()
+            }
             // Bounded snapshot timeout or settle elapsed cleanly; return whatever frames were collected.
         }
         return state.snapshot()

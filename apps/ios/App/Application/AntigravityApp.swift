@@ -153,7 +153,9 @@ public struct AntigravityApp: App {
                 if (store.stepsByCascadeId[cid] ?? []).isEmpty && !store.isLocallyCreatedEmptyCascade(cid) {
                     store.isLoadingSteps = true
                 }
-                store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: (store.stepsByCascadeId[cid] ?? []).isEmpty)
+                if !store.hasActiveStepSync(for: cid) {
+                    store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: (store.stepsByCascadeId[cid] ?? []).isEmpty)
+                }
             }
             guard store.isNetworkingSuspended
                     || (store.isInitialSessionCheckComplete && !store.isConnectingToBackend && store.hasPairedBackend && !store.isLiveBackendConnected) else {
