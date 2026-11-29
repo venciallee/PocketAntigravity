@@ -438,13 +438,15 @@ public struct CascadeChatViewController: View {
             hasSettledInitialScroll = false
             visibleTailLimit = 60
             if (store.hasPairedBackend || store.isLiveBackendConnected)
-                && !store.activeCascadeId.isEmpty {
-                if (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
-                    && !store.isLocallyCreatedEmptyCascade(store.activeCascadeId) {
-                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
-                } else if !store.hasActiveStepSync(for: store.activeCascadeId) {
-                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true)
-                }
+                && !store.activeCascadeId.isEmpty
+                && !store.hasActiveStepSync(for: store.activeCascadeId) {
+                let isEmptyUncached = (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
+                    && !store.isLocallyCreatedEmptyCascade(store.activeCascadeId)
+                store.syncStepsForCascade(
+                    store.activeCascadeId,
+                    pollUntilIdle: true,
+                    forceRefresh: isEmptyUncached
+                )
             }
             if shouldAnimateLive {
                 try? await Task.sleep(for: .milliseconds(350))

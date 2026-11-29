@@ -2752,6 +2752,125 @@ final class AntigravityCompatibilityTests: XCTestCase {
         _ = try await client.fetchFederatedWorkspacesAndSummaries(includeCloud: false, includeJetboxSnapshot: false)
         XCTAssertEqual(counter.count(forSuffix: "/proxy/\(deadUuid)"), 0, "Stale ListInstances must NOT resurrect dead tunnel inside cooldown window")
     }
+
+    func testSwiftChunkedStreamLargePayloadMetadataProbeFallbackAndParentCancellation() async throws {
+        final class ProbeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var initialEndExclusive: Int? = nil
+            private var attemptCount: Int = 0
+
+            func recordAttempt(endExclusive: Int?) -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                attemptCount += 1
+                if attemptCount == 1 {
+                    initialEndExclusive = endExclusive
+                }
+                return attemptCount
+            }
+
+            func capturedEndExclusive() -> Int? {
+                lock.lock()
+                defer { lock.unlock() }
+                return initialEndExclusive
+            }
+        }
+
+        let instanceUuid = "a1b2c3d4-fast-4000-8000-000000000001"
+        let cloudCid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
+        let counter = CompatRequestCounter()
+        let probeBox = ProbeBox()
+
+        // Build a ~220KB uncompressed Connect-RPC JSON frame to verify chunked URLSessionDataDelegate
+        // + contiguous bulk CloudRelayJSPBStreamParser + fast Base64 decode path.
+        let largeBody = String(repeating: "AntigravityChunkStreamFastPath ", count: 7_000)
+        let probeFrame = """
+        {"update":{"conversationId":"\(cloudCid)","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0],"totalLength":180,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Initial prompt"}}]}}}}
+        """
+        let fullFrame = """
+        {"update":{"conversationId":"\(cloudCid)","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Initial prompt"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"\(largeBody)"}}]}}}}
+        """
+        var probeBytes = Data()
+        probeBytes.append(ConnectEnvelope.encode(payload: Data(probeFrame.utf8)))
+        let probeBoq = "[\"\(probeBytes.base64EncodedString())\",[[\"content-type\",\"application/connect+json\"]]]"
+
+        var fullBytes = Data()
+        fullBytes.append(ConnectEnvelope.encode(payload: Data(fullFrame.utf8)))
+        fullBytes.append(ConnectEnvelope.encode(payload: Data("{}".utf8), flags: .endStream))
+        let fullBoq = "[\"\(fullBytes.base64EncodedString())\",[[\"content-type\",\"application/connect+json\"]]]"
+
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            counter.record(path: path)
+            if path.hasSuffix("/ListInstances") {
+                let listJson = "[[[\"\(instanceUuid)\",[\"Mac Mini\",\"2.34.0\",true],1,[1740000000,0]]],5]"
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(listJson.utf8))
+            }
+            if path.hasSuffix("/StreamProxyCommand") {
+                let arr = (try? JSONDecoder().decode([JSONValue].self, from: bodyData)) ?? []
+                let b64Inner = arr.count > 2 ? (arr[2].stringValue ?? "") : ""
+                let framed = CloudRelayJSPBCodec.decodeBase64Flexible(b64Inner) ?? Data()
+                let innerData = framed.count > 5 ? framed.subdata(in: 5..<framed.count) : Data("{}".utf8)
+                let innerObj = (try? JSONDecoder().decode([String: JSONValue].self, from: innerData)) ?? [:]
+                let attemptNow = probeBox.recordAttempt(
+                    endExclusive: innerObj["initialStepsPageBounds"]?.objectValue?["endIndexExclusive"]?.intValue
+                )
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                // Attempt 1 sends 1-step probe response; RequestAgentStatePageUpdate returns 501 so Attempt 2 fetches full ~220KB frame.
+                return (resp, Data((attemptNow == 1 ? probeBoq : fullBoq).utf8))
+            }
+            if path.hasSuffix("/ProxyCommand") {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 501, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data("[12,\"unimplemented\"]".utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: instanceUuid,
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(instanceUuid)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        _ = try await client.resolveCloudRelayInstance()
+
+        let steps = try await client.fetchAllTrajectorySteps(
+            cascadeId: cloudCid,
+            knownStepCount: 0,
+            isCloud: true,
+            onPartialSteps: { _ in }
+        )
+        XCTAssertEqual(probeBox.capturedEndExclusive(), 1, "Cloud knownStepCount=0 foreground sync must send 1-step metadata probe [0, 1)")
+        XCTAssertEqual(steps.count, 2, "Must fall back cleanly after 501 RequestAgentStatePageUpdate and decode 220KB+ chunked frame")
+        XCTAssertEqual(steps[1].plannerResponse?.response.count, largeBody.count)
+        XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 2)
+
+        // Verify cancelling parent Task during readAgentStateSnapshotOnce throws CancellationError immediately
+        let parentTask = Task<[CascadeStep], Error> {
+            try await client.fetchAllTrajectorySteps(
+                cascadeId: cloudCid,
+                knownStepCount: 0,
+                isCloud: true,
+                onPartialSteps: { _ in }
+            )
+        }
+        parentTask.cancel()
+        do {
+            _ = try await parentTask.value
+            XCTFail("Expected CancellationError when parent Task is cancelled")
+        } catch is CancellationError {
+            // Expected immediate structured cancellation propagation
+        }
+    }
 }
 
 // MARK: - Swift 6 Strict-Concurrency Mock URLProtocol Helpers

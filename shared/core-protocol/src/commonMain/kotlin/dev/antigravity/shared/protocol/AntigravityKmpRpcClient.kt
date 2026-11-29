@@ -3852,10 +3852,7 @@ public class AntigravityKmpRpcClient(
                 throw deadErr
             }
 
-            // If `StreamAgentStateUpdates` is confirmed supported/responding on this host and timed out
-            // waiting for Cloud hydration, fail fast with an honest timeout diagnostic instead of burning
-            // 15-20s on doomed local-storage RPCs that would overwrite the timeout with `not_found`.
-            if (!cloudStreamWasUnsupported && cloudStreamTimedOut && cloudStreamSawResponse) {
+            if (!cloudStreamWasUnsupported && cloudStreamTimedOut && (cloudStreamSawResponse || channel == RemoteConnectionChannel.CLOUD_RELAY)) {
                 throw cloudStreamError ?: AntigravityRpcError.HttpError(
                     504,
                     "$CLOUD_STREAM_TIMEOUT_DIAGNOSTIC_PREFIX waiting for Antigravity Desktop to hydrate Cloud trajectory history. Tap Retry.",
@@ -4256,6 +4253,7 @@ public class AntigravityKmpRpcClient(
         subscriberId: String,
         strippedFields: Set<String>,
         tailStartIndex: Int? = null,
+        tailEndIndexExclusive: Int? = null,
         legacyBackendField: String? = null,
     ): JsonObject = buildJsonObject {
         put("conversationId", cascadeId)
@@ -4291,16 +4289,26 @@ public class AntigravityKmpRpcClient(
                 },
             )
         }
-        if (tailStartIndex != null &&
-            tailStartIndex > 0 &&
-            !isStreamFieldStripped(strippedFields, "initialStepsPageBounds", "initial_steps_page_bounds")
-        ) {
-            put(
-                "initialStepsPageBounds",
-                buildJsonObject {
-                    put("startIndex", tailStartIndex)
-                },
-            )
+        if (!isStreamFieldStripped(strippedFields, "initialStepsPageBounds", "initial_steps_page_bounds")) {
+            if (tailStartIndex != null && tailStartIndex > 0) {
+                put(
+                    "initialStepsPageBounds",
+                    buildJsonObject {
+                        put("startIndex", tailStartIndex)
+                        if (tailEndIndexExclusive != null && tailEndIndexExclusive > tailStartIndex) {
+                            put("endIndexExclusive", tailEndIndexExclusive)
+                        }
+                    },
+                )
+            } else if (tailEndIndexExclusive != null && tailEndIndexExclusive > 0) {
+                put(
+                    "initialStepsPageBounds",
+                    buildJsonObject {
+                        put("startIndex", 0)
+                        put("endIndexExclusive", tailEndIndexExclusive)
+                    },
+                )
+            }
         }
         if (legacyBackendField != null) {
             put(legacyBackendField, "BACKEND_TYPE_REMOTE_AICODE")
@@ -4326,47 +4334,88 @@ public class AntigravityKmpRpcClient(
         if (profile.isMethodKnownUnsupported("RequestAgentStatePageUpdate")) {
             return false
         }
-        val body = buildJsonObject {
-            put("conversationId", cascadeId)
-            put("subscriberId", subscriberId)
-            put(
-                "stepPageBounds",
-                buildJsonObject {
-                    put("startIndex", max(0, startIndex))
-                    if (endIndexExclusive != null && endIndexExclusive > startIndex) {
-                        put("endIndexExclusive", endIndexExclusive)
-                    }
-                },
-            )
-            put(
-                "generatorMetadatasPageBounds",
-                buildJsonObject {
-                    put("startIndex", 0)
-                    put("endIndexExclusive", 0)
-                },
-            )
-            put(
-                "executorMetadatasPageBounds",
-                buildJsonObject {
-                    put("startIndex", 0)
-                    put("endIndexExclusive", 0)
-                },
-            )
-        }
-        return try {
+        val cidTag = cascadeId.take(16)
+        val targetTag = targetUuid?.take(8) ?: "direct"
+        val reqStartMs = currentTimeMillis()
+
+        suspend fun sendWithBoundsKey(boundsKey: String) {
+            val body = buildJsonObject {
+                put("conversationId", cascadeId)
+                put("subscriberId", subscriberId)
+                put(
+                    boundsKey,
+                    buildJsonObject {
+                        put("startIndex", max(0, startIndex))
+                        if (endIndexExclusive != null && endIndexExclusive > startIndex) {
+                            put("endIndexExclusive", endIndexExclusive)
+                        }
+                    },
+                )
+                put(
+                    "generatorMetadatasPageBounds",
+                    buildJsonObject {
+                        put("startIndex", 0)
+                        put("endIndexExclusive", 0)
+                    },
+                )
+                put(
+                    "executorMetadatasPageBounds",
+                    buildJsonObject {
+                        put("startIndex", 0)
+                        put("endIndexExclusive", 0)
+                    },
+                )
+            }
+            // `subscriberId` belongs strictly to the exact instance holding the open stream.
             callUnaryJson(
                 method = "RequestAgentStatePageUpdate",
                 body = body,
                 instanceUuidOverride = targetUuid,
-                allowCrossHostFailover = isRemoteCloud,
+                allowCrossHostFailover = false,
                 perCallTimeoutMs = 4_000L,
+            )
+        }
+
+        val strippedPageFields = profile.strippedFieldsByMethod["RequestAgentStatePageUpdate"].orEmpty()
+        val primaryKey = if (isStreamFieldStripped(strippedPageFields, "stepPageBounds", "step_page_bounds")) {
+            "stepsPageBounds"
+        } else {
+            "stepPageBounds"
+        }
+        return try {
+            sendWithBoundsKey(primaryKey)
+            logStepSyncDiag(
+                "StepSync PageUpdate cid=$cidTag target=$targetTag range=$startIndex..${endIndexExclusive ?: -1} ok=true t=${currentTimeMillis() - reqStartMs}ms"
             )
             true
         } catch (e: AntigravityRpcError.Unauthorized) {
             throw e
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                mutateCapabilityProfile(targetUuid) { it.recordMethodUnsupported("RequestAgentStatePageUpdate") }
+            } else if (primaryKey == "stepPageBounds" && e is AntigravityRpcError.HttpError) {
+                val unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(e.body)
+                if (unknownField != null &&
+                    (unknownField.equals("stepPageBounds", ignoreCase = true) ||
+                        unknownField.equals("step_page_bounds", ignoreCase = true))
+                ) {
+                    mutateCapabilityProfile(targetUuid) {
+                        it.recordStrippedField(unknownField, "RequestAgentStatePageUpdate")
+                    }
+                    val retriedOk = runCatching { sendWithBoundsKey("stepsPageBounds") }.isSuccess
+                    if (retriedOk) {
+                        logStepSyncDiag(
+                            "StepSync PageUpdate cid=$cidTag target=$targetTag range=$startIndex..${endIndexExclusive ?: -1} ok=true key=stepsPageBounds t=${currentTimeMillis() - reqStartMs}ms"
+                        )
+                        return true
+                    }
+                }
+            }
+            logStepSyncDiag(
+                "StepSync PageUpdate cid=$cidTag target=$targetTag range=$startIndex..${endIndexExclusive ?: -1} ok=false err=${e.message?.take(80)} t=${currentTimeMillis() - reqStartMs}ms"
+            )
             false
         }
     }
@@ -4561,7 +4610,7 @@ public class AntigravityKmpRpcClient(
         var lastError: Throwable? = null
         var variantIndex = 0
         var appendedBackendTypeFallback = false
-        var allowTailPagingForCanonical = knownStepCount >= 60 &&
+        var allowTailPagingForCanonical = (knownStepCount >= 60 || (isRemoteCloud && knownStepCount == 0)) &&
             onPartialSteps != null &&
             !isBackgroundPreload &&
             !initialProfile.isMethodKnownUnsupported("RequestAgentStatePageUpdate")
@@ -4582,21 +4631,31 @@ public class AntigravityKmpRpcClient(
                 }
                 val currentStripped = currentProfile.strippedFieldsByMethod["StreamAgentStateUpdates"].orEmpty()
                 val subscriberId = "pocket-${randomUuidV4()}"
-                val activeTailStartIndex: Int? = if (
-                    legacyBackendField == null &&
+                val canUsePageBounds = legacyBackendField == null &&
                     allowTailPagingForCanonical &&
                     !currentProfile.isMethodKnownUnsupported("RequestAgentStatePageUpdate") &&
                     !isStreamFieldStripped(currentStripped, "initialStepsPageBounds", "initial_steps_page_bounds")
-                ) {
+                val activeTailStartIndex: Int? = if (canUsePageBounds && knownStepCount >= 60) {
                     max(0, knownStepCount - 50).takeIf { it > 0 }
                 } else {
                     null
                 }
+                val activeTailEndExclusive: Int? = if (
+                    canUsePageBounds && activeTailStartIndex == null && isRemoteCloud && knownStepCount == 0
+                ) {
+                    // 1-step metadata probe `[0, 1)`: learns exact `totalLength` without forcing Desktop
+                    // to serialize a multi-MB Cloud conversation before flushing Frame 1.
+                    1
+                } else {
+                    null
+                }
+                val isMetadataProbe = activeTailStartIndex == null && activeTailEndExclusive != null
                 val variant = buildAgentStateUpdatesRequestBody(
                     cascadeId = cascadeId,
                     subscriberId = subscriberId,
                     strippedFields = currentStripped,
                     tailStartIndex = activeTailStartIndex,
+                    tailEndIndexExclusive = activeTailEndExclusive,
                     legacyBackendField = legacyBackendField,
                 )
 
@@ -4604,8 +4663,10 @@ public class AntigravityKmpRpcClient(
                 var reportedTotalLength: Int? = null
                 var sawMainTrajectory = false
                 var settledByEmptyGrace = false
-                var didRequestBackfill = false
+                var didRequestTailSlice = false
+                var didRequestFullBackfill = false
                 var backfillFailed = false
+                var probeFallbackRequired = false
                 var settleJob: Job? = null
                 var lastPartialEmitMs = 0L
 
@@ -4651,6 +4712,30 @@ public class AntigravityKmpRpcClient(
                                         throw SnapshotCompleteSignal()
                                     }
                                     if (stepsByIndex.isNotEmpty()) {
+                                        // Metadata-probe Phase 1: Frame 1 returned only Step 0 + exact `totalLength`.
+                                        // Do not flash Step 0 alone; immediately pull the latest 40 steps (or all if <= 50).
+                                        if (isMetadataProbe && !didRequestTailSlice && totalLen != null && totalLen > 1 && stepsByIndex.size <= 1) {
+                                            didRequestTailSlice = true
+                                            val pageStart = if (totalLen <= 50) 0 else max(0, totalLen - 40)
+                                            if (pageStart == 0) {
+                                                didRequestFullBackfill = true
+                                            }
+                                            val ok = requestAgentStatePageUpdate(
+                                                cascadeId = cascadeId,
+                                                subscriberId = subscriberId,
+                                                startIndex = pageStart,
+                                                endIndexExclusive = totalLen,
+                                                isRemoteCloud = isRemoteCloud,
+                                                targetUuid = targetUuid,
+                                            )
+                                            if (!ok) {
+                                                probeFallbackRequired = true
+                                                settleJob?.cancel()
+                                                throw SnapshotSettleCancel()
+                                            }
+                                            armSettle(backfillSettleWindowMs, isEmptyGrace = false)
+                                            return@collect
+                                        }
                                         if (onPartialSteps != null) {
                                             val nowMs = currentTimeMillis()
                                             if (lastPartialEmitMs == 0L || (nowMs - lastPartialEmitMs) >= 60L) {
@@ -4658,10 +4743,17 @@ public class AntigravityKmpRpcClient(
                                                 onPartialSteps(stepsByIndex.values.sortedBy { it.stepIndex })
                                             }
                                         }
-                                        // If tail-first paging delivered recent steps (`stepsByIndex.size < totalLen`),
-                                        // expand the window to `[0, totalLen)` on the same open stream immediately.
-                                        if (activeTailStartIndex != null && !didRequestBackfill && totalLen != null && stepsByIndex.size < totalLen) {
-                                            didRequestBackfill = true
+                                        var customSettleMs: Long? = null
+                                        // Expand window to `[0, totalLen)` on the same open stream immediately.
+                                        if ((activeTailStartIndex != null || (isMetadataProbe && didRequestTailSlice)) &&
+                                            !didRequestFullBackfill &&
+                                            totalLen != null &&
+                                            stepsByIndex.size < totalLen
+                                        ) {
+                                            didRequestFullBackfill = true
+                                            if (isMetadataProbe && totalLen > 50) {
+                                                customSettleMs = 2_500L
+                                            }
                                             val targetCollector = collectorJob
                                             launch {
                                                 val ok = requestAgentStatePageUpdate(
@@ -4679,16 +4771,39 @@ public class AntigravityKmpRpcClient(
                                                 }
                                             }
                                         }
-                                        val windowMs = if (didRequestBackfill && !backfillFailed) {
+                                        val windowMs = customSettleMs ?: if (didRequestFullBackfill && !backfillFailed) {
                                             backfillSettleWindowMs
                                         } else {
                                             partialStepsSettleWindowMs
                                         }
                                         armSettle(windowMs, isEmptyGrace = false)
+                                    } else if (isMetadataProbe && totalLen != null && totalLen > 0 && !didRequestTailSlice) {
+                                        didRequestTailSlice = true
+                                        val pageStart = if (totalLen <= 50) 0 else max(0, totalLen - 40)
+                                        if (pageStart == 0) {
+                                            didRequestFullBackfill = true
+                                        }
+                                        val targetCollector = collectorJob
+                                        launch {
+                                            val ok = requestAgentStatePageUpdate(
+                                                cascadeId = cascadeId,
+                                                subscriberId = subscriberId,
+                                                startIndex = pageStart,
+                                                endIndexExclusive = totalLen,
+                                                isRemoteCloud = isRemoteCloud,
+                                                targetUuid = targetUuid,
+                                            )
+                                            if (!ok) {
+                                                probeFallbackRequired = true
+                                                settleJob?.cancel()
+                                                targetCollector?.cancel(SnapshotSettleCancel())
+                                            }
+                                        }
+                                        armSettle(backfillSettleWindowMs, isEmptyGrace = false)
                                     } else if (activeTailStartIndex != null && totalLen != null && totalLen > 0 && totalLen <= activeTailStartIndex) {
                                         // Stale summary stepCount overshot actual totalLength: immediately expand window to 0.
-                                        if (!didRequestBackfill) {
-                                            didRequestBackfill = true
+                                        if (!didRequestFullBackfill) {
+                                            didRequestFullBackfill = true
                                             val ok = requestAgentStatePageUpdate(
                                                 cascadeId = cascadeId,
                                                 subscriberId = subscriberId,
@@ -4724,6 +4839,11 @@ public class AntigravityKmpRpcClient(
                         true
                     } == null
 
+                    if (probeFallbackRequired) {
+                        allowTailPagingForCanonical = false
+                        fieldStripRetries += 1
+                        continue
+                    }
                     if (stepsByIndex.isNotEmpty()) {
                         mutateCapabilityProfile(targetUuid) { it.recordMethodSupported("StreamAgentStateUpdates") }
                         return AgentStateStreamOutcome.Snapshot(stepsByIndex.values.sortedBy { it.stepIndex })
