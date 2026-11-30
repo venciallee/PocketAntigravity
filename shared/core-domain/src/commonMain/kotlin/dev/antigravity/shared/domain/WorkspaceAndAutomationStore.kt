@@ -13,13 +13,16 @@ import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
 import dev.antigravity.shared.protocol.HostCapability
+import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.currentTimeMillis
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.Throws
 import kotlin.random.Random
 
 public data class WorkspaceAndAutomationState(
@@ -135,6 +138,35 @@ public class WorkspaceAndAutomationStore(
         _state.update { it.copy(newProjectDraft = transform(it.newProjectDraft)) }
     }
 
+    @Throws(Throwable::class)
+    public suspend fun refreshAutomations(
+        client: AntigravityKmpRpcClient?,
+        silent: Boolean = false,
+    ): List<AutomationItem> {
+        if (client == null) return _state.value.automations
+        return try {
+            val remote = client.listAutomations()
+            _state.update { prev ->
+                prev.copy(
+                    automations = remote,
+                    selectedAutomationId = prev.selectedAutomationId.takeIf { id ->
+                        remote.any { it.id == id }
+                    } ?: remote.firstOrNull()?.id.orEmpty(),
+                    lastCapabilityError = null,
+                )
+            }
+            remote
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (!silent) {
+                recordCapabilityError(ProtocolCompatibilityEngine.formatUserFacingRpcError(e))
+            }
+            _state.value.automations
+        }
+    }
+
+    @Throws(Throwable::class)
     public suspend fun createProject(
         client: AntigravityKmpRpcClient?,
         draft: NewProjectDraft = _state.value.newProjectDraft,
@@ -204,6 +236,7 @@ public class WorkspaceAndAutomationStore(
         return optimistic
     }
 
+    @Throws(Throwable::class)
     public suspend fun createAutomationFromPrompt(
         client: AntigravityKmpRpcClient?,
         prompt: String,
@@ -257,6 +290,7 @@ public class WorkspaceAndAutomationStore(
         return optimistic
     }
 
+    @Throws(Throwable::class)
     public suspend fun runAutomationNow(
         client: AntigravityKmpRpcClient?,
         automationId: String,
@@ -288,6 +322,7 @@ public class WorkspaceAndAutomationStore(
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun resumeAutomation(
         client: AntigravityKmpRpcClient?,
         automationId: String,
@@ -314,16 +349,22 @@ public class WorkspaceAndAutomationStore(
                 lastCapabilityError = null,
             )
         }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
         performLiveCapabilityWrite(
             client = client,
             capability = HostCapability.SIDECAR_AUTOMATIONS,
             onUnsupported = ::recordCapabilityError,
             rollback = { _state.update { it.copy(automations = previous) } },
         ) { rpc ->
-            rpc.setAutomationPaused(automationId = automationId, paused = false)
+            rpc.setAutomationPaused(
+                automationId = automationId,
+                paused = false,
+                instanceUuidOverride = targetOrigin,
+            )
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun pauseAutomation(
         client: AntigravityKmpRpcClient?,
         automationId: String,
@@ -347,13 +388,18 @@ public class WorkspaceAndAutomationStore(
                 lastCapabilityError = null,
             )
         }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
         performLiveCapabilityWrite(
             client = client,
             capability = HostCapability.SIDECAR_AUTOMATIONS,
             onUnsupported = ::recordCapabilityError,
             rollback = { _state.update { it.copy(automations = previous) } },
         ) { rpc ->
-            rpc.setAutomationPaused(automationId = automationId, paused = true)
+            rpc.setAutomationPaused(
+                automationId = automationId,
+                paused = true,
+                instanceUuidOverride = targetOrigin,
+            )
         }
     }
 
@@ -361,6 +407,7 @@ public class WorkspaceAndAutomationStore(
         _state.update { it.copy(selectedAutomationId = automationId) }
     }
 
+    @Throws(Throwable::class)
     public suspend fun updateAutomation(
         client: AntigravityKmpRpcClient?,
         automationId: String,
@@ -402,16 +449,25 @@ public class WorkspaceAndAutomationStore(
                 lastCapabilityError = null,
             )
         }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
         performLiveCapabilityWrite(
             client = client,
             capability = HostCapability.SIDECAR_AUTOMATIONS,
             onUnsupported = ::recordCapabilityError,
             rollback = { _state.update { it.copy(automations = previous) } },
         ) { rpc ->
-            rpc.setAutomationPaused(automationId = automationId, paused = section == AutomationSectionKind.PAUSED)
+            rpc.updateAutomation(
+                automationId = automationId,
+                displayName = trimmedTitle,
+                prompt = trimmedPrompt,
+                projectSlug = projectSlug,
+                paused = section == AutomationSectionKind.PAUSED,
+                instanceUuidOverride = targetOrigin,
+            )
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun deleteAutomation(
         client: AntigravityKmpRpcClient?,
         automationId: String,
@@ -440,6 +496,7 @@ public class WorkspaceAndAutomationStore(
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun retryAutomationRun(
         client: AntigravityKmpRpcClient?,
         automationId: String,

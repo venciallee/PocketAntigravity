@@ -1,0 +1,1647 @@
+package dev.antigravity.shared.protocol
+
+import dev.antigravity.shared.model.AgentPermissionPreset
+import dev.antigravity.shared.model.AntigravityCloudDetector
+import dev.antigravity.shared.model.AutomationItem
+import dev.antigravity.shared.model.AutomationSectionKind
+import dev.antigravity.shared.model.CascadeSummary
+import dev.antigravity.shared.model.CascadeUserInteractionPayload
+import dev.antigravity.shared.model.ComposerAttachmentChip
+import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.GitHubRepoItem
+import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.ProjectWorkspace
+import dev.antigravity.shared.model.RequestedInteraction
+import kotlin.math.max
+
+/**
+ * Binary Protobuf encoder/decoder & streaming frame parser for direct 1-hop Google OnePlatform
+ * `https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/<Method>`
+ * RPCs, matching Chrome Remote Control's `RemoteAgents` (`Mc2QKe`) wire format.
+ *
+ * Covers:
+ * - Cloud conversations & projects: `ListConversations`, `ListProjects`, `CreateProject`,
+ *   `ListAvailableResources`, `UpsertConversationConfig`, `DeleteConversation`
+ * - Cloud automations (Remote Triggers): `ListTriggers`, `CreateTrigger`, `UpdateTrigger`,
+ *   `RunTrigger`, `DeleteTrigger`
+ * - Cloud messaging, interactions & streaming: `EnsureEnvironment`, `StartCascade`,
+ *   `SendUserCascadeMessage`, `HandleCascadeUserInteraction`, `CancelCascade`,
+ *   `StreamAgentStateUpdates` + incremental `PbStreamParser`
+ */
+public object DirectOnePlatformCodec {
+
+    public const val CLOUD_TRIGGER_ID_PREFIX: String = "cloud:"
+    public const val CLOUD_TRIGGER_ORIGIN_UUID: String = "cloud:aicode"
+    public const val STANDALONE_PROJECT_ID: String = "outside-of-project"
+
+    public fun isCloudTriggerAutomationId(automationId: String, originInstanceUuid: String? = null): Boolean =
+        originInstanceUuid == CLOUD_TRIGGER_ORIGIN_UUID || automationId.startsWith(CLOUD_TRIGGER_ID_PREFIX)
+
+    public fun stripCloudTriggerPrefix(automationId: String): String =
+        if (automationId.startsWith(CLOUD_TRIGGER_ID_PREFIX)) {
+            automationId.removePrefix(CLOUD_TRIGGER_ID_PREFIX)
+        } else {
+            automationId
+        }
+
+    // MARK: - Protobuf Wire Builder Primitives
+
+    internal class ProtoWriter {
+        private val chunks = ArrayList<ByteArray>(16)
+        private var totalSize = 0
+
+        fun writeTag(fieldNumber: Int, wireType: Int) {
+            val raw = ((fieldNumber.toULong() shl 3) or (wireType.toULong() and 0x07UL))
+            append(ProtobufStepCodec.encodeVarint(raw))
+        }
+
+        fun writeVarintField(fieldNumber: Int, value: ULong, writeIfZero: Boolean = false) {
+            if (value == 0UL && !writeIfZero) return
+            writeTag(fieldNumber, 0)
+            append(ProtobufStepCodec.encodeVarint(value))
+        }
+
+        fun writeInt32Field(fieldNumber: Int, value: Int, writeIfZero: Boolean = false) {
+            if (value == 0 && !writeIfZero) return
+            writeTag(fieldNumber, 0)
+            append(ProtobufStepCodec.encodeVarint(value.toLong().toULong()))
+        }
+
+        fun writeInt64Field(fieldNumber: Int, value: Long, writeIfZero: Boolean = false) {
+            if (value == 0L && !writeIfZero) return
+            writeTag(fieldNumber, 0)
+            append(ProtobufStepCodec.encodeVarint(value.toULong()))
+        }
+
+        fun writeBoolField(fieldNumber: Int, value: Boolean, writeIfFalse: Boolean = false) {
+            if (!value && !writeIfFalse) return
+            writeTag(fieldNumber, 0)
+            append(byteArrayOf(if (value) 1 else 0))
+        }
+
+        fun writeStringField(fieldNumber: Int, value: String?, writeIfEmpty: Boolean = false) {
+            val s = value ?: return
+            if (s.isEmpty() && !writeIfEmpty) return
+            val bytes = s.encodeToByteArray()
+            writeTag(fieldNumber, 2)
+            append(ProtobufStepCodec.encodeVarint(bytes.size.toULong()))
+            append(bytes)
+        }
+
+        fun writeBytesField(fieldNumber: Int, value: ByteArray?, writeIfEmpty: Boolean = false) {
+            val bytes = value ?: return
+            if (bytes.isEmpty() && !writeIfEmpty) return
+            writeTag(fieldNumber, 2)
+            append(ProtobufStepCodec.encodeVarint(bytes.size.toULong()))
+            append(bytes)
+        }
+
+        fun writeMessageField(fieldNumber: Int, payload: ByteArray, writeIfEmpty: Boolean = false) {
+            if (payload.isEmpty() && !writeIfEmpty) return
+            writeTag(fieldNumber, 2)
+            append(ProtobufStepCodec.encodeVarint(payload.size.toULong()))
+            append(payload)
+        }
+
+        fun writeTimestampField(fieldNumber: Int, epochMs: Long) {
+            if (epochMs <= 0L) return
+            val secs = epochMs / 1000L
+            val nanos = ((epochMs % 1000L) * 1_000_000L).toInt()
+            val sub = ProtoWriter().apply {
+                writeInt64Field(1, secs)
+                writeInt32Field(2, nanos)
+            }.toByteArray()
+            writeMessageField(fieldNumber, sub)
+        }
+
+        private fun append(bytes: ByteArray) {
+            if (bytes.isEmpty()) return
+            chunks.add(bytes)
+            totalSize += bytes.size
+        }
+
+        fun toByteArray(): ByteArray {
+            if (totalSize == 0) return ByteArray(0)
+            val out = ByteArray(totalSize)
+            var pos = 0
+            for (c in chunks) {
+                c.copyInto(out, pos)
+                pos += c.size
+            }
+            return out
+        }
+    }
+
+    private class Reader(private val data: ByteArray) {
+        private val offsetRef = IntArray(1)
+
+        val hasRemaining: Boolean get() = offsetRef[0] < data.size
+
+        fun readTag(): Pair<Int, Int>? {
+            val raw = ProtobufStepCodec.readVarint(data, offsetRef) ?: return null
+            return (raw shr 3).toInt() to (raw and 0x07UL).toInt()
+        }
+
+        fun readVarint(): ULong? = ProtobufStepCodec.readVarint(data, offsetRef)
+
+        fun readLengthDelimited(): ByteArray? {
+            val len = readVarint()?.toInt() ?: return null
+            if (len < 0 || offsetRef[0] + len > data.size) {
+                offsetRef[0] = data.size
+                return null
+            }
+            val slice = data.copyOfRange(offsetRef[0], offsetRef[0] + len)
+            offsetRef[0] += len
+            return slice
+        }
+
+        fun readString(): String? = readLengthDelimited()?.decodeToString()
+
+        fun skipField(wireType: Int) {
+            when (wireType) {
+                0 -> readVarint()
+                1 -> offsetRef[0] = minOf(data.size, offsetRef[0] + 8)
+                2 -> {
+                    val len = readVarint()?.toInt() ?: (data.size - offsetRef[0])
+                    offsetRef[0] = minOf(data.size, offsetRef[0] + max(0, len))
+                }
+                5 -> offsetRef[0] = minOf(data.size, offsetRef[0] + 4)
+                else -> offsetRef[0] = data.size
+            }
+        }
+    }
+
+    private fun decodeTimestampEpochMs(data: ByteArray): Long? {
+        val r = Reader(data)
+        var secs: Long? = null
+        var nanos = 0L
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 0 -> secs = r.readVarint()?.toLong()
+                field == 2 && wire == 0 -> nanos = r.readVarint()?.toLong() ?: 0L
+                else -> r.skipField(wire)
+            }
+        }
+        val s = secs ?: return null
+        if (s <= 946_684_800L) return null
+        return s * 1000L + nanos / 1_000_000L
+    }
+
+    // MARK: - Enum Wire Mappers
+
+    public fun permissionPresetEnumNumber(preset: AgentPermissionPreset?): Int = when (preset) {
+        AgentPermissionPreset.DEFAULT_POLICY -> 1
+        AgentPermissionPreset.REQUEST_REVIEW -> 2
+        AgentPermissionPreset.TURBO -> 3
+        AgentPermissionPreset.AUTO -> 6
+        AgentPermissionPreset.INHERIT_GLOBAL, null -> 0
+    }
+
+    public fun permissionScopeEnumNumber(scope: String): Int {
+        val upper = scope.uppercase()
+        return when {
+            upper.contains("ONCE") -> 1
+            upper.contains("CONVERSATION") || upper.contains("TURN") -> 2
+            upper.contains("WORKSPACE") -> 3
+            upper.contains("GLOBAL") || upper.contains("ALWAYS") -> 4
+            upper.contains("PROJECT") -> 5
+            else -> 1
+        }
+    }
+
+    // MARK: - 1. Cloud Conversations (`ListConversations`)
+
+    public data class DirectCloudConversationsPage(
+        public val summaries: List<CascadeSummary>,
+        public val nextPageToken: String,
+    )
+
+    public fun encodeListConversationsRequest(
+        pageSize: Int = 100,
+        pageToken: String? = null,
+        projectId: String? = null,
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, pageToken)
+        writeInt32Field(2, pageSize)
+        writeStringField(4, projectId)
+    }.toByteArray()
+
+    public fun decodeListConversationsResponse(
+        data: ByteArray,
+        cloudProjectsById: Map<String, ProjectWorkspace> = emptyMap(),
+        nowEpochMs: Long = currentTimeMillis(),
+    ): DirectCloudConversationsPage {
+        val r = Reader(data)
+        val summaries = mutableListOf<CascadeSummary>()
+        var nextPageToken = ""
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    decodeConversationSummary(sub, cloudProjectsById, nowEpochMs)?.let { summaries.add(it) }
+                }
+                field == 2 && wire == 2 -> {
+                    nextPageToken = r.readString().orEmpty()
+                }
+                else -> r.skipField(wire)
+            }
+        }
+        return DirectCloudConversationsPage(
+            summaries = summaries,
+            nextPageToken = nextPageToken,
+        )
+    }
+
+    private fun decodeConversationSummary(
+        data: ByteArray,
+        cloudProjectsById: Map<String, ProjectWorkspace>,
+        nowEpochMs: Long,
+    ): CascadeSummary? {
+        val r = Reader(data)
+        var summaryText = ""
+        var stepCount = 0
+        var lastModifiedMs: Long? = null
+        var createdMs: Long? = null
+        var trajectoryId = ""
+        var rawRunStatus = 0
+        var hasWaitingSteps = false
+        var primaryWorkspaceUri = ""
+        var branchName: String? = null
+        var annotTitle: String? = null
+        var isArchived = false
+        var isPinned = false
+        var markedAsUnread = false
+        var lastUserViewTimeMs: Long? = null
+        var annotProjectId: String? = null
+        var metaProjectId: String? = null
+        var killed = false
+        var lastUserInputStepIndex = 0
+
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> summaryText = r.readString().orEmpty().trim()
+                field == 2 && wire == 0 -> stepCount = r.readVarint()?.toInt() ?: 0
+                field == 3 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    lastModifiedMs = decodeTimestampEpochMs(sub)
+                }
+                field == 4 && wire == 2 -> trajectoryId = r.readString().orEmpty().trim()
+                field == 5 && wire == 0 -> rawRunStatus = r.readVarint()?.toInt() ?: 0
+                field == 7 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    createdMs = decodeTimestampEpochMs(sub)
+                }
+                field == 8 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    if (sub.isNotEmpty()) hasWaitingSteps = true
+                }
+                field == 9 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    val (wsUri, wsBranch) = decodeWorkspaceProto(sub)
+                    if (primaryWorkspaceUri.isEmpty() && wsUri.isNotEmpty()) {
+                        primaryWorkspaceUri = wsUri
+                    }
+                    if (branchName == null && !wsBranch.isNullOrEmpty()) {
+                        branchName = wsBranch
+                    }
+                }
+                field == 15 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    val ar = Reader(sub)
+                    while (ar.hasRemaining) {
+                        val (af, aw) = ar.readTag() ?: break
+                        when {
+                            af == 1 && aw == 2 -> {
+                                val t = ar.readString()?.trim()
+                                if (!t.isNullOrEmpty()) annotTitle = t
+                            }
+                            af == 4 && aw == 0 -> isArchived = (ar.readVarint() ?: 0UL) != 0UL
+                            af == 7 && aw == 2 -> {
+                                val ts = ar.readLengthDelimited() ?: break
+                                lastUserViewTimeMs = decodeTimestampEpochMs(ts)
+                            }
+                            af == 8 && aw == 0 -> markedAsUnread = (ar.readVarint() ?: 0UL) != 0UL
+                            af == 12 && aw == 0 -> isPinned = (ar.readVarint() ?: 0UL) != 0UL
+                            af == 23 && aw == 2 -> {
+                                val p = ar.readString()?.trim()
+                                if (!p.isNullOrEmpty()) annotProjectId = p
+                            }
+                            else -> ar.skipField(aw)
+                        }
+                    }
+                }
+                field == 16 && wire == 0 -> lastUserInputStepIndex = r.readVarint()?.toInt() ?: 0
+                field == 17 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    val mr = Reader(sub)
+                    while (mr.hasRemaining) {
+                        val (mf, mw) = mr.readTag() ?: break
+                        when {
+                            mf == 1 && mw == 2 -> {
+                                val wsBytes = mr.readLengthDelimited() ?: break
+                                val (wsUri, wsBranch) = decodeWorkspaceProto(wsBytes)
+                                if (primaryWorkspaceUri.isEmpty() && wsUri.isNotEmpty()) {
+                                    primaryWorkspaceUri = wsUri
+                                }
+                                if (branchName == null && !wsBranch.isNullOrEmpty()) {
+                                    branchName = wsBranch
+                                }
+                            }
+                            mf == 2 && mw == 2 -> {
+                                val ts = mr.readLengthDelimited() ?: break
+                                if (createdMs == null) createdMs = decodeTimestampEpochMs(ts)
+                            }
+                            mf == 7 && mw == 2 -> {
+                                val uri = mr.readString()?.trim().orEmpty()
+                                if (primaryWorkspaceUri.isEmpty() && uri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(uri)) {
+                                    primaryWorkspaceUri = uri
+                                }
+                            }
+                            mf == 18 && mw == 2 -> {
+                                val p = mr.readString()?.trim()
+                                if (!p.isNullOrEmpty()) metaProjectId = p
+                            }
+                            else -> mr.skipField(mw)
+                        }
+                    }
+                }
+                field == 23 && wire == 0 -> killed = (r.readVarint() ?: 0UL) != 0UL
+                else -> r.skipField(wire)
+            }
+        }
+
+        if (trajectoryId.isEmpty()) return null
+        if (killed && rawRunStatus == 0) return null
+
+        val effectiveStepCount = max(stepCount, if (lastUserInputStepIndex > 0) lastUserInputStepIndex + 1 else 0)
+        val rawProjectId = (annotProjectId ?: metaProjectId)?.takeIf {
+            it.isNotEmpty() && !it.equals(STANDALONE_PROJECT_ID, ignoreCase = true)
+        }
+        val matchedProject = resolveCloudProject(
+            cloudProjectId = rawProjectId,
+            workspaceUri = primaryWorkspaceUri,
+            cloudProjectsById = cloudProjectsById,
+        )
+
+        val effectiveWorkspaceUri = matchedProject?.workspaceUri
+            ?: primaryWorkspaceUri
+                .takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(it) && !AntigravityCloudDetector.isPlaygroundScratchUri(it) }
+                ?.let { AntigravityCloudDetector.normalizeWorkspaceUri(it, isCloud = true) }
+            ?: ""
+
+        val effectiveProjectSlug = matchedProject?.name
+            ?: effectiveWorkspaceUri.takeIf { it.isNotEmpty() }?.let { uri ->
+                AntigravityCloudDetector.extractCloudLocationLabel(uri)
+                    ?: uri.substringAfterLast('/').takeIf { it.isNotEmpty() }
+            }
+            ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+
+        val chosenTitle = annotTitle?.takeIf { it.isNotEmpty() }
+            ?: summaryText.takeIf { it.isNotEmpty() }
+        val hasResolvedTitle = !chosenTitle.isNullOrEmpty()
+        val displayTitle = chosenTitle ?: "Cloud Task ${trajectoryId.substringAfterLast('/').take(8)}"
+
+        val status = when {
+            hasWaitingSteps -> CortexStepStatus.WAITING
+            rawRunStatus == 2 || rawRunStatus == 4 -> CortexStepStatus.IN_PROGRESS
+            rawRunStatus == 3 -> CortexStepStatus.CANCELLED
+            rawRunStatus == 1 -> CortexStepStatus.DONE
+            else -> if (effectiveStepCount > 0) CortexStepStatus.DONE else CortexStepStatus.UNSPECIFIED
+        }
+
+        val updatedMs = lastModifiedMs ?: createdMs ?: nowEpochMs
+        val isUnread = when {
+            status == CortexStepStatus.IN_PROGRESS || status == CortexStepStatus.PENDING -> false
+            markedAsUnread || status == CortexStepStatus.WAITING -> true
+            lastUserViewTimeMs != null -> (updatedMs - lastUserViewTimeMs) > 500L
+            else -> false
+        }
+
+        val statusSubtitle = when {
+            status == CortexStepStatus.IN_PROGRESS || status == CortexStepStatus.PENDING -> "Running"
+            status == CortexStepStatus.WAITING || status == CortexStepStatus.BLOCKED -> "Waiting for approval"
+            status == CortexStepStatus.ERROR -> "Needs attention"
+            status == CortexStepStatus.CANCELLED -> "Cancelled"
+            isUnread -> "Unread"
+            effectiveStepCount > 0 -> "$effectiveStepCount steps"
+            else -> "Idle"
+        }
+
+        return CascadeSummary(
+            cascadeId = trajectoryId,
+            title = displayTitle,
+            workspaceUri = effectiveWorkspaceUri,
+            projectSlug = effectiveProjectSlug,
+            branchName = branchName ?: matchedProject?.activeBranch ?: "main",
+            stepCount = effectiveStepCount,
+            status = status,
+            updatedAtEpochMs = updatedMs,
+            relativeTimeLabel = formatRelativeTimeLabel(updatedMs, nowEpochMs),
+            statusSubtitle = statusSubtitle,
+            isPinned = isPinned,
+            isArchived = isArchived,
+            isUnread = isUnread,
+            currentStepIndex = max(1, effectiveStepCount),
+            totalSteps = max(1, effectiveStepCount),
+            isCloud = true,
+            cloudProjectId = matchedProject?.cloudProjectId ?: matchedProject?.id ?: rawProjectId,
+            originInstanceUuid = null,
+            originHostName = "Antigravity",
+            hasResolvedTitle = hasResolvedTitle,
+            lastUserViewTimeEpochMs = lastUserViewTimeMs,
+        )
+    }
+
+    private fun decodeWorkspaceProto(data: ByteArray): Pair<String, String?> {
+        val r = Reader(data)
+        var folderUri = ""
+        var gitRootUri = ""
+        var branch: String? = null
+        while (r.hasRemaining) {
+            val (f, w) = r.readTag() ?: break
+            when {
+                f == 1 && w == 2 -> folderUri = r.readString().orEmpty().trim()
+                f == 2 && w == 2 -> gitRootUri = r.readString().orEmpty().trim()
+                f == 4 && w == 2 -> branch = r.readString()?.trim()?.takeIf { it.isNotEmpty() }
+                else -> r.skipField(w)
+            }
+        }
+        val bestUri = folderUri.ifEmpty { gitRootUri }
+        return bestUri to branch
+    }
+
+    private fun resolveCloudProject(
+        cloudProjectId: String?,
+        workspaceUri: String,
+        cloudProjectsById: Map<String, ProjectWorkspace>,
+    ): ProjectWorkspace? {
+        if (cloudProjectsById.isEmpty()) return null
+        if (!cloudProjectId.isNullOrEmpty()) {
+            cloudProjectsById[cloudProjectId]?.let { return it }
+            val norm = cloudProjectId.removePrefix("projects/").lowercase()
+            cloudProjectsById.values.firstOrNull { cp ->
+                val cid = (cp.cloudProjectId ?: cp.id).removePrefix("projects/").lowercase()
+                cid == norm || cp.id.removePrefix("projects/").lowercase() == norm
+            }?.let { return it }
+        }
+        if (workspaceUri.isNotEmpty()) {
+            cloudProjectsById.values.firstOrNull {
+                it.workspaceUri.equals(workspaceUri, ignoreCase = true)
+            }?.let { return it }
+            val label = AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri)
+            if (!label.isNullOrEmpty()) {
+                cloudProjectsById.values.firstOrNull { cp ->
+                    cp.name.equals(label, ignoreCase = true) ||
+                        AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri).equals(label, ignoreCase = true)
+                }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    // MARK: - 2. Cloud Projects & Resources (`ListProjects`, `CreateProject`, `ListAvailableResources`)
+
+    public fun encodeListProjectsRequest(): ByteArray = ByteArray(0)
+
+    public fun decodeListProjectsResponse(data: ByteArray): List<ProjectWorkspace> {
+        val r = Reader(data)
+        val projects = mutableListOf<ProjectWorkspace>()
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            if (field == 1 && wire == 2) {
+                val sub = r.readLengthDelimited() ?: break
+                decodeProjectProto(sub)?.let { projects.add(it) }
+            } else {
+                r.skipField(wire)
+            }
+        }
+        return projects
+    }
+
+    public fun decodeCreateProjectResponse(data: ByteArray): ProjectWorkspace? {
+        val r = Reader(data)
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            if (field == 1 && wire == 2) {
+                val sub = r.readLengthDelimited() ?: break
+                return decodeProjectProto(sub)
+            } else {
+                r.skipField(wire)
+            }
+        }
+        return null
+    }
+
+    public fun encodeCreateProjectRequest(
+        projectId: String,
+        title: String,
+        setupScript: String = "",
+        githubRepoFullName: String? = null,
+        driveLinks: List<String> = emptyList(),
+    ): ByteArray {
+        val projectBytes = ProtoWriter().apply {
+            writeStringField(1, projectId)
+            writeStringField(2, title)
+            if (!githubRepoFullName.isNullOrBlank()) {
+                val res = ProtoWriter().apply {
+                    writeStringField(1, "github")
+                    writeStringField(2, githubRepoFullName.trim())
+                    writeStringField(3, githubRepoFullName.trim())
+                }.toByteArray()
+                writeMessageField(5, res)
+            }
+            for (link in driveLinks) {
+                val trimmed = link.trim()
+                if (trimmed.isEmpty()) continue
+                val res = ProtoWriter().apply {
+                    writeStringField(1, "google_drive")
+                    writeStringField(2, trimmed)
+                    writeStringField(3, trimmed)
+                    writeStringField(4, trimmed)
+                }.toByteArray()
+                writeMessageField(5, res)
+            }
+            writeStringField(7, setupScript.trim().takeIf { it.isNotEmpty() })
+        }.toByteArray()
+        return ProtoWriter().apply {
+            writeMessageField(1, projectBytes)
+            writeStringField(2, projectId)
+        }.toByteArray()
+    }
+
+    public fun encodeListAvailableResourcesRequest(resourceType: String = "github"): ByteArray =
+        ProtoWriter().apply {
+            writeStringField(1, resourceType)
+        }.toByteArray()
+
+    public fun decodeListAvailableResourcesResponse(data: ByteArray): List<GitHubRepoItem> {
+        val r = Reader(data)
+        val repos = mutableListOf<GitHubRepoItem>()
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            if (field == 1 && wire == 2) {
+                val sub = r.readLengthDelimited() ?: break
+                decodeProjectResourceAsRepo(sub)?.let { repos.add(it) }
+            } else {
+                r.skipField(wire)
+            }
+        }
+        return repos
+    }
+
+    private fun decodeProjectProto(data: ByteArray): ProjectWorkspace? {
+        val r = Reader(data)
+        var projectId = ""
+        var title = ""
+        var archived = false
+        var repoDisplay: String? = null
+        var defaultBranch = "main"
+
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> projectId = r.readString().orEmpty().trim()
+                field == 2 && wire == 2 -> title = r.readString().orEmpty().trim()
+                field == 4 && wire == 0 -> archived = (r.readVarint() ?: 0UL) != 0UL
+                field == 5 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    val (resName, resBranch) = decodeProjectResourceLabel(sub)
+                    if (repoDisplay == null && !resName.isNullOrEmpty()) {
+                        repoDisplay = resName
+                    }
+                    if (!resBranch.isNullOrEmpty()) {
+                        defaultBranch = resBranch
+                    }
+                }
+                else -> r.skipField(wire)
+            }
+        }
+        if (projectId.isEmpty() || archived) return null
+        val displayName = title.ifEmpty { repoDisplay?.substringAfterLast('/') ?: projectId }
+        val slug = repoDisplay ?: projectId
+        val workspaceUri = "cloud://$slug"
+        return ProjectWorkspace(
+            id = projectId,
+            name = displayName,
+            pathDisplay = workspaceUri,
+            workspaceUri = workspaceUri,
+            runtime = ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity",
+            activeBranch = defaultBranch,
+            cloudProjectId = projectId,
+            originInstanceUuid = null,
+        )
+    }
+
+    private fun decodeProjectResourceLabel(data: ByteArray): Pair<String?, String?> {
+        val r = Reader(data)
+        var resourceId = ""
+        var displayName = ""
+        var url = ""
+        var defaultBranch: String? = null
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 2 && wire == 2 -> resourceId = r.readString().orEmpty().trim()
+                field == 3 && wire == 2 -> displayName = r.readString().orEmpty().trim()
+                field == 4 && wire == 2 -> url = r.readString().orEmpty().trim()
+                field == 13 && wire == 2 -> defaultBranch = r.readString()?.trim()?.takeIf { it.isNotEmpty() }
+                else -> r.skipField(wire)
+            }
+        }
+        val raw = displayName.ifEmpty { resourceId }.ifEmpty { url }
+        if (raw.isEmpty()) return null to defaultBranch
+        val cleaned = raw
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .removePrefix("cloud://")
+            .trim('/')
+            .removeSuffix(".git")
+        return cleaned.takeIf { it.isNotEmpty() } to defaultBranch
+    }
+
+    private fun decodeProjectResourceAsRepo(data: ByteArray): GitHubRepoItem? {
+        val r = Reader(data)
+        var resourceId = ""
+        var displayName = ""
+        var visibility = 0
+        var defaultBranch = "main"
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 2 && wire == 2 -> resourceId = r.readString().orEmpty().trim()
+                field == 3 && wire == 2 -> displayName = r.readString().orEmpty().trim()
+                field == 12 && wire == 0 -> visibility = r.readVarint()?.toInt() ?: 0
+                field == 13 && wire == 2 -> {
+                    val b = r.readString()?.trim()
+                    if (!b.isNullOrEmpty()) defaultBranch = b
+                }
+                else -> r.skipField(wire)
+            }
+        }
+        val fullName = displayName.ifEmpty { resourceId }
+        if (fullName.isEmpty()) return null
+        return GitHubRepoItem(
+            id = "repo-$fullName",
+            fullName = fullName,
+            visibilityLabel = if (visibility == 2) "Private" else "GitHub",
+            defaultBranch = defaultBranch,
+        )
+    }
+
+    // MARK: - 3. Cloud Automations / Remote Triggers (`ListTriggers`, `CreateTrigger`, `UpdateTrigger`, `RunTrigger`, `DeleteTrigger`)
+
+    public data class DirectCloudTriggersPage(
+        public val automations: List<AutomationItem>,
+        public val nextPageToken: String,
+    )
+
+    public fun encodeListTriggersRequest(
+        pageSize: Int = 50,
+        pageToken: String? = null,
+    ): ByteArray = ProtoWriter().apply {
+        writeInt32Field(1, pageSize)
+        writeStringField(2, pageToken)
+    }.toByteArray()
+
+    public fun decodeListTriggersResponse(
+        data: ByteArray,
+        cloudProjectsById: Map<String, ProjectWorkspace> = emptyMap(),
+        projectNameById: Map<String, String> = emptyMap(),
+        nowEpochMs: Long = currentTimeMillis(),
+    ): DirectCloudTriggersPage {
+        val r = Reader(data)
+        val items = mutableListOf<AutomationItem>()
+        var nextPageToken = ""
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    decodeTriggerProto(sub, cloudProjectsById, projectNameById, nowEpochMs)?.let { items.add(it) }
+                }
+                field == 2 && wire == 2 -> nextPageToken = r.readString().orEmpty()
+                else -> r.skipField(wire)
+            }
+        }
+        return DirectCloudTriggersPage(automations = items, nextPageToken = nextPageToken)
+    }
+
+    public fun decodeSingleTriggerResponse(
+        data: ByteArray,
+        cloudProjectsById: Map<String, ProjectWorkspace> = emptyMap(),
+        projectNameById: Map<String, String> = emptyMap(),
+        nowEpochMs: Long = currentTimeMillis(),
+    ): AutomationItem? {
+        val r = Reader(data)
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            if (field == 1 && wire == 2) {
+                val sub = r.readLengthDelimited() ?: break
+                return decodeTriggerProto(sub, cloudProjectsById, projectNameById, nowEpochMs)
+            } else {
+                r.skipField(wire)
+            }
+        }
+        return null
+    }
+
+    public fun encodeCreateTriggerRequest(
+        displayName: String,
+        prompt: String,
+        cronExpression: String,
+        projectId: String? = null,
+        timeZone: String? = null,
+        enabled: Boolean = true,
+    ): ByteArray {
+        val triggerBytes = encodeTriggerMessage(
+            triggerId = null,
+            state = if (enabled) 1 else 2,
+            displayName = displayName,
+            prompt = prompt,
+            optionId = "cron",
+            cronExpression = cronExpression,
+            timeZone = timeZone,
+            projectId = projectId,
+        )
+        return ProtoWriter().apply {
+            writeMessageField(1, triggerBytes)
+        }.toByteArray()
+    }
+
+    public fun encodeUpdateTriggerStateRequest(
+        triggerId: String,
+        paused: Boolean,
+    ): ByteArray {
+        val cleanId = stripCloudTriggerPrefix(triggerId)
+        val triggerBytes = ProtoWriter().apply {
+            writeStringField(1, cleanId)
+            writeInt32Field(3, if (paused) 2 else 1) // 1=ACTIVE, 2=PAUSED
+        }.toByteArray()
+        return ProtoWriter().apply {
+            writeMessageField(1, triggerBytes)
+            writeStringField(2, "state")
+        }.toByteArray()
+    }
+
+    public fun encodeUpdateTriggerRequest(
+        triggerId: String,
+        displayName: String? = null,
+        prompt: String? = null,
+        cronExpression: String? = null,
+        timeZone: String? = null,
+        projectId: String? = null,
+        paused: Boolean? = null,
+    ): ByteArray {
+        val cleanId = stripCloudTriggerPrefix(triggerId)
+        val mask = mutableListOf<String>()
+        if (paused != null) mask.add("state")
+        if (!displayName.isNullOrBlank()) mask.add("display_name")
+        if (!prompt.isNullOrBlank()) mask.add("prompt")
+        if (!cronExpression.isNullOrBlank()) mask.add("fields")
+        if (projectId != null) mask.add("project_id")
+
+        val triggerBytes = encodeTriggerMessage(
+            triggerId = cleanId,
+            state = paused?.let { if (it) 2 else 1 },
+            displayName = displayName,
+            prompt = prompt,
+            optionId = if (!cronExpression.isNullOrBlank()) "cron" else null,
+            cronExpression = cronExpression,
+            timeZone = timeZone,
+            projectId = projectId,
+        )
+        return ProtoWriter().apply {
+            writeMessageField(1, triggerBytes)
+            for (path in mask) {
+                writeStringField(2, path)
+            }
+        }.toByteArray()
+    }
+
+    public fun encodeRunTriggerRequest(triggerId: String): ByteArray =
+        ProtoWriter().apply {
+            writeStringField(1, stripCloudTriggerPrefix(triggerId))
+        }.toByteArray()
+
+    public fun encodeDeleteTriggerRequest(
+        triggerId: String,
+        abortActiveRuns: Boolean = true,
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, stripCloudTriggerPrefix(triggerId))
+        writeBoolField(2, abortActiveRuns)
+    }.toByteArray()
+
+    private fun encodeTriggerMessage(
+        triggerId: String?,
+        state: Int?,
+        displayName: String?,
+        prompt: String?,
+        optionId: String?,
+        cronExpression: String?,
+        timeZone: String?,
+        projectId: String?,
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, triggerId)
+        if (state != null && state > 0) writeInt32Field(3, state)
+        writeStringField(4, displayName)
+        writeStringField(5, prompt)
+        writeStringField(11, optionId)
+        if (!cronExpression.isNullOrBlank()) {
+            writeTriggerFieldEntry(this, "expression", cronExpression.trim())
+        }
+        if (!timeZone.isNullOrBlank()) {
+            writeTriggerFieldEntry(this, "time_zone", timeZone.trim())
+        }
+        if (!projectId.isNullOrBlank()) {
+            writeStringField(15, projectId.trim())
+        }
+    }.toByteArray()
+
+    private fun writeTriggerFieldEntry(writer: ProtoWriter, key: String, value: String) {
+        val valuesMsg = ProtoWriter().apply {
+            writeStringField(1, value)
+        }.toByteArray()
+        val entryMsg = ProtoWriter().apply {
+            writeStringField(1, key)
+            writeMessageField(2, valuesMsg)
+        }.toByteArray()
+        writer.writeMessageField(12, entryMsg)
+    }
+
+    private fun decodeTriggerProto(
+        data: ByteArray,
+        cloudProjectsById: Map<String, ProjectWorkspace>,
+        projectNameById: Map<String, String>,
+        nowEpochMs: Long,
+    ): AutomationItem? {
+        val r = Reader(data)
+        var triggerId = ""
+        var state = 0
+        var displayName = ""
+        var prompt = ""
+        var workspaceUri = ""
+        var optionId = ""
+        var summary = ""
+        var projectId: String? = null
+        var interactionId: String? = null
+        var lastErrorCid: String? = null
+        var lastFiredMs: Long? = null
+        var lastErrorCode = 0
+        var modelLabel: String? = null
+        val fieldsMap = linkedMapOf<String, String>()
+
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> triggerId = r.readString().orEmpty().trim()
+                field == 3 && wire == 0 -> state = r.readVarint()?.toInt() ?: 0
+                field == 4 && wire == 2 -> displayName = r.readString().orEmpty().trim()
+                field == 5 && wire == 2 -> prompt = r.readString().orEmpty().trim()
+                field == 6 && wire == 2 -> {
+                    val uri = r.readString().orEmpty().trim()
+                    if (workspaceUri.isEmpty()) workspaceUri = uri
+                }
+                field == 8 && wire == 2 -> {
+                    val cfg = r.readLengthDelimited() ?: break
+                    val cr = Reader(cfg)
+                    while (cr.hasRemaining) {
+                        val (cf, cw) = cr.readTag() ?: break
+                        when {
+                            cf == 1 && cw == 0 -> {
+                                val mInt = cr.readVarint()?.toInt() ?: 0
+                                val name = ProtobufStepCodec.modelEnumName(mInt)
+                                if (name != null) modelLabel = shortModelBadge(name)
+                            }
+                            cf == 2 && cw == 0 -> {
+                                val tier = cr.readVarint()?.toInt() ?: 0
+                                if (modelLabel == null) {
+                                    modelLabel = when (tier) {
+                                        1 -> "Flash Lite"
+                                        2 -> "Flash"
+                                        3 -> "Pro"
+                                        else -> null
+                                    }
+                                }
+                            }
+                            else -> cr.skipField(cw)
+                        }
+                    }
+                }
+                field == 11 && wire == 2 -> optionId = r.readString().orEmpty().trim()
+                field == 12 && wire == 2 -> {
+                    val entryBytes = r.readLengthDelimited() ?: break
+                    val (k, v) = decodeTriggerFieldMapEntry(entryBytes)
+                    if (k.isNotEmpty() && v.isNotEmpty()) {
+                        fieldsMap[k] = v
+                    }
+                }
+                field == 13 && wire == 2 -> summary = r.readString().orEmpty().trim()
+                field == 15 && wire == 2 -> {
+                    val p = r.readString()?.trim()
+                    if (!p.isNullOrEmpty() && !p.equals(STANDALONE_PROJECT_ID, ignoreCase = true)) {
+                        projectId = p
+                    }
+                }
+                field == 16 && wire == 2 -> {
+                    val cid = r.readString()?.trim()
+                    if (!cid.isNullOrEmpty()) interactionId = cid
+                }
+                field == 19 && wire == 2 -> {
+                    val ts = r.readLengthDelimited() ?: break
+                    lastFiredMs = decodeTimestampEpochMs(ts)
+                }
+                field == 23 && wire == 0 -> lastErrorCode = r.readVarint()?.toInt() ?: 0
+                field == 25 && wire == 2 -> {
+                    val cid = r.readString()?.trim()
+                    if (!cid.isNullOrEmpty()) lastErrorCid = cid
+                }
+                else -> r.skipField(wire)
+            }
+        }
+
+        if (triggerId.isEmpty()) return null
+        val isActive = state == 1 || state == 5 || state == 0
+        val isCron = optionId.equals("cron", ignoreCase = true) || optionId.isEmpty() || fieldsMap.containsKey("expression")
+        val section = when {
+            !isActive -> AutomationSectionKind.PAUSED
+            isCron -> AutomationSectionKind.SCHEDULED
+            else -> AutomationSectionKind.ALWAYS_ON
+        }
+
+        val cronExpr = fieldsMap["expression"].orEmpty()
+        val timeZone = fieldsMap["time_zone"].orEmpty().ifEmpty { "UTC" }
+        val resolvedProject = resolveCloudProject(projectId, workspaceUri, cloudProjectsById)
+        val projectSlug = when {
+            resolvedProject != null -> resolvedProject.name
+            projectId != null && !projectNameById[projectId].isNullOrEmpty() -> projectNameById[projectId]!!
+            workspaceUri.isNotEmpty() -> AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri)
+                ?: AntigravityCloudDetector.extractCloudLocationLabel(
+                    AntigravityCloudDetector.normalizeWorkspaceUri(workspaceUri, isCloud = true)
+                )
+                ?: "Antigravity Cloud"
+            else -> "Antigravity Cloud"
+        }
+        val resolvedTitle = displayName.ifEmpty { summary.ifEmpty { prompt.take(64).ifEmpty { triggerId } } }
+        val resolvedModel = modelLabel ?: "Flash"
+        val scheduleLabel = if (isCron) {
+            when {
+                cronExpr.isNotEmpty() -> humanCronSummary(cronExpr)
+                summary.isNotEmpty() -> summary
+                else -> "Scheduled"
+            }
+        } else {
+            optionId.ifEmpty { "Event trigger" }
+        }
+        val scheduleSummaryText = if (summary.isNotEmpty() && cronExpr.isEmpty() && modelLabel == null) {
+            summary
+        } else {
+            "$projectSlug · $scheduleLabel · $resolvedModel"
+        }
+        val hasError = state == 5 || lastErrorCode != 0
+        val lastRunText = when {
+            hasError -> "Needs review"
+            !isActive -> if (state == 3) "Expired" else "Paused"
+            lastFiredMs != null -> "Ran · ${formatRelativeTimeLabel(lastFiredMs, nowEpochMs)}"
+            else -> "Cloud · Ready"
+        }
+        val nextRunText = when {
+            !isActive -> if (state == 3) "Expired" else "Paused"
+            isCron -> if (cronExpr.isNotEmpty()) humanCronSummary(cronExpr) else "Active (Cloud)"
+            else -> "Listening"
+        }
+
+        return AutomationItem(
+            id = triggerId,
+            title = resolvedTitle,
+            projectSlug = projectSlug,
+            scheduleSummary = scheduleSummaryText,
+            section = section,
+            nextRunText = nextRunText,
+            lastRunText = lastRunText,
+            needsReview = hasError,
+            isRunningNow = false,
+            descriptionText = summary.ifEmpty { prompt },
+            prompt = prompt.ifEmpty { resolvedTitle },
+            cronExpression = cronExpr,
+            projectId = projectId,
+            allProjects = projectId == null && workspaceUri.isEmpty(),
+            modelLabel = resolvedModel,
+            lastRunCascadeId = lastErrorCid ?: interactionId,
+            lastError = if (hasError) "Cloud trigger error ($lastErrorCode)" else null,
+            isEnabled = isActive,
+            isScheduleBuiltin = isCron,
+            originInstanceUuid = CLOUD_TRIGGER_ORIGIN_UUID,
+            repeatsLabel = scheduleLabel,
+            timezoneLabel = timeZone,
+        )
+    }
+
+    private fun decodeTriggerFieldMapEntry(data: ByteArray): Pair<String, String> {
+        val r = Reader(data)
+        var key = ""
+        var firstVal = ""
+        while (r.hasRemaining) {
+            val (f, w) = r.readTag() ?: break
+            when {
+                f == 1 && w == 2 -> key = r.readString().orEmpty()
+                f == 2 && w == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    val vr = Reader(sub)
+                    while (vr.hasRemaining) {
+                        val (vf, vw) = vr.readTag() ?: break
+                        if (vf == 1 && vw == 2 && firstVal.isEmpty()) {
+                            firstVal = vr.readString().orEmpty()
+                        } else {
+                            vr.skipField(vw)
+                        }
+                    }
+                }
+                else -> r.skipField(w)
+            }
+        }
+        return key to firstVal
+    }
+
+    // MARK: - 4. Cloud Environment, Messaging, Interactions, Cancel & Config
+
+    public data class EnsureEnvironmentOutcome(
+        public val vmId: String,
+        public val connectionState: Int, // 0=UNSPECIFIED, 1=STARTING, 2=CONNECTED, 3=DISCONNECTED
+        public val setupStep: Int,
+    ) {
+        public val isConnected: Boolean get() = connectionState == 2
+    }
+
+    public fun encodeEnsureEnvironmentAceRequest(
+        projectId: String? = null,
+        vmId: String? = null,
+        cascadeId: String? = null,
+    ): ByteArray {
+        val aceBytes = ProtoWriter().apply {
+            if (!projectId.isNullOrBlank() && !projectId.equals(STANDALONE_PROJECT_ID, ignoreCase = true)) {
+                writeStringField(1, projectId.trim())
+            }
+            writeStringField(2, vmId?.trim())
+            writeStringField(3, cascadeId?.trim())
+        }.toByteArray()
+        return ProtoWriter().apply {
+            // oneof provider: ace = 2 (always emit even when empty AceOptions)
+            writeMessageField(2, aceBytes, writeIfEmpty = true)
+        }.toByteArray()
+    }
+
+    public fun decodeEnsureEnvironmentResponse(data: ByteArray): EnsureEnvironmentOutcome {
+        val r = Reader(data)
+        var vmId = ""
+        var connState = 0
+        var setupStep = 0
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            if (field == 1 && wire == 2) {
+                val envBytes = r.readLengthDelimited() ?: break
+                val er = Reader(envBytes)
+                while (er.hasRemaining) {
+                    val (ef, ew) = er.readTag() ?: break
+                    when {
+                        ef == 3 && ew == 2 -> {
+                            val aceBytes = er.readLengthDelimited() ?: break
+                            val ar = Reader(aceBytes)
+                            while (ar.hasRemaining) {
+                                val (af, aw) = ar.readTag() ?: break
+                                when {
+                                    af == 1 && aw == 2 -> vmId = ar.readString().orEmpty()
+                                    af == 2 && aw == 0 -> setupStep = ar.readVarint()?.toInt() ?: 0
+                                    else -> ar.skipField(aw)
+                                }
+                            }
+                        }
+                        ef == 4 && ew == 0 -> connState = er.readVarint()?.toInt() ?: 0
+                        else -> er.skipField(ew)
+                    }
+                }
+            } else {
+                r.skipField(wire)
+            }
+        }
+        return EnsureEnvironmentOutcome(vmId = vmId, connectionState = connState, setupStep = setupStep)
+    }
+
+    public fun encodeStartCascadeRequest(
+        initialPrompt: String,
+        attachments: List<ComposerAttachmentChip> = emptyList(),
+        modelId: String? = null,
+        isModelAlias: Boolean = false,
+        permissionPreset: AgentPermissionPreset? = null,
+        projectId: String? = null,
+        aceVmId: String? = null,
+        workspaceUris: List<String> = emptyList(),
+        title: String? = null,
+        clientMessageId: String? = null,
+    ): ByteArray {
+        val configOverrides = encodeConfigOverrides(
+            modelId = modelId,
+            isModelAlias = isModelAlias,
+            permissionPreset = permissionPreset,
+        )
+        return ProtoWriter().apply {
+            writeStringField(2, initialPrompt)
+            for (uri in workspaceUris) {
+                val cleaned = uri.trim().removePrefix("file://")
+                if (cleaned.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(uri)) {
+                    writeStringField(4, cleaned)
+                }
+            }
+            writeMessageField(6, configOverrides)
+            val encodedItems = encodeTextAndScopeItems(initialPrompt, attachments)
+            for (item in encodedItems) {
+                writeMessageField(7, item)
+            }
+            val effectiveProj = projectId?.trim()?.takeIf { it.isNotEmpty() } ?: STANDALONE_PROJECT_ID
+            writeStringField(9, effectiveProj)
+            writeStringField(10, aceVmId?.trim())
+            for (media in encodeInlineMedia(attachments)) {
+                writeMessageField(11, media)
+            }
+            writeStringField(12, title?.trim())
+            writeStringField(14, clientMessageId?.trim())
+        }.toByteArray()
+    }
+
+    public fun decodeStartCascadeResponse(data: ByteArray): String? = decodeCascadeIdField1(data)
+
+    public fun encodeSendUserCascadeMessageRequest(
+        cascadeId: String,
+        messageText: String,
+        attachments: List<ComposerAttachmentChip> = emptyList(),
+        modelId: String? = null,
+        isModelAlias: Boolean = false,
+        deliveryStrategy: Int = 0,
+        clientMessageId: String? = null,
+    ): ByteArray {
+        val configOverrides = encodeConfigOverrides(
+            modelId = modelId,
+            isModelAlias = isModelAlias,
+            permissionPreset = null,
+        )
+        return ProtoWriter().apply {
+            writeStringField(1, cascadeId)
+            writeStringField(2, messageText)
+            val encodedItems = encodeTextAndScopeItems(messageText, attachments)
+            for (item in encodedItems) {
+                writeMessageField(4, item)
+            }
+            if (deliveryStrategy > 0) writeInt32Field(5, deliveryStrategy)
+            writeMessageField(7, configOverrides)
+            for (media in encodeInlineMedia(attachments)) {
+                writeMessageField(8, media)
+            }
+            writeStringField(13, clientMessageId?.trim())
+        }.toByteArray()
+    }
+
+    public fun decodeSendUserCascadeMessageResponse(data: ByteArray): String? = decodeCascadeIdField1(data)
+
+    private fun decodeCascadeIdField1(data: ByteArray): String? {
+        val r = Reader(data)
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            if (field == 1 && wire == 2) {
+                return r.readString()?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            r.skipField(wire)
+        }
+        return null
+    }
+
+    private fun encodeConfigOverrides(
+        modelId: String?,
+        isModelAlias: Boolean,
+        permissionPreset: AgentPermissionPreset?,
+    ): ByteArray {
+        val modelEnum = if (!isModelAlias && !modelId.isNullOrBlank()) {
+            ProtobufStepCodec.modelEnumNumber(JsonStepAndSummaryDecoder.normalizeProtoModelEnum(modelId))
+        } else {
+            null
+        }
+        val presetEnum = permissionPresetEnumNumber(permissionPreset)
+        return ProtoWriter().apply {
+            if (modelEnum != null && modelEnum > 0) writeInt32Field(1, modelEnum)
+            if (presetEnum > 0) writeInt32Field(4, presetEnum)
+        }.toByteArray()
+    }
+
+    private fun encodeTextAndScopeItems(
+        messageText: String,
+        attachments: List<ComposerAttachmentChip>,
+    ): List<ByteArray> {
+        val nonMediaAttachments = attachments.filter { it.inlinePayload.isNullOrEmpty() }
+        if (nonMediaAttachments.isEmpty()) return emptyList()
+        val out = ArrayList<ByteArray>(nonMediaAttachments.size + 1)
+        if (messageText.isNotEmpty()) {
+            out.add(ProtoWriter().apply { writeStringField(1, messageText) }.toByteArray())
+        }
+        for (chip in nonMediaAttachments) {
+            val uri = chip.targetUri ?: chip.label
+            val scopeItem = when (chip.kind) {
+                ComposerAttachmentChip.Kind.FOLDER -> {
+                    val dirMsg = ProtoWriter().apply { writeStringField(5, uri) }.toByteArray()
+                    ProtoWriter().apply { writeMessageField(2, dirMsg) }.toByteArray()
+                }
+                ComposerAttachmentChip.Kind.DIFF_QUOTE -> {
+                    val flr = ProtoWriter().apply { writeStringField(1, uri) }.toByteArray()
+                    ProtoWriter().apply { writeMessageField(10, flr) }.toByteArray()
+                }
+                ComposerAttachmentChip.Kind.CONVERSATION_MENTION -> {
+                    val conv = ProtoWriter().apply {
+                        writeStringField(1, uri)
+                        writeStringField(2, chip.label)
+                    }.toByteArray()
+                    ProtoWriter().apply { writeMessageField(23, conv) }.toByteArray()
+                }
+                else -> {
+                    val fileMsg = ProtoWriter().apply { writeStringField(5, uri) }.toByteArray()
+                    ProtoWriter().apply { writeMessageField(1, fileMsg) }.toByteArray()
+                }
+            }
+            if (scopeItem.isNotEmpty()) {
+                out.add(ProtoWriter().apply { writeMessageField(2, scopeItem) }.toByteArray())
+            }
+        }
+        return out
+    }
+
+    private fun encodeInlineMedia(attachments: List<ComposerAttachmentChip>): List<ByteArray> {
+        val out = mutableListOf<ByteArray>()
+        for (chip in attachments) {
+            val b64 = chip.inlinePayload?.takeIf { it.isNotEmpty() } ?: continue
+            val rawBytes = CloudRelayJspbCodec.decodeBase64Flexible(b64) ?: continue
+            if (rawBytes.isEmpty()) continue
+            val mime = chip.mimeType ?: when (chip.kind) {
+                ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT -> "image/jpeg"
+                ComposerAttachmentChip.Kind.PDF_DOCUMENT -> "application/pdf"
+                ComposerAttachmentChip.Kind.AUDIO_CLIP -> "audio/m4a"
+                ComposerAttachmentChip.Kind.VIDEO_CLIP -> "video/mp4"
+                else -> "application/octet-stream"
+            }
+            val mediaMsg = ProtoWriter().apply {
+                writeStringField(1, mime)
+                writeBytesField(2, rawBytes)
+                writeStringField(4, chip.label.takeIf { it.isNotBlank() })
+            }.toByteArray()
+            out.add(mediaMsg)
+        }
+        return out
+    }
+
+    public fun encodeHandleCascadeUserInteractionRequest(
+        conversationId: String,
+        payload: CascadeUserInteractionPayload,
+    ): ByteArray {
+        val interactionBytes = ProtoWriter().apply {
+            writeStringField(1, conversationId)
+            writeInt32Field(2, payload.stepIndex, writeIfZero = true)
+            val rc = payload.runCommand
+            val perm = payload.permission
+            val fp = payload.filePermission
+            val qa = payload.askQuestion
+            val confirm = payload.genericConfirm
+            when {
+                rc != null -> {
+                    val sub = ProtoWriter().apply {
+                        writeBoolField(1, rc.confirm)
+                        writeStringField(2, rc.proposedCommandLine)
+                        writeStringField(3, rc.submittedCommandLine)
+                    }.toByteArray()
+                    writeMessageField(5, sub, writeIfEmpty = true)
+                }
+                perm != null -> {
+                    val grants = if (perm.grantPatterns.isNotEmpty()) {
+                        ProtoWriter().apply {
+                            for (g in perm.grantPatterns) writeStringField(1, g)
+                        }.toByteArray()
+                    } else {
+                        ByteArray(0)
+                    }
+                    val sub = ProtoWriter().apply {
+                        writeBoolField(1, perm.allow)
+                        writeInt32Field(2, permissionScopeEnumNumber(perm.scope))
+                        writeMessageField(4, grants)
+                    }.toByteArray()
+                    writeMessageField(21, sub, writeIfEmpty = true)
+                }
+                fp != null -> {
+                    val sub = ProtoWriter().apply {
+                        writeBoolField(1, fp.allow)
+                        writeInt32Field(2, permissionScopeEnumNumber(fp.scope))
+                        writeStringField(3, fp.absolutePathUri)
+                    }.toByteArray()
+                    writeMessageField(19, sub, writeIfEmpty = true)
+                }
+                qa != null -> {
+                    val respEntry = ProtoWriter().apply {
+                        for (opt in qa.selectedOptions) writeStringField(4, opt)
+                        writeStringField(5, qa.customResponse)
+                    }.toByteArray()
+                    val sub = ProtoWriter().apply {
+                        writeMessageField(1, respEntry, writeIfEmpty = true)
+                    }.toByteArray()
+                    writeMessageField(22, sub, writeIfEmpty = true)
+                }
+                confirm != null -> {
+                    val fieldNum = when (payload.kind) {
+                        RequestedInteraction.MemberKind.DEPLOY -> 4
+                        RequestedInteraction.MemberKind.OPEN_BROWSER_URL -> 6
+                        RequestedInteraction.MemberKind.RUN_EXTENSION_CODE -> 7
+                        RequestedInteraction.MemberKind.EXECUTE_BROWSER_JAVASCRIPT -> 8
+                        RequestedInteraction.MemberKind.CAPTURE_BROWSER_SCREENSHOT -> 9
+                        RequestedInteraction.MemberKind.CLICK_BROWSER_PIXEL -> 10
+                        RequestedInteraction.MemberKind.BROWSER_ACTION -> 13
+                        RequestedInteraction.MemberKind.OPEN_BROWSER_SETUP -> 14
+                        RequestedInteraction.MemberKind.CONFIRM_BROWSER_SETUP -> 15
+                        RequestedInteraction.MemberKind.SEND_COMMAND_INPUT -> 16
+                        RequestedInteraction.MemberKind.READ_URL_CONTENT -> 17
+                        RequestedInteraction.MemberKind.MCP -> 18
+                        else -> 23 // approvalInteraction
+                    }
+                    val sub = if (payload.kind == RequestedInteraction.MemberKind.DEPLOY) {
+                        ProtoWriter().apply { writeBoolField(1, !confirm) }.toByteArray()
+                    } else {
+                        ProtoWriter().apply { writeBoolField(1, confirm) }.toByteArray()
+                    }
+                    writeMessageField(fieldNum, sub, writeIfEmpty = true)
+                }
+            }
+        }.toByteArray()
+
+        return ProtoWriter().apply {
+            writeStringField(1, conversationId)
+            writeMessageField(2, interactionBytes)
+        }.toByteArray()
+    }
+
+    public fun encodeCancelCascadeRequest(
+        cascadeId: String,
+        reason: String? = null,
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, cascadeId)
+        writeStringField(2, reason)
+    }.toByteArray()
+
+    public fun encodeUpsertConversationConfigRequest(
+        interactionId: String,
+        pinned: Boolean? = null,
+        archived: Boolean? = null,
+        title: String? = null,
+        lastUserViewTimeEpochMs: Long? = null,
+    ): ByteArray {
+        val paths = mutableListOf<String>()
+        val cfgBytes = ProtoWriter().apply {
+            writeStringField(1, interactionId)
+            if (pinned != null) {
+                writeBoolField(2, pinned)
+                paths.add("pinned")
+            }
+            if (archived != null) {
+                writeBoolField(3, archived)
+                paths.add("archived")
+            }
+            if (title != null) {
+                writeStringField(4, title)
+                paths.add("title")
+            }
+            if (lastUserViewTimeEpochMs != null && lastUserViewTimeEpochMs > 0L) {
+                writeTimestampField(6, lastUserViewTimeEpochMs)
+                paths.add("last_user_view_time")
+            }
+        }.toByteArray()
+        val maskBytes = ProtoWriter().apply {
+            for (p in paths) writeStringField(1, p)
+        }.toByteArray()
+        return ProtoWriter().apply {
+            writeMessageField(1, cfgBytes)
+            writeMessageField(2, maskBytes)
+        }.toByteArray()
+    }
+
+    public fun encodeDeleteConversationRequest(conversationId: String): ByteArray =
+        ProtoWriter().apply {
+            writeStringField(1, conversationId)
+        }.toByteArray()
+
+    // MARK: - 5. Direct Cloud Streaming (`StreamAgentStateUpdates`) & OnePlatform `PbStreamParser`
+
+    public fun encodeStreamAgentStateUpdatesRequest(
+        conversationId: String,
+        trajectoryVerbosity: Int = 2,
+        resumeToken: String? = null,
+        startIndex: Int? = null,
+        endIndexExclusive: Int? = null,
+    ): ByteArray = ProtoWriter().apply {
+        writeStringField(1, conversationId)
+        if (startIndex != null || endIndexExclusive != null) {
+            val bounds = ProtoWriter().apply {
+                if (startIndex != null && startIndex > 0) writeInt32Field(1, startIndex)
+                if (endIndexExclusive != null && endIndexExclusive > 0) writeInt32Field(2, endIndexExclusive)
+            }.toByteArray()
+            writeMessageField(3, bounds)
+        }
+        if (trajectoryVerbosity > 0) writeInt32Field(4, trajectoryVerbosity)
+        writeStringField(5, resumeToken)
+    }.toByteArray()
+
+    public data class DecodedStreamAgentStateResponse(
+        public val update: ProtobufStepCodec.DecodedAgentStateUpdate?,
+        public val resumeToken: String,
+        public val replayingSnapshot: Boolean,
+    )
+
+    public fun decodeStreamAgentStateUpdatesResponse(
+        data: ByteArray,
+        cascadeId: String,
+    ): DecodedStreamAgentStateResponse {
+        val r = Reader(data)
+        var update: ProtobufStepCodec.DecodedAgentStateUpdate? = null
+        var resumeToken = ""
+        var replayingSnapshot = false
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 2 -> {
+                    val sub = r.readLengthDelimited() ?: break
+                    update = ProtobufStepCodec.decodeAgentStateUpdate(sub, cascadeId)
+                }
+                field == 2 && wire == 2 -> resumeToken = r.readString().orEmpty()
+                field == 5 && wire == 0 -> replayingSnapshot = (r.readVarint() ?: 0UL) != 0UL
+                else -> r.skipField(wire)
+            }
+        }
+        return DecodedStreamAgentStateResponse(
+            update = update,
+            resumeToken = resumeToken,
+            replayingSnapshot = replayingSnapshot,
+        )
+    }
+
+    public data class DecodedRpcStatus(
+        public val code: Int,
+        public val message: String,
+    )
+
+    public fun decodeGoogleRpcStatus(data: ByteArray): DecodedRpcStatus {
+        val r = Reader(data)
+        var code = 0
+        var message = ""
+        while (r.hasRemaining) {
+            val (field, wire) = r.readTag() ?: break
+            when {
+                field == 1 && wire == 0 -> code = r.readVarint()?.toInt() ?: 0
+                field == 2 && wire == 2 -> message = r.readString().orEmpty()
+                else -> r.skipField(wire)
+            }
+        }
+        return DecodedRpcStatus(code = code, message = message)
+    }
+
+    /**
+     * Incremental Google OnePlatform `application/x-protobuf` server-stream parser (`PbStreamParser`).
+     * Wire format is a sequence of length-delimited `StreamBody` fields:
+     * - tag 1 (`0x0A`): response message payload
+     * - tag 2 (`0x12`): trailing `google.rpc.Status`
+     * - tag 15 (`0x7A`): padding/keepalive frame (ignored)
+     */
+    public class PbStreamFrameParser {
+        public sealed interface Frame {
+            public data class Message(val payload: ByteArray) : Frame
+            public data class Status(val status: DecodedRpcStatus) : Frame
+        }
+
+        private var state: Int = 0 // 0=INIT, 1=LENGTH, 2=MESSAGE, 3=INVALID
+        private var currentTag: Int = 0
+        private var currentLength: Int = 0
+        private var lengthBytesRead: Int = 0
+        private var messageBuffer: ByteArray = ByteArray(0)
+        private var messageBytesRead: Int = 0
+
+        public val isInvalid: Boolean get() = state == 3
+
+        public fun feed(chunk: ByteArray, length: Int = chunk.size): List<Frame> {
+            if (length <= 0 || state == 3) return emptyList()
+            val out = mutableListOf<Frame>()
+            var i = 0
+            while (i < length) {
+                val b = chunk[i].toInt() and 0xFF
+                when (state) {
+                    0 -> { // INIT: single-byte tag
+                        if ((b and 0x80) != 0 || (b and 0x07) != 2) {
+                            state = 3
+                            return out
+                        }
+                        val fieldNum = b ushr 3
+                        if (fieldNum != 1 && fieldNum != 2 && fieldNum != 15) {
+                            state = 3
+                            return out
+                        }
+                        currentTag = fieldNum
+                        currentLength = 0
+                        lengthBytesRead = 0
+                        state = 1
+                    }
+                    1 -> { // LENGTH: varint
+                        lengthBytesRead += 1
+                        if (lengthBytesRead == 5 && (b and 0xF0) != 0) {
+                            state = 3
+                            return out
+                        }
+                        currentLength = currentLength or ((b and 0x7F) shl ((lengthBytesRead - 1) * 7))
+                        if ((b and 0x80) == 0) {
+                            if (currentLength < 0 || currentLength > 64 * 1024 * 1024) {
+                                state = 3
+                                return out
+                            }
+                            if (currentLength == 0) {
+                                emitCurrent(out)
+                                state = 0
+                            } else {
+                                messageBuffer = ByteArray(currentLength)
+                                messageBytesRead = 0
+                                state = 2
+                            }
+                        }
+                    }
+                    2 -> { // MESSAGE payload copy
+                        val needed = currentLength - messageBytesRead
+                        val avail = length - i
+                        val toCopy = minOf(needed, avail)
+                        chunk.copyInto(messageBuffer, destinationOffset = messageBytesRead, startIndex = i, endIndex = i + toCopy)
+                        messageBytesRead += toCopy
+                        i += toCopy - 1
+                        if (messageBytesRead == currentLength) {
+                            emitCurrent(out)
+                            state = 0
+                        }
+                    }
+                    else -> return out
+                }
+                i += 1
+            }
+            return out
+        }
+
+        private fun emitCurrent(out: MutableList<Frame>) {
+            when (currentTag) {
+                1 -> out.add(Frame.Message(messageBuffer))
+                2 -> out.add(Frame.Status(decodeGoogleRpcStatus(messageBuffer)))
+                15 -> { /* padding/keepalive */ }
+            }
+            messageBuffer = ByteArray(0)
+            messageBytesRead = 0
+            currentLength = 0
+        }
+    }
+
+    // MARK: - Helpers
+
+    private fun shortModelBadge(protoModel: String): String {
+        val upper = protoModel.uppercase()
+        return when {
+            upper.contains("FLASH") -> "Flash"
+            upper.contains("SONNET") -> "Sonnet"
+            upper.contains("OPUS") -> "Opus"
+            upper.contains("PRO") || upper.contains("M37") || upper.contains("M36") -> "Pro"
+            else -> "Cloud"
+        }
+    }
+
+    private fun humanCronSummary(cron: String): String {
+        val parts = cron.trim().split(Regex("\\s+"))
+        if (parts.size < 5) return cron.ifEmpty { "Scheduled" }
+        val min = parts[0]
+        val hour = parts[1]
+        val dow = parts[4]
+        val timeStr = if (hour.all { it.isDigit() } && min.all { it.isDigit() }) {
+            "${hour.padStart(2, '0')}:${min.padStart(2, '0')}"
+        } else {
+            return cron
+        }
+        return when (dow) {
+            "*" -> "Daily $timeStr"
+            "1-5" -> "Weekdays $timeStr"
+            "0,6", "6,0" -> "Weekends $timeStr"
+            else -> "Scheduled $timeStr"
+        }
+    }
+
+    private fun formatRelativeTimeLabel(epochMs: Long, nowMs: Long): String {
+        val diffSec = max(0L, (nowMs - epochMs) / 1000L)
+        return when {
+            diffSec < 60L -> "now"
+            diffSec < 3600L -> "${diffSec / 60L}m"
+            diffSec < 86_400L -> "${diffSec / 3600L}h"
+            else -> "${diffSec / 86_400L}d"
+        }
+    }
+}

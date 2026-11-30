@@ -64,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,7 +109,24 @@ fun AutomationsScreen(
 ) {
     val colors = MaterialTheme.antigravityColors
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionStore.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(
+        connectionState.isConnected,
+        connectionState.hasPairedBackend,
+        connectionState.isDeviceNetworkReachable,
+        connectionState.activeHost?.instanceId,
+    ) {
+        val canFetch = connectionState.isConnected ||
+            (connectionState.hasPairedBackend && connectionState.isDeviceNetworkReachable)
+        if (!coordinator.isVerificationMode && canFetch) {
+            val rpcClient = coordinator.connectionStore.activeClient()
+            if (rpcClient != null) {
+                coordinator.workspaceStore.refreshAutomations(client = rpcClient, silent = true)
+            }
+        }
+    }
 
     var promptInput by rememberSaveable { mutableStateOf("") }
     var sectionFilter by rememberSaveable { mutableStateOf<AutomationSectionKind?>(null) }
@@ -133,7 +151,18 @@ fun AutomationsScreen(
         promptInput = ""
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val rpcClient = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-            coordinator.workspaceStore.createAutomationFromPrompt(client = rpcClient, prompt = text)
+            val targetProjectSlug = if (coordinator.isVerificationMode) {
+                "ledger-svc"
+            } else {
+                workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
+                    ?: workspaceState.projects.firstOrNull()?.name
+                    ?: "Antigravity Cloud"
+            }
+            coordinator.workspaceStore.createAutomationFromPrompt(
+                client = rpcClient,
+                prompt = text,
+                projectSlug = targetProjectSlug,
+            )
         }
     }
 

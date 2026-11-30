@@ -3549,13 +3549,32 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertFalse(snap1.aicode.contains("SendUserCascadeMessage"), "Must cache directOnePlatformCloudUnsupported after 403 and skip Direct OnePlatform on send")
         XCTAssertTrue(snap1.relay.contains("SendUserCascadeMessage"))
 
-        // Part 2: Non-inline `@file` attachment on Cloud skips Direct OnePlatform so structured file mention is never dropped.
-        let box2 = FallbackBox()
+        // Part 2: Structured `@file` attachment on Cloud now encodes TextOrScopeItem directly via 1-hop OnePlatform.
+        final class DirectSendBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var aicodeCalls: [String] = []
+            private var relayMethods: [String] = []
+            private var lastDirectSendBody = Data()
+            func recordAicode(_ method: String, body: Data) {
+                lock.lock()
+                aicodeCalls.append(method)
+                if method == "SendUserCascadeMessage" { lastDirectSendBody = body }
+                lock.unlock()
+            }
+            func recordRelay(_ method: String) {
+                lock.lock(); relayMethods.append(method); lock.unlock()
+            }
+            func snapshot() -> (aicode: [String], relay: [String], directBody: Data) {
+                lock.lock(); defer { lock.unlock() }
+                return (aicodeCalls, relayMethods, lastDirectSendBody)
+            }
+        }
+        let box2 = DirectSendBox()
         let session2 = makeMockSession { req in
             let path = req.url?.path ?? ""
             let bodyData = CompatMockURLProtocol.readBody(from: req)
             if req.url?.host == "aicode.clients6.google.com" {
-                box2.recordAicode((path as NSString).lastPathComponent)
+                box2.recordAicode((path as NSString).lastPathComponent, body: bodyData)
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
                 return (resp, Data())
             }
@@ -3569,11 +3588,8 @@ final class AntigravityCompatibilityTests: XCTestCase {
             if path.hasSuffix("/ProxyCommand"),
                let arr = try? JSONSerialization.jsonObject(with: bodyData) as? [Any],
                arr.count >= 3,
-               let rpcPath = arr[1] as? String,
-               let payloadB64 = arr[2] as? String {
-                let method = (rpcPath as NSString).lastPathComponent
-                let inner = String(decoding: Data(base64Encoded: payloadB64) ?? Data(), as: UTF8.self)
-                box2.recordRelay(method, inner: inner)
+               let rpcPath = arr[1] as? String {
+                box2.recordRelay((rpcPath as NSString).lastPathComponent)
                 let okB64 = Data("{}".utf8).base64EncodedString()
                 let jspb = """
                 ["\(okB64)",[["content-type","application/json"]],200]
@@ -3612,8 +3628,9 @@ final class AntigravityCompatibilityTests: XCTestCase {
             isCloud: true
         )
         let snap2 = box2.snapshot()
-        XCTAssertEqual(snap2.aicode, [], "Non-inline @file attachment must bypass Direct OnePlatform to preserve structured items")
-        XCTAssertTrue(snap2.sendPayload.contains("ProtobufStepDecoder.swift"))
+        XCTAssertEqual(snap2.aicode, ["SendUserCascadeMessage"], "Structured @file attachment must send 1-hop via Direct OnePlatform")
+        XCTAssertEqual(snap2.relay, [], "Structured @file attachment must NOT loop through Mac mini Relay")
+        XCTAssertTrue(String(decoding: snap2.directBody, as: UTF8.self).contains("ProtobufStepDecoder.swift"))
     }
 
     func testDirectOnePlatformProtobufCodecEdgeCases() {
@@ -3859,6 +3876,279 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(store.composerDraftText, "keep my draft")
         let appendedUserStep = store.activeSteps.last(where: { $0.type == .userInput })
         XCTAssertEqual(appendedUserStep?.userInput, "消息队列机制还需要优化吗，要怎么优化")
+    }
+
+    @MainActor
+    func testDirectOnePlatformExtendedCloudOpsAndReconnectRaceGuard() async throws {
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbVarint(_ field: Int, _ value: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, value))))
+            return out
+        }
+        func pbStr(_ field: Int, _ value: String) -> Data { pbLen(field, Data(value.utf8)) }
+
+        final class ExtendedTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var methods: [String] = []
+            private var lastStartBody = Data()
+            private var lastSendBody = Data()
+            func record(method: String, body: Data) {
+                lock.lock()
+                methods.append(method)
+                if method == "StartCascade" { lastStartBody = body }
+                if method == "SendUserCascadeMessage" { lastSendBody = body }
+                lock.unlock()
+            }
+            func snapshot() -> (methods: [String], startBody: Data, sendBody: Data) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (methods, lastStartBody, lastSendBody)
+            }
+        }
+
+        let cloudProjId = "proj-swift-ext-1"
+        let bareCid = "dd44ee55-ff66-44aa-8899-112233445566"
+        let cloudConvId = "v1/default/jetski_remote_agents_3p_devbox/\(bareCid)"
+        let createdConvId = "v1/default/jetski_remote_agents_3p_devbox/swift-atomic-01"
+        let trigId = "trig-swift-ext-1"
+        let createdTrigId = "trig-swift-created-2"
+
+        let repoRes = pbStr(1, "github") + pbStr(2, "venciallee/PocketAntigravity") + pbStr(3, "venciallee/PocketAntigravity") + pbStr(13, "develop")
+        let projectProto = pbStr(1, cloudProjId) + pbStr(2, "PocketAntigravity") + pbLen(5, repoRes)
+        let listProjectsResp = pbLen(1, projectProto)
+        let createProjectResp = pbLen(1, projectProto)
+        let listResourcesResp = pbLen(1, repoRes)
+
+        let annotationsProto = pbStr(1, "Pinned Swift Cloud Chat")
+            + pbVarint(4, 0)
+            + pbVarint(8, 1)
+            + pbVarint(12, 1)
+            + pbStr(23, cloudProjId)
+        let convProto = pbStr(1, "Raw summary")
+            + pbVarint(2, 9)
+            + pbLen(3, pbVarint(1, 1_740_000_600))
+            + pbStr(4, cloudConvId)
+            + pbVarint(5, 1)
+            + pbLen(15, annotationsProto)
+        let listConvsResp = pbLen(1, convProto)
+
+        let cronEntry = pbStr(1, "expression") + pbLen(2, pbStr(1, "0 9 * * 1-5"))
+        let trigProto = pbStr(1, trigId)
+            + pbVarint(3, 1)
+            + pbStr(4, "Weekday Swift Audit")
+            + pbStr(5, "Audit Swift tests")
+            + pbStr(11, "cron")
+            + pbLen(12, cronEntry)
+            + pbStr(13, "Weekdays at 09:00")
+            + pbStr(15, cloudProjId)
+        let createdTrigProto = pbStr(1, createdTrigId)
+            + pbVarint(3, 1)
+            + pbStr(4, "Created Swift Trigger")
+            + pbStr(5, "Run checks")
+            + pbStr(11, "cron")
+            + pbStr(15, cloudProjId)
+        let ensureEnvResp = pbLen(1, pbLen(3, pbStr(1, "vm-swift-ext-01")) + pbVarint(4, 2))
+        let listTriggersResp = pbLen(1, trigProto)
+        let createTriggerResp = pbLen(1, createdTrigProto)
+        let startCascadeResp = pbStr(1, createdConvId)
+        let sendMessageResp = pbStr(1, cloudConvId)
+
+        let tracker = ExtendedTracker()
+        let counter = CompatRequestCounter()
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let body = CompatMockURLProtocol.readBody(from: req)
+            counter.record(path: path)
+            if req.url?.host == "aicode.clients6.google.com" {
+                let safetyReq = req.value(forHTTPHeaderField: "X-Goog-Encode-Response-If-Executable")?.lowercased()
+                if safetyReq != "base64" || req.value(forHTTPHeaderField: "X-Origin") != nil {
+                    let bad = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])!
+                    return (bad, Data("Unsafe trusted domain headers".utf8))
+                }
+                let rpc = (path as NSString).lastPathComponent
+                tracker.record(method: rpc, body: body)
+                let respData: Data
+                switch rpc {
+                case "ListProjects": respData = listProjectsResp
+                case "CreateProject": respData = createProjectResp
+                case "ListAvailableResources": respData = listResourcesResp
+                case "ListConversations": respData = listConvsResp
+                case "ListTriggers": respData = listTriggersResp
+                case "CreateTrigger": respData = createTriggerResp
+                case "EnsureEnvironment": respData = ensureEnvResp
+                case "StartCascade": respData = startCascadeResp
+                case "SendUserCascadeMessage": respData = sendMessageResp
+                default: respData = Data()
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, respData)
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data("Mac mini offline".utf8))
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-mac-mini",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-mini")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+
+        let federated = try await client.fetchFederatedWorkspacesAndSummaries(
+            skipRelayListRefresh: true,
+            includeLocal: false,
+            includeCloud: true
+        )
+        XCTAssertTrue(federated.cloudSucceeded)
+        XCTAssertEqual(federated.cloudProjects.first?.activeBranch, "develop")
+        XCTAssertEqual(federated.cloudProjects.first?.workspaceUri, "cloud://venciallee/PocketAntigravity")
+        let summary = try XCTUnwrap(federated.summaries.first)
+        XCTAssertEqual(summary.title, "Pinned Swift Cloud Chat")
+        XCTAssertEqual(summary.stepCount, 9)
+        XCTAssertTrue(summary.isPinned)
+        XCTAssertTrue(summary.isUnread)
+        XCTAssertEqual(summary.projectSlug, "PocketAntigravity")
+
+        let repos = await client.fetchCloudGitHubRepos()
+        XCTAssertEqual(repos.map(\.fullName), ["venciallee/PocketAntigravity"])
+
+        let createdProj = try await client.createProjectWorkspace(
+            draft: NewProjectDraft(
+                runsOn: .cloud,
+                source: .githubRepo,
+                selectedRepo: repos.first,
+                projectName: "PocketAntigravity"
+            )
+        )
+        XCTAssertEqual(createdProj.id, cloudProjId)
+
+        let automations = try await client.listAutomations()
+        XCTAssertEqual(automations.count, 1)
+        XCTAssertEqual(automations[0].id, trigId)
+        XCTAssertEqual(automations[0].originInstanceUuid, "cloud:aicode")
+        XCTAssertEqual(automations[0].cronExpression, "0 9 * * 1-5")
+        XCTAssertEqual(automations[0].projectSlug, "PocketAntigravity")
+
+        let createdAuto = try await client.createAutomation(prompt: "Every weekday at 9, run checks", projectSlug: "PocketAntigravity")
+        XCTAssertEqual(createdAuto.id, createdTrigId)
+        XCTAssertEqual(createdAuto.originInstanceUuid, "cloud:aicode")
+        try await client.updateAutomation(
+            automationId: trigId,
+            displayName: "Renamed",
+            prompt: "New prompt",
+            cronExpression: "0 10 * * *",
+            projectSlug: "PocketAntigravity",
+            instanceUuidOverride: "cloud:aicode"
+        )
+        try await client.setAutomationPaused(automationId: trigId, isPaused: true, instanceUuidOverride: "cloud:aicode")
+
+        let fileChip = ComposerAttachmentChip(
+            id: "file-1",
+            kind: .fileMention,
+            label: "DirectOnePlatformCodec.swift",
+            targetUri: "file:///workspace/DirectOnePlatformCodec.swift"
+        )
+        let atomicId = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            message: "Fix latency",
+            attachments: [fileChip],
+            cloudProjectId: cloudProjId
+        )
+        XCTAssertEqual(atomicId, createdConvId)
+
+        try await client.sendUserCascadeMessage(
+            cascadeId: bareCid,
+            message: "Inspect file",
+            attachments: [fileChip],
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: true
+        )
+        try await client.handleCascadeUserInteraction(
+            CascadeUserInteractionPayload(
+                cascadeId: cloudConvId,
+                stepIndex: 2,
+                kind: .runCommand,
+                runCommand: .init(confirm: true, proposedCommandLine: "git status", submittedCommandLine: "git status")
+            )
+        )
+        try await client.pinCascade(cascadeId: cloudConvId, isPinned: true)
+        try await client.renameCascade(cascadeId: cloudConvId, newTitle: "Renamed Cloud")
+        try await client.archiveCascade(cascadeId: cloudConvId, isArchived: true)
+        try await client.markCascadeViewed(cascadeId: cloudConvId)
+        try await client.deleteCascade(cascadeId: cloudConvId)
+
+        let snap = tracker.snapshot()
+        XCTAssertTrue(String(decoding: snap.startBody, as: UTF8.self).contains("vm-swift-ext-01"))
+        XCTAssertTrue(String(decoding: snap.sendBody, as: UTF8.self).contains("DirectOnePlatformCodec.swift"))
+        for expected in [
+            "ListProjects",
+            "CreateProject",
+            "ListAvailableResources",
+            "ListConversations",
+            "ListTriggers",
+            "CreateTrigger",
+            "UpdateTrigger",
+            "EnsureEnvironment",
+            "StartCascade",
+            "SendUserCascadeMessage",
+            "HandleCascadeUserInteraction",
+            "UpsertConversationConfig",
+            "DeleteConversation"
+        ] {
+            XCTAssertTrue(snap.methods.contains(expected), "Missing direct OnePlatform call: \(expected)")
+        }
+        XCTAssertEqual(counter.count(forSuffix: "/ProxyCommand"), 0)
+        XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 0)
+
+        // Verify PbStreamFrameParser split-byte framing & model enum round-trip
+        XCTAssertEqual(ProtobufStepCodec.modelEnumNumber(for: "MODEL_PLACEHOLDER_M37"), 1037)
+        XCTAssertEqual(ProtobufStepCodec.modelEnumName(fromProtoInt: 1037), "MODEL_PLACEHOLDER_M37")
+        let payload1 = Data("hello-oneplatform".utf8)
+        var statusPayload = Data([0x08, 0x05, 0x12, 0x03])
+        statusPayload.append(Data("404".utf8))
+        var streamBytes = Data([0x7A, 0x01, 0x20, 0x0A, UInt8(payload1.count)])
+        streamBytes.append(payload1)
+        streamBytes.append(contentsOf: [0x12, UInt8(statusPayload.count)])
+        streamBytes.append(statusPayload)
+        var parser = DirectOnePlatformCodec.PbStreamFrameParser()
+        var frames: [DirectOnePlatformCodec.PbStreamFrameParser.Frame] = []
+        for byte in streamBytes {
+            frames.append(contentsOf: parser.feed(Data([byte])))
+        }
+        XCTAssertFalse(parser.isInvalid)
+        XCTAssertEqual(frames.count, 2)
+
+        // Verify NWPathMonitor automatic reconnectNow does NOT supersede an active connect handshake
+        let store = AntigravitySessionStore(
+            activeHost: RemoteHostInstance(
+                instanceId: "direct-127.0.0.1",
+                hostname: "MacBook-Pro-Live",
+                channel: .directHost,
+                endpointURL: URL(string: "http://127.0.0.1:42999")!,
+                isOnline: false
+            ),
+            createInitialRPCClient: false
+        )
+        store.hasPairedBackend = true
+        store.isConnectingToBackend = true
+        store.connectionStatusText = "Handshaking..."
+        await store.reconnectNow(userInitiated: false)
+        XCTAssertTrue(store.isConnectingToBackend, "Automatic reconnectNow must NOT cancel or replace an active handshake")
+        XCTAssertEqual(store.connectionStatusText, "Handshaking...")
     }
 }
 

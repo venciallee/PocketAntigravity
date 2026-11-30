@@ -171,6 +171,10 @@ public enum ProtobufStepCodec {
         }
     }
 
+    public static func modelEnumNumber(for rawModelId: String) -> Int? {
+        modelEnumInt(fromProtoName: rawModelId)
+    }
+
     /// Decodes a binary `GetCascadeTrajectoryStepsResponse` (`repeated Step steps = 1`).
     public static func decodeStepsResponse(_ data: Data, cascadeId: String, startingIndex: Int = 0) -> [CascadeStep] {
         var offset = 0
@@ -223,6 +227,31 @@ public enum ProtobufStepCodec {
             self.nextPageToken = nextPageToken
             self.resumeToken = resumeToken
             self.sawMainTrajectory = sawMainTrajectory
+        }
+    }
+
+    public struct DecodedAgentStateUpdate: Sendable {
+        public let conversationId: String
+        public let steps: [CascadeStep]
+        public let totalLength: Int?
+        public let sawMainTrajectory: Bool
+        public let runStatus: CortexStepStatus?
+        public let fullyIdle: Bool
+
+        public init(
+            conversationId: String,
+            steps: [CascadeStep],
+            totalLength: Int?,
+            sawMainTrajectory: Bool,
+            runStatus: CortexStepStatus?,
+            fullyIdle: Bool
+        ) {
+            self.conversationId = conversationId
+            self.steps = steps
+            self.totalLength = totalLength
+            self.sawMainTrajectory = sawMainTrajectory
+            self.runStatus = runStatus
+            self.fullyIdle = fullyIdle
         }
     }
 
@@ -287,7 +316,7 @@ public enum ProtobufStepCodec {
                 }
             case (2, 2):
                 if let updateBytes = readLengthDelimited(from: data, offset: &offset) {
-                    let parsed = decodeAgentStateUpdateMainTrajectory(updateBytes, cascadeId: cascadeId)
+                    let parsed = decodeAgentStateUpdate(updateBytes, cascadeId: cascadeId)
                     if parsed.sawMainTrajectory {
                         sawMainTrajectory = true
                     }
@@ -323,24 +352,60 @@ public enum ProtobufStepCodec {
         )
     }
 
-    private static func decodeAgentStateUpdateMainTrajectory(
+    public static func decodeAgentStateUpdate(
         _ data: Data,
         cascadeId: String
-    ) -> (steps: [CascadeStep], totalLength: Int?, sawMainTrajectory: Bool) {
+    ) -> DecodedAgentStateUpdate {
         var offset = 0
+        var conversationId = cascadeId
+        var steps: [CascadeStep] = []
+        var totalLength: Int? = nil
+        var sawMainTrajectory = false
+        var runStatus: CortexStepStatus? = nil
+        var fullyIdle = false
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
             let fieldNumber = Int(tag >> 3)
             let wireType = Int(tag & 0x07)
-            if fieldNumber == 7 && wireType == 2 {
-                if let mainTrajBytes = readLengthDelimited(from: data, offset: &offset) {
-                    return decodeMainTrajectoryUpdate(mainTrajBytes, cascadeId: cascadeId)
+            switch (fieldNumber, wireType) {
+            case (1, 2):
+                if let sub = readLengthDelimited(from: data, offset: &offset),
+                   let s = String(data: sub, encoding: .utf8), !s.isEmpty {
+                    conversationId = s
                 }
-            } else {
+            case (3, 0):
+                if let raw = readVarint(from: data, offset: &offset) {
+                    switch Int(raw) {
+                    case 1: runStatus = .done
+                    case 2, 4: runStatus = .inProgress
+                    case 3: runStatus = .cancelled
+                    default: break
+                    }
+                }
+            case (7, 2):
+                if let mainTrajBytes = readLengthDelimited(from: data, offset: &offset) {
+                    let parsed = decodeMainTrajectoryUpdate(mainTrajBytes, cascadeId: cascadeId)
+                    if parsed.sawMainTrajectory { sawMainTrajectory = true }
+                    if let t = parsed.totalLength { totalLength = t }
+                    if !parsed.steps.isEmpty { steps = parsed.steps }
+                }
+            case (18, 0):
+                if let v = readVarint(from: data, offset: &offset), v != 0 {
+                    fullyIdle = true
+                    if runStatus == nil { runStatus = .done }
+                }
+            default:
                 skipField(wireType: wireType, data: data, offset: &offset)
             }
         }
-        return ([], nil, false)
+        return DecodedAgentStateUpdate(
+            conversationId: conversationId,
+            steps: steps,
+            totalLength: totalLength,
+            sawMainTrajectory: sawMainTrajectory,
+            runStatus: runStatus,
+            fullyIdle: fullyIdle
+        )
     }
 
     private static func decodeMainTrajectoryUpdate(
@@ -493,415 +558,50 @@ public enum ProtobufStepCodec {
 
     /// Encodes `google.gca.aicode.v1alpha.ListConversationsRequest` (`page_token = 1`, `page_size = 2`).
     public static func encodeListConversationsRequest(pageSize: Int = 50, pageToken: String? = nil) -> Data {
-        var out = Data()
-        if let pageToken, !pageToken.isEmpty {
-            appendProtoString(&out, field: 1, value: pageToken)
-        }
-        if pageSize > 0 {
-            appendProtoVarint(&out, field: 2, value: UInt64(pageSize))
-        }
-        return out
+        DirectOnePlatformCodec.encodeListConversationsRequest(pageSize: pageSize, pageToken: pageToken)
     }
 
     /// Decodes `google.gca.aicode.v1alpha.ListConversationsResponse` (`conversations = 1`, `next_page_token = 2`).
     public static func decodeListConversationsResponse(
-        _ data: Data
+        _ data: Data,
+        cloudProjectsById: [String: ProjectWorkspace] = [:]
     ) -> (summaries: [CascadeSummary], nextPageToken: String) {
-        var offset = 0
-        var summaries: [CascadeSummary] = []
-        var nextPageToken = ""
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            switch (fieldNumber, wireType) {
-            case (1, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset),
-                   let summary = decodeCloudConversationSummary(sub) {
-                    summaries.append(summary)
-                }
-            case (2, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    nextPageToken = String(decoding: sub, as: UTF8.self)
-                }
-            default:
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-        return (summaries, nextPageToken)
-    }
-
-    private static func decodeCloudConversationSummary(_ data: Data) -> CascadeSummary? {
-        var offset = 0
-        var summaryTitle = ""
-        var trajectoryId = ""
-        var protoStepCount = 0
-        var runStatusRaw = 0
-        var lastModified: Date? = nil
-        var createdTime: Date? = nil
-        var hasWaitingSteps = false
-        var workspaceUri = ""
-        var branchName = "main"
-        var lastUserInputStepIndex = 0
-
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            switch (fieldNumber, wireType) {
-            case (1, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    summaryTitle = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (2, 0):
-                if let v = readVarint(from: data, offset: &offset) {
-                    protoStepCount = Int(v)
-                }
-            case (3, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset),
-                   let ts = decodeTimestampMessage(sub) {
-                    lastModified = ts
-                }
-            case (4, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    trajectoryId = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (5, 0):
-                if let v = readVarint(from: data, offset: &offset) {
-                    runStatusRaw = Int(v)
-                }
-            case (7, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset),
-                   let ts = decodeTimestampMessage(sub) {
-                    createdTime = ts
-                }
-            case (8, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset), !sub.isEmpty {
-                    hasWaitingSteps = true
-                }
-            case (9, 2):
-                if let wsBytes = readLengthDelimited(from: data, offset: &offset), workspaceUri.isEmpty {
-                    let ws = decodeWorkspaceMetadataMessage(wsBytes)
-                    if !ws.uri.isEmpty { workspaceUri = ws.uri }
-                    if !ws.branch.isEmpty { branchName = ws.branch }
-                }
-            case (16, 0):
-                if let v = readVarint(from: data, offset: &offset) {
-                    lastUserInputStepIndex = Int(v)
-                }
-            default:
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-
-        guard !trajectoryId.isEmpty else { return nil }
-        let updatedAt = lastModified ?? createdTime ?? Date()
-        let status: CortexStepStatus = {
-            if hasWaitingSteps { return .waiting }
-            switch runStatusRaw {
-            case 2, 3, 4: return .inProgress // RUNNING, CANCELING, BUSY
-            case 1: return .done             // IDLE
-            default: return .done
-            }
-        }()
-        let resolvedSlug: String = {
-            if workspaceUri.isEmpty {
-                return AntigravityCloudDetector.noProjectDisplayName
-            }
-            if let label = AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri), !label.isEmpty {
-                return label
-            }
-            let normalized = AntigravityCloudDetector.normalizeWorkspaceURI(workspaceUri, isCloud: true)
-            if let label = AntigravityCloudDetector.extractCloudLocationLabel(normalized), !label.isEmpty {
-                return label
-            }
-            return AntigravityCloudDetector.noProjectDisplayName
-        }()
-        let title = summaryTitle.isEmpty ? "Untitled Conversation" : summaryTitle
-        let stepCount = max(protoStepCount, lastUserInputStepIndex > 0 ? lastUserInputStepIndex + 1 : 0)
-        return CascadeSummary(
-            cascadeId: trajectoryId,
-            title: title,
-            projectSlug: resolvedSlug,
-            workspaceUri: workspaceUri.isEmpty ? "cloud://\(trajectoryId)" : workspaceUri,
-            branchName: branchName,
-            status: status,
-            stepCount: stepCount,
-            currentStepIndex: max(1, stepCount),
-            totalSteps: max(1, stepCount),
-            updatedAt: updatedAt,
-            relativeTimeLabel: "just now",
-            statusSubtitle: status == .waiting ? "Needs approval" : (status == .inProgress ? "Running..." : "Completed"),
-            isCloud: true,
-            originHostName: "Antigravity"
+        let page = DirectOnePlatformCodec.decodeListConversationsResponse(
+            data,
+            cloudProjectsById: cloudProjectsById
         )
-    }
-
-    private static func decodeTimestampMessage(_ data: Data) -> Date? {
-        var offset = 0
-        var seconds: Int64 = 0
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            if fieldNumber == 1 && wireType == 0, let v = readVarint(from: data, offset: &offset) {
-                seconds = Int64(bitPattern: v)
-            } else {
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-        guard seconds > 1_000_000_000 else { return nil }
-        return Date(timeIntervalSince1970: TimeInterval(seconds))
-    }
-
-    private static func decodeWorkspaceMetadataMessage(_ data: Data) -> (uri: String, branch: String) {
-        var offset = 0
-        var folderUri = ""
-        var gitRootUri = ""
-        var branch = ""
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            switch (fieldNumber, wireType) {
-            case (1, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    folderUri = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (2, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    gitRootUri = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (4, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    branch = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            default:
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-        return (folderUri.isEmpty ? gitRootUri : folderUri, branch)
+        return (page.summaries, page.nextPageToken)
     }
 
     /// Decodes `google.gca.aicode.v1alpha.ListProjectsResponse` (`projects = 1`, each `ProjectConfig`).
     public static func decodeListProjectsResponse(_ data: Data) -> [ProjectWorkspace] {
-        var offset = 0
-        var projects: [ProjectWorkspace] = []
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            if fieldNumber == 1 && wireType == 2,
-               let sub = readLengthDelimited(from: data, offset: &offset),
-               let proj = decodeCloudProjectConfig(sub) {
-                projects.append(proj)
-            } else {
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-        return projects
-    }
-
-    private static func decodeCloudProjectConfig(_ data: Data) -> ProjectWorkspace? {
-        var offset = 0
-        var projectId = ""
-        var title = ""
-        var archived = false
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            switch (fieldNumber, wireType) {
-            case (1, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    projectId = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (2, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    title = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (4, 0):
-                if let v = readVarint(from: data, offset: &offset) {
-                    archived = (v != 0)
-                }
-            default:
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-        guard !projectId.isEmpty, !archived else { return nil }
-        let displayName = title.isEmpty ? projectId : title
-        return ProjectWorkspace(
-            id: projectId,
-            name: displayName,
-            pathDisplay: "cloud://\(projectId)",
-            workspaceUri: "cloud://\(projectId)",
-            runtime: .cloud,
-            hostName: "Antigravity",
-            activeBranch: "main",
-            cloudProjectId: projectId
-        )
+        DirectOnePlatformCodec.decodeListProjectsResponse(data)
     }
 
     /// Encodes `google.gca.aicode.v1alpha.ListTriggersRequest` (`page_size = 1`, `page_token = 2`).
     public static func encodeListTriggersRequest(pageSize: Int = 50, pageToken: String? = nil) -> Data {
-        var out = Data()
-        if pageSize > 0 {
-            appendProtoVarint(&out, field: 1, value: UInt64(pageSize))
-        }
-        if let pageToken, !pageToken.isEmpty {
-            appendProtoString(&out, field: 2, value: pageToken)
-        }
-        return out
+        DirectOnePlatformCodec.encodeListTriggersRequest(pageSize: pageSize, pageToken: pageToken)
     }
 
     /// Decodes `google.gca.aicode.v1alpha.ListTriggersResponse` (`triggers = 1`, `next_page_token = 2`).
     public static func decodeListTriggersResponse(
         _ data: Data,
-        projectNameById: [String: String] = [:]
+        projectNameById: [String: String] = [:],
+        cloudProjectsById: [String: ProjectWorkspace] = [:]
     ) -> [AutomationItem] {
-        var offset = 0
-        var items: [AutomationItem] = []
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            if fieldNumber == 1 && wireType == 2,
-               let sub = readLengthDelimited(from: data, offset: &offset),
-               let item = decodeRemoteTrigger(sub, projectNameById: projectNameById) {
-                items.append(item)
-            } else {
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-        return items
-    }
-
-    private static func decodeRemoteTrigger(_ data: Data, projectNameById: [String: String]) -> AutomationItem? {
-        var offset = 0
-        var triggerId = ""
-        var stateRaw = 1
-        var displayName = ""
-        var prompt = ""
-        var workspaceUri = ""
-        var summaryText = ""
-        var projectId = ""
-        var lastFired: Date? = nil
-        var lastErrorCid: String? = nil
-        var hasError = false
-
-        while offset < data.count {
-            guard let tag = readVarint(from: data, offset: &offset) else { break }
-            let fieldNumber = Int(tag >> 3)
-            let wireType = Int(tag & 0x07)
-            switch (fieldNumber, wireType) {
-            case (1, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    triggerId = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (3, 0):
-                if let v = readVarint(from: data, offset: &offset) {
-                    stateRaw = Int(v)
-                }
-            case (4, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    displayName = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (5, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    prompt = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (6, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset), workspaceUri.isEmpty {
-                    workspaceUri = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (13, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    summaryText = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (15, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    projectId = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            case (19, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    lastFired = decodeTimestampMessage(sub)
-                }
-            case (23, 0):
-                if let v = readVarint(from: data, offset: &offset), v != 0 {
-                    hasError = true
-                }
-            case (25, 2):
-                if let sub = readLengthDelimited(from: data, offset: &offset) {
-                    let s = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty { lastErrorCid = s }
-                }
-            default:
-                skipField(wireType: wireType, data: data, offset: &offset)
-            }
-        }
-
-        guard !triggerId.isEmpty else { return nil }
-        let title = !displayName.isEmpty ? displayName : (!summaryText.isEmpty ? summaryText : (!prompt.isEmpty ? String(prompt.prefix(48)) : "Cloud Automation"))
-        let isEnabled = (stateRaw == 1 || stateRaw == 5)
-        let section: AutomationSectionKind = isEnabled ? .scheduled : .paused
-        let slug: String = {
-            if !projectId.isEmpty, let name = projectNameById[projectId], !name.isEmpty {
-                return name
-            }
-            if !workspaceUri.isEmpty {
-                if let label = AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri), !label.isEmpty {
-                    return label
-                }
-                let normalized = AntigravityCloudDetector.normalizeWorkspaceURI(workspaceUri, isCloud: true)
-                if let label = AntigravityCloudDetector.extractCloudLocationLabel(normalized), !label.isEmpty {
-                    return label
-                }
-            }
-            return "Antigravity Cloud"
-        }()
-        let lastRunText: String = {
-            if let lastFired {
-                let rel = AutomationScheduleCodec.relativeTimeLabel(
-                    from: Int64(lastFired.timeIntervalSince1970 * 1000.0),
-                    now: Date()
-                )
-                return hasError ? "Failed · \(rel)" : "Succeeded · \(rel)"
-            }
-            return hasError ? "Needs attention" : "Never run"
-        }()
-        return AutomationItem(
-            id: triggerId,
-            title: title,
-            projectSlug: slug,
-            scheduleSummary: summaryText.isEmpty ? "Cloud trigger" : summaryText,
-            section: section,
-            nextRunText: isEnabled ? "Active (Cloud)" : "Paused",
-            lastRunText: lastRunText,
-            needsReview: hasError || stateRaw == 5,
-            isRunningNow: false,
-            descriptionText: summaryText,
-            prompt: prompt.isEmpty ? title : prompt,
-            cronExpression: "",
-            projectId: projectId.isEmpty ? nil : projectId,
-            allProjects: projectId.isEmpty && workspaceUri.isEmpty,
-            lastRunCascadeId: lastErrorCid,
-            lastError: (hasError || stateRaw == 5) ? "Last run reported an error" : nil,
-            isEnabled: isEnabled,
-            isScheduleBuiltin: true,
-            originInstanceUuid: "cloud:aicode"
-        )
+        DirectOnePlatformCodec.decodeListTriggersResponse(
+            data,
+            cloudProjectsById: cloudProjectsById,
+            projectNameById: projectNameById
+        ).automations
     }
 
     public static func encodeRunTriggerRequest(triggerId: String) -> Data {
-        var out = Data()
-        appendProtoString(&out, field: 1, value: triggerId)
-        return out
+        DirectOnePlatformCodec.encodeRunTriggerRequest(triggerId: triggerId)
     }
 
     public static func encodeDeleteTriggerRequest(triggerId: String) -> Data {
-        var out = Data()
-        appendProtoString(&out, field: 1, value: triggerId)
-        return out
+        DirectOnePlatformCodec.encodeDeleteTriggerRequest(triggerId: triggerId)
     }
 
     /// Encodes `google.gca.aicode.v1alpha.StartCascadeRequest`:

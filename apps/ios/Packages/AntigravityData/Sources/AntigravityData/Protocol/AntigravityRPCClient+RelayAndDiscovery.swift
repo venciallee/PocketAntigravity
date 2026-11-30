@@ -1786,7 +1786,10 @@ extension AntigravityRPCClient {
                     )
                     switch res {
                     case .ok(let payload):
-                        let decoded = ProtobufStepCodec.decodeListConversationsResponse(payload)
+                        let decoded = ProtobufStepCodec.decodeListConversationsResponse(
+                            payload,
+                            cloudProjectsById: cloudProjectsSnapshot
+                        )
                         pages += 1
                         succeededDirect = true
                         for s in decoded.summaries {
@@ -1955,14 +1958,37 @@ extension AntigravityRPCClient {
             resolved.originHostName = "Antigravity"
         }
 
-        guard let existing = map[resolved.cascadeId] else {
-            map[resolved.cascadeId] = resolved
+        // Deduplicate bare UUID vs qualified OnePlatform Cloud ID (`v1/default/jetski_remote_agents_3p*/<uuid>`):
+        // prefer the qualified ID when both exist so direct OnePlatform RPCs skip prefix probing.
+        var existingKey = resolved.cascadeId
+        var existing = map[existingKey]
+        if existing == nil && resolved.isCloud {
+            let incomingTail = resolved.cascadeId.split(separator: "/").last.map(String.init) ?? resolved.cascadeId
+            if !incomingTail.isEmpty {
+                if resolved.cascadeId.contains("/"), let bareExisting = map[incomingTail], bareExisting.isCloud {
+                    existing = bareExisting
+                    map.removeValue(forKey: incomingTail)
+                    existingKey = resolved.cascadeId
+                } else if !resolved.cascadeId.contains("/"),
+                          let qualifiedMatch = map.first(where: { (k, v) in
+                              v.isCloud && k.contains("/") && k.hasSuffix("/\(incomingTail)")
+                          }) {
+                    existing = qualifiedMatch.value
+                    existingKey = qualifiedMatch.key
+                    resolved.cascadeId = qualifiedMatch.key
+                }
+            }
+        }
+
+        guard let existing else {
+            map[existingKey] = resolved
             return
         }
 
         var merged = resolved.stepCount >= existing.stepCount && resolved.updatedAt >= existing.updatedAt
             ? resolved
             : existing
+        merged.cascadeId = existingKey
 
         // 1. Title: never let an unresolved placeholder overwrite a real/hydrated title
         if existing.hasResolvedTitle && !resolved.hasResolvedTitle {
@@ -2115,7 +2141,7 @@ extension AntigravityRPCClient {
             stepCount: merged.stepCount,
             isUnread: merged.isUnread
         )
-        map[resolved.cascadeId] = merged
+        map[existingKey] = merged
     }
 
     /// Reconciles unread flags per host/cloud bucket when Desktop emits `lastUserViewTime` on viewed
@@ -2356,8 +2382,20 @@ extension AntigravityRPCClient {
         )
     }
 
-    /// Queries connected GitHub repositories available to Antigravity Cloud (`ListAvailableResources`).
+    /// Queries connected GitHub repositories available to Antigravity Cloud (`ListAvailableResources`)
+    /// via 1-hop Direct OnePlatform first, falling back to Mac mini Relay when unavailable.
     public func fetchCloudGitHubRepos() async -> [GitHubRepoItem] {
+        if channel == .cloudRelay && !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("ListAvailableResources") {
+            let reqBytes = DirectOnePlatformCodec.encodeListAvailableResourcesRequest(resourceType: "github")
+            if let res = try? await callDirectOnePlatformUnary(
+                rpcMethod: "ListAvailableResources",
+                requestBody: reqBytes,
+                timeoutInterval: 8.0
+            ), case .ok(let payload) = res {
+                return DirectOnePlatformCodec.decodeListAvailableResourcesResponse(payload)
+            }
+        }
+
         guard let resp = try? await callUnaryJSON(
             method: "ListAvailableResources",
             body: [
