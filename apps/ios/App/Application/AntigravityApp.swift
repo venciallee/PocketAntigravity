@@ -26,6 +26,7 @@ public struct AntigravityApp: App {
             initialStore.isInitialSessionCheckComplete = true
         } else {
             initialStore = AntigravitySessionStore.makeLiveStore()
+            Self.attachLiveWebKitCookieBridge(to: initialStore)
             initialStore.prepareFastLaunchSessionState()
         }
         if let appearanceOverride {
@@ -34,6 +35,23 @@ public struct AntigravityApp: App {
         self._store = State(initialValue: initialStore)
         self._activeVerifyCase = State(initialValue: launchCase)
         self._launchAppearanceOverride = State(initialValue: appearanceOverride)
+    }
+
+    @MainActor
+    private static func attachLiveWebKitCookieBridge(to targetStore: AntigravitySessionStore) {
+        targetStore.liveCookieReader = { targetOrigin in
+            let host = URL(string: targetOrigin)?.host ?? "antigravity.google.com"
+            return await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: host)
+        }
+        targetStore.liveCookieSetter = { originURLString, setCookieHeaders in
+            await CloudRelayCookieExtractor.applySetCookieHeaders(
+                originURLString: originURLString,
+                setCookieHeaders: setCookieHeaders
+            )
+        }
+        targetStore.liveCookieCleaner = {
+            await CloudRelayCookieExtractor.clearGoogleCookies()
+        }
     }
 
     public var body: some Scene {
@@ -242,6 +260,7 @@ public struct AntigravityApp: App {
             launchAppearanceOverride = nil
             if store.isVerificationMode {
                 let liveStore = AntigravitySessionStore.makeLiveStore()
+                Self.attachLiveWebKitCookieBridge(to: liveStore)
                 liveStore.isInitialSessionCheckComplete = true
                 store = liveStore
             }

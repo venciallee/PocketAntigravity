@@ -531,7 +531,7 @@ extension AntigravitySessionStore {
     /// back to the unpaired Welcome screen.
     public func hydrateSavedSessionFromDisk() async -> SavedBackendCredentials? {
         guard !isVerificationMode else { return nil }
-        guard let saved = await secretStore.loadCredentials() else {
+        guard var saved = await secretStore.loadCredentials() else {
             clearPairedHostLaunchHint()
             if hasPairedBackend && !isLiveBackendConnected && !isOptimisticInitialPairing && rpcClient == nil {
                 hasPairedBackend = false
@@ -543,6 +543,11 @@ extension AntigravitySessionStore {
             }
             isInitialSessionCheckComplete = true
             return nil
+        }
+        if saved.channel == .cloudRelay && liveCookieReader != nil && (saved.sessionCookie != nil || saved.csrfToken != nil) {
+            let scrubbed = saved.sanitizedForCloudRelayStorage(stripSessionCookie: true)
+            await secretStore.saveCredentials(scrubbed)
+            saved = scrubbed
         }
         persistPairedHostLaunchHint(from: saved)
         await hydratePersistedHostProjectionsIfNeeded(savedCredentials: saved)
@@ -568,9 +573,13 @@ extension AntigravitySessionStore {
                 }
                 return false
             }()
+            let originPrefix = RemoteHostInstance.parseRemoteControlTarget(saved.endpointURLString)?.relayOrigin
+                ?? SAPISIDHashGenerator.defaultOrigin
+            let liveCookie = (await liveCookieReader?(originPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let effectiveCookie = liveCookie.isEmpty ? (saved.sessionCookie ?? "") : liveCookie
             return await connectCloudRelay(
                 relayURLString: saved.endpointURLString,
-                sessionCookie: saved.sessionCookie ?? "",
+                sessionCookie: effectiveCookie,
                 authUser: saved.authUser,
                 resolvedInstanceUuid: saved.resolvedInstanceUuid,
                 relayApiKey: saved.relayApiKey,
@@ -591,15 +600,29 @@ extension AntigravitySessionStore {
         return await connectSavedCredentials(saved)
     }
 
-    /// Reads any previously saved Google Cloud Relay session cookie from Keychain so scanning a new QR code
-    /// connects immediately without asking the user to sign in again.
+    /// Reads the active Google Cloud Relay session cookie from the live browser Cookie Jar (`WKWebsiteDataStore`)
+    /// or fallback Keychain credentials so scanning a new QR code connects without redundant re-authentication.
     public func loadSavedSessionCookie() async -> (cookie: String, authUser: String?)? {
-        guard let saved = await secretStore.loadCredentials(),
-              let cookie = saved.sessionCookie,
-              !cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let saved = await secretStore.loadCredentials()
+        if let reader = liveCookieReader {
+            let originPrefix = RemoteHostInstance.parseRemoteControlTarget(saved?.endpointURLString ?? "")?.relayOrigin
+                ?? SAPISIDHashGenerator.defaultOrigin
+            if let live = await reader(originPrefix) {
+                let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(live)
+                if !sanitized.isEmpty {
+                    return (sanitized, saved?.authUser)
+                }
+            }
+        }
+        guard let saved,
+              let cookie = saved.sessionCookie else {
             return nil
         }
-        return (cookie, saved.authUser)
+        let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(cookie)
+        guard !sanitized.isEmpty else {
+            return nil
+        }
+        return (sanitized, saved.authUser)
     }
 
     /// Parses and connects via QR / Deep Link URI:
@@ -826,7 +849,12 @@ extension AntigravitySessionStore {
         }
 
         lastScannedRelayURL = canonicalURLString
-        let trimmedCookie = sessionCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let earlyOriginPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
+        var rawCookieInput = sessionCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawCookieInput.isEmpty, let reader = liveCookieReader {
+            rawCookieInput = (await reader(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        let trimmedCookie = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(rawCookieInput)
         guard !trimmedCookie.isEmpty else {
             if wasOptimisticInitial {
                 isOptimisticInitialPairing = false
@@ -933,7 +961,8 @@ extension AntigravitySessionStore {
             sessionCookie: trimmedCookie,
             authUser: effectiveAuthUser,
             resolvedInstanceUuid: resolvedInstanceUuid,
-            relayApiKey: effectiveRelayApiKey
+            relayApiKey: effectiveRelayApiKey,
+            onSetCookieReceived: liveCookieSetter
         )
 
         let handshakeURLString = canonicalURLString
@@ -1092,15 +1121,16 @@ extension AntigravitySessionStore {
                 connectionLifecyclePhase = .offlineBackoff(attempt: 0, nextRetrySeconds: nextDelay)
             }
 
+            let latestClientCookie = await candidateClient.currentSessionCookieHeader() ?? trimmedCookie
             let savedCredentials = SavedBackendCredentials(
                 endpointURLString: finalRelayURL.absoluteString,
                 channel: .cloudRelay,
                 hostname: finalHostName,
-                sessionCookie: trimmedCookie,
+                sessionCookie: latestClientCookie,
                 authUser: finalAuthUser,
                 resolvedInstanceUuid: finalUuid,
                 relayApiKey: finalRelayApiKey
-            )
+            ).sanitizedForCloudRelayStorage(stripSessionCookie: liveCookieReader != nil)
             persistPairedHostLaunchHint(from: savedCredentials)
             await secretStore.saveCredentials(savedCredentials)
 
@@ -1302,6 +1332,7 @@ extension AntigravitySessionStore {
         _ = await projectionStore.drainOutbox()
         await projectionStore.clearCachedProjections()
         await secretStore.clearCredentials()
+        await liveCookieCleaner?()
         await kmpEngine?.disconnectAndClearCredentials()
     }
 

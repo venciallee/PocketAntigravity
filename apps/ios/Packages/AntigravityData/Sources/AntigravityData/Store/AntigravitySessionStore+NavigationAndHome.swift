@@ -1289,8 +1289,7 @@ extension AntigravitySessionStore {
                     await engine.switchToRelayInstance(targetInst)
                 }
                 if let savedCreds = await secretStore.loadCredentials(),
-                   let cookie = savedCreds.sessionCookie,
-                   !cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                   savedCreds.channel == .cloudRelay {
                     let parsedTarget = RemoteHostInstance.parseRemoteControlTarget(host.endpointURL.absoluteString)
                     let originPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
                     let relayURL = URL(string: "\(originPrefix)/r/\(host.instanceId)") ?? host.endpointURL
@@ -1299,11 +1298,11 @@ extension AntigravitySessionStore {
                             endpointURLString: relayURL.absoluteString,
                             channel: .cloudRelay,
                             hostname: host.hostname,
-                            sessionCookie: cookie,
+                            sessionCookie: savedCreds.sessionCookie,
                             authUser: savedCreds.authUser ?? activeAuthUser,
                             resolvedInstanceUuid: host.instanceId,
                             relayApiKey: savedCreds.relayApiKey
-                        )
+                        ).sanitizedForCloudRelayStorage(stripSessionCookie: liveCookieReader != nil)
                     )
                 }
                 guard self.hostSwitchGeneration == generation else { return false }
@@ -1316,8 +1315,7 @@ extension AntigravitySessionStore {
 
                 if activeHost.instanceId != host.instanceId,
                    let savedCreds = await secretStore.loadCredentials(),
-                   let cookie = savedCreds.sessionCookie,
-                   !cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                   savedCreds.channel == .cloudRelay {
                     let parsedTarget = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)
                     let originPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
                     let relayURL = URL(string: "\(originPrefix)/r/\(activeHost.instanceId)") ?? activeHost.endpointURL
@@ -1326,11 +1324,11 @@ extension AntigravitySessionStore {
                             endpointURLString: relayURL.absoluteString,
                             channel: .cloudRelay,
                             hostname: activeHost.hostname,
-                            sessionCookie: cookie,
+                            sessionCookie: savedCreds.sessionCookie,
                             authUser: savedCreds.authUser ?? activeAuthUser,
                             resolvedInstanceUuid: activeHost.instanceId,
                             relayApiKey: savedCreds.relayApiKey
-                        )
+                        ).sanitizedForCloudRelayStorage(stripSessionCookie: liveCookieReader != nil)
                     )
                 }
 

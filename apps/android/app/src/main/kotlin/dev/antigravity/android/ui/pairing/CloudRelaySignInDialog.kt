@@ -309,6 +309,8 @@ fun CloudRelaySignInScreen(
                             // Strip `; wv)` token so Google Accounts never blocks embedded login
                             // with `403 disallowed_useragent`.
                             userAgentString = sanitizeGoogleOAuthUserAgent(userAgentString)
+                            dev.antigravity.shared.protocol.PlatformRelayUserAgentRegistry.overrideUserAgent =
+                                userAgentString
                         }
 
                         addJavascriptInterface(
@@ -345,13 +347,13 @@ fun CloudRelaySignInScreen(
                                 }
                                 isLoading = true
                                 loadErrorText = null
-                                view?.evaluateJavascript(ANDROID_API_KEY_CAPTURE_JS, null)
                                 val liveHost = runCatching { Uri.parse(url.orEmpty()).host }
                                     .getOrNull()
                                     ?.takeIf { it.isNotBlank() }
                                     ?: targetHost
                                 Log.i(CLOUD_RELAY_SIGNIN_LOG_TAG, "WebView onPageStarted host=$liveHost")
                                 if (isRelayHostUrl(url)) {
+                                    view?.evaluateJavascript(ANDROID_API_KEY_CAPTURE_JS, null)
                                     stateHolder.scheduleLoadingSafetyCapture(
                                         liveHost = liveHost,
                                         webView = view,
@@ -369,13 +371,13 @@ fun CloudRelaySignInScreen(
                                     stateHolder.updateLatestUrl(url)
                                 }
                                 isLoading = false
-                                view?.evaluateJavascript(ANDROID_API_KEY_CAPTURE_JS, null)
                                 val liveHost = runCatching { Uri.parse(url.orEmpty()).host }
                                     .getOrNull()
                                     ?.takeIf { it.isNotBlank() }
                                     ?: targetHost
                                 Log.i(CLOUD_RELAY_SIGNIN_LOG_TAG, "WebView onPageFinished host=$liveHost")
                                 if (isRelayHostUrl(url)) {
+                                    view?.evaluateJavascript(ANDROID_API_KEY_CAPTURE_JS, null)
                                     stateHolder.onRelayPageFinished(
                                         liveHost = liveHost,
                                         webView = view,
@@ -1056,8 +1058,16 @@ internal const val ANDROID_API_KEY_INSPECT_JS = """
 })();
 """
 
-private const val ANDROID_API_KEY_CAPTURE_JS = """
+internal const val ANDROID_API_KEY_CAPTURE_JS = """
 (function() {
+  var initialHost = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+  var onRelayOrigin = initialHost === 'antigravity.google.com'
+    || initialHost === 'antigravity.google'
+    || initialHost.endsWith('.antigravity.google.com')
+    || initialHost.endsWith('.antigravity.google')
+    || initialHost === '127.0.0.1'
+    || initialHost === 'localhost';
+  if (!onRelayOrigin) { return; }
   if (window.__agRelayApiKeyHookInstalled) { return; }
   window.__agRelayApiKeyHookInstalled = true;
   function isRelayHost() {

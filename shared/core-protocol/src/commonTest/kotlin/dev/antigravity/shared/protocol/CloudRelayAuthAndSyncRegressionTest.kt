@@ -1283,4 +1283,148 @@ class CloudRelayAuthAndSyncRegressionTest {
             )
         }
     }
+
+    @Test
+    fun testCookieAllowlistOAuthRejectionSetCookieRotationAndAntiBanNoBruteForce() = runTest {
+        withContext(Dispatchers.Default) {
+            // 1. Cookie allowlist drops analytics/ad cookies & rejects OAuth Bearer / ya29.* / 1//* tokens
+            val mixedRawCookie =
+                "_ga=GA1.1.123; SAPISID=sap_val; NID=511=ad_track; __Secure-1PSID=psid_1; SIDCC=sidcc_v1; OTZ=analytics; __Secure-1PSIDTS=ts_v1"
+            val sanitized = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(mixedRawCookie)
+            assertEquals(
+                "SAPISID=sap_val; __Secure-1PSID=psid_1; SIDCC=sidcc_v1; __Secure-1PSIDTS=ts_v1",
+                sanitized,
+            )
+            assertEquals("", SapisidHashGenerator.sanitizeGoogleRelayCookieHeader("Bearer ya29.a0AfH6SM"))
+            assertEquals("", SapisidHashGenerator.sanitizeGoogleRelayCookieHeader("ya29.a0AfH6SM"))
+            assertEquals("", SapisidHashGenerator.sanitizeGoogleRelayCookieHeader("1//0gRefreshToken"))
+            assertFalse(SapisidHashGenerator.hasRequiredGoogleAuthCookies("Bearer ya29.a0AfH6SM"))
+            assertFalse(SapisidHashGenerator.hasRequiredGoogleAuthCookies("ya29.a0AfH6SM"))
+            assertEquals(null, SapisidHashGenerator.computeAuthorizationHeader("Bearer ya29.a0AfH6SM", timestampSeconds = 1700000000L))
+
+            // 2. Set-Cookie rotation updates rolling SIDCC / __Secure-1PSIDTS and deletes Max-Age=0 cookies
+            val rotated = SapisidHashGenerator.applySetCookieHeaders(
+                currentCookieHeader = sanitized,
+                setCookieHeaders = listOf(
+                    "SIDCC=sidcc_v2; Path=/; Domain=.google.com; Secure; HttpOnly",
+                    "__Secure-1PSIDTS=ts_v2; Path=/; Domain=.google.com; Secure; HttpOnly",
+                    "NID=ignored_ad_cookie; Path=/; Domain=.google.com",
+                    "__Secure-1PSID=deleted; Max-Age=0; Path=/",
+                ),
+            )
+            assertEquals("SAPISID=sap_val; SIDCC=sidcc_v2; __Secure-1PSIDTS=ts_v2", rotated)
+
+            // 3. PlatformRelayUserAgentRegistry overrides User-Agent across ApiService, OnePlatform, and ProxyCommand
+            val customAndroidUa =
+                "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            try {
+                PlatformRelayUserAgentRegistry.overrideUserAgent = customAndroidUa
+                val apiHeaders = SapisidHashGenerator.buildApiServiceHeaders(
+                    cookieHeader = sanitized,
+                    timestampSeconds = 1700000000L,
+                )
+                val opHeaders = SapisidHashGenerator.buildRemoteAgentOnePlatformHeaders(
+                    cookieHeader = sanitized,
+                    timestampSeconds = 1700000000L,
+                )
+                val proxyBody = CloudRelayJspbCodec.encodeProxyCommandRequest(
+                    targetInstanceUuid = "inst-1",
+                    rpcPath = "/exa.language_server_pb.LanguageServerService/GetWorkspaceInfos",
+                    payload = "{}".encodeToByteArray(),
+                ).decodeToString()
+                assertEquals(customAndroidUa, apiHeaders["User-Agent"])
+                assertEquals(customAndroidUa, opHeaders["User-Agent"])
+                assertTrue(proxyBody.contains(customAndroidUa))
+            } finally {
+                PlatformRelayUserAgentRegistry.overrideUserAgent = null
+            }
+
+            // 4. Live Set-Cookie rotation in AntigravityKmpRpcClient + ZERO authUser=1..4 brute-force on offline Macs
+            val validKey = "AI" + "zaSyANTIBANKEY00000000000000000000000"
+            val offlineUuid = "fvtj1w3x2h-dark-ray"
+            val observedCookies = mutableListOf<String>()
+            val observedAuthUsers = mutableListOf<String>()
+            val forwardedSetCookies = mutableListOf<Pair<String, List<String>>>()
+            var htmlScrapeCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path == "/" || path.startsWith("/r/") || path.endsWith(".js") -> {
+                        htmlScrapeCount += 1
+                        respond("", HttpStatusCode.NotFound)
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        observedCookies.add(request.headers["Cookie"].orEmpty())
+                        observedAuthUsers.add(request.headers["X-Goog-AuthUser"].orEmpty())
+                        if (observedCookies.size == 1) {
+                            // First ListInstances returns an OFFLINE instance (status 2 = DISCONNECTED) + Set-Cookie rotation
+                            respond(
+                                content = """[[["$offlineUuid",["dark-ray","2.33.0",true],2,[1740000000,0]]],5]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(
+                                    HttpHeaders.ContentType to listOf("application/json+protobuf"),
+                                    HttpHeaders.SetCookie to listOf(
+                                        "SIDCC=rotated_sidcc_live_2; Path=/; Domain=.google.com; Secure; HttpOnly",
+                                        "_ga=GA1.1.999999; Path=/",
+                                    ),
+                                ),
+                            )
+                        } else {
+                            // Second call returns generic 403 PERMISSION_DENIED (NOT an invalid API key!)
+                            respond(
+                                content = """{"error":{"code":403,"status":"PERMISSION_DENIED","message":"The caller does not have permission"}}""",
+                                status = HttpStatusCode.Forbidden,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = offlineUuid,
+                hostname = "dark-ray",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$offlineUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live; SIDCC=sidcc_initial; _ga=drop_me",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+                onSetCookieReceived = { origin, hdrs -> forwardedSetCookies.add(origin to hdrs) },
+            )
+
+            val resolution = client.resolveCloudRelayInstance(preferredIdentifier = offlineUuid, allowCrossHostFallback = true)
+            assertEquals(RelayInstanceStatus.DISCONNECTED, resolution.selected.status)
+            assertEquals(
+                listOf("0"),
+                observedAuthUsers,
+                "Offline primary ListInstances must NEVER brute-force authUser=1..4",
+            )
+            assertEquals(
+                "SAPISID=sap_live; SID=sid_live; SIDCC=sidcc_initial",
+                observedCookies.first(),
+                "Analytics cookies must be stripped from outbound Cookie header",
+            )
+            assertEquals(1, forwardedSetCookies.size)
+
+            // Subsequent call MUST send the rotated SIDCC=rotated_sidcc_live_2 AND generic 403 must NOT scrape HTML/JS
+            assertFailsWith<AntigravityRpcError.Unauthorized> {
+                client.listRelayInstances(authUserOverride = "0")
+            }
+            assertEquals(
+                "SAPISID=sap_live; SID=sid_live; SIDCC=rotated_sidcc_live_2",
+                observedCookies.last(),
+                "Subsequent RPCs must use rotated SIDCC from Set-Cookie instead of replaying stale SIDCC",
+            )
+            assertEquals(
+                0,
+                htmlScrapeCount,
+                "Generic 403 PERMISSION_DENIED must never trigger HTML/JS scraping or API key rotation",
+            )
+        }
+    }
 }

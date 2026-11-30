@@ -8,7 +8,50 @@ import UIKit
 import os
 #endif
 
-/// Extracts or clears Google Cloud Relay session cookies (`SAPISID`, `__Secure-1PAPISID`, `__Secure-3PAPISID`, `SID`, etc.)
+/// Thread-safe in-memory mirror of the latest `WKWebsiteDataStore` Google cookie header so KMP's
+/// synchronous `SyncLiveCookieProvider` port can read rotated cookies without blocking `@MainActor`.
+public final class CloudRelayLiveCookieCache: @unchecked Sendable {
+    public static let shared = CloudRelayLiveCookieCache()
+    private let lock = NSLock()
+    private var latestHeader: String?
+
+    private init() {}
+
+    public func currentHeader() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestHeader
+    }
+
+    public func update(_ header: String?) {
+        let sanitized = header.map { SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader($0) }
+        let normalized = (sanitized?.isEmpty == false) ? sanitized : nil
+        lock.lock()
+        latestHeader = normalized
+        lock.unlock()
+    }
+
+    public func applySetCookies(_ setCookieHeaders: [String]) {
+        guard !setCookieHeaders.isEmpty else { return }
+        lock.lock()
+        let updated = SAPISIDHashGenerator.applySetCookieHeaders(
+            currentCookieHeader: latestHeader ?? "",
+            setCookieHeaders: setCookieHeaders
+        )
+        if !updated.isEmpty {
+            latestHeader = updated
+        }
+        lock.unlock()
+    }
+
+    public func clear() {
+        lock.lock()
+        latestHeader = nil
+        lock.unlock()
+    }
+}
+
+/// Extracts, updates, or clears Google Cloud Relay session cookies (`SAPISID`, `__Secure-1PAPISID`, `__Secure-3PAPISID`, `SIDCC`, etc.)
 /// from `WKWebsiteDataStore.default()`, strictly scoped to `antigravity.google.com` per RFC 6265.
 @MainActor
 public enum CloudRelayCookieExtractor {
@@ -26,16 +69,61 @@ public enum CloudRelayCookieExtractor {
             )
         }
         let normalizedTargetHost = RemoteHostInstance.canonicalRelayHost(targetHost)
-        return SAPISIDHashGenerator.buildCookieHeader(
+        let header = SAPISIDHashGenerator.buildCookieHeader(
             from: descriptors,
             forHost: normalizedTargetHost.isEmpty ? "antigravity.google.com" : normalizedTargetHost
         )
+        CloudRelayLiveCookieCache.shared.update(header)
+        return header
         #else
-        return nil
+        return CloudRelayLiveCookieCache.shared.currentHeader()
+        #endif
+    }
+
+    public static func applySetCookieHeaders(originURLString: String, setCookieHeaders: [String]) async {
+        guard !setCookieHeaders.isEmpty else { return }
+        CloudRelayLiveCookieCache.shared.applySetCookies(setCookieHeaders)
+        #if canImport(WebKit) && canImport(UIKit)
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let originURL = URL(string: originURLString) ?? URL(string: SAPISIDHashGenerator.defaultOrigin)!
+        let now = Date()
+        for rawHeader in setCookieHeaders where !rawHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": rawHeader], for: originURL)
+            if !parsed.isEmpty {
+                for cookie in parsed where SAPISIDHashGenerator.googleAuthCookieAllowlist.contains(cookie.name) {
+                    let isExpired = (cookie.expiresDate.map { $0 <= now } ?? false)
+                        || cookie.value.isEmpty
+                        || cookie.value.caseInsensitiveCompare("deleted") == .orderedSame
+                    if isExpired {
+                        await store.deleteCookie(cookie)
+                    } else {
+                        await store.setCookie(cookie)
+                    }
+                }
+            } else {
+                let firstSeg = rawHeader.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                guard let eqIdx = firstSeg.firstIndex(of: "=") else { continue }
+                let name = String(firstSeg[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let value = String(firstSeg[firstSeg.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard SAPISIDHashGenerator.googleAuthCookieAllowlist.contains(name), !value.isEmpty else { continue }
+                let props: [HTTPCookiePropertyKey: Any] = [
+                    .name: name,
+                    .value: value,
+                    .domain: ".google.com",
+                    .path: "/",
+                    .secure: "TRUE"
+                ]
+                if let synthesized = HTTPCookie(properties: props) {
+                    await store.setCookie(synthesized)
+                }
+            }
+        }
         #endif
     }
 
     public static func clearGoogleCookies() async {
+        CloudRelayLiveCookieCache.shared.clear()
         #if canImport(WebKit) && canImport(UIKit)
         let store = WKWebsiteDataStore.default().httpCookieStore
         let allCookies = await store.allCookies()
@@ -383,6 +471,14 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
     private static let apiKeyMessageHandlerName = "antigravityRelayApiKey"
     private static let apiKeyCaptureUserScriptSource = """
     (function() {
+      var initialHost = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+      var onRelayOrigin = initialHost === 'antigravity.google.com'
+        || initialHost === 'antigravity.google'
+        || initialHost.endsWith('.antigravity.google.com')
+        || initialHost.endsWith('.antigravity.google')
+        || initialHost === '127.0.0.1'
+        || initialHost === 'localhost';
+      if (!onRelayOrigin) { return; }
       if (window.__agRelayApiKeyHookInstalled) { return; }
       window.__agRelayApiKeyHookInstalled = true;
       function isRelayHost() {
@@ -652,7 +748,7 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
             WKUserScript(
                 source: Self.apiKeyCaptureUserScriptSource,
                 injectionTime: .atDocumentStart,
-                forMainFrameOnly: false
+                forMainFrameOnly: true
             )
         )
         userContentController.add(

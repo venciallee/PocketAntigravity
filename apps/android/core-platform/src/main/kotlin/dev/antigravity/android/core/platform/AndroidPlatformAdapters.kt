@@ -21,13 +21,16 @@ import dev.antigravity.shared.domain.DurableOutboxEntry
 import dev.antigravity.shared.domain.HostProjectionShard
 import dev.antigravity.shared.domain.ProjectionStoragePort
 import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
+import dev.antigravity.shared.platform.LiveCookieProvider
 import dev.antigravity.shared.platform.NetworkReachabilityMonitoring
 import dev.antigravity.shared.platform.NetworkReachabilityStatus
 import dev.antigravity.shared.platform.PowerStateProviding
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.SecretStore
+import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,35 +48,57 @@ private val PlatformJson: Json = Json {
 
 /**
  * Hardware-backed encrypted [SecretStore] using Google Tink (`AES256_GCM` keyset wrapped by an
- * Android Keystore master key) with graceful software AEAD fallback in Robolectric / JVM tests.
+ * Android Keystore master key) with in-memory-only fallback if AEAD initialization is unavailable
+ * (never persisting unencrypted plaintext Base64 secrets to `SharedPreferences`).
  */
 class AndroidSecretStore(
     context: Context,
     prefsName: String = DEFAULT_PREFS_NAME,
+    private val stripCloudRelayCookies: Boolean = true,
 ) : SecretStore {
     private val appContext: Context = context.applicationContext
     private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     private val mutex = Mutex()
+    private val memoryFallback = ConcurrentHashMap<String, String>()
 
     private val aead: Aead? by lazy { createAead(appContext) }
 
     override suspend fun storeSecret(value: String, key: String) {
+        memoryFallback[key] = value
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val encoded = encryptValue(value, key)
-                prefs.edit().putString(key, encoded).apply()
+                if (encoded != null) {
+                    prefs.edit().putString(key, encoded).apply()
+                } else {
+                    prefs.edit().remove(key).apply()
+                }
             }
         }
     }
 
     override suspend fun readSecret(key: String): String? = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val stored = prefs.getString(key, null) ?: return@withLock null
-            decryptValue(stored, key)
+            val stored = prefs.getString(key, null) ?: return@withLock memoryFallback[key]
+            if (stored.startsWith(LEGACY_PLAINTEXT_PREFIX)) {
+                val migrated = decryptLegacyPlaintext(stored)
+                val reEncrypted = migrated?.let { encryptValue(it, key) }
+                if (reEncrypted != null) {
+                    prefs.edit().putString(key, reEncrypted).apply()
+                } else {
+                    prefs.edit().remove(key).apply()
+                }
+                if (migrated != null) {
+                    memoryFallback[key] = migrated
+                }
+                return@withLock migrated ?: memoryFallback[key]
+            }
+            decryptValue(stored, key) ?: memoryFallback[key]
         }
     }
 
     override suspend fun removeSecret(key: String) {
+        memoryFallback.remove(key)
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 prefs.edit().remove(key).apply()
@@ -82,53 +107,52 @@ class AndroidSecretStore(
     }
 
     override suspend fun saveCredentials(credentials: SavedBackendCredentials) {
-        val json = PlatformJson.encodeToString(credentials)
+        val sanitized = credentials.sanitizedForCloudRelayStorage(stripSessionCookie = stripCloudRelayCookies)
+        val json = PlatformJson.encodeToString(sanitized)
         storeSecret(json, KEY_SAVED_CREDENTIALS)
     }
 
     override suspend fun loadCredentials(): SavedBackendCredentials? {
         val raw = readSecret(KEY_SAVED_CREDENTIALS) ?: return null
-        return runCatching { PlatformJson.decodeFromString<SavedBackendCredentials>(raw) }.getOrNull()
+        val decoded = runCatching { PlatformJson.decodeFromString<SavedBackendCredentials>(raw) }.getOrNull()
+            ?: return null
+        if (stripCloudRelayCookies &&
+            decoded.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            (decoded.sessionCookie != null || decoded.csrfToken != null)
+        ) {
+            val scrubbed = decoded.sanitizedForCloudRelayStorage(stripSessionCookie = true)
+            saveCredentials(scrubbed)
+            return scrubbed
+        }
+        return decoded
     }
 
     override suspend fun clearCredentials() {
         removeSecret(KEY_SAVED_CREDENTIALS)
     }
 
-    private fun encryptValue(plaintext: String, key: String): String {
+    private fun encryptValue(plaintext: String, key: String): String? {
+        val cipher = aead ?: return null
         val bytes = plaintext.toByteArray(Charsets.UTF_8)
         val aad = key.toByteArray(Charsets.UTF_8)
-        val cipher = aead
-        if (cipher != null) {
-            val encrypted = runCatching { cipher.encrypt(bytes, aad) }.getOrNull()
-            if (encrypted != null) {
-                return ENCRYPTED_PREFIX + Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            }
-        }
-        return FALLBACK_PREFIX + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val encrypted = runCatching { cipher.encrypt(bytes, aad) }.getOrNull() ?: return null
+        return ENCRYPTED_PREFIX + Base64.encodeToString(encrypted, Base64.NO_WRAP)
     }
 
     private fun decryptValue(encoded: String, key: String): String? {
+        if (!encoded.startsWith(ENCRYPTED_PREFIX)) return null
+        val cipher = aead ?: return null
         val aad = key.toByteArray(Charsets.UTF_8)
-        return when {
-            encoded.startsWith(ENCRYPTED_PREFIX) -> {
-                val cipher = aead ?: return null
-                runCatching {
-                    val payload = Base64.decode(encoded.removePrefix(ENCRYPTED_PREFIX), Base64.NO_WRAP)
-                    String(cipher.decrypt(payload, aad), Charsets.UTF_8)
-                }.getOrNull()
-            }
-
-            encoded.startsWith(FALLBACK_PREFIX) -> {
-                runCatching {
-                    val payload = Base64.decode(encoded.removePrefix(FALLBACK_PREFIX), Base64.NO_WRAP)
-                    String(payload, Charsets.UTF_8)
-                }.getOrNull()
-            }
-
-            else -> null
-        }
+        return runCatching {
+            val payload = Base64.decode(encoded.removePrefix(ENCRYPTED_PREFIX), Base64.NO_WRAP)
+            String(cipher.decrypt(payload, aad), Charsets.UTF_8)
+        }.getOrNull()
     }
+
+    private fun decryptLegacyPlaintext(encoded: String): String? = runCatching {
+        val payload = Base64.decode(encoded.removePrefix(LEGACY_PLAINTEXT_PREFIX), Base64.NO_WRAP)
+        String(payload, Charsets.UTF_8)
+    }.getOrNull()
 
     companion object {
         private const val DEFAULT_PREFS_NAME = "antigravity_secure_secrets"
@@ -139,7 +163,7 @@ class AndroidSecretStore(
         private const val MASTER_KEY_URI = "android-keystore://antigravity_master_key_v1"
         private const val KEY_SAVED_CREDENTIALS = "__antigravity_saved_credentials__"
         private const val ENCRYPTED_PREFIX = "v1:tink:"
-        private const val FALLBACK_PREFIX = "v1:b64:"
+        private const val LEGACY_PLAINTEXT_PREFIX = "v1:b64:"
 
         private val tinkInitLock = Any()
         @Volatile
@@ -642,11 +666,41 @@ object CloudRelayCookieBridge {
         if (cookies.keys.none { it in REQUIRED_SAPISID_KEYS }) {
             return null
         }
-        return cookies.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        val rawJoined = cookies.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        return SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(rawJoined).takeIf { it.isNotEmpty() }
     }
 
     fun extractSessionCookieHeaderForHost(targetHost: String): String? =
         extractSessionCookieHeader(urlsForHost(targetHost))
+
+    fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {
+        if (setCookieHeaders.isEmpty()) return
+        val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+        val targetUrl = originUrl.trim().ifEmpty { SapisidHashGenerator.DEFAULT_ORIGIN }
+        for (header in setCookieHeaders) {
+            if (header.isNotBlank()) {
+                runCatching { manager.setCookie(targetUrl, header) }
+            }
+        }
+        runCatching { manager.flush() }
+    }
+
+    fun sanitizeUserAgentForGoogleOAuth(rawUserAgent: String?): String {
+        val base = rawUserAgent?.trim().orEmpty()
+        if (base.isEmpty()) {
+            return defaultAndroidChromeUserAgent()
+        }
+        return base
+            .replace("; wv)", ")")
+            .replace(" wv)", ")")
+            .replace(Regex("Version/[0-9.]+\\s*"), "")
+    }
+
+    fun defaultAndroidChromeUserAgent(): String {
+        val release = android.os.Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "15"
+        val model = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Pixel 9"
+        return "Mozilla/5.0 (Linux; Android $release; $model) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
 
     fun extractSapisidToken(urls: List<String> = DEFAULT_RELAY_URLS): String? {
         val cookies = extractAuthCookies(urls)
@@ -693,5 +747,27 @@ object CloudRelayCookieBridge {
             }
         }
         return result
+    }
+}
+
+/**
+ * Live [LiveCookieProvider] backed directly by Android `WebView` [CookieManager] so Google auth
+ * cookies remain owned by the native browser Cookie Jar with rolling `SIDCC`/`PSIDTS` writeback.
+ */
+class AndroidLiveCookieProvider : LiveCookieProvider {
+    override suspend fun readCookieHeader(targetOrigin: String): String? {
+        val host = runCatching { Uri.parse(targetOrigin).host }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "antigravity.google.com"
+        return CloudRelayCookieBridge.extractSessionCookieHeaderForHost(host)
+    }
+
+    override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {
+        CloudRelayCookieBridge.applySetCookieHeaders(originUrl, setCookieHeaders)
+    }
+
+    override suspend fun clearCookies() {
+        CloudRelayCookieBridge.clearGoogleCookies()
     }
 }

@@ -18,7 +18,30 @@ public data class SavedBackendCredentials(
     public val relayApiKey: String? = null,
     public val certFingerprintSha256: String? = null,
     public val pairedAtEpochMs: Long = 0L,
-)
+) {
+    /**
+     * Strips raw Google session cookies & LAN CSRF tokens before writing `.CLOUD_RELAY` metadata
+     * when the platform's native browser Cookie Jar (`WKWebsiteDataStore` / `CookieManager`)
+     * is the authoritative live credential store.
+     */
+    public fun sanitizedForCloudRelayStorage(stripSessionCookie: Boolean): SavedBackendCredentials =
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && stripSessionCookie) {
+            copy(sessionCookie = null, csrfToken = null)
+        } else {
+            this
+        }
+}
+
+/**
+ * Live browser cookie store port (`WKWebsiteDataStore.default().httpCookieStore` on iOS,
+ * `android.webkit.CookieManager` on Android) serving as the single source of truth for
+ * Google Cloud Relay cookies so raw Google auth tokens do not need to be frozen on disk.
+ */
+public interface LiveCookieProvider {
+    public suspend fun readCookieHeader(targetOrigin: String): String?
+    public suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {}
+    public suspend fun clearCookies() {}
+}
 
 /**
  * Snapshot of device-level IP connectivity reported by iOS `NWPathMonitor` or Android `ConnectivityManager`.
