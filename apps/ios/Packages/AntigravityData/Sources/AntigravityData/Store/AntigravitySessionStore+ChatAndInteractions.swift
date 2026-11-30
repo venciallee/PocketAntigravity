@@ -178,6 +178,7 @@ extension AntigravitySessionStore {
                 originInstanceUuid: project?.originInstanceUuid,
                 originHostName: isCloudProj ? "Antigravity" : activeHost.hostname
             )
+            summaries.removeAll { $0.cascadeId == newSummary.cascadeId }
             summaries.insert(newSummary, at: 0)
             if hasPairedBackend || isLiveBackendConnected {
                 let existingCloudProjects = projects.filter { $0.runtime == .cloud && $0.cloudProjectId != nil }
