@@ -1174,8 +1174,25 @@ extension AntigravityRPCClient {
                 if !tryNextCandidate {
                     var b64 = StreamingBase64Buffer()
                     var pbParser = DirectOnePlatformCodec.PbStreamFrameParser()
+                    var chunkIter = streamHandle.chunks.makeAsyncIterator()
+                    var didFlushTail = false
 
-                    func processFrames(_ frames: [DirectOnePlatformCodec.PbStreamFrameParser.Frame]) async {
+                    while !pbParser.isInvalid && !abortDirect && !tryNextCandidate {
+                        if Task.isCancelled { throw CancellationError() }
+                        let decodedData: Data
+                        if let rawChunk = try await chunkIter.next() {
+                            if rawChunk.isEmpty { continue }
+                            decodedData = isBase64 ? b64.feed([UInt8](rawChunk)) : rawChunk
+                        } else if isBase64 && !didFlushTail {
+                            didFlushTail = true
+                            decodedData = b64.flush()
+                            if decodedData.isEmpty { break }
+                        } else {
+                            break
+                        }
+                        if decodedData.isEmpty { continue }
+
+                        let frames = pbParser.feed(decodedData)
                         for frame in frames {
                             switch frame {
                             case .message(let payload):
@@ -1216,23 +1233,7 @@ extension AntigravityRPCClient {
                                 }
                             }
                         }
-                    }
-
-                    for try await rawChunk in streamHandle.chunks {
-                        if Task.isCancelled { throw CancellationError() }
-                        if rawChunk.isEmpty { continue }
-                        let decodedData = isBase64 ? b64.feed([UInt8](rawChunk)) : rawChunk
-                        if !decodedData.isEmpty {
-                            let frames = pbParser.feed(decodedData)
-                            if !frames.isEmpty { await processFrames(frames) }
-                            if pbParser.isInvalid || abortDirect || tryNextCandidate { break }
-                        }
-                    }
-                    if isBase64 && !abortDirect && !tryNextCandidate && !pbParser.isInvalid {
-                        let tail = b64.flush()
-                        if !tail.isEmpty {
-                            await processFrames(pbParser.feed(tail))
-                        }
+                        if didFlushTail { break }
                     }
                 }
             } catch is CancellationError {
