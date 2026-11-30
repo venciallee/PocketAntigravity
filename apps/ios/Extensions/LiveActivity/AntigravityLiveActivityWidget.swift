@@ -242,7 +242,7 @@ public struct AntigravityLiveActivityWidget: Widget {
             .widgetURL(URL(string: "agpocket://cascade/\(context.attributes.cascadeId)"))
         } dynamicIsland: { context in
             let isZh = LiveActivityLocale.isChinese
-            DynamicIsland {
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     if context.state.phase == .waitingApproval {
                         ZStack {
