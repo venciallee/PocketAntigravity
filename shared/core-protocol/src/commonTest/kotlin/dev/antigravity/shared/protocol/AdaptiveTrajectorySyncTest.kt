@@ -2998,12 +2998,64 @@ class AdaptiveTrajectorySyncTest {
                 onPartialSteps = { partial -> partialPaintCounts.add(partial.size) },
             )
             assertTrue(seenHosts.all { it == "aicode.clients6.google.com" }, "Must route directly to aicode.clients6.google.com")
-            assertEquals(listOf(bareCid, qualifiedCid, qualifiedCid), seenConvIds)
-            assertEquals(listOf("", "", "page-older-1"), seenTokens)
+            assertEquals(listOf(qualifiedCid, qualifiedCid), seenConvIds)
+            assertEquals(listOf("", "page-older-1"), seenTokens)
             assertEquals(listOf(2), partialPaintCounts)
             assertEquals(listOf(0, 1, 2, 3), directSteps.map { it.stepIndex })
             assertEquals("Latest step 3", directSteps.last().plannerResponse?.response)
             assertEquals(0, relayStreamHits, "Direct OnePlatform Cloud path must bypass Mac mini Relay completely")
+
+            // Verify HTTP 400 with binary `google.rpc.Status` on devbox prefix falls through to `3p/` prefix cleanly.
+            val bareCid2 = "cd4cb8a2-4e28-485b-a2f9-3a2500000001"
+            val altQualifiedCid = "v1/default/jetski_remote_agents_3p/$bareCid2"
+            val page400Recovery = makeGetConversationResponse(
+                conversationId = altQualifiedCid,
+                indices = listOf(0),
+                stepTexts = listOf("Recovered after HTTP 400"),
+                totalLength = 1,
+            )
+            val rpcStatus400 = pbFieldVarint(1, 3) + pbFieldLen(2, "invalid conversation_id prefix".encodeToByteArray())
+            assertEquals("invalid conversation_id prefix", ProtobufStepCodec.extractGoogleRpcStatusMessage(rpcStatus400))
+            val seen400Ids = mutableListOf<String>()
+            val engine400 = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                if (path.endsWith("/GetConversation")) {
+                    val (reqCid, _) = decodeReq(bytes)
+                    seen400Ids.add(reqCid)
+                    if (reqCid.contains("3p_devbox")) {
+                        respond(
+                            content = rpcStatus400,
+                            status = HttpStatusCode.BadRequest,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    } else {
+                        respond(
+                            content = page400Recovery,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                } else {
+                    respond("", HttpStatusCode.ServiceUnavailable)
+                }
+            }
+            val client400 = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-mini",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-mini",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine400),
+            )
+            val recovered400 = client400.fetchAllTrajectorySteps(cascadeId = bareCid2, isCloud = true)
+            assertEquals(1, recovered400.size)
+            assertEquals("Recovered after HTTP 400", recovered400[0].plannerResponse?.response)
+            assertEquals(listOf("v1/default/jetski_remote_agents_3p_devbox/$bareCid2", altQualifiedCid), seen400Ids)
 
             // Part 2: When direct OnePlatform returns 403, Relay fallback for knownStepCount=0 must
             // fetch in a SINGLE RTT without sending a 2-RTT [0, 1) metadata probe.
@@ -3231,6 +3283,283 @@ class AdaptiveTrajectorySyncTest {
             val workspaces = client.getWorkspaceInfos(instanceUuidOverride = instanceUuid)
             assertEquals(0, workspaces.size)
             assertEquals(1, workspaceCalls, "Slow SendUserCascadeMessage 504 must NOT blacklist online Relay host")
+        }
+    }
+
+    @Test
+    fun testDirectOnePlatformCloudAllOpsOfflineMacMini() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+
+            val cloudProjId = "proj-pocket-ag"
+            val bareCid = "aa11bb22-cc33-44dd-ee55-ff6677889900"
+            val qualifiedCid = "v1/default/jetski_remote_agents_3p_devbox/$bareCid"
+            val triggerId = "trg-nightly-1"
+
+            val listProjectsResp = pbLen(
+                1,
+                pbLen(1, cloudProjId.encodeToByteArray()) +
+                    pbLen(2, "PocketAntigravity".encodeToByteArray()),
+            )
+            val tsMsg = pbVarint(1, 1_740_000_100L)
+            val wsMsg = pbLen(1, "cloud://venciallee/PocketAntigravity".encodeToByteArray()) +
+                pbLen(4, "main".encodeToByteArray())
+            val convMsg = pbLen(1, "App Bug Report and Feedback".encodeToByteArray()) +
+                pbLen(3, tsMsg) +
+                pbLen(4, qualifiedCid.encodeToByteArray()) +
+                pbVarint(5, 1L) +
+                pbLen(9, wsMsg)
+            val listConvsResp = pbLen(1, convMsg)
+
+            val trigMsg = pbLen(1, triggerId.encodeToByteArray()) +
+                pbVarint(3, 1L) +
+                pbLen(4, "Nightly Triage".encodeToByteArray()) +
+                pbLen(5, "Review open issues".encodeToByteArray()) +
+                pbLen(13, "Daily at 09:00".encodeToByteArray()) +
+                pbLen(15, cloudProjId.encodeToByteArray())
+            val listTriggersResp = pbLen(1, trigMsg)
+            val startResp = pbLen(1, qualifiedCid.encodeToByteArray())
+            val sendResp = pbLen(1, qualifiedCid.encodeToByteArray())
+
+            val seenMethods = mutableListOf<String>()
+            var sendBodySize = 0
+            var relayCalls = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyBytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                if (request.url.host == "aicode.clients6.google.com") {
+                    val rpc = path.substringAfterLast('/')
+                    seenMethods.add(rpc)
+                    if (rpc == "SendUserCascadeMessage") sendBodySize = bodyBytes.size
+                    val respBytes = when (rpc) {
+                        "ListProjects" -> listProjectsResp
+                        "ListConversations" -> listConvsResp
+                        "ListTriggers" -> listTriggersResp
+                        "RunTrigger", "DeleteTrigger", "CancelCascade" -> ByteArray(0)
+                        "StartCascade" -> startResp
+                        "SendUserCascadeMessage" -> sendResp
+                        else -> ByteArray(0)
+                    }
+                    respond(
+                        content = respBytes,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                } else {
+                    if (path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand")) {
+                        relayCalls += 1
+                    }
+                    respond("Mac mini offline", HttpStatusCode.ServiceUnavailable)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-mini",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-mini",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            val federated = client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = false,
+                includeCloud = true,
+            )
+            assertTrue(federated.cloudSucceeded)
+            assertEquals(listOf(cloudProjId), federated.cloudProjects.map { it.id })
+            assertEquals(listOf(qualifiedCid), federated.summaries.map { it.cascadeId })
+            assertEquals("App Bug Report and Feedback", federated.summaries.first().title)
+
+            val automations = client.listAutomations()
+            assertEquals(1, automations.size)
+            assertEquals(triggerId, automations[0].id)
+            assertEquals("cloud:aicode", automations[0].originInstanceUuid)
+
+            client.triggerAutomationNow(automationId = triggerId, instanceUuidOverride = "cloud:aicode")
+            client.deleteAutomation(automationId = triggerId, instanceUuidOverride = "cloud:aicode")
+
+            val startedId = client.startCascade(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                initialPrompt = "Hello Cloud",
+                modelId = "MODEL_PLACEHOLDER_M37",
+                cloudProjectId = cloudProjId,
+                isCloud = true,
+            )
+            assertEquals(qualifiedCid, startedId)
+
+            val photo = dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "img-1",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+                label = "bug.png",
+                targetUri = "attachment://img-1",
+                mimeType = "image/png",
+                inlinePayload = "iVBORw0KGgo=",
+            )
+            client.sendUserCascadeMessage(
+                cascadeId = bareCid,
+                message = "Inspect screenshot",
+                attachments = listOf(photo),
+                modelId = "MODEL_PLACEHOLDER_M37",
+                isCloud = true,
+            )
+            client.cancelCascadeInvocation(cascadeId = bareCid)
+
+            assertTrue("ListProjects" in seenMethods)
+            assertTrue("ListConversations" in seenMethods)
+            assertTrue("ListTriggers" in seenMethods)
+            assertTrue("RunTrigger" in seenMethods)
+            assertTrue("DeleteTrigger" in seenMethods)
+            assertTrue("StartCascade" in seenMethods)
+            assertTrue("SendUserCascadeMessage" in seenMethods)
+            assertTrue("CancelCascade" in seenMethods)
+            assertTrue(sendBodySize > 20, "Must encode prompt + photo media + model override")
+            assertEquals(0, relayCalls, "All Cloud ops must bypass Mac mini Relay completely")
+        }
+    }
+
+    @Test
+    fun testCloudRelay404FastPeerFailoverAndBareUuidCloudRecovery() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+
+            fun makePlannerStep(text: String): ByteArray =
+                pbVarint(1, 15L) + pbVarint(4, 3L) + pbLen(20, pbLen(1, text.encodeToByteArray()))
+
+            val localStepsProto = pbLen(1, makePlannerStep("Loaded from peer window"))
+            val bareCloudCid = "8b6832f4-c9e9-41c2-9a1b-9aee00000001"
+            val qualifiedCloudCid = "v1/default/jetski_remote_agents_3p_devbox/$bareCloudCid"
+            val stepsUpdate = pbLen(1, ProtobufStepCodec.encodeVarint(0UL)) +
+                pbLen(2, makePlannerStep("Recovered via Direct Cloud")) +
+                pbVarint(3, 1L)
+            val cloudResp = pbLen(1, qualifiedCloudCid.encodeToByteArray()) +
+                pbLen(2, pbLen(7, pbLen(1, stepsUpdate)))
+
+            val instWrong = "inst-wrong-window"
+            val instRight = "inst-right-window"
+            val localCid = "local-on-right-window"
+
+            val wrongWindowCalls = mutableListOf<String>()
+            var streamProxyCalls = 0
+            var directCloudCalls = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = (request.body as? ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instWrong",["MacMini-local","2.34.0",true],1,[1740000000,0]],["$instRight",["MacMini-local","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/StreamProxyCommand") -> {
+                        streamProxyCalls += 1
+                        respond("", HttpStatusCode.InternalServerError)
+                    }
+                    path.endsWith("/GetConversation") -> {
+                        directCloudCalls += 1
+                        respond(
+                            content = cloudResp,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val jspbArr = Json.parseToJsonElement(bodyText) as JsonArray
+                        val targetUuid = (jspbArr[0] as JsonPrimitive).content
+                        val rpcPath = (jspbArr[1] as JsonPrimitive).content
+                        val innerB64 = (jspbArr[2] as JsonPrimitive).content
+                        val headersArr = jspbArr[3] as JsonArray
+                        val isProto = headersArr.any { entry ->
+                            val pair = entry as? JsonArray ?: return@any false
+                            (pair.getOrNull(0) as? JsonPrimitive)?.content?.equals("content-type", ignoreCase = true) == true &&
+                                (pair.getOrNull(1) as? JsonPrimitive)?.content?.contains("application/proto", ignoreCase = true) == true
+                        }
+                        val innerStr = CloudRelayJspbCodec.decodeBase64Flexible(innerB64)?.decodeToString().orEmpty()
+                        val method = rpcPath.substringAfterLast('/')
+                        when {
+                            targetUuid == instWrong -> {
+                                wrongWindowCalls.add("$method:${if (isProto) "proto" else "json"}")
+                                val errB64 = """{"code":"not_found","message":"trajectory not found"}""".encodeToByteArray().toByteString().base64()
+                                respond(
+                                    content = """["$errB64",[["content-type","application/json"]],404]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            targetUuid == instRight && method == "GetCascadeTrajectorySteps" && innerStr.contains(localCid) -> {
+                                val okB64 = localStepsProto.toByteString().base64()
+                                respond(
+                                    content = """["$okB64",[["content-type","application/proto"]],200]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            else -> {
+                                val errB64 = """{"code":"not_found","message":"trajectory not found"}""".encodeToByteArray().toByteString().base64()
+                                respond(
+                                    content = """["$errB64",[["content-type","application/json"]],404]""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instWrong,
+                    hostname = "MacMini-local",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instWrong",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.resolveCloudRelayInstance()
+
+            val localSteps = client.fetchAllTrajectorySteps(
+                cascadeId = localCid,
+                isCloud = false,
+                instanceUuidOverride = instWrong,
+            )
+            assertEquals("Loaded from peer window", localSteps.firstOrNull()?.plannerResponse?.response)
+            assertEquals(listOf("GetCascadeTrajectorySteps:proto", "LoadTrajectory:json"), wrongWindowCalls)
+            assertEquals(0, streamProxyCalls, "Must NOT waste 3.5s on StreamAgentStateUpdates after confirmed 404")
+
+            val recoveredCloud = client.fetchAllTrajectorySteps(
+                cascadeId = bareCloudCid,
+                isCloud = false,
+                instanceUuidOverride = instWrong,
+            )
+            assertEquals("Recovered via Direct Cloud", recoveredCloud.firstOrNull()?.plannerResponse?.response)
+            assertEquals(0, streamProxyCalls)
+            assertEquals(1, directCloudCalls)
         }
     }
 }

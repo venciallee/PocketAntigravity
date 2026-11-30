@@ -147,6 +147,7 @@ public actor AntigravityRPCClient {
     internal var directOnePlatformCloudUnsupported: Bool = false
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
+    internal var cachedDirectCloudTriggerIds: Set<String> = []
 
     internal func recordPinnedInstance(for cascadeId: String, instanceUuid: String?) {
         let cid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)

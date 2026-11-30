@@ -471,93 +471,170 @@ extension AntigravityRPCClient {
         .sorted { $0.timestampMs > $1.timestampMs }
     }
 
-    public func listAutomations(timeoutInterval: TimeInterval? = nil) async throws -> [AutomationItem] {
-        await ensureLocalProjectIndex()
-        var projectNameById = cachedLocalProjectNameById
-        for (pid, proj) in cachedCloudProjectsById where projectNameById[pid] == nil {
-            projectNameById[pid] = proj.name
+    internal func fetchDirectCloudTriggers(
+        projectNameById: [String: String],
+        timeoutInterval: TimeInterval
+    ) async -> (items: [AutomationItem], succeeded: Bool) {
+        guard channel == .cloudRelay && !directOnePlatformCloudUnsupported else {
+            return ([], false)
         }
-
+        let startTs = Date()
+        let reqBody = ProtobufStepCodec.encodeListTriggersRequest(pageSize: 50)
         do {
-            let res = try await callUnaryJSON(
-                method: "GetSidecars",
-                body: [:],
-                timeoutInterval: timeoutInterval ?? 10.0
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "ListTriggers",
+                requestBody: reqBody,
+                timeoutInterval: min(timeoutInterval, 8.0)
             )
-            let activeOrigin = resolvedInstanceUuid
-            let rawSidecars = res["sidecars"]?.arrayValue ?? []
-            var items: [AutomationItem] = rawSidecars.compactMap { entry in
-                guard let obj = entry.objectValue else { return nil }
-                return Self.decodeSidecarStatusInfo(
-                    obj,
-                    projectNameById: projectNameById,
-                    originInstanceUuid: activeOrigin
+            switch res {
+            case .ok(let payload):
+                let triggers = ProtobufStepCodec.decodeListTriggersResponse(
+                    payload,
+                    projectNameById: projectNameById
                 )
-            }
-
-            // Enrich top automations with real run history (`lastRunText` & `lastRunCascadeId`) via `GetSidecarEvents`.
-            if !items.isEmpty {
-                let targetIds = items.prefix(20).map(\.id)
-                let eventsById: [String: SidecarRunEvent] = await withTaskGroup(of: (String, SidecarRunEvent?).self) { group in
-                    for sid in targetIds {
-                        group.addTask {
-                            let events = (try? await self.getSidecarEvents(
-                                sidecarId: sid,
-                                instanceUuidOverride: activeOrigin,
-                                timeoutInterval: 4.5
-                            )) ?? []
-                            return (sid, events.first)
-                        }
-                    }
-                    var map: [String: SidecarRunEvent] = [:]
-                    for await (sid, latest) in group {
-                        if let latest {
-                            map[sid] = latest
-                        }
-                    }
-                    return map
+                for trigger in triggers {
+                    cachedDirectCloudTriggerIds.insert(trigger.id)
                 }
-
-                let now = Date()
-                for idx in items.indices {
-                    guard let latest = eventsById[items[idx].id] else { continue }
-                    if let cid = latest.conversationId, !cid.isEmpty {
-                        items[idx].lastRunCascadeId = cid
-                    }
-                    let rel = latest.timestampMs > 0
-                        ? AutomationScheduleCodec.relativeTimeLabel(from: latest.timestampMs, now: now)
-                        : "recently"
-                    if let err = latest.error, !err.isEmpty {
-                        items[idx].lastError = err
-                        items[idx].needsReview = true
-                        items[idx].lastRunText = "Failed · \(rel)"
-                    } else if items[idx].lastError == nil {
-                        items[idx].lastRunText = "Succeeded · \(rel)"
-                    }
-                }
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudTriggers(directCloud) OK count=\(triggers.count) t=\(ms)ms")
+                return (triggers, true)
+            case .notFound(let detail):
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudTriggers(directCloud) fallback reason=\(detail) t=\(ms)ms")
+                return ([], false)
+            case .unavailable(let reason):
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudTriggers(directCloud) fallback reason=\(reason) t=\(ms)ms")
+                return ([], false)
             }
-
-            items.sort { lhs, rhs in
-                if lhs.section != rhs.section {
-                    let rank: (AutomationSectionKind) -> Int = { s in
-                        switch s {
-                        case .scheduled: return 0
-                        case .alwaysOn: return 1
-                        case .paused: return 2
-                        }
-                    }
-                    return rank(lhs.section) < rank(rhs.section)
-                }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            }
-            return items
+        } catch is CancellationError {
+            return ([], false)
         } catch {
-            // Only fall back to legacy `ListAutomations` on direct LAN mock/sandbox servers that don't expose `GetSidecars`.
-            if channel == .directHost && Self.isMethodUnimplementedError(error) {
-                return try await listLegacyCompanionAutomations()
-            }
-            throw error
+            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+            Self.logStepSyncDiagnostic("CloudTriggers(directCloud) fallback err=\(String(error.localizedDescription.prefix(80))) t=\(ms)ms")
+            return ([], false)
         }
+    }
+
+    public func listAutomations(timeoutInterval: TimeInterval? = nil) async throws -> [AutomationItem] {
+        var initialProjectNames = cachedLocalProjectNameById
+        for (pid, proj) in cachedCloudProjectsById where initialProjectNames[pid] == nil {
+            initialProjectNames[pid] = proj.name
+        }
+        let effectiveTimeout = timeoutInterval ?? 10.0
+
+        // Kick off 1-hop Direct OnePlatform `ListTriggers` immediately in parallel so Cloud Automations
+        // never wait on Mac mini `ListProjects` / `GetSidecars` (and still load when Mac mini is offline).
+        async let cloudTriggersTask: (items: [AutomationItem], succeeded: Bool) = fetchDirectCloudTriggers(
+            projectNameById: initialProjectNames,
+            timeoutInterval: effectiveTimeout
+        )
+
+        var localItems: [AutomationItem] = []
+        var localError: Error? = nil
+        let shouldQueryLocal = channel != .cloudRelay || currentActiveRelayInstance() != nil || resolvedInstanceUuid != nil
+        if shouldQueryLocal {
+            await ensureLocalProjectIndex()
+            var projectNameById = cachedLocalProjectNameById
+            for (pid, proj) in cachedCloudProjectsById where projectNameById[pid] == nil {
+                projectNameById[pid] = proj.name
+            }
+
+            do {
+                let res = try await callUnaryJSON(
+                    method: "GetSidecars",
+                    body: [:],
+                    timeoutInterval: effectiveTimeout
+                )
+                let activeOrigin = resolvedInstanceUuid
+                let rawSidecars = res["sidecars"]?.arrayValue ?? []
+                localItems = rawSidecars.compactMap { entry in
+                    guard let obj = entry.objectValue else { return nil }
+                    return Self.decodeSidecarStatusInfo(
+                        obj,
+                        projectNameById: projectNameById,
+                        originInstanceUuid: activeOrigin
+                    )
+                }
+
+                // Enrich top automations with real run history (`lastRunText` & `lastRunCascadeId`) via `GetSidecarEvents`.
+                if !localItems.isEmpty {
+                    let targetIds = localItems.prefix(20).map(\.id)
+                    let eventsById: [String: SidecarRunEvent] = await withTaskGroup(of: (String, SidecarRunEvent?).self) { group in
+                        for sid in targetIds {
+                            group.addTask {
+                                let events = (try? await self.getSidecarEvents(
+                                    sidecarId: sid,
+                                    instanceUuidOverride: activeOrigin,
+                                    timeoutInterval: 4.5
+                                )) ?? []
+                                return (sid, events.first)
+                            }
+                        }
+                        var map: [String: SidecarRunEvent] = [:]
+                        for await (sid, latest) in group {
+                            if let latest {
+                                map[sid] = latest
+                            }
+                        }
+                        return map
+                    }
+
+                    let now = Date()
+                    for idx in localItems.indices {
+                        guard let latest = eventsById[localItems[idx].id] else { continue }
+                        if let cid = latest.conversationId, !cid.isEmpty {
+                            localItems[idx].lastRunCascadeId = cid
+                        }
+                        let rel = latest.timestampMs > 0
+                            ? AutomationScheduleCodec.relativeTimeLabel(from: latest.timestampMs, now: now)
+                            : "recently"
+                        if let err = latest.error, !err.isEmpty {
+                            localItems[idx].lastError = err
+                            localItems[idx].needsReview = true
+                            localItems[idx].lastRunText = "Failed · \(rel)"
+                        } else if localItems[idx].lastError == nil {
+                            localItems[idx].lastRunText = "Succeeded · \(rel)"
+                        }
+                    }
+                }
+            } catch {
+                // Only fall back to legacy `ListAutomations` on direct LAN mock/sandbox servers that don't expose `GetSidecars`.
+                if channel == .directHost && Self.isMethodUnimplementedError(error) {
+                    return try await listLegacyCompanionAutomations()
+                }
+                localError = error
+            }
+        }
+
+        let cloudTriggers = await cloudTriggersTask
+        if localItems.isEmpty && !cloudTriggers.succeeded, let localError {
+            throw localError
+        }
+
+        var seenIds = Set<String>()
+        var merged: [AutomationItem] = []
+        for item in cloudTriggers.items where seenIds.insert(item.id).inserted {
+            merged.append(item)
+        }
+        for item in localItems where seenIds.insert(item.id).inserted {
+            merged.append(item)
+        }
+
+        merged.sort { lhs, rhs in
+            if lhs.section != rhs.section {
+                let rank: (AutomationSectionKind) -> Int = { s in
+                    switch s {
+                    case .scheduled: return 0
+                    case .alwaysOn: return 1
+                    case .paused: return 2
+                    }
+                }
+                return rank(lhs.section) < rank(rhs.section)
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }
+        return merged
     }
 
     internal func listLegacyCompanionAutomations() async throws -> [AutomationItem] {
@@ -799,6 +876,30 @@ extension AntigravityRPCClient {
         automationId: String,
         instanceUuidOverride: String? = nil
     ) async throws {
+        let isCloudTrigger = instanceUuidOverride == "cloud:aicode"
+            || cachedDirectCloudTriggerIds.contains(automationId)
+        if channel == .cloudRelay && isCloudTrigger && !directOnePlatformCloudUnsupported {
+            let startTs = Date()
+            let reqBody = ProtobufStepCodec.encodeRunTriggerRequest(triggerId: automationId)
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "RunTrigger",
+                requestBody: reqBody,
+                timeoutInterval: 10.0
+            )
+            switch res {
+            case .ok:
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudTrigger(directCloud) run OK id=\(String(automationId.prefix(24))) t=\(ms)ms")
+                return
+            case .notFound(let detail):
+                if instanceUuidOverride == "cloud:aicode" {
+                    throw AntigravityRPCError.httpError(statusCode: 404, body: detail)
+                }
+            case .unavailable:
+                break
+            }
+        }
+
         do {
             _ = try await callUnaryJSON(
                 method: "ManageSidecar",
@@ -806,7 +907,7 @@ extension AntigravityRPCClient {
                     "sidecarId": .string(automationId),
                     "action": .string(SidecarManageAction.runNow.rawValue)
                 ],
-                instanceUuidOverride: instanceUuidOverride,
+                instanceUuidOverride: instanceUuidOverride == "cloud:aicode" ? nil : instanceUuidOverride,
                 timeoutInterval: 15.0
             )
         } catch {
@@ -834,7 +935,7 @@ extension AntigravityRPCClient {
                     "sidecarId": .string(automationId),
                     "action": .string(action.rawValue)
                 ],
-                instanceUuidOverride: instanceUuidOverride,
+                instanceUuidOverride: instanceUuidOverride == "cloud:aicode" ? nil : instanceUuidOverride,
                 timeoutInterval: 12.0
             )
         } catch {
@@ -856,13 +957,38 @@ extension AntigravityRPCClient {
         automationId: String,
         instanceUuidOverride: String? = nil
     ) async throws {
+        let isCloudTrigger = instanceUuidOverride == "cloud:aicode"
+            || cachedDirectCloudTriggerIds.contains(automationId)
+        if channel == .cloudRelay && isCloudTrigger && !directOnePlatformCloudUnsupported {
+            let startTs = Date()
+            let reqBody = ProtobufStepCodec.encodeDeleteTriggerRequest(triggerId: automationId)
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "DeleteTrigger",
+                requestBody: reqBody,
+                timeoutInterval: 10.0
+            )
+            switch res {
+            case .ok:
+                cachedDirectCloudTriggerIds.remove(automationId)
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudTrigger(directCloud) delete OK id=\(String(automationId.prefix(24))) t=\(ms)ms")
+                return
+            case .notFound(let detail):
+                if instanceUuidOverride == "cloud:aicode" {
+                    throw AntigravityRPCError.httpError(statusCode: 404, body: detail)
+                }
+            case .unavailable:
+                break
+            }
+        }
+
         _ = try await callUnaryJSON(
             method: "ManageSidecar",
             body: [
                 "sidecarId": .string(automationId),
                 "action": .string(SidecarManageAction.delete.rawValue)
             ],
-            instanceUuidOverride: instanceUuidOverride,
+            instanceUuidOverride: instanceUuidOverride == "cloud:aicode" ? nil : instanceUuidOverride,
             timeoutInterval: 12.0
         )
     }

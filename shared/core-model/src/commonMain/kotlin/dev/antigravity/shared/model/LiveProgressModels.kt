@@ -50,4 +50,8 @@ public data class LiveProgressSnapshot(
     public val additions: Int = 0,
     public val deletions: Int = 0,
     public val multiAgentItems: List<LiveProgressAgentSummary> = emptyList(),
+    public val runningTaskCount: Int = 0,
+    public val waitingTaskCount: Int = 0,
+    public val completedTaskCount: Int = 0,
+    public val startedAtEpochMs: Long = 0L,
 )

@@ -3029,13 +3029,554 @@ final class AntigravityCompatibilityTests: XCTestCase {
 
         let snap = box.snapshot()
         XCTAssertTrue(snap.hosts.allSatisfy { $0 == "aicode.clients6.google.com" }, "Must route directly to aicode.clients6.google.com")
-        XCTAssertEqual(snap.convIds, [bareCid, qualifiedCid, qualifiedCid], "Must qualify bare UUID to jetski_remote_agents_3p_devbox and backfill older page")
-        XCTAssertEqual(snap.tokens, ["", "", "page-older-1"])
+        XCTAssertEqual(snap.convIds, [qualifiedCid, qualifiedCid], "Must prioritize qualified devbox prefix on first attempt and backfill older page")
+        XCTAssertEqual(snap.tokens, ["", "page-older-1"])
         XCTAssertEqual(snap.partials, [2], "Page 0 latest steps must paint immediately before older page backfill completes")
         XCTAssertEqual(steps.map(\.stepIndex), [0, 1, 2, 3])
         XCTAssertEqual(steps.last?.plannerResponse?.response, "Latest step 3")
         XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 0, "Must completely bypass Mac mini Relay tunnel")
         XCTAssertEqual(counter.count(forSuffix: "/ProxyCommand"), 0)
+
+        // Verify HTTP 400 with binary `google.rpc.Status` on devbox prefix falls through to `3p/` prefix cleanly.
+        let bareCid2 = "cd4cb8a2-4e28-485b-a2f9-3a2500000001"
+        let altQualifiedCid = "v1/default/jetski_remote_agents_3p/\(bareCid2)"
+        let page400Recovery = makeGetConversationResponse(
+            conversationId: altQualifiedCid,
+            indices: [0],
+            stepTexts: ["Recovered after HTTP 400"],
+            totalLength: 1
+        )
+        var rpcStatus400 = Data()
+        rpcStatus400.append(pbFieldVarint(1, 3)) // INVALID_ARGUMENT
+        rpcStatus400.append(pbFieldLen(2, Data("invalid conversation_id prefix".utf8)))
+        let rpcStatus400Bytes = rpcStatus400
+        XCTAssertEqual(ProtobufStepCodec.extractGoogleRpcStatusMessage(from: rpcStatus400Bytes), "invalid conversation_id prefix")
+
+        let box400 = DirectCloudBox()
+        let session400 = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            if path.hasSuffix("/GetConversation") {
+                let parsed = decodeRequestFields(bodyData)
+                box400.record(host: req.url?.host ?? "", convId: parsed.convId, pageToken: parsed.pageToken)
+                if parsed.convId.contains("3p_devbox") {
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, rpcStatus400Bytes)
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, page400Recovery)
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data("Mac mini offline".utf8))
+        }
+        let client400 = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-mac-mini",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-mini")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session400
+        )
+        let recoveredSteps = try await client400.fetchAllTrajectorySteps(cascadeId: bareCid2, isCloud: true)
+        XCTAssertEqual(recoveredSteps.count, 1)
+        XCTAssertEqual(recoveredSteps[0].plannerResponse?.response, "Recovered after HTTP 400")
+        XCTAssertEqual(
+            box400.snapshot().convIds,
+            ["v1/default/jetski_remote_agents_3p_devbox/\(bareCid2)", altQualifiedCid]
+        )
+    }
+
+    func testDirectOnePlatformCloudAllOpsOfflineMacMini() async throws {
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbVarint(_ field: Int, _ val: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, val))))
+            return out
+        }
+
+        let cloudProjId = "proj-pocket-ag"
+        let bareCid = "aa11bb22-cc33-44dd-ee55-ff6677889900"
+        let qualifiedCid = "v1/default/jetski_remote_agents_3p_devbox/\(bareCid)"
+        let triggerId = "trg-nightly-1"
+
+        // Build ListProjectsResponse
+        var projMsg = Data()
+        projMsg.append(pbLen(1, Data(cloudProjId.utf8)))
+        projMsg.append(pbLen(2, Data("PocketAntigravity".utf8)))
+        let listProjectsResp = pbLen(1, projMsg)
+
+        // Build ListConversationsResponse
+        var tsMsg = Data()
+        tsMsg.append(pbVarint(1, 1_740_000_100))
+        var wsMsg = Data()
+        wsMsg.append(pbLen(1, Data("cloud://venciallee/PocketAntigravity".utf8)))
+        wsMsg.append(pbLen(4, Data("main".utf8)))
+        var convMsg = Data()
+        convMsg.append(pbLen(1, Data("App Bug Report and Feedback".utf8)))
+        convMsg.append(pbLen(3, tsMsg))
+        convMsg.append(pbLen(4, Data(qualifiedCid.utf8)))
+        convMsg.append(pbVarint(5, 1)) // IDLE
+        convMsg.append(pbLen(9, wsMsg))
+        let listConvsResp = pbLen(1, convMsg)
+
+        // Build ListTriggersResponse
+        var trigMsg = Data()
+        trigMsg.append(pbLen(1, Data(triggerId.utf8)))
+        trigMsg.append(pbVarint(3, 1)) // ACTIVE
+        trigMsg.append(pbLen(4, Data("Nightly Triage".utf8)))
+        trigMsg.append(pbLen(5, Data("Review open issues".utf8)))
+        trigMsg.append(pbLen(13, Data("Daily at 09:00".utf8)))
+        trigMsg.append(pbLen(15, Data(cloudProjId.utf8)))
+        let listTriggersResp = pbLen(1, trigMsg)
+
+        // Build StartCascadeResponse & SendUserCascadeMessageResponse
+        let startResp = pbLen(1, Data(qualifiedCid.utf8))
+        let sendResp = pbLen(1, Data(qualifiedCid.utf8))
+
+        final class OpTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var methods: [String] = []
+            private var sendBodySize: Int = 0
+            func record(_ method: String, bodySize: Int = 0) {
+                lock.lock()
+                methods.append(method)
+                if method == "SendUserCascadeMessage" { sendBodySize = bodySize }
+                lock.unlock()
+            }
+            func snapshot() -> (methods: [String], sendBodySize: Int) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (methods, sendBodySize)
+            }
+        }
+
+        let tracker = OpTracker()
+        let counter = CompatRequestCounter()
+
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            counter.record(path: path)
+            if req.url?.host == "aicode.clients6.google.com" {
+                let rpc = (path as NSString).lastPathComponent
+                tracker.record(rpc, bodySize: bodyData.count)
+                let ok = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                switch rpc {
+                case "ListProjects": return (ok, listProjectsResp)
+                case "ListConversations": return (ok, listConvsResp)
+                case "ListTriggers": return (ok, listTriggersResp)
+                case "RunTrigger", "DeleteTrigger", "CancelCascade": return (ok, Data())
+                case "StartCascade": return (ok, startResp)
+                case "SendUserCascadeMessage": return (ok, sendResp)
+                default: break
+                }
+            }
+            let offline = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (offline, Data("Mac mini offline".utf8))
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-mac-mini",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-mini")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+
+        let federated = try await client.fetchFederatedWorkspacesAndSummaries(
+            skipRelayListRefresh: true,
+            includeLocal: false,
+            includeCloud: true
+        )
+        XCTAssertTrue(federated.cloudSucceeded)
+        XCTAssertEqual(federated.cloudProjects.map(\.id), [cloudProjId])
+        XCTAssertEqual(federated.summaries.map(\.cascadeId), [qualifiedCid])
+        XCTAssertEqual(federated.summaries.first?.title, "App Bug Report and Feedback")
+
+        let automations = try await client.listAutomations()
+        XCTAssertEqual(automations.count, 1)
+        XCTAssertEqual(automations[0].id, triggerId)
+        XCTAssertEqual(automations[0].originInstanceUuid, "cloud:aicode")
+
+        try await client.triggerAutomationNow(automationId: triggerId, instanceUuidOverride: "cloud:aicode")
+        try await client.deleteAutomation(automationId: triggerId, instanceUuidOverride: "cloud:aicode")
+
+        let startedId = try await client.startCascade(
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            initialPrompt: "Hello Cloud",
+            modelId: "MODEL_PLACEHOLDER_M37",
+            cloudProjectId: cloudProjId,
+            isCloud: true
+        )
+        XCTAssertEqual(startedId, qualifiedCid)
+
+        let photo = ComposerAttachmentChip(
+            id: "img-1",
+            kind: .imageScreenshot,
+            label: "bug.png",
+            targetUri: "attachment://img-1",
+            mimeType: "image/png",
+            inlineBase64Data: Data([0x89, 0x50, 0x4E, 0x47]).base64EncodedString()
+        )
+        try await client.sendUserCascadeMessage(
+            cascadeId: bareCid,
+            message: "Inspect screenshot",
+            attachments: [photo],
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: true
+        )
+        try await client.cancelCascadeInvocation(cascadeId: bareCid)
+
+        let snap = tracker.snapshot()
+        XCTAssertTrue(snap.methods.contains("ListProjects"))
+        XCTAssertTrue(snap.methods.contains("ListConversations"))
+        XCTAssertTrue(snap.methods.contains("ListTriggers"))
+        XCTAssertTrue(snap.methods.contains("RunTrigger"))
+        XCTAssertTrue(snap.methods.contains("DeleteTrigger"))
+        XCTAssertTrue(snap.methods.contains("StartCascade"))
+        XCTAssertTrue(snap.methods.contains("SendUserCascadeMessage"))
+        XCTAssertTrue(snap.methods.contains("CancelCascade"))
+        XCTAssertGreaterThan(snap.sendBodySize, 20, "Must encode prompt + photo media + model override")
+        XCTAssertEqual(counter.count(forSuffix: "/ProxyCommand"), 0, "All Cloud ops must bypass Mac mini Relay")
+        XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 0)
+    }
+
+    func testCloudRelay404FastPeerFailoverAndBareUuidCloudRecovery() async throws {
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbVarint(_ field: Int, _ val: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, val))))
+            return out
+        }
+        func makePlannerStep(_ text: String) -> Data {
+            var step = Data()
+            step.append(pbVarint(1, 15))
+            step.append(pbVarint(4, 3))
+            step.append(pbLen(20, pbLen(1, Data(text.utf8))))
+            return step
+        }
+        let localStepsProto = pbLen(1, makePlannerStep("Loaded from peer window"))
+        let bareCloudCid = "8b6832f4-c9e9-41c2-9a1b-9aee00000001"
+        let qualifiedCloudCid = "v1/default/jetski_remote_agents_3p_devbox/\(bareCloudCid)"
+
+        var packedIdx = Data()
+        packedIdx.append(contentsOf: ProtobufStepCodec.encodeVarint(0))
+        var stepsUpdate = Data()
+        stepsUpdate.append(pbLen(1, packedIdx))
+        stepsUpdate.append(pbLen(2, makePlannerStep("Recovered via Direct Cloud")))
+        stepsUpdate.append(pbVarint(3, 1))
+        var cloudResp = Data()
+        cloudResp.append(pbLen(1, Data(qualifiedCloudCid.utf8)))
+        cloudResp.append(pbLen(2, pbLen(7, pbLen(1, stepsUpdate))))
+        let cloudRespBytes = cloudResp
+
+        final class FailoverTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var wrongWindowCalls: [String] = []
+            private var streamProxyCalls: Int = 0
+            private var directCloudCalls: Int = 0
+            func recordWrong(_ tag: String) {
+                lock.lock(); wrongWindowCalls.append(tag); lock.unlock()
+            }
+            func recordStream() {
+                lock.lock(); streamProxyCalls += 1; lock.unlock()
+            }
+            func recordDirectCloud() {
+                lock.lock(); directCloudCalls += 1; lock.unlock()
+            }
+            func snapshot() -> (wrong: [String], stream: Int, directCloud: Int) {
+                lock.lock(); defer { lock.unlock() }
+                return (wrongWindowCalls, streamProxyCalls, directCloudCalls)
+            }
+        }
+
+        let tracker = FailoverTracker()
+        let instWrong = "inst-wrong-window"
+        let instRight = "inst-right-window"
+        let localCid = "local-on-right-window"
+
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            if path.hasSuffix("/ListInstances") {
+                let body = """
+                [[["\(instWrong)",["MacMini-local","2.34.0",true],1,[1740000000,0]],["\(instRight)",["MacMini-local","2.34.0",true],1,[1740000000,0]]],5]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(body.utf8))
+            }
+            if path.hasSuffix("/StreamProxyCommand") {
+                tracker.recordStream()
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, Data())
+            }
+            if path.hasSuffix("/GetConversation") {
+                tracker.recordDirectCloud()
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, cloudRespBytes)
+            }
+            if path.hasSuffix("/ProxyCommand"),
+               let arr = try? JSONSerialization.jsonObject(with: bodyData) as? [Any],
+               arr.count >= 4,
+               let targetUuid = arr[0] as? String,
+               let rpcPath = arr[1] as? String,
+               let payloadB64 = arr[2] as? String,
+               let headersArr = arr[3] as? [[String]] {
+                let isProto = headersArr.contains { pair in
+                    pair.count >= 2 && pair[0].lowercased() == "content-type" && pair[1].lowercased().contains("application/proto")
+                }
+                let innerBytes = Data(base64Encoded: payloadB64) ?? Data()
+                let innerStr = String(decoding: innerBytes, as: UTF8.self)
+                let method = (rpcPath as NSString).lastPathComponent
+                if targetUuid == instWrong {
+                    tracker.recordWrong("\(method):\(isProto ? "proto" : "json")")
+                    let errPayload = Data("""
+                    {"code":"not_found","message":"trajectory not found"}
+                    """.utf8).base64EncodedString()
+                    let jspb = """
+                    ["\(errPayload)",[["content-type","application/json"]],404]
+                    """
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                    return (resp, Data(jspb.utf8))
+                }
+                if targetUuid == instRight && method == "GetCascadeTrajectorySteps" && innerStr.contains(localCid) {
+                    let okPayload = localStepsProto.base64EncodedString()
+                    let jspb = """
+                    ["\(okPayload)",[["content-type","application/proto"]],200]
+                    """
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                    return (resp, Data(jspb.utf8))
+                }
+                let errPayload = Data("""
+                {"code":"not_found","message":"trajectory not found"}
+                """.utf8).base64EncodedString()
+                let jspb = """
+                ["\(errPayload)",[["content-type","application/json"]],404]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(jspb.utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: instWrong,
+                hostname: "MacMini-local",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(instWrong)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        _ = try await client.resolveCloudRelayInstance()
+
+        // Case A: Local chat lives on peer window `instRight`. `instWrong` must fail fast after 1 proto + 1 LoadTrajectory 404.
+        let localSteps = try await client.fetchAllTrajectorySteps(
+            cascadeId: localCid,
+            isCloud: false,
+            instanceUuidOverride: instWrong
+        )
+        XCTAssertEqual(localSteps.first?.plannerResponse?.response, "Loaded from peer window")
+        let snapA = tracker.snapshot()
+        XCTAssertEqual(snapA.wrong, ["GetCascadeTrajectorySteps:proto", "LoadTrajectory:json"], "Must NOT retry proto, stream, or JSON after LoadTrajectory 404")
+        XCTAssertEqual(snapA.stream, 0, "Must NOT waste 3.5s on StreamAgentStateUpdates after confirmed 404")
+
+        // Case B: Bare-UUID Cloud chat misclassified as `isCloud=false` recovers via 1-hop Direct Cloud after 404.
+        let recoveredCloud = try await client.fetchAllTrajectorySteps(
+            cascadeId: bareCloudCid,
+            isCloud: false,
+            instanceUuidOverride: instWrong
+        )
+        XCTAssertEqual(recoveredCloud.first?.plannerResponse?.response, "Recovered via Direct Cloud")
+        let snapB = tracker.snapshot()
+        XCTAssertEqual(snapB.stream, 0)
+        XCTAssertEqual(snapB.directCloud, 1)
+    }
+
+    @MainActor
+    func testSystemMessageHiddenErrorTerminationAndRetryErrorTurn() async throws {
+        let cid = "348ad168-272c-4af9-9691-f5b2e84832fb"
+
+        // 1. Fresh JSON CORTEX_STEP_TYPE_SYSTEM_MESSAGE decodes as hidden .ephemeralMessage
+        let sysJson: JSONValue = .object([
+            "stepIndex": .int(525),
+            "type": .string("CORTEX_STEP_TYPE_SYSTEM_MESSAGE"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "systemMessage": .object([
+                "content": .string("[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.")
+            ])
+        ])
+        let decodedSys = try XCTUnwrap(
+            AntigravityRPCClient.decodeJSONStep(sysJson, cascadeId: cid, fallbackIndex: 525)
+        )
+        XCTAssertEqual(decodedSys.type, .ephemeralMessage)
+        XCTAssertTrue(decodedSys.isInternalHousekeepingStep)
+        XCTAssertFalse(decodedSys.isUnrecognizedForwardStep)
+        XCTAssertFalse(decodedSys.hasRenderableChatContent)
+
+        // 2. Legacy disk-cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_SYSTEM_MESSAGE & envelope are ALSO hidden
+        let cachedSys = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 525,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+            fallbackSummary: "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart."
+        )
+        let cachedEnvelopeOnly = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 525,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_119",
+            fallbackSummary: "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart."
+        )
+        XCTAssertTrue(cachedSys.isInternalHousekeepingStep)
+        XCTAssertFalse(cachedSys.hasRenderableChatContent)
+        XCTAssertTrue(cachedEnvelopeOnly.isInternalHousekeepingStep)
+        XCTAssertFalse(cachedEnvelopeOnly.hasRenderableChatContent)
+
+        // 3. Reconciling ERROR_MESSAGE followed by trailing CHECKPOINT immediately stops streaming even inside 60s optimistic window
+        let userStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 524,
+            type: .userInput,
+            status: .done,
+            userInput: "MQ 机制还需要优化吗，要怎么优化"
+        )
+        let errStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 526,
+            type: .errorMessage,
+            status: .error,
+            errorMessage: ErrorMessagePayload(
+                message: "Agent execution terminated due to error.",
+                detail: "HTTP 400 Bad Request: User location is not supported for the API use.",
+                errorCode: "400"
+            )
+        )
+        let trailingCheckpoint = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 527,
+            type: .checkpoint,
+            status: .done
+        )
+        let turnSteps = [userStep, decodedSys, errStep, trailingCheckpoint]
+        let displayItems = CascadeDisplayItem.buildDisplayItems(from: turnSteps)
+        XCTAssertEqual(displayItems.count, 2, "Only USER_INPUT and ERROR_MESSAGE should appear in displayItems")
+
+        let staleTaskBoundary = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 525,
+            type: .taskBoundary,
+            status: .inProgress
+        )
+        let turnStepsWithStaleInProgress = [userStep, staleTaskBoundary, decodedSys, errStep, trailingCheckpoint]
+        let reconciledWithStale = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: turnStepsWithStaleInProgress,
+            withinOptimisticSendWindow: true
+        )
+        XCTAssertEqual(reconciledWithStale.status, .error)
+        XCTAssertFalse(reconciledWithStale.stillActive)
+        XCTAssertTrue(CascadeStep.canRetryErrorStep(in: turnStepsWithStaleInProgress, errorStepIndex: 526))
+
+        let reconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: turnSteps,
+            withinOptimisticSendWindow: true
+        )
+        XCTAssertEqual(reconciled.status, .error)
+        XCTAssertFalse(reconciled.stillActive)
+        XCTAssertTrue(CascadeStep.canRetryErrorStep(in: turnSteps, errorStepIndex: 526))
+        XCTAssertEqual(
+            CascadeStep.resolveErrorTurnRetryPrompt(in: turnSteps, errorStepIndex: 526),
+            "MQ 机制还需要优化吗，要怎么优化"
+        )
+        XCTAssertTrue(errStep.formatErrorDebugInfo().contains("Error ID: \(cid)-526"))
+
+        // 4. applyKmpLiveChatUpdate clears optimistic window & stops isCascadeStreaming immediately on ERROR_MESSAGE
+        let host = RemoteHostInstance(
+            instanceId: "host-err-test",
+            hostname: "MacBook-Pro",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42424")!,
+            isOnline: true
+        )
+        let summary = CascadeSummary(
+            cascadeId: cid,
+            title: "Slardar Tag",
+            projectSlug: "slardar_app_ai",
+            workspaceUri: "file:///Users/dev/slardar_app_ai",
+            branchName: "feat/support_slardar_pc",
+            status: .inProgress,
+            stepCount: 525,
+            currentStepIndex: 525,
+            totalSteps: 525,
+            updatedAt: Date(),
+            relativeTimeLabel: "now",
+            statusSubtitle: "Running...",
+            isPinned: false,
+            isArchived: false,
+            isUnread: false,
+            modelLabel: "Gemini 4 Neon"
+        )
+        let store = AntigravitySessionStore(
+            activeHost: host,
+            summaries: [summary],
+            activeCascadeId: cid,
+            stepsByCascadeId: [cid: [userStep]],
+            createInitialRPCClient: false
+        )
+        store.optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(60)
+        XCTAssertTrue(store.isCascadeStreaming)
+
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: turnSteps,
+                totalLength: 528,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        XCTAssertEqual(store.summaries.first?.status, .error)
+        XCTAssertFalse(store.isCascadeStreaming, "isCascadeStreaming must flip to false immediately on ERROR_MESSAGE arrival")
+        XCTAssertNil(store.optimisticActiveUntilByCascadeId[cid])
+
+        // 5. retryErrorTurn re-sends the failed user prompt while preserving any composer draft text
+        store.composerDraftText = "keep my draft"
+        store.retryErrorTurn(forErrorStepIndex: 526)
+        XCTAssertEqual(store.composerDraftText, "keep my draft")
+        let appendedUserStep = store.activeSteps.last(where: { $0.type == .userInput })
+        XCTAssertEqual(appendedUserStep?.userInput, "MQ 机制还需要优化吗，要怎么优化")
     }
 }
 

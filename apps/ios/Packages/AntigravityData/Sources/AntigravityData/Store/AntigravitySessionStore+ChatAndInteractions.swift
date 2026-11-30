@@ -178,6 +178,7 @@ extension AntigravitySessionStore {
                 originInstanceUuid: project?.originInstanceUuid,
                 originHostName: isCloudProj ? "Antigravity" : activeHost.hostname
             )
+            summaries.removeAll { $0.cascadeId == newSummary.cascadeId }
             summaries.insert(newSummary, at: 0)
             if hasPairedBackend || isLiveBackendConnected {
                 let existingCloudProjects = projects.filter { $0.runtime == .cloud && $0.cloudProjectId != nil }
@@ -631,6 +632,30 @@ extension AntigravitySessionStore {
         composerWorkflowCommand = nil
         composerDraftText = failed.message
         composerAttachments = failed.attachments
+        sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
+        composerDraftText = preservedDraft
+        composerAttachments = preservedAttachments
+        composerWorkflowCommand = preservedWorkflow
+    }
+
+    /// Retries a turn that terminated with a Desktop `CORTEX_STEP_TYPE_ERROR_MESSAGE` step,
+    /// preserving any draft text or attachments currently typed in the composer.
+    public func retryErrorTurn(forErrorStepIndex errorStepIndex: Int? = nil) {
+        let cid = activeCascadeId
+        guard !cid.isEmpty, !isCascadeStreaming else { return }
+        let steps = stepsByCascadeId[cid] ?? []
+        let resolvedIndex: Int = errorStepIndex
+            ?? steps.last(where: { $0.isErrorMessageStep || $0.status == .error })?.stepIndex
+            ?? (steps.last?.stepIndex ?? 0)
+        let retryPrompt = CascadeStep.resolveErrorTurnRetryPrompt(in: steps, errorStepIndex: resolvedIndex)
+
+        let preservedDraft = composerDraftText
+        let preservedAttachments = composerAttachments
+        let preservedWorkflow = composerWorkflowCommand
+        stepLoadErrorText = nil
+        composerWorkflowCommand = nil
+        composerAttachments = []
+        composerDraftText = retryPrompt
         sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
         composerDraftText = preservedDraft
         composerAttachments = preservedAttachments

@@ -19,6 +19,7 @@ import dev.antigravity.shared.platform.NetworkReachabilityStatus
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
 import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.BackendHandshakeResult
+import dev.antigravity.shared.protocol.ConnectEnvelope
 import dev.antigravity.shared.protocol.ConnectionLifecyclePhase
 import dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder
 import dev.antigravity.shared.protocol.RelayInstanceInfo
@@ -32,6 +33,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -2567,6 +2570,7 @@ class CoreDomainStoreTest {
                 preferencesStore = InMemoryPreferencesStore(),
                 projectionStorage = InMemoryProjectionStorage(),
                 autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
                 clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
                     AntigravityKmpRpcClient(
                         host = host,
@@ -2602,6 +2606,161 @@ class CoreDomainStoreTest {
             assertEquals(darkRayUuid, coordinator.connectionState.value.activeHost?.instanceId)
             assertTrue(coordinator.connectionState.value.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
             assertNull(coordinator.connectionState.value.errorText)
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testLiveChatWatchdogRecoversDesktopErrorWhenStreamStallsAndSupportsRetry() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "348ad168-272c-4af9-9691-f5b2e84832fb"
+            var serverHasErrorStep = false
+            var streamOpenCount = 0
+            val sentMessages = mutableListOf<String>()
+
+            val initialFrame = ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":1,"indices":[0],"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"MQ 机制还需要优化吗，要怎么优化"}}]}}}}""".encodeToByteArray()
+            )
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val contentType = request.headers["Content-Type"] ?: request.body.contentType?.toString().orEmpty()
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/slardar_app_ai"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"$cid":{"summary":"Slardar Tag 链路分析与 MQ 机制","stepCount":1,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/slardar_app_ai"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/StreamAgentStateUpdates") -> {
+                        streamOpenCount += 1
+                        // Simulate a stalled stream (e.g. post-restart or buffered proxy) that emits Frame 1
+                        // and then sits open without delivering the subsequent ERROR_MESSAGE step.
+                        val stalledChannel = ByteChannel(autoFlush = true)
+                        stalledChannel.writeFully(initialFrame)
+                        respond(
+                            content = stalledChannel,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                        )
+                    }
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        if (contentType.contains("application/proto")) {
+                            respond("Unsupported media type", HttpStatusCode.UnsupportedMediaType)
+                        } else if (serverHasErrorStep) {
+                            respond(
+                                content = """{"steps":[
+                                    {"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"MQ 机制还需要优化吗，要怎么优化"}},
+                                    {"stepIndex":1,"type":"CORTEX_STEP_TYPE_SYSTEM_MESSAGE","status":"CORTEX_STEP_STATUS_DONE","systemMessage":{"content":"[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart."}},
+                                    {"stepIndex":2,"type":"CORTEX_STEP_TYPE_ERROR_MESSAGE","status":"CORTEX_STEP_STATUS_DONE","errorMessage":{"error":{"userErrorMessage":"Agent execution terminated due to error.","fullError":"HTTP 400 Bad Request: User location is not supported for the API use.","errorCode":"400"}}}
+                                ]}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            respond(
+                                content = """{"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"MQ 机制还需要优化吗，要怎么优化"}}]}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    path.endsWith("/SendUserCascadeMessage") -> {
+                        val bodyText = (request.body as? io.ktor.http.content.TextContent)?.text
+                            ?: (request.body as? io.ktor.http.content.ByteArrayContent)?.bytes()?.decodeToString()
+                            ?: ""
+                        sentMessages.add(bodyText)
+                        respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.liveStreamActiveStallPollMsOverride = 60L
+            coordinator.liveStreamInitialFrameTimeoutMsOverride = 300L
+
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42429",
+                csrfToken = "test-csrf",
+                startSummaryStream = false,
+            )
+
+            coordinator.chatStore.setActiveCascade(cid)
+            coordinator.startLiveChatStream(cascadeId = cid)
+
+            // Wait for initial frame, then simulate Desktop writing SYSTEM_MESSAGE + ERROR_MESSAGE
+            for (i in 0 until 20) {
+                if ((coordinator.chatState.value.stepsByCascadeId[cid]?.size ?: 0) >= 1) break
+                delay(25L)
+            }
+            assertTrue(coordinator.isCascadeActivelyStreaming(cid), "Chat should be streaming right after user turn")
+
+            serverHasErrorStep = true
+
+            // Watchdog must detect the stalled stream, pull step 1+2 via tail catch-up, clear streaming, and mark summary ERROR
+            var observedSteps = emptyList<CascadeStep>()
+            for (i in 0 until 40) {
+                observedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
+                if (observedSteps.any { it.isErrorMessageStep } && !coordinator.isCascadeActivelyStreaming(cid)) {
+                    break
+                }
+                delay(40L)
+            }
+
+            assertEquals(3, observedSteps.size, "Watchdog must pull SYSTEM_MESSAGE + ERROR_MESSAGE when live stream stalls")
+            assertEquals(CortexStepType.EPHEMERAL_MESSAGE, observedSteps[1].type, "SYSTEM_MESSAGE must decode as hidden EPHEMERAL_MESSAGE")
+            assertFalse(observedSteps[1].hasRenderableChatContent, "SYSTEM_MESSAGE must stay hidden from transcript")
+            assertTrue(observedSteps[2].isErrorMessageStep)
+            assertEquals("400", observedSteps[2].errorMessage?.errorCode)
+            assertFalse(
+                coordinator.isCascadeActivelyStreaming(cid),
+                "Streaming indicator must stop immediately once ERROR_MESSAGE arrives",
+            )
+            val summaryAfterErr = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
+            assertEquals(CortexStepStatus.ERROR, summaryAfterErr?.status)
+
+            // Tapping Retry on the error turn re-sends the failed user prompt and restarts the live stream cleanly
+            val streamCountBeforeRetry = streamOpenCount
+            coordinator.chatStore.setDraftInputText("unsent draft note")
+            val retryOutcome = coordinator.retryErrorTurn(cascadeId = cid, errorStepIndex = 2)
+            assertTrue(retryOutcome.dispatchedLive)
+            assertEquals("unsent draft note", coordinator.chatState.value.draftInputText, "Retry must preserve composer draft")
+            assertTrue(
+                sentMessages.lastOrNull().orEmpty().contains("MQ 机制还需要优化吗，要怎么优化"),
+                "Retry must re-send the failed user prompt: ${sentMessages.lastOrNull()}",
+            )
+            for (i in 0 until 20) {
+                if (streamOpenCount > streamCountBeforeRetry) break
+                delay(25L)
+            }
+            assertTrue(
+                streamOpenCount > streamCountBeforeRetry,
+                "Live sendMessage/retryErrorTurn must force-restart any pre-existing live stream socket",
+            )
+
+            coordinator.stopLiveChatStream()
             coordinator.close()
         }
     }

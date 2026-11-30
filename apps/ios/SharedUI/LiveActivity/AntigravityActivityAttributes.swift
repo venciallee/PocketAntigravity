@@ -43,6 +43,10 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
         public var elapsedSeconds: Int
         public var additions: Int
         public var deletions: Int
+        public var runningTaskCount: Int?
+        public var waitingTaskCount: Int?
+        public var completedTaskCount: Int?
+        public var startedAt: Date?
 
         public init(
             statusRaw: String,
@@ -52,7 +56,11 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             pendingApprovalCommand: String? = nil,
             elapsedSeconds: Int = 161,
             additions: Int = 128,
-            deletions: Int = 14
+            deletions: Int = 14,
+            runningTaskCount: Int? = nil,
+            waitingTaskCount: Int? = nil,
+            completedTaskCount: Int? = nil,
+            startedAt: Date? = nil
         ) {
             self.statusRaw = statusRaw
             self.currentStepIndex = currentStepIndex
@@ -62,6 +70,10 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             self.elapsedSeconds = elapsedSeconds
             self.additions = additions
             self.deletions = deletions
+            self.runningTaskCount = runningTaskCount
+            self.waitingTaskCount = waitingTaskCount
+            self.completedTaskCount = completedTaskCount
+            self.startedAt = startedAt
         }
 
         public var phase: Phase {
@@ -80,10 +92,33 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             return .running
         }
 
+        public var effectiveRunningCount: Int {
+            max(0, runningTaskCount ?? (phase == .running ? 1 : 0))
+        }
+
+        public var effectiveWaitingCount: Int {
+            max(0, waitingTaskCount ?? (phase == .waitingApproval ? 1 : 0))
+        }
+
+        public var effectiveCompletedCount: Int {
+            max(0, completedTaskCount ?? (phase == .completed ? 1 : 0))
+        }
+
+        /// True when we have a mixed batch of completed + active tasks (e.g. 1 done, 2 running)
+        /// whose completion ratio represents real task progress.
+        public var hasCompletedAndActiveBatch: Bool {
+            effectiveCompletedCount > 0 && (effectiveRunningCount > 0 || effectiveWaitingCount > 0)
+        }
+
+        /// True when multiple tasks are represented in the summary breakdown.
+        public var hasTaskPortfolioBreakdown: Bool {
+            let total = effectiveWaitingCount + effectiveRunningCount + effectiveCompletedCount
+            return hasCompletedAndActiveBatch || total > 1
+        }
+
         /// True when the agent has a finite planned step total (e.g. from `TaskBoundary`
         /// or explicit `stepIndex < stepTotal`); false during open-ended runs where only
-        /// the cumulative executed `stepCount` is known (`totalSteps == 0`, or legacy
-        /// `53/53` payloads where both fields were populated from the same counter).
+        /// historical cumulative `stepCount` is known.
         public var hasDeterminateTotal: Bool {
             guard totalSteps > 0 else { return false }
             if phase == .running && currentStepIndex >= totalSteps && totalSteps > 12 {
@@ -97,9 +132,13 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             return min(1.0, max(0.0, Double(currentStepIndex) / Double(totalSteps)))
         }
 
-        /// Visual segment count for the expanded progress bar (capped so high step counts
-        /// like 53 never collapse into illegible slivers).
+        /// Visual segment count for the expanded progress bar:
+        /// prefers real multi-task batch count or determinate `TaskBoundary` count (capped at 12).
         public var displaySegmentCount: Int {
+            if hasCompletedAndActiveBatch {
+                let batchTotal = effectiveCompletedCount + effectiveRunningCount + effectiveWaitingCount
+                return min(max(2, batchTotal), 12)
+            }
             if hasDeterminateTotal {
                 return min(max(1, totalSteps), 12)
             }
@@ -112,46 +151,79 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             if phase == .completed {
                 return count
             }
+            if hasCompletedAndActiveBatch {
+                let batchTotal = max(1, effectiveCompletedCount + effectiveRunningCount + effectiveWaitingCount)
+                if batchTotal <= 12 {
+                    return min(count, effectiveCompletedCount)
+                }
+                let ratio = Double(effectiveCompletedCount) / Double(batchTotal)
+                return min(count, max(1, Int((ratio * Double(count)).rounded())))
+            }
             if hasDeterminateTotal {
                 if totalSteps <= 12 {
                     return min(count, max(0, currentStepIndex))
                 }
                 return min(count, max(1, Int((progressFraction * Double(count)).rounded())))
             }
-            // Open-ended run: advance visibly across 1...(count-1) so the bar feels alive
-            // without misleadingly appearing 100% finished while still running.
-            let cycle = max(1, count - 1)
-            return ((max(1, currentStepIndex) - 1) % cycle) + 1
+            return 2
         }
 
         /// Visual progress arc fraction for `AntigravityProgressRingGlyph`.
-        /// Uses exact `progressFraction` for determinate plans and a smoothly advancing
-        /// non-full arc for open-ended runs so a running agent never looks falsely 100% done.
+        /// Uses real `TaskBoundary` progress or real multi-task completion ratio when known;
+        /// otherwise shows a steady active indicator arc without fabricating a percentage.
         public var ringProgressFraction: Double {
             if phase == .completed {
                 return 1.0
             }
+            if hasCompletedAndActiveBatch {
+                let batchTotal = max(1, effectiveCompletedCount + effectiveRunningCount + effectiveWaitingCount)
+                return max(0.14, min(0.95, Double(effectiveCompletedCount) / Double(batchTotal)))
+            }
             if hasDeterminateTotal {
                 return max(0.08, progressFraction)
             }
-            return 0.25 + 0.65 * (Double(displayFilledSegments) / Double(displaySegmentCount))
+            return 0.68
         }
 
-        /// Concise trailing label for compact Dynamic Island while running:
-        /// `"4/7"` when a finite plan is known, or `"Step 53"` during open-ended runs.
-        public var compactRunningLabel: String {
-            if hasDeterminateTotal {
-                return "\(currentStepIndex)/\(totalSteps)"
+        /// Scannable portfolio breakdown for Expanded Dynamic Island and Lock Screen cards,
+        /// e.g. `"已完成 1 · 进行中 2"` / `"1 done · 2 running"`.
+        public func portfolioSummaryLabel(isChinese: Bool) -> String? {
+            var parts: [String] = []
+            if effectiveWaitingCount > 0 {
+                parts.append(isChinese ? "待确认 \(effectiveWaitingCount)" : "\(effectiveWaitingCount) waiting")
             }
-            return "Step \(max(1, currentStepIndex))"
+            if effectiveRunningCount > 0 {
+                parts.append(isChinese ? "进行中 \(effectiveRunningCount)" : "\(effectiveRunningCount) running")
+            }
+            if effectiveCompletedCount > 0 {
+                parts.append(isChinese ? "已完成 \(effectiveCompletedCount)" : "\(effectiveCompletedCount) done")
+            }
+            let total = effectiveWaitingCount + effectiveRunningCount + effectiveCompletedCount
+            if total <= 1 && effectiveCompletedCount == 0 {
+                return nil
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }
 
-        /// Step subtitle for expanded Dynamic Island and Lock Screen card.
-        public var expandedStepSubtitle: String {
-            if hasDeterminateTotal {
-                return "step \(currentStepIndex) of \(totalSteps)"
+        /// Step/progress subtitle for expanded Dynamic Island and Lock Screen card.
+        /// Never displays meaningless historical cumulative counts like `step 53`.
+        public func expandedProgressSubtitle(isChinese: Bool) -> String {
+            if let portfolio = portfolioSummaryLabel(isChinese: isChinese) {
+                return portfolio
             }
-            return "step \(max(1, currentStepIndex))"
+            if hasDeterminateTotal {
+                return isChinese
+                    ? "第 \(currentStepIndex)/\(totalSteps) 步"
+                    : "step \(currentStepIndex) of \(totalSteps)"
+            }
+            switch phase {
+            case .waitingApproval:
+                return isChinese ? "需要你确认" : "needs confirmation"
+            case .completed:
+                return isChinese ? "已完成" : "completed"
+            case .running:
+                return isChinese ? "任务进行中" : "in progress"
+            }
         }
 
         public var formattedElapsed: String {

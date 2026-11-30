@@ -105,22 +105,36 @@ class DesignSystemAndPlatformUnitTest {
         val doneZeroDiff = running.copy(phase = LiveProgressPhase.COMPLETED, additions = 0, deletions = 0)
         assertEquals("Done", AndroidLiveUpdateBuilder.buildRenderSpec(doneZeroDiff).shortCriticalText)
 
-        // Open-ended run (totalSteps == 0) and legacy 53/53 snapshot must render "Step 53" with 7 segments (never 53/53)
-        val openEnded = running.copy(currentStepIndex = 53, totalSteps = 0)
+        // Open-ended single run (totalSteps == 0) and legacy 53/53 snapshot must NEVER show 53/53 or Step 53
+        val openEnded = running.copy(currentStepIndex = 53, totalSteps = 0, startedAtEpochMs = 1_700_000_000_000L)
         val openEndedSpec = AndroidLiveUpdateBuilder.buildRenderSpec(openEnded)
-        assertEquals("Step 53", openEndedSpec.shortCriticalText)
+        assertEquals("Running", openEndedSpec.shortCriticalText)
         assertEquals(7, openEndedSpec.totalSegments)
-        assertTrue(openEndedSpec.completedSegments in 1..6)
 
         val legacy53 = running.copy(currentStepIndex = 53, totalSteps = 53)
         val legacy53Spec = AndroidLiveUpdateBuilder.buildRenderSpec(legacy53)
-        assertEquals("Step 53", legacy53Spec.shortCriticalText)
-        assertEquals(7, legacy53Spec.totalSegments)
+        assertEquals("Running", legacy53Spec.shortCriticalText)
+
+        // Mixed batch: 1 completed + 2 running shows both counts and real 1/3 progress segments
+        val mixedBatch = openEnded.copy(runningTaskCount = 2, completedTaskCount = 1)
+        val mixedSpec = AndroidLiveUpdateBuilder.buildRenderSpec(mixedBatch)
+        assertEquals("1✓ · 2", mixedSpec.shortCriticalText)
+        assertEquals(3, mixedSpec.totalSegments)
+        assertEquals(1, mixedSpec.completedSegments)
+        assertTrue(mixedSpec.subtitle.contains("2 running · 1 done"))
+
+        // Multiple waiting confirmations & multiple completed tasks
+        val multiWaiting = waiting.copy(waitingTaskCount = 2, runningTaskCount = 1)
+        assertEquals("2 Approve", AndroidLiveUpdateBuilder.buildRenderSpec(multiWaiting).shortCriticalText)
+
+        val multiDone = doneZeroDiff.copy(completedTaskCount = 3)
+        assertEquals("3 done", AndroidLiveUpdateBuilder.buildRenderSpec(multiDone).shortCriticalText)
 
         // Build real Android notification without crashing on Robolectric API 35
         val notification = AndroidLiveUpdateBuilder.buildNotification(context, waiting)
         assertNotNull(notification)
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
+        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
 
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts
         val dismissTracker = LiveUpdateDismissTracker()

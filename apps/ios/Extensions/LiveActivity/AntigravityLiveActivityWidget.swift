@@ -217,6 +217,16 @@ private enum LiveActivityPalette {
 
 // MARK: - WidgetKit ActivityConfiguration (`AntigravityLiveActivityWidget`)
 
+private enum LiveActivityLocale {
+    static var isChinese: Bool {
+        Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+    }
+
+    static func t(_ en: String, _ zh: String) -> String {
+        isChinese ? zh : en
+    }
+}
+
 #if canImport(WidgetKit) && canImport(ActivityKit)
 public struct AntigravityLiveActivityWidget: Widget {
     public init() {}
@@ -231,23 +241,31 @@ public struct AntigravityLiveActivityWidget: Widget {
             .activitySystemActionForegroundColor(AntigravityTheme.inkReading)
             .widgetURL(URL(string: "agpocket://cascade/\(context.attributes.cascadeId)"))
         } dynamicIsland: { context in
-            DynamicIsland {
+            let isZh = LiveActivityLocale.isChinese
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     if context.state.phase == .waitingApproval {
                         ZStack {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(LiveActivityPalette.warmAmber.opacity(0.18))
                                 .frame(width: 28, height: 28)
-                            Image(systemName: "terminal")
+                            Image(systemName: context.state.pendingApprovalCommand != nil ? "terminal" : "hand.raised.fill")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(LiveActivityPalette.warmAmber)
+                        }
+                    } else if context.state.phase == .completed {
+                        ZStack {
+                            Circle()
+                                .fill(LiveActivityPalette.emeraldDone.opacity(0.2))
+                                .frame(width: 26, height: 26)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(LiveActivityPalette.emeraldDone)
                         }
                     } else {
                         AntigravityProgressRingGlyph(
                             progress: context.state.ringProgressFraction,
-                            tint: context.state.phase == .completed
-                                ? LiveActivityPalette.emeraldDone
-                                : LiveActivityPalette.periwinkle,
+                            tint: LiveActivityPalette.periwinkle,
                             size: 26
                         )
                     }
@@ -256,28 +274,54 @@ public struct AntigravityLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 2) {
                         if context.state.phase == .waitingApproval {
-                            Text("Run this command?")
+                            let waitingHeader: String = {
+                                if context.state.effectiveWaitingCount > 1 {
+                                    return LiveActivityLocale.t(
+                                        "\(context.state.effectiveWaitingCount) tasks need confirmation",
+                                        "\(context.state.effectiveWaitingCount) 项任务待你确认"
+                                    )
+                                }
+                                if context.state.pendingApprovalCommand != nil {
+                                    return LiveActivityLocale.t("Run this command?", "需要确认执行")
+                                }
+                                return LiveActivityLocale.t("Needs your confirmation", "需要你确认")
+                            }()
+                            Text(waitingHeader)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(LiveActivityPalette.warmAmber)
-                            Text("\(context.attributes.cascadeTitle) · \(context.state.expandedStepSubtitle)")
+                                .lineLimit(1)
+                            Text("\(context.attributes.cascadeTitle) · \(context.state.expandedProgressSubtitle(isChinese: isZh))")
                                 .font(.system(size: 11))
-                                .foregroundStyle(Color.white.opacity(0.6))
+                                .foregroundStyle(Color.white.opacity(0.65))
                                 .lineLimit(1)
                         } else {
                             Text(context.attributes.cascadeTitle)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
-                            Text("\(context.attributes.workspaceName) · \(context.attributes.hostName)")
+                            let subtitle = context.state.portfolioSummaryLabel(isChinese: isZh)
+                                ?? "\(context.attributes.workspaceName) · \(context.attributes.hostName)"
+                            Text(subtitle)
                                 .font(.system(size: 11))
-                                .foregroundStyle(Color.white.opacity(0.6))
+                                .foregroundStyle(
+                                    context.state.hasCompletedAndActiveBatch
+                                        ? LiveActivityPalette.emeraldDone.opacity(0.9)
+                                        : Color.white.opacity(0.6)
+                                )
                                 .lineLimit(1)
                         }
                     }
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.phase != .waitingApproval {
+                    if context.state.phase == .running, let startedAt = context.state.startedAt {
+                        Text(startedAt, style: .timer)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white.opacity(0.65))
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 48, alignment: .trailing)
+                    } else if context.state.phase != .waitingApproval {
                         Text(context.state.formattedElapsed)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .foregroundStyle(Color.white.opacity(0.65))
@@ -285,48 +329,68 @@ public struct AntigravityLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
-                    if let cmd = context.state.pendingApprovalCommand, context.state.phase == .waitingApproval {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(cmd)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(LiveActivityPalette.codeBox)
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    if context.state.phase == .waitingApproval {
+                        if let cmd = context.state.pendingApprovalCommand, !cmd.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(cmd)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(LiveActivityPalette.codeBox)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                            HStack(spacing: 8) {
-                                Button(intent: DenyWaitingStepIntent(
-                                    cascadeId: context.attributes.cascadeId,
-                                    stepIndex: context.state.currentStepIndex
-                                )) {
-                                    Text("Deny")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white)
+                                HStack(spacing: 8) {
+                                    Button(intent: DenyWaitingStepIntent(
+                                        cascadeId: context.attributes.cascadeId,
+                                        stepIndex: context.state.currentStepIndex
+                                    )) {
+                                        Text(LiveActivityLocale.t("Deny", "拒绝"))
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .background(LiveActivityPalette.pillNeutral)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button(intent: ApproveWaitingStepIntent(
+                                        cascadeId: context.attributes.cascadeId,
+                                        stepIndex: context.state.currentStepIndex
+                                    )) {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "faceid")
+                                                .font(.system(size: 13, weight: .semibold))
+                                            Text(LiveActivityLocale.t("Allow", "确认"))
+                                                .font(.system(size: 13, weight: .bold))
+                                        }
+                                        .foregroundStyle(LiveActivityPalette.darkCTAInk)
                                         .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(LiveActivityPalette.pillNeutral)
+                                        .background(LiveActivityPalette.warmAmber)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(context.state.activeToolAction.isEmpty
+                                    ? LiveActivityLocale.t("Tap to review and confirm", "点击进入查看并确认")
+                                    : context.state.activeToolAction)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.white.opacity(0.88))
+                                    .lineLimit(2)
+
+                                Link(destination: URL(string: "agpocket://cascade/\(context.attributes.cascadeId)")!) {
+                                    Text(LiveActivityLocale.t("Review & Confirm", "进入确认"))
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(LiveActivityPalette.darkCTAInk)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                        .background(LiveActivityPalette.warmAmber)
                                         .clipShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
-
-                                Button(intent: ApproveWaitingStepIntent(
-                                    cascadeId: context.attributes.cascadeId,
-                                    stepIndex: context.state.currentStepIndex
-                                )) {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "faceid")
-                                            .font(.system(size: 13, weight: .semibold))
-                                        Text("Allow")
-                                            .font(.system(size: 13, weight: .bold))
-                                    }
-                                    .foregroundStyle(LiveActivityPalette.darkCTAInk)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(LiveActivityPalette.warmAmber)
-                                    .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
                             }
                         }
                     } else {
@@ -341,7 +405,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     Capsule()
                                         .fill(
                                             idx < context.state.displayFilledSegments
-                                                ? (context.state.phase == .completed
+                                                ? ((context.state.phase == .completed || context.state.hasCompletedAndActiveBatch)
                                                     ? LiveActivityPalette.emeraldDone
                                                     : LiveActivityPalette.periwinkle)
                                                 : Color.white.opacity(0.16)
@@ -350,24 +414,35 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 }
                             }
 
-                            HStack(spacing: 8) {
-                                Button(intent: StopCascadeTurnIntent(cascadeId: context.attributes.cascadeId)) {
-                                    Text("Stop")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(LiveActivityPalette.pillNeutral)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-
+                            if context.state.phase == .completed {
                                 Link(destination: URL(string: "agpocket://cascade/\(context.attributes.cascadeId)")!) {
-                                    Text("Open")
+                                    Text(LiveActivityLocale.t("Open Result", "查看结果"))
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
                                         .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(LiveActivityPalette.periwinkle)
+                                        .background(LiveActivityPalette.emeraldDone)
                                         .clipShape(Capsule())
+                                }
+                            } else {
+                                HStack(spacing: 8) {
+                                    Button(intent: StopCascadeTurnIntent(cascadeId: context.attributes.cascadeId)) {
+                                        Text(LiveActivityLocale.t("Stop", "停止"))
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .background(LiveActivityPalette.pillNeutral)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Link(destination: URL(string: "agpocket://cascade/\(context.attributes.cascadeId)")!) {
+                                        Text(LiveActivityLocale.t("Open", "进入"))
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(LiveActivityPalette.darkCTAInk)
+                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .background(LiveActivityPalette.periwinkle)
+                                            .clipShape(Capsule())
+                                    }
                                 }
                             }
                         }
@@ -405,30 +480,91 @@ public struct AntigravityLiveActivityWidget: Widget {
                 }
             } compactTrailing: {
                 switch context.state.phase {
-                case .running:
-                    Text(context.state.compactRunningLabel)
-                        .font(
-                            .system(
-                                size: context.state.hasDeterminateTotal ? 12 : 11,
-                                weight: .semibold,
-                                design: context.state.hasDeterminateTotal ? .monospaced : .rounded
-                            )
-                        )
-                        .monospacedDigit()
-                        .foregroundStyle(LiveActivityPalette.periwinkle)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .padding(.trailing, 2)
                 case .waitingApproval:
-                    Text("Approve")
+                    let label = context.state.effectiveWaitingCount > 1
+                        ? LiveActivityLocale.t("\(context.state.effectiveWaitingCount) Approve", "待确认\(context.state.effectiveWaitingCount)")
+                        : LiveActivityLocale.t("Approve", "待确认")
+                    Text(label)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(LiveActivityPalette.warmAmber)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.75)
                         .padding(.trailing, 2)
+                case .running:
+                    if context.state.effectiveCompletedCount > 0 {
+                        // Show both completed count (emerald ✓) and in-progress count (periwinkle •)
+                        HStack(spacing: 4) {
+                            HStack(spacing: 1.5) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 8, weight: .bold))
+                                Text("\(context.state.effectiveCompletedCount)")
+                            }
+                            .foregroundStyle(LiveActivityPalette.emeraldDone)
+
+                            HStack(spacing: 2) {
+                                Circle()
+                                    .fill(LiveActivityPalette.periwinkle)
+                                    .frame(width: 5, height: 5)
+                                Text("\(context.state.effectiveRunningCount)")
+                            }
+                            .foregroundStyle(LiveActivityPalette.periwinkle)
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.trailing, 2)
+                    } else if context.state.hasDeterminateTotal {
+                        Text("\(context.state.currentStepIndex)/\(context.state.totalSteps)")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(LiveActivityPalette.periwinkle)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.trailing, 2)
+                    } else if context.state.effectiveRunningCount > 1 {
+                        HStack(spacing: 2.5) {
+                            Circle()
+                                .fill(LiveActivityPalette.periwinkle)
+                                .frame(width: 5.5, height: 5.5)
+                            Text("\(context.state.effectiveRunningCount)")
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(LiveActivityPalette.periwinkle)
+                        .lineLimit(1)
+                        .padding(.trailing, 2)
+                    } else if let startedAt = context.state.startedAt {
+                        Text(startedAt, style: .timer)
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(LiveActivityPalette.periwinkle)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 44, alignment: .trailing)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.trailing, 2)
+                    } else {
+                        Text(context.state.formattedElapsed)
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(LiveActivityPalette.periwinkle)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .padding(.trailing, 2)
+                    }
                 case .completed:
-                    if context.state.additions == 0 && context.state.deletions == 0 {
-                        Text("Done")
+                    if context.state.effectiveCompletedCount > 1 {
+                        HStack(spacing: 1.5) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text("\(context.state.effectiveCompletedCount)")
+                        }
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(LiveActivityPalette.emeraldDone)
+                        .lineLimit(1)
+                        .padding(.trailing, 2)
+                    } else if context.state.additions == 0 && context.state.deletions == 0 {
+                        Text(LiveActivityLocale.t("Done", "已完成"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(LiveActivityPalette.emeraldDone)
                             .lineLimit(1)
@@ -486,23 +622,38 @@ public struct AntigravityLiveActivityView: View {
     }
 
     public var body: some View {
+        let isZh = LiveActivityLocale.isChinese
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "eye")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
-                Text("\(attributes.workspaceName) · \(attributes.hostName)")
+                Text(state.portfolioSummaryLabel(isChinese: isZh) ?? "\(attributes.workspaceName) · \(attributes.hostName)")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .lineLimit(1)
                 Spacer()
-                Text(state.formattedElapsed)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                if state.phase == .running, let startedAt = state.startedAt {
+                    Text(startedAt, style: .timer)
+                        .font(.system(size: 12, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 52, alignment: .trailing)
+                } else {
+                    Text(state.formattedElapsed)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
             }
 
             HStack(spacing: 10) {
                 Circle()
-                    .fill(state.phase == .waitingApproval ? AntigravityTheme.statusWaiting : AntigravityTheme.statusRunning)
+                    .fill(
+                        state.phase == .waitingApproval
+                            ? AntigravityTheme.statusWaiting
+                            : (state.phase == .completed ? LiveActivityPalette.emeraldDone : AntigravityTheme.statusRunning)
+                    )
                     .frame(width: 8, height: 8)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -510,34 +661,52 @@ public struct AntigravityLiveActivityView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(1)
-                    if let cmd = state.pendingApprovalCommand {
-                        Text("Approve: \(cmd)")
+                    if let cmd = state.pendingApprovalCommand, state.phase == .waitingApproval {
+                        Text("\(LiveActivityLocale.t("Approve", "待确认")): \(cmd)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                            .lineLimit(1)
+                    } else if state.phase == .waitingApproval {
+                        Text(LiveActivityLocale.t("Waiting for your confirmation", "等待你的确认"))
                             .font(.system(size: 12))
                             .foregroundStyle(AntigravityTheme.statusWaiting)
                             .lineLimit(1)
                     } else {
-                        Text("\(attributes.hostName) · \(state.expandedStepSubtitle)")
+                        Text("\(attributes.hostName) · \(state.expandedProgressSubtitle(isChinese: isZh))")
                             .font(.system(size: 12))
                             .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
                     }
                 }
 
                 Spacer()
 
-                if state.pendingApprovalCommand != nil {
-                    Button(intent: ApproveWaitingStepIntent(
-                        cascadeId: attributes.cascadeId,
-                        stepIndex: state.currentStepIndex
-                    )) {
-                        Text("Review")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .background(AntigravityTheme.statusWaiting)
-                            .clipShape(Capsule())
+                if state.phase == .waitingApproval {
+                    if state.pendingApprovalCommand != nil {
+                        Button(intent: ApproveWaitingStepIntent(
+                            cascadeId: attributes.cascadeId,
+                            stepIndex: state.currentStepIndex
+                        )) {
+                            Text(LiveActivityLocale.t("Review", "确认"))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .background(AntigravityTheme.statusWaiting)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Link(destination: URL(string: "agpocket://cascade/\(attributes.cascadeId)")!) {
+                            Text(LiveActivityLocale.t("Review", "确认"))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .background(AntigravityTheme.statusWaiting)
+                                .clipShape(Capsule())
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
