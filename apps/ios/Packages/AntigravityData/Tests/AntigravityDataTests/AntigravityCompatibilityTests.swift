@@ -3420,6 +3420,277 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(snapB.directCloud, 1)
     }
 
+    func testDirectOnePlatformCloud403FallbackAndNonInlineAttachmentRelayPreservation() async throws {
+        final class FallbackBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var aicodeCalls: [String] = []
+            private var relayMethods: [String] = []
+            private var lastRelaySendPayload: String = ""
+            func recordAicode(_ method: String) {
+                lock.lock(); aicodeCalls.append(method); lock.unlock()
+            }
+            func recordRelay(_ method: String, inner: String = "") {
+                lock.lock()
+                relayMethods.append(method)
+                if method == "SendUserCascadeMessage" { lastRelaySendPayload = inner }
+                lock.unlock()
+            }
+            func snapshot() -> (aicode: [String], relay: [String], sendPayload: String) {
+                lock.lock(); defer { lock.unlock() }
+                return (aicodeCalls, relayMethods, lastRelaySendPayload)
+            }
+        }
+
+        let instUuid = "inst-relay-fallback-1"
+        let cloudCid = "v1/default/jetski_remote_agents_3p_devbox/11223344-5566-7788-99aa-bbccddeeff00"
+
+        // Part 1: 403 from aicode.clients6.google.com falls back to Mac mini Relay and caches unsupported
+        // so subsequent Cloud SendUserCascadeMessage skips aicode completely (0 wasted 403 RTTs).
+        let box1 = FallbackBox()
+        let session1 = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            if req.url?.host == "aicode.clients6.google.com" {
+                box1.recordAicode((path as NSString).lastPathComponent)
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, Data("permission_denied".utf8))
+            }
+            if path.hasSuffix("/ListInstances") {
+                let body = """
+                [[["\(instUuid)",["MacMini-local","2.34.0",true],1,[1740000000,0]]],5]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(body.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand"),
+               let arr = try? JSONSerialization.jsonObject(with: bodyData) as? [Any],
+               arr.count >= 3,
+               let rpcPath = arr[1] as? String,
+               let payloadB64 = arr[2] as? String {
+                let method = (rpcPath as NSString).lastPathComponent
+                let inner = String(decoding: Data(base64Encoded: payloadB64) ?? Data(), as: UTF8.self)
+                box1.recordRelay(method, inner: inner)
+                let okJson: String
+                if method == "GetAllCascadeTrajectories" {
+                    okJson = """
+                    {"trajectorySummaries":{"\(cloudCid)":{"summary":"Relay Fallback Cloud Chat","status":"CASCADE_RUN_STATUS_IDLE","stepCount":2}}}
+                    """
+                } else {
+                    okJson = "{}"
+                }
+                let okB64 = Data(okJson.utf8).base64EncodedString()
+                let jspb = """
+                ["\(okB64)",[["content-type","application/json"]],200]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(jspb.utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client1 = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: instUuid,
+                hostname: "MacMini-local",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(instUuid)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session1
+        )
+        _ = try await client1.resolveCloudRelayInstance()
+        let fed = try await client1.fetchFederatedWorkspacesAndSummaries(
+            skipRelayListRefresh: true,
+            includeLocal: false,
+            includeCloud: true,
+            includeJetboxSnapshot: false
+        )
+        XCTAssertTrue(fed.cloudSucceeded)
+        XCTAssertEqual(fed.summaries.map(\.cascadeId), [cloudCid])
+
+        try await client1.sendUserCascadeMessage(
+            cascadeId: cloudCid,
+            message: "Follow-up after 403",
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: true
+        )
+        let snap1 = box1.snapshot()
+        XCTAssertFalse(snap1.aicode.contains("SendUserCascadeMessage"), "Must cache directOnePlatformCloudUnsupported after 403 and skip Direct OnePlatform on send")
+        XCTAssertTrue(snap1.relay.contains("SendUserCascadeMessage"))
+
+        // Part 2: Structured `@file` attachment on Cloud now encodes TextOrScopeItem directly via 1-hop OnePlatform.
+        final class DirectSendBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var aicodeCalls: [String] = []
+            private var relayMethods: [String] = []
+            private var lastDirectSendBody = Data()
+            func recordAicode(_ method: String, body: Data) {
+                lock.lock()
+                aicodeCalls.append(method)
+                if method == "SendUserCascadeMessage" { lastDirectSendBody = body }
+                lock.unlock()
+            }
+            func recordRelay(_ method: String) {
+                lock.lock(); relayMethods.append(method); lock.unlock()
+            }
+            func snapshot() -> (aicode: [String], relay: [String], directBody: Data) {
+                lock.lock(); defer { lock.unlock() }
+                return (aicodeCalls, relayMethods, lastDirectSendBody)
+            }
+        }
+        let box2 = DirectSendBox()
+        let session2 = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            if req.url?.host == "aicode.clients6.google.com" {
+                box2.recordAicode((path as NSString).lastPathComponent, body: bodyData)
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, Data())
+            }
+            if path.hasSuffix("/ListInstances") {
+                let body = """
+                [[["\(instUuid)",["MacMini-local","2.34.0",true],1,[1740000000,0]]],5]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(body.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand"),
+               let arr = try? JSONSerialization.jsonObject(with: bodyData) as? [Any],
+               arr.count >= 3,
+               let rpcPath = arr[1] as? String {
+                box2.recordRelay((rpcPath as NSString).lastPathComponent)
+                let okB64 = Data("{}".utf8).base64EncodedString()
+                let jspb = """
+                ["\(okB64)",[["content-type","application/json"]],200]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(jspb.utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client2 = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: instUuid,
+                hostname: "MacMini-local",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(instUuid)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session2
+        )
+        _ = try await client2.resolveCloudRelayInstance()
+        let fileChip = ComposerAttachmentChip(
+            id: "file-1",
+            kind: .fileMention,
+            label: "ProtobufStepDecoder.swift",
+            targetUri: "file:///workspace/ProtobufStepDecoder.swift"
+        )
+        try await client2.sendUserCascadeMessage(
+            cascadeId: cloudCid,
+            message: "Review this file",
+            attachments: [fileChip],
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: true
+        )
+        let snap2 = box2.snapshot()
+        XCTAssertEqual(snap2.aicode, ["SendUserCascadeMessage"], "Structured @file attachment must send 1-hop via Direct OnePlatform")
+        XCTAssertEqual(snap2.relay, [], "Structured @file attachment must NOT loop through Mac mini Relay")
+        XCTAssertTrue(String(decoding: snap2.directBody, as: UTF8.self).contains("ProtobufStepDecoder.swift"))
+    }
+
+    func testDirectOnePlatformProtobufCodecEdgeCases() {
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbVarint(_ field: Int, _ val: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, val))))
+            return out
+        }
+
+        // 1. google.rpc.Status extractor: binary, JSON/JSPB, empty
+        var binStatus = Data()
+        binStatus.append(pbVarint(1, 3))
+        binStatus.append(pbLen(2, Data("conversation_id must start with v1/".utf8)))
+        XCTAssertEqual(ProtobufStepCodec.extractGoogleRpcStatusMessage(from: binStatus), "conversation_id must start with v1/")
+        XCTAssertEqual(
+            ProtobufStepCodec.extractGoogleRpcStatusMessage(from: Data("""
+            [3,"invalid argument"]
+            """.utf8)),
+            "[3,\"invalid argument\"]"
+        )
+        XCTAssertEqual(ProtobufStepCodec.extractGoogleRpcStatusMessage(from: Data()), "")
+
+        // 2. ListProjects filters out archived=true projects
+        var activeProj = Data()
+        activeProj.append(pbLen(1, Data("proj-active".utf8)))
+        activeProj.append(pbLen(2, Data("Active Project".utf8)))
+        var archivedProj = Data()
+        archivedProj.append(pbLen(1, Data("proj-old".utf8)))
+        archivedProj.append(pbLen(2, Data("Archived Project".utf8)))
+        archivedProj.append(pbVarint(4, 1))
+        var projResp = Data()
+        projResp.append(pbLen(1, activeProj))
+        projResp.append(pbLen(1, archivedProj))
+        let decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(projResp)
+        XCTAssertEqual(decodedProjects.map(\.id), ["proj-active"])
+        XCTAssertEqual(decodedProjects.first?.name, "Active Project")
+
+        // 3. ListConversations handles No Project, RUNNING, WAITING, and nextPageToken
+        var waitingConv = Data()
+        waitingConv.append(pbLen(1, Data("Needs Approval".utf8)))
+        waitingConv.append(pbLen(4, Data("v1/default/jetski_remote_agents_3p_devbox/wait-1".utf8)))
+        waitingConv.append(pbVarint(5, 2)) // RUNNING
+        waitingConv.append(pbLen(8, pbVarint(1, 0))) // waiting_steps present -> .waiting
+        var runningConv = Data()
+        runningConv.append(pbLen(1, Data("Running Turn".utf8)))
+        runningConv.append(pbLen(4, Data("v1/default/jetski_remote_agents_3p_devbox/run-1".utf8)))
+        runningConv.append(pbVarint(5, 2)) // RUNNING
+        var listResp = Data()
+        listResp.append(pbLen(1, waitingConv))
+        listResp.append(pbLen(1, runningConv))
+        listResp.append(pbLen(2, Data("next-tok-2".utf8)))
+        let (decodedConvs, nextToken) = ProtobufStepCodec.decodeListConversationsResponse(listResp)
+        XCTAssertEqual(nextToken, "next-tok-2")
+        XCTAssertEqual(decodedConvs.count, 2)
+        XCTAssertEqual(decodedConvs[0].status, .waiting)
+        XCTAssertEqual(decodedConvs[0].projectSlug, AntigravityCloudDetector.noProjectDisplayName)
+        XCTAssertEqual(decodedConvs[1].status, .inProgress)
+
+        // 4. ListTriggers maps PAUSED and ERROR states and resolves projectId via projectNameById
+        var pausedTrig = Data()
+        pausedTrig.append(pbLen(1, Data("trg-paused".utf8)))
+        pausedTrig.append(pbVarint(3, 2)) // PAUSED
+        pausedTrig.append(pbLen(4, Data("Paused Job".utf8)))
+        pausedTrig.append(pbLen(15, Data("proj-active".utf8)))
+        var erroredTrig = Data()
+        erroredTrig.append(pbLen(1, Data("trg-err".utf8)))
+        erroredTrig.append(pbVarint(3, 5)) // ERROR
+        erroredTrig.append(pbLen(4, Data("Broken Job".utf8)))
+        erroredTrig.append(pbVarint(23, 13)) // last_error_code != 0
+        var trigResp = Data()
+        trigResp.append(pbLen(1, pausedTrig))
+        trigResp.append(pbLen(1, erroredTrig))
+        let triggers = ProtobufStepCodec.decodeListTriggersResponse(trigResp, projectNameById: ["proj-active": "Active Project"])
+        XCTAssertEqual(triggers.count, 2)
+        XCTAssertEqual(triggers[0].section, .paused)
+        XCTAssertEqual(triggers[0].projectSlug, "Active Project")
+        XCTAssertTrue(triggers[1].needsReview)
+        XCTAssertEqual(triggers[1].originInstanceUuid, "cloud:aicode")
+    }
+
     @MainActor
     func testSystemMessageHiddenErrorTerminationAndRetryErrorTurn() async throws {
         let cid = "348ad168-272c-4af9-9691-f5b2e84832fb"

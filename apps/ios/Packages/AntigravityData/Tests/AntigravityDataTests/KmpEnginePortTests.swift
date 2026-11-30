@@ -1287,6 +1287,76 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(decoded.cloudProjectId, "proj-pocket-cloud")
         XCTAssertTrue(decoded.isOptimisticDraft)
     }
+
+    @MainActor
+    func testConcurrentSummaryStreamAndDuplicateCascadeIdsNeverCrashWithSIGTRAP() async throws {
+        let engine = EchoingSlowStepKmpEngineDouble()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-dup-sigtrap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:42100",
+            csrfToken: "test-csrf",
+            hostName: "MacBook Pro"
+        )
+        XCTAssertTrue(connected)
+
+        // Deliberately inject a duplicate `cascadeId` entry (mirroring concurrent StartCascade + summary stream race)
+        let dupOld = CascadeSummary(
+            cascadeId: "kmp-echo-1",
+            title: "Stale duplicate",
+            projectSlug: "app",
+            workspaceUri: "file:///Users/dev/code/app",
+            status: .unspecified,
+            stepCount: 1,
+            updatedAt: Date(timeIntervalSince1970: 1_699_999_000)
+        )
+        store.summaries.append(dupOld)
+        XCTAssertEqual(store.summaries.filter { $0.cascadeId == "kmp-echo-1" }.count, 2)
+
+        // Trigger summary stream emission (`AntigravitySessionStore.swift:795` -> `startKmpSummarySubscriptionIfNeeded`)
+        store.syncStepsForCascade("kmp-echo-1", pollUntilIdle: false)
+        for _ in 0..<40 {
+            let matching = store.summaries.filter { $0.cascadeId == "kmp-echo-1" }
+            if matching.count == 1 && matching[0].stepCount == 2 { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let afterStream = store.summaries.filter { $0.cascadeId == "kmp-echo-1" }
+        XCTAssertEqual(afterStream.count, 1, "Summary stream merge must deduplicate duplicate cascadeIds without SIGTRAP")
+        XCTAssertEqual(afterStream.first?.stepCount, 2)
+
+        // Also inject duplicates again and run scoped host refresh (`NavigationAndHome.swift:959`)
+        store.summaries.append(dupOld)
+        store.hostRefreshExecutorOverrideForTesting = { _ in
+            ScopedWorkspaceSyncResult(
+                workspaces: [WorkspaceInfo(workspaceUri: "file:///Users/dev/code/app", displayName: "app", activeBranch: "main")],
+                summaries: [
+                    CascadeSummary(
+                        cascadeId: "kmp-echo-1",
+                        title: "Historical Chat",
+                        projectSlug: "app",
+                        workspaceUri: "file:///Users/dev/code/app",
+                        status: .done,
+                        stepCount: 3,
+                        updatedAt: Date(timeIntervalSince1970: 1_700_000_500)
+                    )
+                ],
+                cloudProjects: [],
+                refreshedCloud: false
+            )
+        }
+        _ = await store.refreshConversationsForHostScope(.allHosts, forceFullSync: true)
+        let afterRefresh = store.summaries.filter { $0.cascadeId == "kmp-echo-1" }
+        XCTAssertEqual(afterRefresh.count, 1, "Scoped refresh merge must never crash on duplicate cascadeIds")
+        XCTAssertEqual(afterRefresh.first?.stepCount, 3)
+    }
 }
 
 private actor DeltaAndLiveStreamKmpEngineDouble: AntigravityKmpEnginePort {
