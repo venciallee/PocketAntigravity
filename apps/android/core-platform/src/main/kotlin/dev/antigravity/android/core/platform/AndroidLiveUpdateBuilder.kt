@@ -125,18 +125,36 @@ object AndroidLiveUpdateBuilder {
     private const val INDETERMINATE_SEGMENTS: Int = 7
 
     fun buildRenderSpec(snapshot: LiveProgressSnapshot): LiveUpdateRenderSpec {
+        val waitingCount = snapshot.waitingTaskCount.coerceAtLeast(
+            if (snapshot.phase == LiveProgressPhase.WAITING_APPROVAL) 1 else 0
+        )
+        val runningCount = snapshot.runningTaskCount.coerceAtLeast(
+            if (snapshot.phase == LiveProgressPhase.RUNNING) 1 else 0
+        )
+        val completedCount = snapshot.completedTaskCount.coerceAtLeast(
+            if (snapshot.phase == LiveProgressPhase.COMPLETED) 1 else 0
+        )
+        val hasBatchMix = completedCount > 0 && (runningCount > 0 || waitingCount > 0)
         val hasDeterminateTotal = snapshot.totalSteps > 0 &&
             !(snapshot.phase == LiveProgressPhase.RUNNING &&
                 snapshot.currentStepIndex >= snapshot.totalSteps &&
                 snapshot.totalSteps > MAX_PROGRESS_SEGMENTS)
 
-        val totalSegments = if (hasDeterminateTotal) {
-            snapshot.totalSteps.coerceIn(1, MAX_PROGRESS_SEGMENTS)
-        } else {
-            INDETERMINATE_SEGMENTS
+        val totalSegments = when {
+            hasBatchMix -> (completedCount + runningCount + waitingCount).coerceIn(2, MAX_PROGRESS_SEGMENTS)
+            hasDeterminateTotal -> snapshot.totalSteps.coerceIn(1, MAX_PROGRESS_SEGMENTS)
+            else -> INDETERMINATE_SEGMENTS
         }
         val completedSegments = when {
             snapshot.phase == LiveProgressPhase.COMPLETED -> totalSegments
+            hasBatchMix -> {
+                val batchTotal = (completedCount + runningCount + waitingCount).coerceAtLeast(1)
+                if (batchTotal <= MAX_PROGRESS_SEGMENTS) {
+                    completedCount.coerceIn(0, totalSegments)
+                } else {
+                    ((completedCount.toDouble() / batchTotal.toDouble()) * totalSegments).toInt().coerceIn(1, totalSegments)
+                }
+            }
             hasDeterminateTotal -> {
                 if (snapshot.totalSteps <= MAX_PROGRESS_SEGMENTS) {
                     snapshot.currentStepIndex.coerceIn(0, totalSegments)
@@ -145,27 +163,39 @@ object AndroidLiveUpdateBuilder {
                     (ratio * totalSegments).toInt().coerceIn(1, totalSegments)
                 }
             }
-            else -> {
-                // Open-ended run: advance across 1..(totalSegments-1) without looking falsely 100% done.
-                val cycle = (totalSegments - 1).coerceAtLeast(1)
-                ((snapshot.currentStepIndex.coerceAtLeast(1) - 1) % cycle) + 1
-            }
+            else -> 2
         }
+
+        val portfolioSummary = buildPortfolioSummary(
+            waitingCount = waitingCount,
+            runningCount = runningCount,
+            completedCount = completedCount,
+        )
 
         val title = snapshot.cascadeTitle.ifBlank {
             snapshot.workspaceName.ifBlank { "Antigravity Agent" }
         }
 
         val subtitle = when (snapshot.phase) {
-            LiveProgressPhase.RUNNING ->
-                snapshot.activeToolAction.ifBlank { "${snapshot.workspaceName} · ${snapshot.hostName}" }
+            LiveProgressPhase.RUNNING -> {
+                val action = snapshot.activeToolAction.ifBlank { "${snapshot.workspaceName} · ${snapshot.hostName}" }
+                if (portfolioSummary != null) "$portfolioSummary · $action" else action
+            }
 
-            LiveProgressPhase.WAITING_APPROVAL ->
-                snapshot.pendingApprovalCommand?.takeIf { it.isNotBlank() }
+            LiveProgressPhase.WAITING_APPROVAL -> {
+                val prompt = snapshot.pendingApprovalCommand?.takeIf { it.isNotBlank() }
                     ?: snapshot.activeToolAction.ifBlank { "Approval required · ${snapshot.workspaceName}" }
+                if (portfolioSummary != null && (waitingCount > 1 || runningCount > 0 || completedCount > 0)) {
+                    "$portfolioSummary · $prompt"
+                } else {
+                    prompt
+                }
+            }
 
             LiveProgressPhase.COMPLETED ->
-                if (snapshot.additions == 0 && snapshot.deletions == 0) {
+                if (completedCount > 1) {
+                    "$completedCount tasks done on ${snapshot.hostName}"
+                } else if (snapshot.additions == 0 && snapshot.deletions == 0) {
                     "Completed on ${snapshot.hostName}"
                 } else {
                     "Completed on ${snapshot.hostName} · +${snapshot.additions} -${snapshot.deletions}"
@@ -173,19 +203,21 @@ object AndroidLiveUpdateBuilder {
         }
 
         val shortCriticalText = when (snapshot.phase) {
-            LiveProgressPhase.RUNNING ->
-                if (hasDeterminateTotal) {
-                    "${snapshot.currentStepIndex}/${snapshot.totalSteps}"
-                } else {
-                    "Step ${snapshot.currentStepIndex.coerceAtLeast(1)}"
-                }
-            LiveProgressPhase.WAITING_APPROVAL -> "Approve"
-            LiveProgressPhase.COMPLETED ->
-                if (snapshot.additions == 0 && snapshot.deletions == 0) {
-                    "Done"
-                } else {
-                    "+${snapshot.additions} -${snapshot.deletions}"
-                }
+            LiveProgressPhase.WAITING_APPROVAL ->
+                if (waitingCount > 1) "$waitingCount Approve" else "Approve"
+
+            LiveProgressPhase.RUNNING -> when {
+                completedCount > 0 -> "${completedCount}✓ · $runningCount"
+                hasDeterminateTotal -> "${snapshot.currentStepIndex}/${snapshot.totalSteps}"
+                runningCount > 1 -> "$runningCount running"
+                else -> "Running"
+            }
+
+            LiveProgressPhase.COMPLETED -> when {
+                completedCount > 1 -> "$completedCount done"
+                snapshot.additions == 0 && snapshot.deletions == 0 -> "Done"
+                else -> "+${snapshot.additions} -${snapshot.deletions}"
+            }
         }
 
         return LiveUpdateRenderSpec(
@@ -202,6 +234,20 @@ object AndroidLiveUpdateBuilder {
             hasDenyAction = snapshot.phase == LiveProgressPhase.WAITING_APPROVAL,
             hasStopAction = snapshot.phase == LiveProgressPhase.RUNNING,
         )
+    }
+
+    private fun buildPortfolioSummary(
+        waitingCount: Int,
+        runningCount: Int,
+        completedCount: Int,
+    ): String? {
+        val parts = mutableListOf<String>()
+        if (waitingCount > 0) parts += "$waitingCount waiting"
+        if (runningCount > 0) parts += "$runningCount running"
+        if (completedCount > 0) parts += "$completedCount done"
+        val total = waitingCount + runningCount + completedCount
+        if (total <= 1 && completedCount == 0) return null
+        return parts.joinToString(" · ").ifEmpty { null }
     }
 
     fun buildNotification(
@@ -241,6 +287,11 @@ object AndroidLiveUpdateBuilder {
             .setRequestPromotedOngoing(spec.requestPromotedOngoing)
             .setShortCriticalText(spec.shortCriticalText)
 
+        if (snapshot.phase == LiveProgressPhase.RUNNING && snapshot.startedAtEpochMs > 0L) {
+            builder.setWhen(snapshot.startedAtEpochMs)
+            builder.setUsesChronometer(true)
+        }
+
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
         }
@@ -252,7 +303,12 @@ object AndroidLiveUpdateBuilder {
             val segments = (0 until spec.totalSegments).map { index ->
                 val segmentColor = when {
                     snapshot.phase == LiveProgressPhase.COMPLETED -> COLOR_DONE
-                    index < spec.completedSegments -> COLOR_RUNNING
+                    index < spec.completedSegments ->
+                        if (snapshot.completedTaskCount > 0 && snapshot.phase == LiveProgressPhase.RUNNING) {
+                            COLOR_DONE
+                        } else {
+                            COLOR_RUNNING
+                        }
                     index == spec.completedSegments && snapshot.phase == LiveProgressPhase.WAITING_APPROVAL ->
                         COLOR_WAITING
                     else -> COLOR_TRACK
@@ -266,7 +322,9 @@ object AndroidLiveUpdateBuilder {
                 .setProgress(spec.completedSegments * SEGMENT_UNIT)
             builder.setStyle(progressStyle)
         } else {
-            val isIndeterminate = snapshot.phase == LiveProgressPhase.RUNNING && snapshot.totalSteps <= 0
+            val isIndeterminate = snapshot.phase == LiveProgressPhase.RUNNING &&
+                snapshot.totalSteps <= 0 &&
+                snapshot.completedTaskCount == 0
             if (isIndeterminate) {
                 builder.setProgress(0, 0, true)
             } else {

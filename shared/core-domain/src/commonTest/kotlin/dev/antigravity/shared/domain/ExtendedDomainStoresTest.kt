@@ -454,9 +454,9 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
-    fun liveProgressSnapshotUsesOpenEndedStepCountAndTreatsIdleAsCompleted() {
+    fun liveProgressSnapshotTracksTaskPortfolioCountsAndAcknowledgesOnForeground() {
         val coordinator = AntigravityCoreCoordinator()
-        val runningOpenEnded = dev.antigravity.shared.model.CascadeSummary(
+        val runningA = dev.antigravity.shared.model.CascadeSummary(
             cascadeId = "cas-open-53",
             title = "Refactor relay streaming",
             projectSlug = "PocketAntigravity",
@@ -465,6 +465,16 @@ class ExtendedDomainStoresTest {
             stepCount = 53,
             currentStepIndex = 53,
             totalSteps = 53,
+        )
+        val runningB = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-open-b",
+            title = "Update live widget",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/code/PocketAntigravity",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 8,
+            currentStepIndex = 8,
+            totalSteps = 8,
         )
         val idleFinished = dev.antigravity.shared.model.CascadeSummary(
             cascadeId = "cas-idle-done",
@@ -476,19 +486,39 @@ class ExtendedDomainStoresTest {
             currentStepIndex = 12,
             totalSteps = 12,
         )
-        coordinator.conversationSyncStore.updateSummaries { listOf(runningOpenEnded, idleFinished) }
+        coordinator.conversationSyncStore.updateSummaries { listOf(runningA, runningB, idleFinished) }
 
-        val snapshot = assertNotNull(coordinator.liveProgressSnapshot())
-        assertEquals("cas-open-53", snapshot.cascadeId)
-        assertEquals(dev.antigravity.shared.model.LiveProgressPhase.RUNNING, snapshot.phase)
-        assertEquals(53, snapshot.currentStepIndex)
-        assertEquals(0, snapshot.totalSteps)
+        val firstSnapshot = assertNotNull(coordinator.liveProgressSnapshot())
+        assertEquals("cas-open-53", firstSnapshot.cascadeId)
+        assertEquals(dev.antigravity.shared.model.LiveProgressPhase.RUNNING, firstSnapshot.phase)
+        assertEquals(0, firstSnapshot.totalSteps)
+        assertEquals(2, firstSnapshot.runningTaskCount)
+        assertEquals(0, firstSnapshot.waitingTaskCount)
+        assertEquals(0, firstSnapshot.completedTaskCount)
 
-        val runningRow = assertNotNull(snapshot.multiAgentItems.firstOrNull { it.id == "cas-open-53" })
-        assertEquals("Step 53", runningRow.trailingLabel)
+        val runningRow = assertNotNull(firstSnapshot.multiAgentItems.firstOrNull { it.id == "cas-open-53" })
+        assertEquals("Running", runningRow.trailingLabel)
 
-        val idleRow = assertNotNull(snapshot.multiAgentItems.firstOrNull { it.id == "cas-idle-done" })
+        val idleRow = assertNotNull(firstSnapshot.multiAgentItems.firstOrNull { it.id == "cas-idle-done" })
         assertEquals(dev.antigravity.shared.model.LiveProgressPhase.COMPLETED, idleRow.phase)
         assertEquals("Done", idleRow.trailingLabel)
+
+        // When one tracked running task finishes while away, completedTaskCount increments to 1 alongside 1 running.
+        coordinator.conversationSyncStore.updateSummaries {
+            listOf(
+                runningA,
+                runningB.copy(status = dev.antigravity.shared.model.CortexStepStatus.UNSPECIFIED),
+                idleFinished,
+            )
+        }
+        val midBatchSnapshot = assertNotNull(coordinator.liveProgressSnapshot())
+        assertEquals(1, midBatchSnapshot.runningTaskCount)
+        assertEquals(1, midBatchSnapshot.completedTaskCount)
+
+        // Returning to foreground acknowledges completed tasks so counts reset cleanly.
+        coordinator.markLiveTasksAcknowledged()
+        val afterAckSnapshot = assertNotNull(coordinator.liveProgressSnapshot())
+        assertEquals(1, afterAckSnapshot.runningTaskCount)
+        assertEquals(0, afterAckSnapshot.completedTaskCount)
     }
 }
