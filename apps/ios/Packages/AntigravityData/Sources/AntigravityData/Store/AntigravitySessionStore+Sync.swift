@@ -1013,18 +1013,24 @@ extension AntigravitySessionStore {
         remoteSteps: [CascadeStep],
         withinOptimisticSendWindow: Bool
     ) -> (status: CortexStepStatus, stillActive: Bool) {
-        if remoteSteps.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
-            return (.waiting, false)
-        }
-        if remoteSteps.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
-            return (.inProgress, true)
-        }
         let terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(in: remoteSteps)
         if terminalTurnStatus == .error {
             return (.error, false)
         }
         if terminalTurnStatus == .cancelled {
             return (.cancelled, false)
+        }
+        let turnTail: ArraySlice<CascadeStep> = {
+            if let lastUserIdx = remoteSteps.lastIndex(where: { $0.type == .userInput }) {
+                return remoteSteps[(lastUserIdx + 1)...]
+            }
+            return remoteSteps[...]
+        }()
+        if turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
+            return (.waiting, false)
+        }
+        if turnTail.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
+            return (.inProgress, true)
         }
         if let lastStep = remoteSteps.last, (lastStep.status == .error || lastStep.status == .cancelled) {
             return (lastStep.status, false)

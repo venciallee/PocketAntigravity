@@ -463,12 +463,18 @@ extension AntigravitySessionStore {
 
     public var isCascadeStreaming: Bool {
         let hasQueuedOutbox = activeSteps.contains(where: \.isQueuedInOutbox)
-        if activeSteps.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
-            return true
-        }
         let terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(in: activeSteps)
         if terminalTurnStatus == .error || terminalTurnStatus == .cancelled {
             return false
+        }
+        let turnTail: ArraySlice<CascadeStep> = {
+            if let lastUserIdx = activeSteps.lastIndex(where: { $0.type == .userInput }) {
+                return activeSteps[(lastUserIdx + 1)...]
+            }
+            return activeSteps[...]
+        }()
+        if turnTail.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
+            return true
         }
         if let summary = activeSummary {
             if summary.status == .error || summary.status == .cancelled || summary.status == .waiting || summary.status == .blocked {

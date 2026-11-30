@@ -775,16 +775,10 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
 
     /// Returns the terminal status (`.error`, `.cancelled`, or `.done`) of the latest turn
     /// (steps after the last `.userInput`), ignoring trailing internal housekeeping steps.
+    /// A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
+    /// step (such as a `TASK_BOUNDARY` or pre-restart subagent step) still carries `.inProgress`.
     public static func latestTurnTerminalStatus(in steps: [CascadeStep]) -> CortexStepStatus? {
         guard !steps.isEmpty else { return nil }
-        if steps.contains(where: {
-            $0.status == .inProgress
-                || ($0.status == .pending && !$0.isQueuedInOutbox)
-                || $0.status == .waiting
-                || $0.status == .blocked
-        }) {
-            return nil
-        }
         let turnTail: ArraySlice<CascadeStep> = {
             if let lastUserIdx = steps.lastIndex(where: { $0.type == .userInput }) {
                 return steps[(lastUserIdx + 1)...]
@@ -798,6 +792,14 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         }
         if lastMeaningful.status == .cancelled {
             return .cancelled
+        }
+        if meaningfulTail.contains(where: {
+            $0.status == .inProgress
+                || ($0.status == .pending && !$0.isQueuedInOutbox)
+                || $0.status == .waiting
+                || $0.status == .blocked
+        }) {
+            return nil
         }
         if (lastMeaningful.type == .plannerResponse || lastMeaningful.type == .notifyUser),
            lastMeaningful.status == .done,

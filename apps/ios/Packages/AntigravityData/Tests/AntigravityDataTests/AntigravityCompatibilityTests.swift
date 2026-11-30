@@ -3110,6 +3110,22 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let displayItems = CascadeDisplayItem.buildDisplayItems(from: turnSteps)
         XCTAssertEqual(displayItems.count, 2, "Only USER_INPUT and ERROR_MESSAGE should appear in displayItems")
 
+        let staleTaskBoundary = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 525,
+            type: .taskBoundary,
+            status: .inProgress
+        )
+        let turnStepsWithStaleInProgress = [userStep, staleTaskBoundary, decodedSys, errStep, trailingCheckpoint]
+        let reconciledWithStale = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: turnStepsWithStaleInProgress,
+            withinOptimisticSendWindow: true
+        )
+        XCTAssertEqual(reconciledWithStale.status, .error)
+        XCTAssertFalse(reconciledWithStale.stillActive)
+        XCTAssertTrue(CascadeStep.canRetryErrorStep(in: turnStepsWithStaleInProgress, errorStepIndex: 526))
+
         let reconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
             currentStatus: .inProgress,
             remoteSteps: turnSteps,

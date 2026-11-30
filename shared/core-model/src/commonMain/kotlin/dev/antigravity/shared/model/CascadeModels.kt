@@ -394,19 +394,11 @@ public data class CascadeStep(
         /**
          * Returns the terminal status (`.ERROR`, `.CANCELLED`, or `.DONE`) of the latest turn
          * (steps after the last `USER_INPUT`), ignoring trailing internal housekeeping steps.
-         * Returns `null` if the latest turn is still in progress, waiting, or has no terminal outcome.
+         * A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
+         * step (such as a `TASK_BOUNDARY` or pre-restart subagent step) still carries `IN_PROGRESS`.
          */
         public fun latestTurnTerminalStatus(steps: List<CascadeStep>): CortexStepStatus? {
             if (steps.isEmpty()) return null
-            if (steps.any {
-                    it.status == CortexStepStatus.IN_PROGRESS ||
-                        (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox) ||
-                        it.status == CortexStepStatus.WAITING ||
-                        it.status == CortexStepStatus.BLOCKED
-                }
-            ) {
-                return null
-            }
             val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
             val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
             val meaningfulTail = turnTail.filter { !it.isInternalHousekeepingStep }
@@ -416,6 +408,15 @@ public data class CascadeStep(
             }
             if (lastMeaningful.status == CortexStepStatus.CANCELLED) {
                 return CortexStepStatus.CANCELLED
+            }
+            if (meaningfulTail.any {
+                    it.status == CortexStepStatus.IN_PROGRESS ||
+                        (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox) ||
+                        it.status == CortexStepStatus.WAITING ||
+                        it.status == CortexStepStatus.BLOCKED
+                }
+            ) {
+                return null
             }
             if ((lastMeaningful.type == CortexStepType.PLANNER_RESPONSE ||
                     lastMeaningful.type == CortexStepType.NOTIFY_USER) &&

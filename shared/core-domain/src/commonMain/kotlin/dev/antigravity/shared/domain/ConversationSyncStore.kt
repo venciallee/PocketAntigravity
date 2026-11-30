@@ -436,10 +436,17 @@ public class ConversationSyncStore(
         runStatus: String? = null,
     ): Boolean {
         if (cascadeId.isEmpty()) return false
-        val waitingStep = steps.lastOrNull {
-            it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
+        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val waitingStep = if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
+            null
+        } else {
+            turnTail.lastOrNull {
+                it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
+            }
         }
-        val hasInProgressStep = steps.any {
+        val hasInProgressStep = turnTail.any {
             it.status == CortexStepStatus.IN_PROGRESS ||
                 (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
         }
@@ -453,15 +460,13 @@ public class ConversationSyncStore(
             else -> null
         }
 
-        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
         val endsWithPendingUserTurn = lastUserIdx >= 0 && terminalTurnStatus == null
 
         val resolvedStatus = when {
-            waitingStep != null -> CortexStepStatus.WAITING
-            hasInProgressStep -> CortexStepStatus.IN_PROGRESS
             terminalTurnStatus == CortexStepStatus.ERROR -> CortexStepStatus.ERROR
             terminalTurnStatus == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
+            waitingStep != null -> CortexStepStatus.WAITING
+            hasInProgressStep -> CortexStepStatus.IN_PROGRESS
             parsedRunStatus != null -> parsedRunStatus
             terminalTurnStatus == CortexStepStatus.DONE -> CortexStepStatus.DONE
             endsWithPendingUserTurn -> null

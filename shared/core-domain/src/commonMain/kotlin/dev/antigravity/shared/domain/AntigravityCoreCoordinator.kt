@@ -1254,7 +1254,9 @@ public class AntigravityCoreCoordinator(
             steps = steps,
             runStatus = runStatus,
         )
-        val hasWaiting = steps.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED }
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val hasWaiting = turnTail.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED }
         if (!isRunning || hasWaiting || CascadeStep.hasTerminalTurnOutcome(steps)) {
             optimisticSendActiveUntilMsByCascadeId.update { it - cascadeId }
         }
@@ -1278,7 +1280,13 @@ public class AntigravityCoreCoordinator(
     private fun isConversationActivelyRunning(cascadeId: String): Boolean {
         val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
         val steps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
-        val hasActiveStep = steps.any {
+        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
+        if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
+            return false
+        }
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val hasActiveStep = turnTail.any {
             it.status == CortexStepStatus.IN_PROGRESS ||
                 (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
         }
@@ -1868,16 +1876,18 @@ public class AntigravityCoreCoordinator(
         val steps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
         val conn = connectionStore.state.value
         val hasQueuedOutbox = steps.any { it.isQueuedInOutbox }
-        val hasActiveStep = steps.any {
+        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
+        if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
+            return false
+        }
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val hasActiveStep = turnTail.any {
             it.status == CortexStepStatus.IN_PROGRESS ||
                 (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
         }
         if (hasActiveStep) {
             return true
-        }
-        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
-        if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
-            return false
         }
         if (summary != null) {
             if (summary.status == CortexStepStatus.ERROR ||
@@ -2033,21 +2043,28 @@ public class AntigravityCoreCoordinator(
         val resolvedWorkspace = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() }
         val resolvedCloudProjectId = cloudProjectId ?: summary?.cloudProjectId
         val resolvedInstanceUuid = instanceUuidOverride ?: summary?.originInstanceUuid
-        return sendMessage(
-            cascadeId = effectiveCid,
-            message = retryPrompt,
-            workspaceUri = resolvedWorkspace,
-            attachments = emptyList(),
-            modelId = modelId,
-            effort = effort,
-            mode = mode,
-            agentPersona = agentPersona,
-            isCloud = resolvedCloud,
-            cloudProjectId = resolvedCloudProjectId,
-            permissionPreset = permissionPreset,
-            instanceUuidOverride = resolvedInstanceUuid,
-            isOptimisticDraft = false,
-        )
+        val preservedDraft = chatStore.state.value.draftInputText
+        return try {
+            sendMessage(
+                cascadeId = effectiveCid,
+                message = retryPrompt,
+                workspaceUri = resolvedWorkspace,
+                attachments = emptyList(),
+                modelId = modelId,
+                effort = effort,
+                mode = mode,
+                agentPersona = agentPersona,
+                isCloud = resolvedCloud,
+                cloudProjectId = resolvedCloudProjectId,
+                permissionPreset = permissionPreset,
+                instanceUuidOverride = resolvedInstanceUuid,
+                isOptimisticDraft = false,
+            )
+        } finally {
+            if (preservedDraft.isNotEmpty() && chatStore.state.value.draftInputText.isEmpty()) {
+                chatStore.setDraftInputText(preservedDraft)
+            }
+        }
     }
 
     private fun applySendMessageOutcome(
