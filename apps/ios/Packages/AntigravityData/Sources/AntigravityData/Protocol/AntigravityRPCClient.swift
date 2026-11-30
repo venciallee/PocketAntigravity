@@ -386,7 +386,8 @@ public actor AntigravityRPCClient {
         resolvedInstanceUuid: String? = nil,
         relayApiKey: String? = nil,
         pinnedFingerprintSHA256: String? = nil,
-        urlSession: URLSession? = nil
+        urlSession: URLSession? = nil,
+        onSetCookieReceived: (@Sendable (String, [String]) async -> Void)? = nil
     ) {
         let parsedTarget = RemoteHostInstance.parseRemoteControlTarget(baseURL.absoluteString)
         let isRelay = parsedTarget != nil && (csrfToken == nil || csrfToken?.isEmpty == true) && (sessionCookie?.isEmpty == false)
@@ -405,10 +406,16 @@ public actor AntigravityRPCClient {
         self.explicitAuthUser = effectiveAuthUser
         self.authUser = effectiveAuthUser ?? "0"
         self.csrfToken = csrfToken
-        self.sessionCookie = sessionCookie
+        let normalizedInitialCookie: String? = {
+            guard isRelay else { return sessionCookie }
+            let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(sessionCookie ?? "")
+            return sanitized.isEmpty ? nil : sanitized
+        }()
+        self.sessionCookie = normalizedInitialCookie
+        self.onSetCookieReceived = onSetCookieReceived
         self.handshakeDiagBox = HandshakeDiagnosticBox(
             originHost: originURL.host ?? originURL.absoluteString,
-            cookieHeader: sessionCookie ?? "",
+            cookieHeader: normalizedInitialCookie ?? "",
             initialApiKey: effectiveInitialKey
         )
         if let urlSession {
@@ -2201,7 +2208,7 @@ public actor AntigravityRPCClient {
                             activeApiKey = await self.resolveRelayApiKey()
                         }
 
-                        let liveCookie = await self.currentSessionCookieHeader() ?? capturedCookie
+                        let liveCookie = self.currentSessionCookieHeader() ?? capturedCookie
                         var streamHandle = try await AntigravityChunkStream.open(
                             session: session,
                             request: makeStreamRequest(apiKey: activeApiKey, cookieHeader: liveCookie)
@@ -2229,7 +2236,7 @@ public actor AntigravityRPCClient {
                                refreshedKey != activeApiKey {
                                 activeApiKey = refreshedKey
                                 streamHandle.cancel()
-                                let retryCookie = await self.currentSessionCookieHeader() ?? capturedCookie
+                                let retryCookie = self.currentSessionCookieHeader() ?? capturedCookie
                                 streamHandle = try await AntigravityChunkStream.open(
                                     session: session,
                                     request: makeStreamRequest(apiKey: activeApiKey, cookieHeader: retryCookie)

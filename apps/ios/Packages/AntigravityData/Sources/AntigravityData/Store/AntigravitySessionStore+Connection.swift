@@ -615,7 +615,7 @@ extension AntigravitySessionStore {
             }
         }
         guard let saved,
-              let cookie = saved.sessionCookie {
+              let cookie = saved.sessionCookie else {
             return nil
         }
         let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(cookie)
