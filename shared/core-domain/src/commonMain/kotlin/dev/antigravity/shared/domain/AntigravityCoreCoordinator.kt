@@ -1995,14 +1995,81 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    private val trackedActiveLiveIds: MutableSet<String> = mutableSetOf()
+    private val completedWhileAwayLiveIds: MutableSet<String> = mutableSetOf()
+    private val liveRunStartEpochByCascadeId: MutableMap<String, Long> = mutableMapOf()
+
+    /**
+     * Clears the "completed while away" counter once the user returns to the foreground app,
+     * keeping currently active runs tracked so future background transitions stay accurate.
+     */
+    public fun markLiveTasksAcknowledged() {
+        completedWhileAwayLiveIds.clear()
+        val summaries = conversationSyncStore.state.value.summaries
+        val activeNow = summaries.filter {
+            !it.isArchived && (
+                it.status == CortexStepStatus.WAITING ||
+                    it.status == CortexStepStatus.BLOCKED ||
+                    it.status == CortexStepStatus.IN_PROGRESS ||
+                    it.status == CortexStepStatus.PENDING
+                )
+        }.map { it.cascadeId }.toSet()
+        trackedActiveLiveIds.clear()
+        trackedActiveLiveIds.addAll(activeNow)
+        val now = currentTimeMillis()
+        activeNow.forEach { id -> liveRunStartEpochByCascadeId.getOrPut(id) { now } }
+        liveRunStartEpochByCascadeId.keys.retainAll(activeNow)
+    }
+
     public fun liveProgressSnapshot(): LiveProgressSnapshot? {
         val summaries = conversationSyncStore.state.value.summaries
         if (summaries.isEmpty()) return null
 
+        val nonArchived = summaries.filter { !it.isArchived }
+        val waitingSummaries = nonArchived.filter {
+            it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
+        }
+        val runningSummaries = nonArchived.filter {
+            it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING
+        }
+
+        val nowMs = currentTimeMillis()
+        val activeNowIds = (waitingSummaries + runningSummaries).map { it.cascadeId }.toSet()
+        for (id in activeNowIds) {
+            trackedActiveLiveIds.add(id)
+            completedWhileAwayLiveIds.remove(id)
+            liveRunStartEpochByCascadeId.getOrPut(id) { nowMs }
+        }
+        val summaryById = nonArchived.associateBy { it.cascadeId }
+        val newlyFinishedIds = trackedActiveLiveIds.filter { it !in activeNowIds }
+        for (finishedId in newlyFinishedIds) {
+            trackedActiveLiveIds.remove(finishedId)
+            liveRunStartEpochByCascadeId.remove(finishedId)
+            val finishedSummary = summaryById[finishedId]
+            if (finishedSummary != null && finishedSummary.status != CortexStepStatus.CANCELLED) {
+                completedWhileAwayLiveIds.add(finishedId)
+            }
+        }
+
+        val completedCount = completedWhileAwayLiveIds.count { summaryById.containsKey(it) }
+            .let { trackedDone ->
+                if (trackedDone > 0) {
+                    trackedDone
+                } else {
+                    nonArchived.count {
+                        it.isUnread && (it.status == CortexStepStatus.DONE || it.status == CortexStepStatus.UNSPECIFIED)
+                    }
+                }
+            }
+
         val activeId = chatStore.state.value.activeCascadeId
-        val target = summaries.firstOrNull { it.cascadeId == activeId && !it.isArchived }
-            ?: summaries.firstOrNull { !it.isArchived && (it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.IN_PROGRESS) }
-            ?: summaries.firstOrNull { !it.isArchived }
+        val target = waitingSummaries.firstOrNull { it.cascadeId == activeId }
+            ?: waitingSummaries.firstOrNull()
+            ?: runningSummaries.firstOrNull { it.cascadeId == activeId }
+            ?: runningSummaries.firstOrNull()
+            ?: nonArchived.firstOrNull { it.cascadeId in completedWhileAwayLiveIds }
+            ?: nonArchived.firstOrNull { it.cascadeId == activeId }
+            ?: nonArchived.firstOrNull()
             ?: summaries.first()
 
         val steps = chatStore.state.value.stepsByCascadeId[target.cascadeId].orEmpty()
@@ -2036,16 +2103,26 @@ public class AntigravityCoreCoordinator(
                 target.currentStepIndex.coerceAtLeast(1) to target.totalSteps
             }
             else -> {
-                // Open-ended execution: backend only provides cumulative `stepCount`.
-                // Emit `totalSteps = 0` so iOS/Android show `Step N` instead of `N/N`.
+                // Open-ended execution: no fixed step total exists; emit `totalSteps = 0`.
                 val executed = (if (target.stepCount > 0) target.stepCount else target.currentStepIndex).coerceAtLeast(1)
                 executed to 0
             }
         }
-        val elapsedSeconds = parseElapsedSeconds(taskBoundary?.elapsedLabel)
+        val startedAtMs = liveRunStartEpochByCascadeId[target.cascadeId] ?: 0L
+        val elapsedSeconds = parseElapsedSeconds(taskBoundary?.elapsedLabel).let { parsed ->
+            if (parsed > 0) parsed else if (startedAtMs > 0L) ((nowMs - startedAtMs) / 1000L).toInt().coerceAtLeast(1) else 0
+        }
 
-        val multiAgentItems = summaries
-            .filter { !it.isArchived }
+        val multiAgentItems = nonArchived
+            .sortedWith(
+                compareBy<CascadeSummary> {
+                    when (it.status) {
+                        CortexStepStatus.WAITING, CortexStepStatus.BLOCKED -> 0
+                        CortexStepStatus.IN_PROGRESS, CortexStepStatus.PENDING -> 1
+                        else -> 2
+                    }
+                }
+            )
             .take(4)
             .map { summary ->
                 val itemPhase = when (summary.status) {
@@ -2065,8 +2142,7 @@ public class AntigravityCoreCoordinator(
                         if (summary.totalSteps > summary.currentStepIndex && summary.totalSteps > 0) {
                             "${summary.currentStepIndex}/${summary.totalSteps}"
                         } else {
-                            val executed = (if (summary.stepCount > 0) summary.stepCount else summary.currentStepIndex).coerceAtLeast(1)
-                            "Step $executed"
+                            "Running"
                         }
                 }
                 LiveProgressAgentSummary(
@@ -2093,6 +2169,10 @@ public class AntigravityCoreCoordinator(
             additions = target.totalAdditions,
             deletions = target.totalDeletions,
             multiAgentItems = multiAgentItems,
+            runningTaskCount = runningSummaries.size,
+            waitingTaskCount = waitingSummaries.size,
+            completedTaskCount = completedCount,
+            startedAtEpochMs = startedAtMs,
         )
     }
 
@@ -2169,6 +2249,7 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun onForeground() {
+        markLiveTasksAcknowledged()
         connectionStore.onForeground()
         if (isVerificationMode) return
 

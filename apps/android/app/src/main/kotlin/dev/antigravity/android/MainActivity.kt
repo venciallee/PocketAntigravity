@@ -14,6 +14,7 @@ import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidSharePayloadParser
 import dev.antigravity.android.core.platform.BiometricApprovalController
 import dev.antigravity.android.ui.AntigravityAppRoot
+import dev.antigravity.android.ui.liveprogress.AgentProgressForegroundService
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.RemoteHostInstance
@@ -71,17 +72,35 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         val coordinator = activeCoordinator ?: return
         if (!coordinator.isVerificationMode) {
+            // Once the user enters the app, clear any redundant background Live Update notification.
+            AgentProgressForegroundService.stop(this)
+            coordinator.markLiveTasksAcknowledged()
             lifecycleScope.launch {
                 runCatching { coordinator.onForeground() }
             }
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        publishBackgroundLiveUpdateIfNeeded()
+    }
+
     override fun onStop() {
         super.onStop()
         val coordinator = activeCoordinator ?: return
         if (!coordinator.isVerificationMode) {
+            publishBackgroundLiveUpdateIfNeeded()
             coordinator.onBackground()
+        }
+    }
+
+    private fun publishBackgroundLiveUpdateIfNeeded() {
+        val coordinator = activeCoordinator ?: return
+        if (coordinator.isVerificationMode) return
+        val snapshot = coordinator.liveProgressSnapshot() ?: return
+        if (snapshot.waitingTaskCount > 0 || snapshot.runningTaskCount > 0 || snapshot.completedTaskCount > 0) {
+            AgentProgressForegroundService.startOrUpdate(this, snapshot)
         }
     }
 
