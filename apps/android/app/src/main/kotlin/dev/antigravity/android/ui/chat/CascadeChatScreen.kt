@@ -1327,17 +1327,12 @@ private fun EvidenceGroupCompactRow(
     onToggle: () -> Unit,
 ) {
     val colors = LocalAntigravityColors.current
-    val fileNames = item.steps.mapNotNull { it.viewFile?.fileName ?: it.codeAction?.fileName }.distinct()
-    val summaryLabel = if (fileNames.isNotEmpty()) {
-        tr(
-            "Inspected ${fileNames.size} files · ${fileNames.joinToString(", ")}",
-            "已查看 ${fileNames.size} 个文件 · ${fileNames.joinToString(", ")}",
-        )
+    val isRunning = item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
+    val durationLabel = item.formatWorkedDuration()
+    val summaryLabel = if (isRunning) {
+        tr("Working · ${durationLabel}…", "正在处理 · ${durationLabel}…")
     } else {
-        tr(
-            "Completed ${item.steps.size} workspace actions",
-            "已完成 ${item.steps.size} 项工作区操作",
-        )
+        "Worked for $durationLabel"
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1345,16 +1340,10 @@ private fun EvidenceGroupCompactRow(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onToggle)
-                .padding(vertical = 2.dp, horizontal = 2.dp),
+                .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Visibility,
-                contentDescription = null,
-                tint = colors.inkMuted,
-                modifier = Modifier.size(14.dp),
-            )
             Text(
                 text = summaryLabel,
                 style = MaterialTheme.typography.bodySmall,
@@ -1364,7 +1353,7 @@ private fun EvidenceGroupCompactRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ChevronRight,
                 contentDescription = null,
                 tint = colors.inkMuted,
                 modifier = Modifier.size(15.dp),
@@ -1392,6 +1381,10 @@ private fun EvidenceGroupCompactRow(
                                 "Viewed ${it.fileName} (L${it.startLine}–${it.endLine})",
                                 "已查看 ${it.fileName} (L${it.startLine}–${it.endLine})",
                             )
+                        } ?: ev.runCommand?.let { cmd ->
+                            ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
+                        } ?: ev.search?.let {
+                            "Search: " + it.query
                         } ?: ev.type.name
                         Text(
                             text = label,

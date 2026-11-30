@@ -158,7 +158,7 @@ public enum CortexStepType: Int, Codable, Sendable, CaseIterable {
     /// grouped into a collapsible File Evidence card when consecutive.
     public var isGroupableEvidenceStep: Bool {
         switch self {
-        case .codeAction, .viewFile, .listDirectory, .search, .viewContentChunk:
+        case .codeAction, .viewFile, .listDirectory, .search, .viewContentChunk, .runCommand:
             return true
         default:
             return false
@@ -894,6 +894,35 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
         }
         flushBuffer()
         return result
+    }
+}
+
+public extension Array where Element == CascadeStep {
+    func resolveWorkedDurationSeconds() -> Int {
+        let totalMs = compactMap { $0.runCommand?.durationMs }.reduce(0, +)
+        let thinkSec = compactMap { $0.plannerResponse?.thinkingDurationSeconds }.reduce(0, +)
+        let sumSec = (totalMs / 1000) + Int(thinkSec)
+        let timeDiffSec: Int
+        if count >= 2, let first = first?.createdAt, let last = last?.createdAt {
+            timeDiffSec = max(0, Int(last.timeIntervalSince(first)))
+        } else {
+            timeDiffSec = 0
+        }
+        return max(1, max(sumSec, timeDiffSec))
+    }
+
+    func formatWorkedDuration() -> String {
+        let s = resolveWorkedDurationSeconds()
+        if s < 60 {
+            return "\(s)s"
+        }
+        let mins = s / 60
+        let rem = s % 60
+        if rem == 0 {
+            return "\(mins)m"
+        } else {
+            return "\(mins)m \(rem)s"
+        }
     }
 }
 
