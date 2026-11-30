@@ -467,8 +467,16 @@ fun AntigravityAppRoot(
     }
 
     fun openConversation(cascadeId: String) {
+        val targetSummary = syncState.summaries.firstOrNull {
+            it.cascadeId == cascadeId || dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val canLoadOverNetwork = connectionState.isConnected || (
+            connectionState.hasPairedBackend &&
+                connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY &&
+                coordinator.isSummaryCloudRuntime(cascadeId, targetSummary)
+            )
         val shouldPreMarkLoading = !coordinator.isVerificationMode &&
-            connectionState.isConnected &&
+            canLoadOverNetwork &&
             connectionState.isDeviceNetworkReachable
         coordinator.chatStore.setActiveCascade(cascadeId, markLoadingIfEmpty = shouldPreMarkLoading)
         if (coordinator.isVerificationMode && cascadeId == "cas-audit-log-admin") {

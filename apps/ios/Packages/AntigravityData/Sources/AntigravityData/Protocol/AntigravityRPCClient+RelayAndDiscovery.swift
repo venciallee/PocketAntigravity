@@ -1413,7 +1413,7 @@ extension AntigravityRPCClient {
                 }
             }
 
-            if includeCloud && (cloudOutcome.succeeded || !cloudOutcome.summaries.isEmpty || !cloudProjects.isEmpty) {
+            if includeCloud && (cloudOutcome.succeeded || !cloudOutcome.summaries.isEmpty) {
                 cloudSucceeded = true
                 if !cloudOutcome.summaries.isEmpty {
                     anyInstanceSucceeded = true
@@ -1480,7 +1480,7 @@ extension AntigravityRPCClient {
                 }
             }
             let cloudSummaries = await cloudSummariesTask
-            cloudSucceeded = includeCloud && (!cloudSummaries.isEmpty || !cloudProjects.isEmpty)
+            cloudSucceeded = includeCloud && (!cloudSummaries.isEmpty || summaries.contains(where: \.isCloud))
             let cloudProjectsSnapshot = self.cachedCloudProjectsById
             for w in workspaces {
                 let wsKey = "\(w.isCloud ? "cloud" : "direct")|\(w.workspaceUri)"
@@ -1859,7 +1859,7 @@ extension AntigravityRPCClient {
         // `nextPageToken` for non-blocking background backfill, working even when all Desktop Macs are offline.
         if channel == .cloudRelay && !directOnePlatformCloudUnsupported {
             let startTs = Date()
-            let callTimeout = max(timeoutInterval ?? 10.0, 10.0)
+            let callTimeout = max(timeoutInterval ?? 20.0, 20.0)
             let pageSize = lightweightPoll ? 20 : 50
             var combined: [String: CascadeSummary] = [:]
             var succeededDirect = false
@@ -1888,7 +1888,7 @@ extension AntigravityRPCClient {
                         pendingCloudNextPageToken = decoded.nextPageToken.isEmpty ? nil : decoded.nextPageToken
                     }
                     for s in decoded.summaries {
-                        recordQualifiedCloudConversationId(s.cascadeId)
+                        recordQualifiedCloudConversationId(s.cascadeId, fromDirectCloud: true)
                         Self.mergeSummaryEntry(s, into: &combined, cloudProjectsById: cloudProjectsSnapshot)
                     }
                 case .notFound(let detail):
@@ -1929,7 +1929,7 @@ extension AntigravityRPCClient {
             let unaryCloud = await unaryTask
             var combined: [String: CascadeSummary] = [:]
             for s in unaryCloud + jbCloud {
-                recordQualifiedCloudConversationId(s.cascadeId)
+                recordQualifiedCloudConversationId(s.cascadeId, fromDirectCloud: false)
                 Self.mergeSummaryEntry(s, into: &combined, cloudProjectsById: cloudProjectsSnapshot)
             }
             if !combined.isEmpty {

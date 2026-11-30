@@ -2474,7 +2474,7 @@ extension AntigravitySessionStore {
                         refreshedHostKeys.insert("host:\(updatedHost.instanceId)")
                     }
                 }
-                if !handshake.cloudProjects.isEmpty || handshake.summaries.contains(where: \.isCloud) {
+                if handshake.summaries.contains(where: \.isCloud) {
                     refreshedHostKeys.insert("cloud")
                 }
             } else {
@@ -2489,7 +2489,7 @@ extension AntigravitySessionStore {
                         )
                     )
                 }
-                if !handshake.cloudProjects.isEmpty || handshake.summaries.contains(where: \.isCloud) {
+                if handshake.summaries.contains(where: \.isCloud) {
                     refreshedHostKeys.insert("cloud")
                 }
             }
@@ -2499,10 +2499,34 @@ extension AntigravitySessionStore {
             existingSummariesBeforeConnect.map { ($0.cascadeId, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let incomingSummaryIds = Set(handshake.summaries.map(\.cascadeId))
+        var matchedExistingIds = Set<String>()
         let mergedIncomingSummaries: [CascadeSummary] = handshake.summaries.map { remote in
             var copy = remote
-            if let existing = existingBeforeConnectById[remote.cascadeId] {
+            let matchedExisting = existingBeforeConnectById[remote.cascadeId]
+                ?? (remote.isCloud
+                    ? existingSummariesBeforeConnect.first(where: {
+                        $0.isCloud && AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, remote.cascadeId)
+                    })
+                    : nil)
+            if let existing = matchedExisting {
+                matchedExistingIds.insert(existing.cascadeId)
+                if remote.isCloud {
+                    let canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(
+                        existingId: existing.cascadeId,
+                        incomingId: remote.cascadeId
+                    )
+                    copy.cascadeId = canonicalId
+                    if existing.cascadeId != canonicalId && activeCascadeId == existing.cascadeId {
+                        activeCascadeId = canonicalId
+                        if case .cascadeChat = activeRoute {
+                            activeRoute = .cascadeChat(canonicalId)
+                        }
+                        if let cachedSteps = stepsByCascadeId.removeValue(forKey: existing.cascadeId),
+                           stepsByCascadeId[canonicalId] == nil {
+                            stepsByCascadeId[canonicalId] = cachedSteps
+                        }
+                    }
+                }
                 if existing.hasResolvedTitle && !copy.hasResolvedTitle {
                     copy.title = existing.title
                     copy.hasResolvedTitle = true
@@ -2525,13 +2549,21 @@ extension AntigravitySessionStore {
             }
             return copy
         }
+        let incomingSummaryIds = Set(mergedIncomingSummaries.map(\.cascadeId))
+        let incomingCloudCount = mergedIncomingSummaries.filter(\.isCloud).count
+        let oldestIncomingCloudDate = incomingCloudCount >= 20
+            ? mergedIncomingSummaries.filter(\.isCloud).map(\.updatedAt).min()
+            : nil
         let now = Date()
         let preservedOfflineSummaries = existingSummariesBeforeConnect.filter { existing in
-            if incomingSummaryIds.contains(existing.cascadeId) {
+            if incomingSummaryIds.contains(existing.cascadeId) || matchedExistingIds.contains(existing.cascadeId) {
                 recentlyCreatedCascadeExpiryById.removeValue(forKey: existing.cascadeId)
                 return false
             }
             if shouldPreserveLocalSummaryDuringRefresh(existing, now: now) {
+                return true
+            }
+            if existing.isCloud, let oldestIncomingCloudDate, existing.updatedAt <= oldestIncomingCloudDate {
                 return true
             }
             let key = Self.projectionHostKey(
