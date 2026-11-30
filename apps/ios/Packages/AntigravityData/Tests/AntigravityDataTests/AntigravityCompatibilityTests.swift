@@ -4667,7 +4667,16 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertTrue(probe.seenCandidates.contains { $0.contains(qualifiedDevboxId) })
 
         await MainActor.run {
-            let store = AntigravitySessionStore()
+            let store = AntigravitySessionStore(
+                activeHost: RemoteHostInstance(
+                    instanceId: "offline-mac-1",
+                    hostname: "MacBook Pro",
+                    channel: .cloudRelay,
+                    endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-1")!,
+                    isOnline: false
+                ),
+                createInitialRPCClient: false
+            )
             store.isNetworkingSuspended = true
             let cloudProj = ProjectWorkspace(
                 id: "venciallee/PocketAntigravity",
@@ -4698,9 +4707,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
             store.activeCascadeId = qualifiedDevboxId
             store.activeRoute = .cascadeChat(qualifiedDevboxId)
             // Even while stepsByCascadeId[qualifiedDevboxId] is still empty (`GetConversation` in flight),
-            // activeSummary must be preserved and bare UUID must resolve as Cloud runtime!
+            // activeSummary must be preserved and bare UUIDs in a Cloud project must resolve as Cloud runtime!
             XCTAssertTrue(store.shouldPreserveLocalSummaryDuringRefresh(activeSum))
             XCTAssertTrue(store.resolveEffectiveCloudRuntime(for: bareUuid, summary: nil))
+            XCTAssertTrue(store.resolveEffectiveCloudRuntime(for: "99887766-5544-3322-1100-aabbccddeeff", summary: nil))
         }
     }
 }
