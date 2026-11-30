@@ -170,8 +170,10 @@ fun CascadeChatScreen(
 
     val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
     val isLiveOrPaired = !coordinator.isVerificationMode && (connectionState.hasPairedBackend || connectionState.isConnected)
-    val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
-        ?: if (isLiveOrPaired) null else syncState.summaries.firstOrNull()
+    val activeSummary = syncState.summaries.firstOrNull {
+        it.cascadeId == activeCascadeId ||
+            dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
+    } ?: if (isLiveOrPaired) null else syncState.summaries.firstOrNull()
     val resolvedIsCloud = remember(activeCascadeId, activeSummary, workspaceState.projects, syncState.projects) {
         coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
     }
@@ -200,7 +202,10 @@ fun CascadeChatScreen(
             if (connectionState.isConnecting) "Connecting · $cleanHostLabel" else "Offline · $cleanHostLabel"
         else -> cleanHostLabel
     }
-    val headerSubtitle = "${activeSummary?.projectSlug ?: "ledger-svc"} · $effectiveHeaderHostLabel"
+    val fallbackProjectSlug = workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
+        ?: syncState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
+        ?: if (isLiveOrPaired) dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME else "ledger-svc"
+    val headerSubtitle = "${activeSummary?.projectSlug ?: fallbackProjectSlug} · $effectiveHeaderHostLabel"
     val totalAdditions = activeSummary?.totalAdditions ?: 128
     val totalDeletions = activeSummary?.totalDeletions ?: 14
 
@@ -595,6 +600,8 @@ fun CascadeChatScreen(
             isLoadingOlderMessages -> tr("Loading older messages...", "正在加载更早消息...")
             isShowingHistoryLoadPill && !connectionState.isConnected && connectionState.isConnecting ->
                 tr("Connecting to $cleanHostLabel...", "正在连接 $cleanHostLabel...")
+            isShowingHistoryLoadPill && displayItems.isEmpty() ->
+                tr("Loading conversation...", "正在加载对话...")
             isShowingHistoryLoadPill -> tr("Loading older messages...", "正在加载历史消息...")
             else -> null
         }

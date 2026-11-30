@@ -170,6 +170,7 @@ public actor AntigravityRPCClient {
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
     internal var authoritativeCloudIds: Set<String> = []
+    internal var knownCloudHintIds: Set<String> = []
     internal var pendingCloudNextPageToken: String? = nil
     internal var cachedDirectCloudTriggerIds: Set<String> = []
 
@@ -520,7 +521,7 @@ public actor AntigravityRPCClient {
             self.cachedRelayInstances = relayInstances
         }
         for cid in cloudConversationIds {
-            recordQualifiedCloudConversationId(cid)
+            recordQualifiedCloudConversationId(cid, fromDirectCloud: false)
         }
     }
 

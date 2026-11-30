@@ -259,6 +259,8 @@ public object ProtobufStepCodec {
         public val nextPageToken: String,
         public val resumeToken: String,
         public val sawMainTrajectory: Boolean,
+        public val runStatus: CortexStepStatus? = null,
+        public val fullyIdle: Boolean = false,
     )
 
     public data class DecodedAgentStateUpdate(
@@ -326,6 +328,8 @@ public object ProtobufStepCodec {
         var steps: List<CascadeStep> = emptyList()
         var totalLength: Int? = null
         var sawMainTrajectory = false
+        var runStatus: CortexStepStatus? = null
+        var fullyIdle = false
 
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
@@ -344,6 +348,8 @@ public object ProtobufStepCodec {
                     if (parsed.sawMainTrajectory) sawMainTrajectory = true
                     if (parsed.totalLength != null) totalLength = parsed.totalLength
                     if (parsed.steps.isNotEmpty()) steps = parsed.steps
+                    if (parsed.runStatus != null) runStatus = parsed.runStatus
+                    if (parsed.fullyIdle) fullyIdle = true
                 }
                 fieldNumber == 3 && wireType == 2 -> {
                     val sub = readLengthDelimited(data, cursor) ?: break
@@ -364,6 +370,8 @@ public object ProtobufStepCodec {
             nextPageToken = nextPageToken,
             resumeToken = resumeToken,
             sawMainTrajectory = sawMainTrajectory,
+            runStatus = runStatus,
+            fullyIdle = fullyIdle,
         )
     }
 

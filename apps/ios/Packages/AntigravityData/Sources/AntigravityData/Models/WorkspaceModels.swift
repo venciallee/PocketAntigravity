@@ -447,6 +447,36 @@ public enum AntigravityCloudDetector {
         }
         return nil
     }
+
+    public static func bareCascadeIdentifier(_ cascadeId: String) -> String {
+        let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let slashIdx = trimmed.lastIndex(of: "/"),
+              slashIdx < trimmed.index(before: trimmed.endIndex) else {
+            return trimmed
+        }
+        let suffix = String(trimmed[trimmed.index(after: slashIdx)...])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return suffix.count >= 8 ? suffix : trimmed
+    }
+
+    public static func matchesCascadeIdentifier(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        let aHasSlash = a.contains("/")
+        let bHasSlash = b.contains("/")
+        if aHasSlash == bHasSlash { return false }
+        return bareCascadeIdentifier(a) == bareCascadeIdentifier(b)
+    }
+
+    public static func preferCanonicalCascadeId(existingId: String, incomingId: String) -> String {
+        let a = existingId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = incomingId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if b.contains("/") && !a.contains("/") { return b }
+        if a.contains("/") && !b.contains("/") { return a }
+        return b.isEmpty ? a : b
+    }
 }
 
 /// Represents a local or cloud project workspace group (`UE01`, `UE04`, `UE05`).

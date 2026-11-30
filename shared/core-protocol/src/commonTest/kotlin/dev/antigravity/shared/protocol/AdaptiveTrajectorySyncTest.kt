@@ -4416,4 +4416,127 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(0, desktopStreamProxyHits, "Online Desktop Mac StreamProxyCommand must NEVER be hit for authoritative Cloud conversations")
         }
     }
+
+    @Test
+    fun testDirectCloudPartialListTimeoutPreservesCloudFailedAndBareUuidRelaySeedProbesDevboxPrefix() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbTag(field: Int, wire: Int): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or (wire.toULong() and 0x07UL)))
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                pbTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                pbTag(field, 0) + ProtobufStepCodec.encodeVarint(value.toULong())
+
+            val bareUuid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
+            val qualifiedDevboxId = "v1/default/jetski_remote_agents_3p_devbox/$bareUuid"
+            assertTrue(dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(bareUuid, qualifiedDevboxId))
+            assertEquals(
+                qualifiedDevboxId,
+                dev.antigravity.shared.model.AntigravityCloudDetector.preferCanonicalCascadeId(bareUuid, qualifiedDevboxId),
+            )
+
+            val listProjectsResp = pbLen(
+                1,
+                pbStr(1, "proj-pocket-ag") + pbStr(2, "venciallee/PocketAntigravity"),
+            )
+            // Page 0: active IN_PROGRESS run (`field 3 = 2` on AgentStateUpdate) + step #599 planner response
+            val tailStep = pbVarint(1, 15L) + pbVarint(4, 2L) + pbLen(20, pbStr(1, "Viewing KMP authoritativeCloudId"))
+            val stepsUpdate = pbLen(1, ProtobufStepCodec.encodeVarint(599UL)) + pbLen(2, tailStep) + pbVarint(3, 600L)
+            val agentUpdate = pbStr(1, qualifiedDevboxId) + pbVarint(3, 2L) + pbLen(7, pbLen(1, stepsUpdate))
+            val page0Resp = pbStr(1, qualifiedDevboxId) + pbLen(2, agentUpdate)
+
+            val mutex = kotlinx.coroutines.sync.Mutex()
+            val seenGetCandidates = mutableListOf<String>()
+            var streamProxyHits = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        when (path.substringAfterLast('/')) {
+                            "ListProjects" ->
+                                respond(listProjectsResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "ListConversations" ->
+                                throw IllegalStateException("The request timed out. (-1001)")
+                            "GetConversation" -> {
+                                val bodyStr = bytes.decodeToString()
+                                mutex.withLock { seenGetCandidates += bodyStr }
+                                if (bodyStr.contains(qualifiedDevboxId)) {
+                                    respond(page0Resp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                } else {
+                                    respond("", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        val offlineJspb = """[[["offline-mac-1",["MacBook Pro","2.34.0",false],2,[1740000000,0]]],5]"""
+                        respond(offlineJspb, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    }
+                    path.endsWith("/ProxyCommand") ->
+                        throw IllegalStateException("The request timed out. (-1001)")
+                    path.endsWith("/StreamProxyCommand") -> {
+                        mutex.withLock { streamProxyHits += 1 }
+                        throw IllegalStateException("The request timed out. (-1001)")
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-1",
+                    hostname = "MacBook Pro",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-1",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. Seed a bare 36-char UUID from offline projection / Mac Relay (`fromDirectCloud = false`)
+            client.seedRelayState(
+                resolvedInstanceUuid = null,
+                authUser = null,
+                relayApiKey = null,
+                relayInstances = emptyList(),
+                cloudConversationIds = listOf(bareUuid),
+            )
+
+            // 2. ListProjects succeeds (`venciallee/PocketAntigravity`) while ListConversations times out ->
+            //    `cloudSucceeded` MUST remain FALSE so cached Cloud summaries & activeSummary are NEVER wiped!
+            val refresh = client.fetchFederatedWorkspacesAndSummaries(
+                includeLocal = false,
+                includeCloud = true,
+            )
+            assertEquals(1, refresh.cloudProjects.size)
+            assertFalse(refresh.cloudSucceeded, "ListProjects succeeding while ListConversations timed out must NOT mark cloudSucceeded = true")
+
+            // 3. Bare UUID still probes `v1/default/jetski_remote_agents_3p_devbox/<uuid>` on GetConversation
+            //    and forwards Page 0 `runStatus == IN_PROGRESS` via `onPartialStatus`!
+            var observedRunStatus: dev.antigravity.shared.model.CortexStepStatus? = null
+            var observedTotalLength: Int? = null
+            val loadedSteps = client.fetchAllTrajectorySteps(
+                cascadeId = bareUuid,
+                knownStepCount = 24,
+                isCloud = false, // Even if caller passed isCloud=false, seeded hint routes to Direct Cloud!
+                onPartialStatus = { status, total ->
+                    observedRunStatus = status
+                    observedTotalLength = total
+                },
+            )
+            assertEquals(1, loadedSteps.size)
+            assertEquals("Viewing KMP authoritativeCloudId", loadedSteps.first().plannerResponse?.response)
+            assertEquals(dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS, observedRunStatus)
+            assertEquals(600, observedTotalLength)
+            assertTrue(seenGetCandidates.any { it.contains(qualifiedDevboxId) })
+            assertEquals(0, streamProxyHits)
+        }
+    }
 }
+

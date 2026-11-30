@@ -326,6 +326,33 @@ public object AntigravityCloudDetector {
         }
         return null
     }
+
+    public fun bareCascadeIdentifier(cascadeId: String): String {
+        val trimmed = cascadeId.trim()
+        val slashIdx = trimmed.lastIndexOf('/')
+        if (slashIdx < 0 || slashIdx >= trimmed.lastIndex) return trimmed
+        val suffix = trimmed.substring(slashIdx + 1).trim()
+        return if (suffix.length >= 8) suffix else trimmed
+    }
+
+    public fun matchesCascadeIdentifier(lhs: String, rhs: String): Boolean {
+        val a = lhs.trim()
+        val b = rhs.trim()
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        val aHasSlash = '/' in a
+        val bHasSlash = '/' in b
+        if (aHasSlash == bHasSlash) return false
+        return bareCascadeIdentifier(a) == bareCascadeIdentifier(b)
+    }
+
+    public fun preferCanonicalCascadeId(existingId: String, incomingId: String): String {
+        val a = existingId.trim()
+        val b = incomingId.trim()
+        if ('/' in b && '/' !in a) return b
+        if ('/' in a && '/' !in b) return a
+        return b.ifEmpty { a }
+    }
 }
 
 @Serializable

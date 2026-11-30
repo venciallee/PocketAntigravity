@@ -108,6 +108,7 @@ public data class OutboxReplayResult(
 public class CascadeChatDomainStore(
     private val projectionStorage: ProjectionStoragePort,
     private val onCapabilityError: (String) -> Unit = {},
+    private val onActiveCascadeChanged: ((String) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow(CascadeChatState())
     public val state: StateFlow<CascadeChatState> = _state.asStateFlow()
@@ -129,6 +130,7 @@ public class CascadeChatDomainStore(
     private val syncedMarkersByCascadeId = MutableStateFlow<Map<String, SyncedTrajectoryMarker>>(emptyMap())
 
     public fun setActiveCascade(cascadeId: String, markLoadingIfEmpty: Boolean = false) {
+        onActiveCascadeChanged?.invoke(cascadeId)
         _state.update { prev ->
             val hasCachedSteps = !prev.stepsByCascadeId[cascadeId].isNullOrEmpty()
             val nextLoading = when {
@@ -598,6 +600,7 @@ public class CascadeChatDomainStore(
         summaryUpdatedAtEpochMs: Long = 0L,
         forceRefresh: Boolean = false,
         onPartialSteps: (suspend (List<CascadeStep>) -> Unit)? = null,
+        onPartialStatus: (suspend (CortexStepStatus?, Int?) -> Unit)? = null,
     ): List<CascadeStep> {
         if (cascadeId.isEmpty()) return emptyList()
         val generation = fetchMutex.withLock {
@@ -697,7 +700,10 @@ public class CascadeChatDomainStore(
                     existingSteps = if (forceRefresh) emptyList() else existingSteps,
                     onPartialSteps = { partial ->
                         if (partial.isNotEmpty()) {
-                            val stillLoadingOlderPrefix = (partial.firstOrNull()?.stepIndex ?: 0) > 0
+                            val hasUserTurnOrOrigin = (partial.firstOrNull()?.stepIndex ?: 0) == 0 ||
+                                partial.any { it.type == CortexStepType.USER_INPUT }
+                            val hasRenderable = partial.any { it.hasRenderableChatContent }
+                            val stillLoadingOlderPrefix = !hasRenderable || !hasUserTurnOrOrigin
                             applyLiveSteps(
                                 cascadeId = cascadeId,
                                 steps = partial,
@@ -706,6 +712,7 @@ public class CascadeChatDomainStore(
                             onPartialSteps?.invoke(partial)
                         }
                     },
+                    onPartialStatus = onPartialStatus,
                 )
             }
             val remoteAdvanced = remoteSteps.size > existingSteps.size

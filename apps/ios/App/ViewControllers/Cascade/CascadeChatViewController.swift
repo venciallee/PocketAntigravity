@@ -157,6 +157,12 @@ public struct CascadeChatViewController: View {
                 "chat-loading-steps"
             )
         }
+        if store.displayItems.isEmpty {
+            return (
+                lang.t("Loading conversation...", "正在加载对话..."),
+                "chat-loading-steps"
+            )
+        }
         return (
             lang.t("Loading older messages...", "正在加载历史消息..."),
             "chat-loading-steps"

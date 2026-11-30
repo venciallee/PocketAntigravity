@@ -499,6 +499,7 @@ public class AntigravityKmpRpcClient(
     private var preferredCloudConversationPrefix: String? = null
     private val qualifiedCloudIdByBareId: LinkedHashMap<String, String> = linkedMapOf()
     private val authoritativeCloudIds: LinkedHashSet<String> = linkedSetOf()
+    private val knownCloudHintIds: LinkedHashSet<String> = linkedSetOf()
     private var pendingCloudNextPageToken: String? = null
     private val cachedDirectCloudTriggerIds: MutableSet<String> = linkedSetOf()
     private val cachedLocalProjectNameById: LinkedHashMap<String, String> = linkedMapOf()
@@ -550,7 +551,7 @@ public class AntigravityKmpRpcClient(
             }
         }
         for (cid in cloudConversationIds) {
-            recordQualifiedCloudConversationId(cid)
+            recordQualifiedCloudConversationId(cid, fromDirectCloud = false)
         }
     }
 
@@ -1521,7 +1522,7 @@ public class AntigravityKmpRpcClient(
                 }
                 var prewarmSummariesDeferred = if (canPrewarmDirectCloud) {
                     async {
-                        withSafeTimeoutOrNull(10_000L) {
+                        withSafeTimeoutOrNull(16_000L) {
                             fetchCloudSummariesAcrossInstancesWithStatus(
                                 candidates = emptyList(),
                                 includeJetboxSnapshot = false,
@@ -2669,7 +2670,16 @@ public class AntigravityKmpRpcClient(
         )
 
         val boundedRelayCallTimeoutMs = minOf(perCallTimeoutMs ?: 8_000L, 8_000L)
-        val cloudBudgetMs = minOf(10_000L, maxOf(boundedRelayCallTimeoutMs, 8_000L))
+        val cloudProjectsBudgetMs = if (perCallTimeoutMs != null) {
+            minOf(12_000L, maxOf(perCallTimeoutMs, 8_000L))
+        } else {
+            12_000L
+        }
+        val cloudSummariesBudgetMs = if (perCallTimeoutMs != null) {
+            minOf(22_000L, maxOf(perCallTimeoutMs, 10_000L))
+        } else {
+            22_000L
+        }
         val primaryLocalUuid = preferredUuid ?: targets.firstOrNull()?.uuid
         val cachedCloudProjects = stateMutex.withLock { cachedCloudProjectsById.values.toList() }
         val canDirectCloud = !stateMutex.withLock { directOnePlatformCloudUnsupported }
@@ -2684,7 +2694,7 @@ public class AntigravityKmpRpcClient(
                     }
                 }
                 if (reachableInstances.isNotEmpty() || canDirectCloud) {
-                    withSafeTimeoutOrNull(cloudBudgetMs) {
+                    withSafeTimeoutOrNull(cloudProjectsBudgetMs) {
                         fetchCloudProjects(reachableInstances)
                     }.orEmpty()
                 } else {
@@ -2700,7 +2710,7 @@ public class AntigravityKmpRpcClient(
                     }
                 }
                 if (reachableInstances.isNotEmpty() || canDirectCloud) {
-                    withSafeTimeoutOrNull(cloudBudgetMs) {
+                    withSafeTimeoutOrNull(cloudSummariesBudgetMs) {
                         fetchCloudSummariesAcrossInstancesWithStatus(
                             candidates = reachableInstances,
                             includeJetboxSnapshot = includeJetboxSnapshot,
@@ -2895,7 +2905,7 @@ public class AntigravityKmpRpcClient(
             cloudProjects = cloudProjects,
             availableRelayInstances = latestRelaySnapshot,
             succeededInstanceUuids = succeededUuids,
-            cloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || cloudProjects.isNotEmpty() || sortedSummaries.any { it.isCloud }),
+            cloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud }),
             latencyMs = elapsedMs,
         )
     }
@@ -3172,7 +3182,7 @@ public class AntigravityKmpRpcClient(
                     val res = callDirectOnePlatformUnary(
                         rpcMethod = "ListConversations",
                         requestBody = reqBody,
-                        perCallTimeoutMs = 10_000L,
+                        perCallTimeoutMs = 20_000L,
                     )
                 ) {
                     is DirectOnePlatformUnaryResult.Ok -> {
@@ -3188,7 +3198,7 @@ public class AntigravityKmpRpcClient(
                             }
                         }
                         for (s in summaries) {
-                            recordQualifiedCloudConversationId(s.cascadeId)
+                            recordQualifiedCloudConversationId(s.cascadeId, fromDirectCloud = true)
                             mergeSummaryInto(s, combined)
                         }
                     }
@@ -3232,7 +3242,7 @@ public class AntigravityKmpRpcClient(
             }
             val combined = linkedMapOf<String, CascadeSummary>()
             for (s in unaryCloud + jbCloud) {
-                recordQualifiedCloudConversationId(s.cascadeId)
+                recordQualifiedCloudConversationId(s.cascadeId, fromDirectCloud = false)
                 mergeSummaryInto(s, combined)
             }
             if (combined.isNotEmpty()) {
@@ -3891,20 +3901,37 @@ public class AntigravityKmpRpcClient(
         }
     }
 
-    private suspend fun recordQualifiedCloudConversationId(fullId: String) {
+    private fun recordKnownCloudHintLocked(id: String) {
+        if (id.isEmpty()) return
+        if (id !in knownCloudHintIds) {
+            if (knownCloudHintIds.size >= 1024) {
+                knownCloudHintIds.firstOrNull()?.let { knownCloudHintIds.remove(it) }
+            }
+            knownCloudHintIds.add(id)
+        }
+    }
+
+    private suspend fun recordQualifiedCloudConversationId(
+        fullId: String,
+        fromDirectCloud: Boolean = true,
+    ) {
         val trimmed = fullId.trim()
         if (trimmed.isEmpty()) return
         val lastSlash = trimmed.lastIndexOf('/')
         if (lastSlash < 0 || lastSlash >= trimmed.lastIndex) {
-            // Official Google `boq-jetski` (`_.BI` / `_.rI`): slash-less IDs returned directly by
-            // `ListConversations` (e.g. `5b6ff006d7c7b62eed25f8029806...`) are already authoritative
-            // server IDs and MUST be sent verbatim without `v1/default/jetski_remote_agents_3p*` prefixes.
             stateMutex.withLock {
-                recordAuthoritativeCloudIdLocked(trimmed)
-                qualifiedCloudIdByBareId[trimmed] = trimmed
-                if (qualifiedCloudIdByBareId.size > 512) {
-                    val oldestKey = qualifiedCloudIdByBareId.keys.firstOrNull { it != trimmed }
-                    if (oldestKey != null) qualifiedCloudIdByBareId.remove(oldestKey)
+                recordKnownCloudHintLocked(trimmed)
+                // Only treat slash-less IDs as verbatim authoritative when they are non-UUID server IDs
+                // (e.g. `5b6ff006d7c7b62eed25f8029806...`) OR returned directly by `ListConversations` / `StartCascade`.
+                // Bare 36-char UUIDs coming from Mac Relay `GetAllCascadeTrajectories` or disk cache MUST still
+                // probe `v1/default/jetski_remote_agents_3p_devbox/<uuid>` on `aicode.clients6.google.com`.
+                if (fromDirectCloud || !isStandardHyphenatedUuid(trimmed)) {
+                    recordAuthoritativeCloudIdLocked(trimmed)
+                    qualifiedCloudIdByBareId[trimmed] = trimmed
+                    if (qualifiedCloudIdByBareId.size > 512) {
+                        val oldestKey = qualifiedCloudIdByBareId.keys.firstOrNull { it != trimmed }
+                        if (oldestKey != null) qualifiedCloudIdByBareId.remove(oldestKey)
+                    }
                 }
             }
             return
@@ -3912,7 +3939,9 @@ public class AntigravityKmpRpcClient(
         val bare = trimmed.substring(lastSlash + 1).trim()
         stateMutex.withLock {
             recordAuthoritativeCloudIdLocked(trimmed)
+            recordKnownCloudHintLocked(trimmed)
             if (bare.isNotEmpty() && bare != trimmed) {
+                recordKnownCloudHintLocked(bare)
                 qualifiedCloudIdByBareId[bare] = trimmed
                 if (qualifiedCloudIdByBareId.size > 512) {
                     val oldestKey = qualifiedCloudIdByBareId.keys.firstOrNull { it != bare }
@@ -3932,17 +3961,27 @@ public class AntigravityKmpRpcClient(
         val (isAuthoritative, cached, preferredPrefix) = stateMutex.withLock {
             Triple(trimmed in authoritativeCloudIds, qualifiedCloudIdByBareId[trimmed], preferredCloudConversationPrefix)
         }
-        if (isAuthoritative) return listOf(trimmed)
-        if (cached != null) {
-            return if (cached == trimmed) listOf(trimmed) else listOf(cached, trimmed)
-        }
-        if (!isStandardHyphenatedUuid(trimmed)) {
+        val isUuid = isStandardHyphenatedUuid(trimmed)
+        if (!isUuid) {
             return listOf(trimmed)
         }
         val ordered = ArrayList<String>(4)
         val seen = HashSet<String>()
         fun appendUnique(value: String) {
             if (value.isNotEmpty() && seen.add(value)) ordered.add(value)
+        }
+        if (isAuthoritative || cached == trimmed) {
+            // Try verbatim first (1 RPC when server accepts bare UUID), with devbox prefix fallback on 404.
+            appendUnique(trimmed)
+            for (prefix in DIRECT_CLOUD_CONVERSATION_PREFIXES) {
+                appendUnique("$prefix$trimmed")
+            }
+            return ordered
+        }
+        if (cached != null) {
+            appendUnique(cached)
+            appendUnique(trimmed)
+            return ordered
         }
         if (preferredPrefix != null) {
             appendUnique(if (preferredPrefix.isEmpty()) trimmed else "$preferredPrefix$trimmed")
@@ -3961,6 +4000,8 @@ public class AntigravityKmpRpcClient(
         if ('/' !in trimmedRaw) {
             stateMutex.withLock {
                 recordAuthoritativeCloudIdLocked(trimmedMatched)
+                recordKnownCloudHintLocked(trimmedMatched)
+                recordKnownCloudHintLocked(trimmedRaw)
                 qualifiedCloudIdByBareId[trimmedRaw] = trimmedMatched
                 if (qualifiedCloudIdByBareId.size > 512) {
                     val oldestKey = qualifiedCloudIdByBareId.keys.firstOrNull { it != trimmedRaw }
@@ -3977,7 +4018,7 @@ public class AntigravityKmpRpcClient(
                 }
             }
         } else {
-            recordQualifiedCloudConversationId(trimmedMatched)
+            recordQualifiedCloudConversationId(trimmedMatched, fromDirectCloud = true)
         }
     }
 
@@ -4179,6 +4220,7 @@ public class AntigravityKmpRpcClient(
         existingSteps: List<CascadeStep> = emptyList(),
         isBackgroundPreload: Boolean,
         onPartialSteps: (suspend (List<CascadeStep>) -> Unit)?,
+        onPartialStatus: (suspend (CortexStepStatus?, Int?) -> Unit)? = null,
     ): DirectCloudStepsOutcome {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) {
             return DirectCloudStepsOutcome.Fallback("disabled", timedOut = false)
@@ -4379,15 +4421,22 @@ public class AntigravityKmpRpcClient(
 
         var pagesFetched = 1
         var nextToken = if (canMergeExistingPrefix) "" else page0.nextPageToken
+        if (!isBackgroundPreload && onPartialStatus != null && (page0.runStatus != null || page0.totalLength != null)) {
+            onPartialStatus(page0.runStatus, page0.totalLength)
+        }
         if (nextToken.isNotEmpty() && onPartialSteps != null) {
             val page0Sorted = stepsByIndex.values.sortedBy { it.stepIndex }
             onPartialSteps(page0Sorted)
         }
 
         if (nextToken.isNotEmpty() && !isBackgroundPreload) {
-            val maxExtraPages = 2
             var extraFetched = 0
-            while (nextToken.isNotEmpty() && extraFetched < maxExtraPages) {
+            while (nextToken.isNotEmpty()) {
+                val hasUserTurnOrOrigin = stepsByIndex.containsKey(0) ||
+                    stepsByIndex.values.any { it.type == CortexStepType.USER_INPUT }
+                val hasAnyRenderable = stepsByIndex.values.any { it.hasRenderableChatContent }
+                val dynamicMaxExtraPages = if (!hasUserTurnOrOrigin || !hasAnyRenderable) 6 else 2
+                if (extraFetched >= dynamicMaxExtraPages) break
                 extraFetched += 1
                 try {
                     val reqBytes = ProtobufStepCodec.encodeGetConversationRequest(
@@ -4399,7 +4448,7 @@ public class AntigravityKmpRpcClient(
                     val nextRes = callDirectOnePlatformUnary(
                         rpcMethod = "GetConversation",
                         requestBody = reqBytes,
-                        perCallTimeoutMs = 15_000L,
+                        perCallTimeoutMs = 25_000L,
                         allowNotFoundOn400 = false,
                     )
                     if (nextRes !is DirectOnePlatformUnaryResult.Ok) break
@@ -4442,7 +4491,9 @@ public class AntigravityKmpRpcClient(
         if (trimmed.isEmpty()) return isCloud
         if (isRemoteCloudCascade(trimmed, isCloud)) return true
         return stateMutex.withLock {
-            trimmed in authoritativeCloudIds || qualifiedCloudIdByBareId.containsKey(trimmed)
+            trimmed in authoritativeCloudIds ||
+                trimmed in knownCloudHintIds ||
+                qualifiedCloudIdByBareId.containsKey(trimmed)
         }
     }
 
@@ -4983,6 +5034,7 @@ public class AntigravityKmpRpcClient(
         existingSteps: List<CascadeStep> = emptyList(),
         isBackgroundPreload: Boolean = false,
         onPartialSteps: (suspend (List<CascadeStep>) -> Unit)? = null,
+        onPartialStatus: (suspend (CortexStepStatus?, Int?) -> Unit)? = null,
     ): List<CascadeStep> {
         val allowNonCriticalRepair = !isBackgroundPreload
         val isRemoteCloud = isKnownCloudCascade(cascadeId, isCloud = isCloud)
@@ -4997,6 +5049,7 @@ public class AntigravityKmpRpcClient(
                 existingSteps = existingSteps,
                 isBackgroundPreload = isBackgroundPreload,
                 onPartialSteps = onPartialSteps,
+                onPartialStatus = onPartialStatus,
             )
             when (directOutcome) {
                 is DirectCloudStepsOutcome.Loaded -> return directOutcome.outcome.steps
