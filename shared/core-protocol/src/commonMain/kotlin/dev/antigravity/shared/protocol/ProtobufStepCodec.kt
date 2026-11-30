@@ -212,6 +212,206 @@ public object ProtobufStepCodec {
         return steps
     }
 
+    public data class DirectCloudConversationPage(
+        public val conversationId: String,
+        public val steps: List<CascadeStep>,
+        public val totalLength: Int?,
+        public val nextPageToken: String,
+        public val resumeToken: String,
+        public val sawMainTrajectory: Boolean,
+    )
+
+    /**
+     * Encodes a binary `google.gca.aicode.v1alpha.GetConversationRequest`:
+     * `conversation_id = 1`, `page_token = 2`, `page_size = 3`, `trajectory_verbosity = 5` (`2` = `PROD_UI`).
+     */
+    public fun encodeGetConversationRequest(
+        conversationId: String,
+        pageToken: String? = null,
+        pageSize: Int? = null,
+        trajectoryVerbosity: Int = 2,
+    ): ByteArray {
+        val parts = ArrayList<ByteArray>(8)
+        val idBytes = conversationId.encodeToByteArray()
+        parts.add(byteArrayOf(0x0A))
+        parts.add(encodeVarint(idBytes.size.toULong()))
+        parts.add(idBytes)
+
+        if (!pageToken.isNullOrEmpty()) {
+            val tokenBytes = pageToken.encodeToByteArray()
+            parts.add(byteArrayOf(0x12))
+            parts.add(encodeVarint(tokenBytes.size.toULong()))
+            parts.add(tokenBytes)
+        }
+
+        if (pageSize != null && pageSize > 0) {
+            parts.add(byteArrayOf(0x18))
+            parts.add(encodeVarint(pageSize.toULong()))
+        }
+
+        if (trajectoryVerbosity > 0) {
+            parts.add(byteArrayOf(0x28))
+            parts.add(encodeVarint(trajectoryVerbosity.toULong()))
+        }
+
+        var totalLen = 0
+        for (p in parts) totalLen += p.size
+        val out = ByteArray(totalLen)
+        var pos = 0
+        for (p in parts) {
+            p.copyInto(out, pos)
+            pos += p.size
+        }
+        return out
+    }
+
+    /**
+     * Decodes a binary `google.gca.aicode.v1alpha.GetConversationResponse`:
+     * `conversation_id = 1`, `update (AgentStateUpdate) = 2`, `next_page_token = 3`, `resume_token = 4`.
+     */
+    public fun decodeGetConversationResponse(data: ByteArray, cascadeId: String): DirectCloudConversationPage {
+        val cursor = Cursor(0)
+        var responseConversationId = cascadeId
+        var nextPageToken = ""
+        var resumeToken = ""
+        var steps: List<CascadeStep> = emptyList()
+        var totalLength: Int? = null
+        var sawMainTrajectory = false
+
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: break
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+
+            when {
+                fieldNumber == 1 && wireType == 2 -> {
+                    val sub = readLengthDelimited(data, cursor) ?: break
+                    val s = sub.decodeToString()
+                    if (s.isNotEmpty()) responseConversationId = s
+                }
+                fieldNumber == 2 && wireType == 2 -> {
+                    val updateBytes = readLengthDelimited(data, cursor) ?: break
+                    val parsed = decodeAgentStateUpdateMainTrajectory(updateBytes, cascadeId)
+                    if (parsed.sawMainTrajectory) sawMainTrajectory = true
+                    if (parsed.totalLength != null) totalLength = parsed.totalLength
+                    if (parsed.steps.isNotEmpty()) steps = parsed.steps
+                }
+                fieldNumber == 3 && wireType == 2 -> {
+                    val sub = readLengthDelimited(data, cursor) ?: break
+                    nextPageToken = sub.decodeToString()
+                }
+                fieldNumber == 4 && wireType == 2 -> {
+                    val sub = readLengthDelimited(data, cursor) ?: break
+                    resumeToken = sub.decodeToString()
+                }
+                else -> skipField(wireType, data, cursor)
+            }
+        }
+
+        return DirectCloudConversationPage(
+            conversationId = responseConversationId,
+            steps = steps,
+            totalLength = totalLength,
+            nextPageToken = nextPageToken,
+            resumeToken = resumeToken,
+            sawMainTrajectory = sawMainTrajectory,
+        )
+    }
+
+    private data class DecodedMainTrajectory(
+        val steps: List<CascadeStep>,
+        val totalLength: Int?,
+        val sawMainTrajectory: Boolean,
+    )
+
+    private fun decodeAgentStateUpdateMainTrajectory(
+        data: ByteArray,
+        cascadeId: String,
+    ): DecodedMainTrajectory {
+        val cursor = Cursor(0)
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: break
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            if (fieldNumber == 7 && wireType == 2) {
+                val mainTrajBytes = readLengthDelimited(data, cursor) ?: break
+                return decodeMainTrajectoryUpdate(mainTrajBytes, cascadeId)
+            } else {
+                skipField(wireType, data, cursor)
+            }
+        }
+        return DecodedMainTrajectory(emptyList(), null, false)
+    }
+
+    private fun decodeMainTrajectoryUpdate(
+        data: ByteArray,
+        cascadeId: String,
+    ): DecodedMainTrajectory {
+        val cursor = Cursor(0)
+        var steps: List<CascadeStep> = emptyList()
+        var totalLength: Int? = null
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: break
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            if (fieldNumber == 1 && wireType == 2) {
+                val stepsUpdateBytes = readLengthDelimited(data, cursor) ?: break
+                val parsed = decodeStepsUpdate(stepsUpdateBytes, cascadeId)
+                steps = parsed.first
+                totalLength = parsed.second
+            } else {
+                skipField(wireType, data, cursor)
+            }
+        }
+        return DecodedMainTrajectory(steps, totalLength, true)
+    }
+
+    private fun decodeStepsUpdate(
+        data: ByteArray,
+        cascadeId: String,
+    ): Pair<List<CascadeStep>, Int?> {
+        val cursor = Cursor(0)
+        val indices = ArrayList<Int>()
+        val rawPayloads = ArrayList<ByteArray>()
+        var totalLength: Int? = null
+
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: break
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            when {
+                fieldNumber == 1 && wireType == 0 -> {
+                    val v = readVarint(data, cursor) ?: break
+                    indices.add(v.toInt())
+                }
+                fieldNumber == 1 && wireType == 2 -> {
+                    val packed = readLengthDelimited(data, cursor) ?: break
+                    val pCursor = Cursor(0)
+                    while (pCursor.offset < packed.size) {
+                        val v = readVarint(packed, pCursor) ?: break
+                        indices.add(v.toInt())
+                    }
+                }
+                fieldNumber == 2 && wireType == 2 -> {
+                    val stepSub = readLengthDelimited(data, cursor) ?: break
+                    rawPayloads.add(stepSub)
+                }
+                fieldNumber == 3 && wireType == 0 -> {
+                    val v = readVarint(data, cursor) ?: break
+                    totalLength = v.toInt()
+                }
+                else -> skipField(wireType, data, cursor)
+            }
+        }
+
+        val decoded = ArrayList<CascadeStep>(rawPayloads.size)
+        for (i in rawPayloads.indices) {
+            val stepIndex = if (i < indices.size) indices[i] else i
+            decodeSingleStep(rawPayloads[i], cascadeId, stepIndex)?.let { decoded.add(it) }
+        }
+        return decoded to totalLength
+    }
+
     private fun decodeSingleStep(
         data: ByteArray,
         cascadeId: String,

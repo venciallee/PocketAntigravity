@@ -171,6 +171,10 @@ public class AntigravityKmpRpcClient(
         internal const val DEAD_INSTANCE_COOLDOWN_MS: Long = 90_000L
         internal const val TIMED_OUT_INSTANCE_COOLDOWN_MS: Long = 45_000L
         internal const val CLOUD_STREAM_TIMEOUT_DIAGNOSTIC_PREFIX: String = "Cloud conversation stream timed out"
+        internal val DIRECT_CLOUD_CONVERSATION_PREFIXES: List<String> = listOf(
+            "v1/default/jetski_remote_agents_3p_devbox/",
+            "v1/default/jetski_remote_agents_3p/",
+        )
 
         private val localDesktopOnlyMethods = setOf("OpenWorkspaceInFinder", "ReadArtifactFile")
 
@@ -459,18 +463,22 @@ public class AntigravityKmpRpcClient(
         return "engine=${platformTransportEngineName()} origin=$originHost key=$handshakeKeySource ck=$ck trace=$trace"
     }
 
+    private var directOnePlatformCloudUnsupported: Boolean = false
+    private var preferredCloudConversationPrefix: String? = null
+    private val qualifiedCloudIdByBareId: LinkedHashMap<String, String> = linkedMapOf()
+
     private val httpClient: HttpClient = httpClientOverride ?: createPlatformHttpClient(
         endpointHost = endpointHost,
-        config = tlsConfig,
+        config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
     )
     private val streamingHttpClient: HttpClient = httpClientOverride ?: createPlatformHttpClient(
         endpointHost = endpointHost,
         config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 120_000L)),
     )
-    private val interactiveStreamHttpClient: HttpClient = httpClientOverride ?: createPlatformHttpClient(
-        endpointHost = endpointHost,
-        config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
-    )
+    // Reuse the handshake-warmed HTTP/2 + TLS 1.3 connection pool for foreground
+    // StreamAgentStateUpdates instead of paying a cold handshake on first tap, while permanent
+    // background JetboxSubscribeToSummaries streams stay isolated on streamingHttpClient.
+    private val interactiveStreamHttpClient: HttpClient = httpClient
 
     public val channel: RemoteConnectionChannel
         get() = host.channel
@@ -3490,6 +3498,313 @@ public class AntigravityKmpRpcClient(
         ) : AgentStateStreamOutcome
     }
 
+    private sealed interface DirectCloudPageResult {
+        data class Page(val page: ProtobufStepCodec.DirectCloudConversationPage) : DirectCloudPageResult
+        data object NotFound : DirectCloudPageResult
+        data class Unavailable(val reason: String) : DirectCloudPageResult
+    }
+
+    private suspend fun buildDirectCloudConversationCandidates(cascadeId: String): List<String> {
+        val trimmed = cascadeId.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if ('/' in trimmed) return listOf(trimmed)
+        val (cached, preferredPrefix) = stateMutex.withLock {
+            qualifiedCloudIdByBareId[trimmed] to preferredCloudConversationPrefix
+        }
+        val ordered = ArrayList<String>(4)
+        val seen = HashSet<String>()
+        fun appendUnique(value: String) {
+            if (value.isNotEmpty() && seen.add(value)) ordered.add(value)
+        }
+        if (cached != null) appendUnique(cached)
+        if (preferredPrefix != null) {
+            appendUnique(if (preferredPrefix.isEmpty()) trimmed else "$preferredPrefix$trimmed")
+        }
+        appendUnique(trimmed)
+        for (prefix in DIRECT_CLOUD_CONVERSATION_PREFIXES) {
+            appendUnique("$prefix$trimmed")
+        }
+        return ordered
+    }
+
+    private suspend fun recordDirectCloudConversationMatch(bareOrRawId: String, matchedId: String) {
+        val trimmedRaw = bareOrRawId.trim()
+        val trimmedMatched = matchedId.trim()
+        if (trimmedRaw.isEmpty() || trimmedMatched.isEmpty() || '/' in trimmedRaw) return
+        stateMutex.withLock {
+            qualifiedCloudIdByBareId[trimmedRaw] = trimmedMatched
+            if (qualifiedCloudIdByBareId.size > 256) {
+                val oldestKey = qualifiedCloudIdByBareId.keys.firstOrNull()
+                if (oldestKey != null) qualifiedCloudIdByBareId.remove(oldestKey)
+            }
+            if (trimmedMatched == trimmedRaw) {
+                preferredCloudConversationPrefix = ""
+            } else {
+                DIRECT_CLOUD_CONVERSATION_PREFIXES.firstOrNull { trimmedMatched.startsWith(it) }?.let {
+                    preferredCloudConversationPrefix = it
+                }
+            }
+        }
+    }
+
+    private suspend fun callDirectCloudGetConversation(
+        aicodeOrigin: String,
+        relayOrigin: String,
+        conversationId: String,
+        cascadeIdForSteps: String,
+        pageToken: String? = null,
+        pageSize: Int? = null,
+        perCallTimeoutMs: Long = 8_000L,
+    ): DirectCloudPageResult {
+        val url = "$aicodeOrigin${SapisidHashGenerator.REMOTE_AGENT_PROXY_SERVICE_PREFIX}/GetConversation"
+        val bodyBytes = ProtobufStepCodec.encodeGetConversationRequest(
+            conversationId = conversationId,
+            pageToken = pageToken,
+            pageSize = pageSize,
+            trajectoryVerbosity = 2,
+        )
+        val isLoopback = SapisidHashGenerator.isLoopbackOrigin(aicodeOrigin)
+        var activeApiKey = stateMutex.withLock { currentRelayApiKey }?.takeIf { it.isNotEmpty() }
+            ?: ensureRelayWebApiKey()
+        val authUser = stateMutex.withLock { currentAuthUser }
+        val cookie = sessionCookie.orEmpty()
+
+        suspend fun executeOnce(apiKey: String?): HttpResponse {
+            val headersMap = SapisidHashGenerator.buildRemoteAgentOnePlatformHeaders(
+                cookieHeader = cookie,
+                origin = relayOrigin,
+                authUser = authUser,
+                apiKey = apiKey,
+                timestampSeconds = currentTimeMillis() / 1000L,
+            )
+            return httpClient.post(url) {
+                headersMap.forEach { (k, v) ->
+                    if (!k.equals("Content-Type", ignoreCase = true)) {
+                        header(k, v)
+                    }
+                }
+                setBody(ByteArrayContent(bodyBytes, ContentType.parse("application/x-protobuf")))
+            }
+        }
+
+        var response = withSafeTimeoutOrNull(perCallTimeoutMs) { executeOnce(activeApiKey) }
+            ?: return DirectCloudPageResult.Unavailable("timeout")
+        var statusCode = response.status.value
+        var data = response.bodyAsBytes()
+
+        if (statusCode == 400 || statusCode == 403) {
+            val errText = data.decodeToString(0, minOf(data.size, 2048))
+            if (SapisidHashGenerator.isInvalidApiKeyError(statusCode, errText)) {
+                val refreshedKey = ensureRelayWebApiKey(forceRefresh = true)
+                if (!refreshedKey.isNullOrEmpty() && refreshedKey != activeApiKey) {
+                    activeApiKey = refreshedKey
+                    val retryResp = withSafeTimeoutOrNull(perCallTimeoutMs) { executeOnce(activeApiKey) }
+                        ?: return DirectCloudPageResult.Unavailable("timeout")
+                    response = retryResp
+                    statusCode = retryResp.status.value
+                    data = retryResp.bodyAsBytes()
+                }
+            }
+        }
+
+        if (statusCode in 200..299) {
+            var payload = data
+            val flatHeaders = response.flattenHeaders()
+            val isBase64Transfer = flatHeaders["content-transfer-encoding"]?.contains("base64", ignoreCase = true) == true ||
+                flatHeaders["x-content-transfer-encoding"]?.contains("base64", ignoreCase = true) == true
+            if (isBase64Transfer) {
+                CloudRelayJspbCodec.decodeBase64Flexible(payload.decodeToString())?.let {
+                    payload = it
+                }
+            }
+            payload = CloudRelayJspbCodec.decompressPayloadIfNeeded(payload)
+            val page = ProtobufStepCodec.decodeGetConversationResponse(payload, cascadeIdForSteps)
+            return DirectCloudPageResult.Page(page)
+        }
+
+        val errPreview = data.decodeToString(0, minOf(data.size, 512))
+        val errLower = errPreview.lowercase()
+        if (statusCode == 501 || errLower.contains("unimplemented")) {
+            stateMutex.withLock { directOnePlatformCloudUnsupported = true }
+            return DirectCloudPageResult.Unavailable("http-$statusCode")
+        }
+        if (statusCode == 401 || statusCode == 403) {
+            stateMutex.withLock { directOnePlatformCloudUnsupported = true }
+            return DirectCloudPageResult.Unavailable("auth-$statusCode")
+        }
+        if (statusCode == 404) {
+            val ct = response.headers["Content-Type"]?.lowercase().orEmpty()
+            val isConversationNotFound = errLower.contains("interaction") ||
+                errLower.contains("conversation") ||
+                errLower.contains("not_found") ||
+                errLower.contains("not found") ||
+                ct.contains("protobuf")
+            if (!isConversationNotFound && (isLoopback || errPreview.isBlank())) {
+                stateMutex.withLock { directOnePlatformCloudUnsupported = true }
+                return DirectCloudPageResult.Unavailable("route-404")
+            }
+            return DirectCloudPageResult.NotFound
+        }
+        if (statusCode == 400 && (errLower.contains("invalid") || errLower.contains("conversation") || errLower.contains("interaction"))) {
+            return DirectCloudPageResult.NotFound
+        }
+        return DirectCloudPageResult.Unavailable("http-$statusCode")
+    }
+
+    /**
+     * Direct Google OnePlatform fast-path matching Chrome Remote Control's `RemoteAgents` client:
+     * calls `https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/GetConversation`
+     * directly in 1 hop (binary Protobuf + gzip), completely bypassing the Mac mini Relay tunnel.
+     * Returns `null` to fall back seamlessly to the Mac mini Cloud Relay path whenever unavailable.
+     */
+    private suspend fun fetchStepsViaDirectOnePlatformCloud(
+        cascadeId: String,
+        knownStepCount: Int,
+        isBackgroundPreload: Boolean,
+        onPartialSteps: (suspend (List<CascadeStep>) -> Unit)?,
+    ): SingleInstanceFetchOutcome? {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
+        if (stateMutex.withLock { directOnePlatformCloudUnsupported }) return null
+        val normalizedRelayOrigin = SapisidHashGenerator.normalizeOrigin(relayOrigin)
+        val aicodeOrigin = SapisidHashGenerator.aicodeFirstPartyOrigin(normalizedRelayOrigin) ?: return null
+        val cookie = sessionCookie?.trim().orEmpty()
+        if (cookie.isEmpty()) return null
+
+        val candidates = buildDirectCloudConversationCandidates(cascadeId)
+        if (candidates.isEmpty()) return null
+
+        val startMs = currentTimeMillis()
+        val cidTag = cascadeId.take(28)
+        val page0TimeoutMs = if (isBackgroundPreload) 5_000L else 8_000L
+
+        var matchedConversationId: String? = null
+        var firstPage: ProtobufStepCodec.DirectCloudConversationPage? = null
+        var lastFallbackReason = "not-found"
+
+        for (candidate in candidates) {
+            try {
+                when (
+                    val res = callDirectCloudGetConversation(
+                        aicodeOrigin = aicodeOrigin,
+                        relayOrigin = normalizedRelayOrigin,
+                        conversationId = candidate,
+                        cascadeIdForSteps = cascadeId,
+                        pageToken = null,
+                        pageSize = null,
+                        perCallTimeoutMs = page0TimeoutMs,
+                    )
+                ) {
+                    is DirectCloudPageResult.Page -> {
+                        matchedConversationId = candidate
+                        firstPage = res.page
+                        recordDirectCloudConversationMatch(cascadeId, candidate)
+                        break
+                    }
+                    is DirectCloudPageResult.NotFound -> {
+                        lastFallbackReason = "not-found"
+                    }
+                    is DirectCloudPageResult.Unavailable -> {
+                        lastFallbackReason = res.reason
+                        break
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastFallbackReason = (e.message ?: e::class.simpleName ?: "error").take(80)
+                break
+            }
+            if (stateMutex.withLock { directOnePlatformCloudUnsupported }) break
+        }
+
+        val matchedId = matchedConversationId
+        val page0 = firstPage
+        if (matchedId == null || page0 == null) {
+            if (!isBackgroundPreload) {
+                logStepSyncDiag(
+                    "StepSync Path0(directCloud) fallback cid=$cidTag reason=$lastFallbackReason t=${currentTimeMillis() - startMs}ms"
+                )
+            }
+            return null
+        }
+
+        val stepsByIndex = linkedMapOf<Int, CascadeStep>()
+        for (step in page0.steps) {
+            stepsByIndex[step.stepIndex] = step
+        }
+
+        if (stepsByIndex.isEmpty()) {
+            if (page0.sawMainTrajectory && page0.totalLength == 0 && page0.nextPageToken.isEmpty() && knownStepCount == 0) {
+                if (!isBackgroundPreload) {
+                    logStepSyncDiag(
+                        "StepSync Path0(directCloud) OK cid=$cidTag pages=1 steps=0 authEmpty=true t=${currentTimeMillis() - startMs}ms"
+                    )
+                }
+                return SingleInstanceFetchOutcome(steps = emptyList(), authoritativeEmpty = true)
+            }
+            if (!isBackgroundPreload) {
+                logStepSyncDiag(
+                    "StepSync Path0(directCloud) fallback cid=$cidTag reason=empty-page0 t=${currentTimeMillis() - startMs}ms"
+                )
+            }
+            return null
+        }
+
+        var pagesFetched = 1
+        var nextToken = page0.nextPageToken
+        if (nextToken.isNotEmpty() && onPartialSteps != null) {
+            val page0Sorted = stepsByIndex.values.sortedBy { it.stepIndex }
+            onPartialSteps(page0Sorted)
+        }
+
+        if (nextToken.isNotEmpty() && !isBackgroundPreload) {
+            val maxExtraPages = 2
+            var extraFetched = 0
+            while (nextToken.isNotEmpty() && extraFetched < maxExtraPages) {
+                extraFetched += 1
+                try {
+                    val nextRes = callDirectCloudGetConversation(
+                        aicodeOrigin = aicodeOrigin,
+                        relayOrigin = normalizedRelayOrigin,
+                        conversationId = matchedId,
+                        cascadeIdForSteps = cascadeId,
+                        pageToken = nextToken,
+                        pageSize = 1000,
+                        perCallTimeoutMs = 6_000L,
+                    )
+                    if (nextRes !is DirectCloudPageResult.Page) break
+                    val olderPage = nextRes.page
+                    pagesFetched += 1
+                    var addedAny = false
+                    for (step in olderPage.steps) {
+                        if (!stepsByIndex.containsKey(step.stepIndex)) {
+                            stepsByIndex[step.stepIndex] = step
+                            addedAny = true
+                        }
+                    }
+                    if (olderPage.nextPageToken == nextToken) break
+                    nextToken = olderPage.nextPageToken
+                    if (addedAny && nextToken.isNotEmpty() && onPartialSteps != null) {
+                        onPartialSteps(stepsByIndex.values.sortedBy { it.stepIndex })
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Preserve already-loaded latest page steps even if older page backfill fails.
+                    break
+                }
+            }
+        }
+
+        val sortedSteps = stepsByIndex.values.sortedBy { it.stepIndex }
+        if (!isBackgroundPreload) {
+            logStepSyncDiag(
+                "StepSync Path0(directCloud) OK cid=$cidTag qualified=${'/' in matchedId} pages=$pagesFetched steps=${sortedSteps.size} total=${page0.totalLength ?: sortedSteps.size} more=${nextToken.isNotEmpty()} t=${currentTimeMillis() - startMs}ms"
+            )
+        }
+        return SingleInstanceFetchOutcome(steps = sortedSteps, authoritativeEmpty = false)
+    }
+
     public suspend fun fetchAllTrajectorySteps(
         cascadeId: String,
         knownStepCount: Int = 0,
@@ -3501,6 +3816,22 @@ public class AntigravityKmpRpcClient(
     ): List<CascadeStep> {
         val allowNonCriticalRepair = !isBackgroundPreload
         val isRemoteCloud = isRemoteCloudCascade(cascadeId, isCloud)
+
+        // Direct OnePlatform Cloud fast-path (`aicode.clients6.google.com` -> `GetConversation`):
+        // Matches Chrome Remote Control's 1-hop binary Protobuf fetch directly from Google Cloud,
+        // completely bypassing the Mac mini Relay tunnel (and working even if the Mac mini is offline).
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isRemoteCloud) {
+            val directOutcome = fetchStepsViaDirectOnePlatformCloud(
+                cascadeId = cascadeId,
+                knownStepCount = knownStepCount,
+                isBackgroundPreload = isBackgroundPreload,
+                onPartialSteps = onPartialSteps,
+            )
+            if (directOutcome != null) {
+                return directOutcome.steps
+            }
+        }
+
         val pinnedTarget = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
             pinnedInstanceForCascade(cascadeId)
         } else {
@@ -4387,7 +4718,7 @@ public class AntigravityKmpRpcClient(
                 body = body,
                 instanceUuidOverride = targetUuid,
                 allowCrossHostFailover = false,
-                perCallTimeoutMs = 4_000L,
+                perCallTimeoutMs = 8_000L,
             )
         }
 
@@ -4625,7 +4956,7 @@ public class AntigravityKmpRpcClient(
         var lastError: Throwable? = null
         var variantIndex = 0
         var appendedBackendTypeFallback = false
-        var allowTailPagingForCanonical = (knownStepCount >= 60 || (isRemoteCloud && knownStepCount == 0)) &&
+        var allowTailPagingForCanonical = knownStepCount >= 60 &&
             onPartialSteps != null &&
             !isBackgroundPreload &&
             !initialProfile.isMethodKnownUnsupported("RequestAgentStatePageUpdate")
@@ -4655,15 +4986,11 @@ public class AntigravityKmpRpcClient(
                 } else {
                     null
                 }
-                val activeTailEndExclusive: Int? = if (
-                    canUsePageBounds && activeTailStartIndex == null && isRemoteCloud && knownStepCount == 0
-                ) {
-                    // 1-step metadata probe `[0, 1)`: learns exact `totalLength` without forcing Desktop
-                    // to serialize a multi-MB Cloud conversation before flushing Frame 1.
-                    1
-                } else {
-                    null
-                }
+                // Do not send a `[0, 1)` metadata probe when `knownStepCount == 0`: over high-RTT
+                // Cloud Relay links (~3.5s/RTT), probing adds 1-2 extra sequential round trips.
+                // Cloud conversations now take the direct OnePlatform `GetConversation` fast-path
+                // above; Relay fallback streams fetch in a single RTT.
+                val activeTailEndExclusive: Int? = null
                 val isMetadataProbe = activeTailStartIndex == null && activeTailEndExclusive != null
                 val variant = buildAgentStateUpdatesRequestBody(
                     cascadeId = cascadeId,
@@ -7558,7 +7885,9 @@ public class AntigravityKmpRpcClient(
         if (ownsHttpClients) {
             httpClient.close()
             streamingHttpClient.close()
-            interactiveStreamHttpClient.close()
+            if (interactiveStreamHttpClient !== httpClient) {
+                interactiveStreamHttpClient.close()
+            }
         }
     }
 

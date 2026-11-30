@@ -2501,9 +2501,9 @@ class CoreDomainStoreTest {
                 relayApiKey = validKey,
                 startSummaryStream = false,
             )
-            // Wait briefly for post-connect outbox replay coroutine (or invoke idempotently)
-            for (i in 0 until 20) {
-                if (sendPayload != null) break
+            // Wait briefly for post-connect outbox replay coroutine to persist removal (or invoke idempotently)
+            for (i in 0 until 40) {
+                if (sendPayload != null && storage.loadPendingOutbox().isEmpty()) break
                 delay(25L)
             }
             if (sendPayload == null) {

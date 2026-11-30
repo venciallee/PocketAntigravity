@@ -2857,27 +2857,163 @@ class AdaptiveTrajectorySyncTest {
     }
 
     @Test
-    fun testCloudUnknownStepCountUsesMetadataFirstTailProbeAndFallsBackOn501() = runTest {
+    fun testCloudUnknownStepCountUsesDirectOnePlatformGetConversationAndSingleRttRelayFallback() = runTest {
         withContext(Dispatchers.Default) {
-            val instanceUuid = "inst-cloud-meta-probe"
-            val cloudCid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
-            val json = Json { ignoreUnknownKeys = true }
-            val streamChannel = ByteChannel(autoFlush = true)
-            val observedStreamReq = CompletableDeferred<JsonObject>()
-            val pageUpdateRanges = mutableListOf<Pair<Int, Int?>>()
-            val partialPaintCounts = mutableListOf<Int>()
-
-            val probeFrame = """{"update":{"conversationId":"$cloudCid","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0],"totalLength":180,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Initial user prompt"}}]}}}}"""
-            val tailStepsJson = (140 until 180).joinToString(",") { idx ->
-                """{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Tail step $idx"}}"""
+            fun pbFieldLen(fieldNum: Int, payload: ByteArray): ByteArray {
+                val tag = ProtobufStepCodec.encodeVarint(((fieldNum shl 3) or 2).toULong())
+                val len = ProtobufStepCodec.encodeVarint(payload.size.toULong())
+                return tag + len + payload
             }
-            val tailIndicesJson = (140 until 180).joinToString(",")
-            val tailFrame = """{"update":{"conversationId":"$cloudCid","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[$tailIndicesJson],"totalLength":180,"steps":[$tailStepsJson]}}}}"""
+            fun pbFieldVarint(fieldNum: Int, value: Int): ByteArray {
+                val tag = ProtobufStepCodec.encodeVarint(((fieldNum shl 3) or 0).toULong())
+                val v = ProtobufStepCodec.encodeVarint(maxOf(0, value).toULong())
+                return tag + v
+            }
+            fun makePlannerStep(text: String): ByteArray {
+                val planner = pbFieldLen(1, text.encodeToByteArray())
+                return pbFieldVarint(1, 15) + pbFieldVarint(4, 3) + pbFieldLen(20, planner)
+            }
+            fun makeGetConversationResponse(
+                conversationId: String,
+                indices: List<Int>,
+                stepTexts: List<String>,
+                totalLength: Int,
+                nextPageToken: String = "",
+            ): ByteArray {
+                var packedIndices = ByteArray(0)
+                for (idx in indices) {
+                    packedIndices += ProtobufStepCodec.encodeVarint(idx.toULong())
+                }
+                var stepsUpdate = pbFieldLen(1, packedIndices)
+                for (text in stepTexts) {
+                    stepsUpdate += pbFieldLen(2, makePlannerStep(text))
+                }
+                stepsUpdate += pbFieldVarint(3, totalLength)
+                val mainTraj = pbFieldLen(1, stepsUpdate)
+                val agentUpdate = pbFieldLen(7, mainTraj)
+                var resp = pbFieldLen(1, conversationId.encodeToByteArray()) + pbFieldLen(2, agentUpdate)
+                if (nextPageToken.isNotEmpty()) {
+                    resp += pbFieldLen(3, nextPageToken.encodeToByteArray())
+                }
+                resp += pbFieldLen(4, "resume-kmp-1".encodeToByteArray())
+                return resp
+            }
+            fun decodeReq(bytes: ByteArray): Pair<String, String> {
+                val off = intArrayOf(0)
+                var cid = ""
+                var token = ""
+                while (off[0] < bytes.size) {
+                    val tag = ProtobufStepCodec.readVarint(bytes, off) ?: break
+                    val field = (tag shr 3).toInt()
+                    val wire = (tag and 0x07UL).toInt()
+                    if (wire == 2) {
+                        val len = (ProtobufStepCodec.readVarint(bytes, off) ?: break).toInt()
+                        if (off[0] + len > bytes.size) break
+                        val s = bytes.copyOfRange(off[0], off[0] + len).decodeToString()
+                        off[0] += len
+                        if (field == 1) cid = s
+                        if (field == 2) token = s
+                    } else if (wire == 0) {
+                        ProtobufStepCodec.readVarint(bytes, off) ?: break
+                    } else {
+                        break
+                    }
+                }
+                return cid to token
+            }
 
-            val probeBoq = """[["${ConnectEnvelope.encode(probeFrame.encodeToByteArray()).toByteString().base64()}",[["content-type","application/connect+json"]]]"""
-            val tailBoq = """,["${ConnectEnvelope.encode(tailFrame.encodeToByteArray()).toByteString().base64()}",[]]]"""
+            // Part 1: Direct Google OnePlatform `aicode.clients6.google.com/GetConversation` fast-path
+            // (bare UUID qualification + Page 0 instant paint + Page 1 backfill, even when Mac mini is offline).
+            val bareCid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
+            val qualifiedCid = "v1/default/jetski_remote_agents_3p_devbox/$bareCid"
+            val seenHosts = mutableListOf<String>()
+            val seenConvIds = mutableListOf<String>()
+            val seenTokens = mutableListOf<String>()
+            val partialPaintCounts = mutableListOf<Int>()
+            var relayStreamHits = 0
 
-            val engine = MockEngine { request ->
+            val page0Bytes = makeGetConversationResponse(
+                conversationId = qualifiedCid,
+                indices = listOf(2, 3),
+                stepTexts = listOf("Latest step 2", "Latest step 3"),
+                totalLength = 4,
+                nextPageToken = "page-older-1",
+            )
+            val page1Bytes = makeGetConversationResponse(
+                conversationId = qualifiedCid,
+                indices = listOf(0, 1),
+                stepTexts = listOf("Older step 0", "Older step 1"),
+                totalLength = 4,
+                nextPageToken = "",
+            )
+
+            val directEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    path.endsWith("/GetConversation") -> {
+                        val (reqCid, reqToken) = decodeReq(bytes)
+                        seenHosts.add(request.url.host)
+                        seenConvIds.add(reqCid)
+                        seenTokens.add(reqToken)
+                        if (reqCid == bareCid) {
+                            respond(
+                                content = "Interaction not found",
+                                status = HttpStatusCode.NotFound,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = if (reqToken == "page-older-1") page1Bytes else page0Bytes,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        }
+                    }
+                    path.endsWith("/StreamProxyCommand") -> {
+                        relayStreamHits += 1
+                        respond("", HttpStatusCode.ServiceUnavailable)
+                    }
+                    else -> respond("", HttpStatusCode.ServiceUnavailable)
+                }
+            }
+
+            val directClient = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-mini",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-mini",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(directEngine),
+            )
+
+            val directSteps = directClient.fetchAllTrajectorySteps(
+                cascadeId = bareCid,
+                knownStepCount = 0,
+                isCloud = true,
+                onPartialSteps = { partial -> partialPaintCounts.add(partial.size) },
+            )
+            assertTrue(seenHosts.all { it == "aicode.clients6.google.com" }, "Must route directly to aicode.clients6.google.com")
+            assertEquals(listOf(bareCid, qualifiedCid, qualifiedCid), seenConvIds)
+            assertEquals(listOf("", "", "page-older-1"), seenTokens)
+            assertEquals(listOf(2), partialPaintCounts)
+            assertEquals(listOf(0, 1, 2, 3), directSteps.map { it.stepIndex })
+            assertEquals("Latest step 3", directSteps.last().plannerResponse?.response)
+            assertEquals(0, relayStreamHits, "Direct OnePlatform Cloud path must bypass Mac mini Relay completely")
+
+            // Part 2: When direct OnePlatform returns 403, Relay fallback for knownStepCount=0 must
+            // fetch in a SINGLE RTT without sending a 2-RTT [0, 1) metadata probe.
+            val instanceUuid = "inst-cloud-fallback-1rtt"
+            val json = Json { ignoreUnknownKeys = true }
+            val observedStreamReq = CompletableDeferred<JsonObject>()
+            val fullFrame = """{"update":{"conversationId":"$bareCid","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Prompt"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Single RTT fallback"}}]}}}}"""
+            val fullBoq = """[["${ConnectEnvelope.encode(fullFrame.encodeToByteArray()).toByteString().base64()}",[["content-type","application/connect+json"]]]]"""
+
+            val fallbackEngine = MockEngine { request ->
                 val path = request.url.encodedPath
                 val bodyText = ((request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)).decodeToString()
                 when {
@@ -2886,6 +3022,11 @@ class AdaptiveTrajectorySyncTest {
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
+                    path.endsWith("/GetConversation") -> respond(
+                        content = "permission_denied",
+                        status = HttpStatusCode.Forbidden,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
                     path.endsWith("/StreamProxyCommand") -> {
                         val jspbArr = json.parseToJsonElement(bodyText) as JsonArray
                         val framed = CloudRelayJspbCodec.decodeBase64Flexible((jspbArr[2] as JsonPrimitive).content) ?: ByteArray(0)
@@ -2893,46 +3034,17 @@ class AdaptiveTrajectorySyncTest {
                         if (!observedStreamReq.isCompleted) {
                             observedStreamReq.complete(json.parseToJsonElement(innerJson) as JsonObject)
                         }
-                        streamChannel.writeFully(probeBoq.encodeToByteArray())
                         respond(
-                            content = streamChannel,
+                            content = fullBoq,
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
-                    }
-                    path.endsWith("/ProxyCommand") -> {
-                        val jspbArr = json.parseToJsonElement(bodyText) as JsonArray
-                        val rpcPath = (jspbArr[1] as JsonPrimitive).content
-                        if (rpcPath.endsWith("/RequestAgentStatePageUpdate")) {
-                            val decoded = CloudRelayJspbCodec.decodeBase64Flexible((jspbArr[2] as JsonPrimitive).content)
-                                ?.decodeToString()
-                                .orEmpty()
-                            val pageObj = json.parseToJsonElement(decoded) as JsonObject
-                            val bounds = pageObj["stepPageBounds"] as? JsonObject
-                            val s = (bounds?.get("startIndex") as? JsonPrimitive)?.intOrNull ?: -1
-                            val e = (bounds?.get("endIndexExclusive") as? JsonPrimitive)?.intOrNull
-                            pageUpdateRanges.add(s to e)
-                            if (s == 140) {
-                                launch {
-                                    streamChannel.writeFully(tailBoq.encodeToByteArray())
-                                    streamChannel.flushAndClose()
-                                }
-                            }
-                            val okB64 = "{}".encodeToByteArray().toByteString().base64()
-                            respond(
-                                content = """["$okB64",[["content-type","application/json"]]]""",
-                                status = HttpStatusCode.OK,
-                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                            )
-                        } else {
-                            respond("""[5,"not_found"]""", HttpStatusCode.NotFound)
-                        }
                     }
                     else -> respond("", HttpStatusCode.NotFound)
                 }
             }
 
-            val client = AntigravityKmpRpcClient(
+            val fallbackClient = AntigravityKmpRpcClient(
                 host = RemoteHostInstance(
                     instanceId = instanceUuid,
                     hostname = "Mac Mini",
@@ -2942,31 +3054,20 @@ class AdaptiveTrajectorySyncTest {
                 ),
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
-                httpClientOverride = HttpClient(engine),
+                httpClientOverride = HttpClient(fallbackEngine),
             )
-            client.resolveCloudRelayInstance()
+            fallbackClient.resolveCloudRelayInstance()
 
-            val steps = client.fetchAllTrajectorySteps(
-                cascadeId = cloudCid,
+            val fallbackSteps = fallbackClient.fetchAllTrajectorySteps(
+                cascadeId = bareCid,
                 knownStepCount = 0,
                 isCloud = true,
-                onPartialSteps = { partial -> partialPaintCounts.add(partial.size) },
+                onPartialSteps = { _ -> },
             )
-
             val streamReq = observedStreamReq.await()
-            val initBounds = streamReq["initialStepsPageBounds"] as? JsonObject
-            assertEquals(0, (initBounds?.get("startIndex") as? JsonPrimitive)?.intOrNull)
-            assertEquals(1, (initBounds?.get("endIndexExclusive") as? JsonPrimitive)?.intOrNull)
-            assertTrue(
-                pageUpdateRanges.firstOrNull() == (140 to 180),
-                "Phase 1 must immediately request latest 40 steps (140..180), got $pageUpdateRanges",
-            )
-            assertTrue(
-                partialPaintCounts.none { it <= 1 },
-                "Must NOT flash Step 0 alone before tail 40 steps arrive, got $partialPaintCounts",
-            )
-            assertTrue(steps.size >= 40, "Must return latest 40 tail steps cleanly, got ${steps.size}")
-            assertEquals("Tail step 179", steps.last().plannerResponse?.response)
+            assertEquals(null, streamReq["initialStepsPageBounds"], "Relay fallback for knownStepCount=0 must NOT send [0, 1) probe")
+            assertEquals(2, fallbackSteps.size)
+            assertEquals("Single RTT fallback", fallbackSteps[1].plannerResponse?.response)
         }
     }
 

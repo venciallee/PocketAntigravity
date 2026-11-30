@@ -164,6 +164,225 @@ public enum ProtobufStepCodec {
         return steps
     }
 
+    /// Decoded page returned by direct Google OnePlatform
+    /// `google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/GetConversation` (`application/x-protobuf`).
+    public struct DirectCloudConversationPage: Sendable {
+        public let conversationId: String
+        public let steps: [CascadeStep]
+        public let totalLength: Int?
+        public let nextPageToken: String
+        public let resumeToken: String
+        public let sawMainTrajectory: Bool
+
+        public init(
+            conversationId: String,
+            steps: [CascadeStep],
+            totalLength: Int?,
+            nextPageToken: String,
+            resumeToken: String,
+            sawMainTrajectory: Bool
+        ) {
+            self.conversationId = conversationId
+            self.steps = steps
+            self.totalLength = totalLength
+            self.nextPageToken = nextPageToken
+            self.resumeToken = resumeToken
+            self.sawMainTrajectory = sawMainTrajectory
+        }
+    }
+
+    /// Encodes a binary `google.gca.aicode.v1alpha.GetConversationRequest`:
+    /// `conversation_id = 1`, `page_token = 2`, `page_size = 3`, `trajectory_verbosity = 5` (`2` = `PROD_UI`).
+    public static func encodeGetConversationRequest(
+        conversationId: String,
+        pageToken: String? = nil,
+        pageSize: Int? = nil,
+        trajectoryVerbosity: Int = 2
+    ) -> Data {
+        var out = Data()
+        let idBytes = Data(conversationId.utf8)
+        // field 1 (conversation_id), wire type 2 -> tag 0x0A
+        out.append(0x0A)
+        out.append(contentsOf: encodeVarint(UInt64(idBytes.count)))
+        out.append(idBytes)
+
+        if let token = pageToken, !token.isEmpty {
+            let tokenBytes = Data(token.utf8)
+            // field 2 (page_token), wire type 2 -> tag 0x12
+            out.append(0x12)
+            out.append(contentsOf: encodeVarint(UInt64(tokenBytes.count)))
+            out.append(tokenBytes)
+        }
+
+        if let pageSize, pageSize > 0 {
+            // field 3 (page_size), wire type 0 -> tag 0x18
+            out.append(0x18)
+            out.append(contentsOf: encodeVarint(UInt64(pageSize)))
+        }
+
+        if trajectoryVerbosity > 0 {
+            // field 5 (trajectory_verbosity), wire type 0 -> tag 0x28
+            out.append(0x28)
+            out.append(contentsOf: encodeVarint(UInt64(trajectoryVerbosity)))
+        }
+        return out
+    }
+
+    /// Decodes a binary `google.gca.aicode.v1alpha.GetConversationResponse`:
+    /// `conversation_id = 1`, `update (AgentStateUpdate) = 2`, `next_page_token = 3`, `resume_token = 4`.
+    public static func decodeGetConversationResponse(_ data: Data, cascadeId: String) -> DirectCloudConversationPage {
+        var offset = 0
+        var responseConversationId = cascadeId
+        var nextPageToken = ""
+        var resumeToken = ""
+        var steps: [CascadeStep] = []
+        var totalLength: Int? = nil
+        var sawMainTrajectory = false
+
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { break }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+
+            switch (fieldNumber, wireType) {
+            case (1, 2):
+                if let sub = readLengthDelimited(from: data, offset: &offset),
+                   let s = String(data: sub, encoding: .utf8), !s.isEmpty {
+                    responseConversationId = s
+                }
+            case (2, 2):
+                if let updateBytes = readLengthDelimited(from: data, offset: &offset) {
+                    let parsed = decodeAgentStateUpdateMainTrajectory(updateBytes, cascadeId: cascadeId)
+                    if parsed.sawMainTrajectory {
+                        sawMainTrajectory = true
+                    }
+                    if let parsedTotal = parsed.totalLength {
+                        totalLength = parsedTotal
+                    }
+                    if !parsed.steps.isEmpty {
+                        steps = parsed.steps
+                    }
+                }
+            case (3, 2):
+                if let sub = readLengthDelimited(from: data, offset: &offset),
+                   let s = String(data: sub, encoding: .utf8) {
+                    nextPageToken = s
+                }
+            case (4, 2):
+                if let sub = readLengthDelimited(from: data, offset: &offset),
+                   let s = String(data: sub, encoding: .utf8) {
+                    resumeToken = s
+                }
+            default:
+                skipField(wireType: wireType, data: data, offset: &offset)
+            }
+        }
+
+        return DirectCloudConversationPage(
+            conversationId: responseConversationId,
+            steps: steps,
+            totalLength: totalLength,
+            nextPageToken: nextPageToken,
+            resumeToken: resumeToken,
+            sawMainTrajectory: sawMainTrajectory
+        )
+    }
+
+    private static func decodeAgentStateUpdateMainTrajectory(
+        _ data: Data,
+        cascadeId: String
+    ) -> (steps: [CascadeStep], totalLength: Int?, sawMainTrajectory: Bool) {
+        var offset = 0
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { break }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            if fieldNumber == 7 && wireType == 2 {
+                if let mainTrajBytes = readLengthDelimited(from: data, offset: &offset) {
+                    return decodeMainTrajectoryUpdate(mainTrajBytes, cascadeId: cascadeId)
+                }
+            } else {
+                skipField(wireType: wireType, data: data, offset: &offset)
+            }
+        }
+        return ([], nil, false)
+    }
+
+    private static func decodeMainTrajectoryUpdate(
+        _ data: Data,
+        cascadeId: String
+    ) -> (steps: [CascadeStep], totalLength: Int?, sawMainTrajectory: Bool) {
+        var offset = 0
+        var steps: [CascadeStep] = []
+        var totalLength: Int? = nil
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { break }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            if fieldNumber == 1 && wireType == 2 {
+                if let stepsUpdateBytes = readLengthDelimited(from: data, offset: &offset) {
+                    let parsed = decodeStepsUpdate(stepsUpdateBytes, cascadeId: cascadeId)
+                    steps = parsed.steps
+                    totalLength = parsed.totalLength
+                }
+            } else {
+                skipField(wireType: wireType, data: data, offset: &offset)
+            }
+        }
+        return (steps, totalLength, true)
+    }
+
+    private static func decodeStepsUpdate(
+        _ data: Data,
+        cascadeId: String
+    ) -> (steps: [CascadeStep], totalLength: Int?) {
+        var offset = 0
+        var indices: [Int] = []
+        var rawStepPayloads: [Data] = []
+        var totalLength: Int? = nil
+
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { break }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+
+            switch (fieldNumber, wireType) {
+            case (1, 0): // unpacked repeated uint32 indices
+                if let v = readVarint(from: data, offset: &offset) {
+                    indices.append(Int(v))
+                }
+            case (1, 2): // packed repeated uint32 indices
+                if let packed = readLengthDelimited(from: data, offset: &offset) {
+                    var pOffset = 0
+                    while pOffset < packed.count {
+                        guard let v = readVarint(from: packed, offset: &pOffset) else { break }
+                        indices.append(Int(v))
+                    }
+                }
+            case (2, 2): // repeated CortexTrajectoryStep steps
+                if let stepSub = readLengthDelimited(from: data, offset: &offset) {
+                    rawStepPayloads.append(stepSub)
+                }
+            case (3, 0): // uint32 total_length
+                if let v = readVarint(from: data, offset: &offset) {
+                    totalLength = Int(v)
+                }
+            default:
+                skipField(wireType: wireType, data: data, offset: &offset)
+            }
+        }
+
+        var decoded: [CascadeStep] = []
+        decoded.reserveCapacity(rawStepPayloads.count)
+        for (i, payload) in rawStepPayloads.enumerated() {
+            let stepIndex = i < indices.count ? indices[i] : i
+            if let step = decodeSingleStep(payload, cascadeId: cascadeId, defaultIndex: stepIndex) {
+                decoded.append(step)
+            }
+        }
+        return (decoded, totalLength)
+    }
+
     private static func decodeSingleStep(_ data: Data, cascadeId: String, defaultIndex: Int) -> CascadeStep? {
         var offset = 0
         var rawType: Int = 0
