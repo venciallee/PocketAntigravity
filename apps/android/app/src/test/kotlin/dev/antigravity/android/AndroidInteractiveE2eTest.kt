@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -1788,6 +1789,94 @@ class AndroidInteractiveE2eTest {
         )
         composeRule.onNodeWithText("History loading takes 30s on iOS", useUnmergedTree = true).assertIsDisplayed()
         coordinator.stopLiveChatStream()
+    }
+
+    @Test
+    fun atc38_scrollToBottomButtonAppearsWhenContentOccludedByComposerAndScrollsBack() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 42ms",
+        )
+        coordinator.isVerificationMode = false
+        val cid = "scroll-occlusion-e2e-1"
+        val steps = (0 until 24).map { idx ->
+            if (idx % 2 == 0) {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "User message #$idx — verifying scroll occlusion above composer",
+                )
+            } else {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Assistant reply #$idx with multi-line details so the conversation spans multiple viewport heights cleanly.",
+                    ),
+                )
+            }
+        }
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(cid to steps),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. At the bottom of the conversation, nothing is covered by the composer -> button stays hidden
+        assertEquals(
+            "Scroll-to-bottom button must stay hidden when already at bottom",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+
+        // 2. Scroll UP (swipe down) so newer messages slide below the composer -> button appears
+        composeRule.onNodeWithTag("chat-steps-list").performScrollToIndex(0)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("btn-scroll-to-bottom").assertIsDisplayed()
+
+        // 3. Tap the floating scroll-to-bottom arrow -> scrolls smoothly back to bottom and hides button
+        composeRule.onNodeWithTag("btn-scroll-to-bottom").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(
+            "Scroll-to-bottom button must hide once scrolled back to the bottom",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+        composeRule.onNodeWithText(
+            "Assistant reply #23 with multi-line details so the conversation spans multiple viewport heights cleanly.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
     }
 }
 

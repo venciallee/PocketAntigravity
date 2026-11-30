@@ -13,6 +13,7 @@ public struct CascadeChatViewController: View {
     @State private var isLoadingOlderMessages: Bool = false
     @State private var hasSettledInitialScroll: Bool = false
     @State private var olderMessagesLoadTask: Task<Void, Never>?
+    @State private var isContentOccludedBelowComposer: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -308,6 +309,11 @@ public struct CascadeChatViewController: View {
                     }
                     .defaultScrollAnchor((isStaticESDDFixtureView || allDisplayItems.isEmpty) ? nil : .bottom)
                     .scrollDismissesKeyboard(.interactively)
+                    .antigravityTrackBottomOcclusion(
+                        isOccluded: $isContentOccludedBelowComposer
+                    ) { isPinned in
+                        store.isAutoScrollPinnedToBottom = isPinned
+                    }
                     .onAppear {
                         if isStaticESDDFixtureView {
                             scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
@@ -351,6 +357,16 @@ public struct CascadeChatViewController: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.2), value: floatingPill?.title)
+                .antigravityScrollToBottomOverlay(
+                    isVisible: isContentOccludedBelowComposer && (isStaticESDDFixtureView || !allDisplayItems.isEmpty),
+                    accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
+                    isAnimated: shouldAnimateLive
+                ) {
+                    store.isAutoScrollPinnedToBottom = true
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                    }
+                }
 
                 if !allDisplayItems.isEmpty, let errText = store.stepLoadErrorText {
                     HStack(alignment: .center, spacing: 8) {
@@ -437,6 +453,8 @@ public struct CascadeChatViewController: View {
             isLoadingOlderMessages = false
             hasSettledInitialScroll = false
             visibleTailLimit = 60
+            isContentOccludedBelowComposer = false
+            store.isAutoScrollPinnedToBottom = true
             if (store.hasPairedBackend || store.isLiveBackendConnected)
                 && !store.activeCascadeId.isEmpty
                 && store.lastFailedSendByCascadeId[store.activeCascadeId] == nil
