@@ -55,22 +55,30 @@ public final class WatchConnectivityBridge: NSObject {
     }
 
     private func pushSnapshotNow(from store: AntigravitySessionStore) {
+        #if canImport(WatchConnectivity) && os(iOS)
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated,
+              session.isPaired,
+              session.isWatchAppInstalled else {
+            return
+        }
+
         let snapshot = WatchCompanionProjector.project(from: store)
         guard let data = WatchConnectivityCodec.encodeSnapshot(snapshot) else { return }
         let hash = data.hashValue
         guard hash != lastEncodedSnapshotHash else { return }
         lastEncodedSnapshotHash = hash
 
-        #if canImport(WatchConnectivity) && os(iOS)
-        guard WCSession.isSupported() else { return }
-        let session = WCSession.default
-        guard session.activationState == .activated, session.isPaired else { return }
-
         let payload: [String: Any] = [WatchConnectivityCodec.snapshotKey: data]
         try? session.updateApplicationContext(payload)
         if session.isReachable {
             session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
         }
+        #else
+        let snapshot = WatchCompanionProjector.project(from: store)
+        guard let data = WatchConnectivityCodec.encodeSnapshot(snapshot) else { return }
+        lastEncodedSnapshotHash = data.hashValue
         #endif
     }
 

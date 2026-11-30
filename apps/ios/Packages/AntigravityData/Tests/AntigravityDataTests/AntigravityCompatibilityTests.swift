@@ -4400,6 +4400,222 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(box.hex2GetAttempts, 2)
         XCTAssertEqual(box.relayHits, 0)
     }
+
+    @MainActor
+    func testMessageSendLatencyGuardrailsDirectCloudSelfHealNegativeCacheAndProto3EmptyStream() async throws {
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbVarint(_ field: Int, _ value: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, value))))
+            return out
+        }
+        func pbStr(_ field: Int, _ value: String) -> Data { pbLen(field, Data(value.utf8)) }
+
+        // 1. DirectOnePlatformCodec strips synthetic `cloud://` / `https://` URIs and omits synthetic 401..413 model enums
+        let encodedStart = DirectOnePlatformCodec.encodeStartCascadeRequest(
+            initialPrompt: "这么多 Git 命令要显示吗",
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+            projectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+            workspaceUris: ["cloud://venciallee/PocketAntigravity", "https://github.com/venciallee/PocketAntigravity"]
+        )
+        let encodedStartStr = String(decoding: encodedStart, as: UTF8.self)
+        XCTAssertFalse(encodedStartStr.contains("cloud://"))
+        XCTAssertFalse(encodedStartStr.contains("github.com"))
+        XCTAssertEqual(ProtobufStepCodec.modelEnumInt(fromProtoName: "MODEL_GOOGLE_GEMINI_4_NEON"), 401)
+        XCTAssertFalse(ProtobufStepCodec.isValidDirectOnePlatformModelEnum(401))
+        XCTAssertTrue(ProtobufStepCodec.isValidDirectOnePlatformModelEnum(1037))
+
+        final class LatencyGuardBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var directStartCalls = 0
+            var directGetCalls = 0
+            var directSendCalls = 0
+            var relaySendCalls = 0
+            var relayStreamCalls = 0
+
+            func nextStart() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                directStartCalls += 1
+                return directStartCalls
+            }
+            func incGet() { lock.lock(); defer { lock.unlock() }; directGetCalls += 1 }
+            func incDirectSend() { lock.lock(); defer { lock.unlock() }; directSendCalls += 1 }
+            func incRelaySend() { lock.lock(); defer { lock.unlock() }; relaySendCalls += 1 }
+            func incRelayStream() { lock.lock(); defer { lock.unlock() }; relayStreamCalls += 1 }
+        }
+
+        let bareRelayUuid = "d2f5d693-52a0-48fb-8c68-9e083044fbcf"
+        let bareStartedUuid = "bb9e1273-4f12-4090-9f16-112233445566"
+        let createdDirectId = "v1/default/jetski_remote_agents_3p_devbox/99aa88bb-77cc-44dd-88ee-001122334455"
+        let invalidArgStatus = pbVarint(1, 3) + pbStr(2, "Request contains an invalid argument.")
+        let notFoundStatus = pbVarint(1, 5) + pbStr(2, "Conversation not found")
+        let box = LatencyGuardBox()
+
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let body = CompatMockURLProtocol.readBody(from: req)
+            let bodyStr = String(decoding: body, as: UTF8.self)
+            if req.url?.host == "aicode.clients6.google.com" {
+                let rpc = (path as NSString).lastPathComponent
+                switch rpc {
+                case "EnsureEnvironment":
+                    let ace = pbStr(1, "vm-swift-fast-01") + pbVarint(2, 1)
+                    let env = pbLen(3, ace) + pbVarint(4, 1)
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, pbLen(1, env))
+                case "StartCascade":
+                    let callNo = box.nextStart()
+                    if callNo == 1 {
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                        return (resp, invalidArgStatus)
+                    }
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, pbStr(1, createdDirectId))
+                case "GetConversation":
+                    box.incGet()
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, notFoundStatus)
+                case "SendUserCascadeMessage":
+                    box.incDirectSend()
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, notFoundStatus)
+                default:
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, Data())
+                }
+            }
+            if path.hasSuffix("/ListInstances") {
+                let onlineJspb = """
+                [[["mac-mini-1",["Mac Mini","2.34.0",true],1,[1740000000,0]]],1]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(onlineJspb.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand") {
+                if bodyStr.contains("StartCascade") {
+                    let b64 = Data(#"{"cascadeId":"\#(bareStartedUuid)"}"#.utf8).base64EncodedString()
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                    return (resp, Data(#"[["\#(b64)",[["content-type","application/json"]]],null]"#.utf8))
+                }
+                if bodyStr.contains("SendUserCascadeMessage") {
+                    box.incRelaySend()
+                }
+                let b64 = Data("{}".utf8).base64EncodedString()
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(#"[["\#(b64)",[["content-type","application/json"]]],null]"#.utf8))
+            }
+            if path.hasSuffix("/StreamProxyCommand") {
+                box.incRelayStream()
+                let proto3Empty = Data(#"{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{}}}}"#.utf8)
+                var connectFrame = Data(count: 5)
+                connectFrame[0] = 0
+                let len = UInt32(proto3Empty.count).bigEndian
+                withUnsafeBytes(of: len) { connectFrame.replaceSubrange(1..<5, with: $0) }
+                connectFrame.append(proto3Empty)
+                let b64 = connectFrame.base64EncodedString()
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(#"[["\#(b64)",[["content-type","application/connect+json"]]],null]"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "mac-mini-1",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/mac-mini-1")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSessionOverride: session
+        )
+
+        // 2. Atomic StartCascade self-heals HTTP 400 configOverrides via 1x retry without configOverrides
+        let created = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            message: "Fix slow send",
+            modelId: "MODEL_PLACEHOLDER_M99",
+            permissionPreset: .defaultPolicy,
+            cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
+        )
+        XCTAssertEqual(created, createdDirectId)
+        XCTAssertEqual(box.directStartCalls, 2)
+
+        // 3. Multi-photo send on unmapped bare UUID pre-probes GetConversation(pageSize: 1) without uploading media to 404s,
+        //    then negative-caches the UUID for 0ms subsequent sync & proto3 omitted-totalLength stream fast settle!
+        let photo1 = ComposerAttachmentChip(
+            id: "p1",
+            kind: .imageScreenshot,
+            label: "photo-1.jpg",
+            targetUri: "attachment://photo/p1/photo-1.jpg",
+            mimeType: "image/jpeg",
+            byteSize: 24,
+            inlineBase64Data: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="
+        )
+        try await client.sendUserCascadeMessage(
+            cascadeId: bareRelayUuid,
+            message: "简化 Git 命令显示",
+            attachments: [photo1],
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud: true
+        )
+        XCTAssertEqual(box.directSendCalls, 0, "Inline photo payload must never be uploaded to 404 OnePlatform endpoints")
+        XCTAssertEqual(box.directGetCalls, 3)
+        XCTAssertEqual(box.relaySendCalls, 1)
+
+        let syncStart = Date()
+        let emptySteps = try await client.fetchAllTrajectorySteps(
+            cascadeId: bareRelayUuid,
+            knownStepCount: 0,
+            isCloud: true
+        )
+        XCTAssertTrue(emptySteps.isEmpty)
+        XCTAssertEqual(box.directGetCalls, 3, "Negative-cached bare UUID must skip Direct OnePlatform GetConversation in 0ms")
+        XCTAssertEqual(box.relayStreamCalls, 2)
+        XCTAssertLessThan(Date().timeIntervalSince(syncStart), 2.5)
+
+        // 4. Empty-prompt startCascade skips Direct OnePlatform and negative-caches Desktop bare UUID,
+        //    and tapping `+` on a Cloud project in AntigravitySessionStore stays lazy (`cas-*`) until first Send!
+        let emptyStarted = try await client.startCascade(
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            initialPrompt: "",
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+            cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+            isCloud: true
+        )
+        XCTAssertEqual(emptyStarted, bareStartedUuid)
+        XCTAssertEqual(box.directStartCalls, 2)
+
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.rpcClient = client
+        let cloudProj = ProjectWorkspace(
+            id: "venciallee/PocketAntigravity",
+            name: "venciallee/PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            branchName: "main",
+            hostName: "Antigravity Cloud",
+            isCloud: true,
+            cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
+        )
+        store.projects = [cloudProj]
+        let lazyDraftId = store.createConversationInProject(cloudProj.id, isCloudOverride: true)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertTrue(lazyDraftId.hasPrefix("cas-"))
+        XCTAssertEqual(store.activeCascadeId, lazyDraftId, "Empty Cloud + draft must remain lazy cas-* until first Send")
+    }
 }
 
 // MARK: - Swift 6 Strict-Concurrency Mock URLProtocol Helpers

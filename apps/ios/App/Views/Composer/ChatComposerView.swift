@@ -653,15 +653,53 @@ public struct ChatComposerView: View {
 
     // MARK: - Attachment Chip / Image Thumbnail Preview
 
+    #if canImport(UIKit)
+    @MainActor
+    private static let thumbnailImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
+        return cache
+    }()
+
+    @MainActor
+    private static func cachedThumbnailImage(for chip: ComposerAttachmentChip) -> UIImage? {
+        let cacheKey = "\(chip.id):\(chip.byteSize ?? 0)" as NSString
+        if let cached = thumbnailImageCache.object(forKey: cacheKey) {
+            return cached
+        }
+        guard let b64 = chip.inlineBase64Data,
+              let data = Data(base64Encoded: b64),
+              let fullImage = UIImage(data: data) else {
+            return nil
+        }
+        let maxThumbPx: CGFloat = 168
+        let pixelW = fullImage.size.width * fullImage.scale
+        let pixelH = fullImage.size.height * fullImage.scale
+        let largest = max(pixelW, pixelH)
+        let thumbImage: UIImage
+        if largest > maxThumbPx && largest > 0 {
+            let ratio = maxThumbPx / largest
+            let target = CGSize(width: max(1, (pixelW * ratio).rounded()), height: max(1, (pixelH * ratio).rounded()))
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            thumbImage = UIGraphicsImageRenderer(size: target, format: fmt).image { _ in
+                fullImage.draw(in: CGRect(origin: .zero, size: target))
+            }
+        } else {
+            thumbImage = fullImage
+        }
+        thumbnailImageCache.setObject(thumbImage, forKey: cacheKey)
+        return thumbImage
+    }
+    #endif
+
     @ViewBuilder
     private func attachmentChipView(for label: String) -> some View {
         let chip = store.composerAttachments.first(where: { $0.label == label })
         #if canImport(UIKit)
         if let chip,
            chip.kind == .imageScreenshot,
-           let b64 = chip.inlineBase64Data,
-           let data = Data(base64Encoded: b64),
-           let uiImage = UIImage(data: data) {
+           let uiImage = Self.cachedThumbnailImage(for: chip) {
             ZStack(alignment: .topTrailing) {
                 Image(uiImage: uiImage)
                     .resizable()
@@ -1040,11 +1078,11 @@ public struct ChatComposerView: View {
     ) -> PreparedMediaPayload? {
         #if canImport(UIKit)
         guard let image = UIImage(data: rawData) else { return nil }
-        // Keep raw image bytes <= 900 KB so double Base64 encoding (`media[].inlineData` inside
-        // JSON + outer JSPB `ProxyCommand` payload) stays well under gRPC's 4 MB message ceiling.
-        let maxDimension: CGFloat = 1600
-        let maxPassthroughBytes = 900 * 1024
-        let maxEncodedBytes = 900 * 1024
+        // Keep raw image bytes <= 560 KB (1440px max edge) so multi-photo turns stay fast over
+        // mobile cellular/Wi-Fi uplinks and well under gRPC's 4 MB message ceiling after Base64 framing.
+        let maxDimension: CGFloat = 1440
+        let maxPassthroughBytes = 560 * 1024
+        let maxEncodedBytes = 560 * 1024
         let pixelWidth = image.size.width * image.scale
         let pixelHeight = image.size.height * image.scale
         let largest = max(pixelWidth, pixelHeight)
@@ -1070,13 +1108,13 @@ public struct ChatComposerView: View {
         )
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
-        format.opaque = false
+        format.opaque = (lowerMime != "image/png")
         let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
         let normalizedImage = renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
 
-        let qualities: [CGFloat] = [0.80, 0.68, 0.54, 0.42]
+        let qualities: [CGFloat] = [0.76, 0.64, 0.52, 0.40]
         var encoded: Data? = nil
         for quality in qualities {
             if let jpeg = normalizedImage.jpegData(compressionQuality: quality) {

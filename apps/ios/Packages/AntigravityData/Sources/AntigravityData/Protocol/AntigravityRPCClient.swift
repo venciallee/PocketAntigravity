@@ -169,6 +169,7 @@ public actor AntigravityRPCClient {
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
     internal var authoritativeCloudIds: Set<String> = []
+    internal var directCloudMissingCascadeIds: Set<String> = []
     internal var pendingCloudNextPageToken: String? = nil
     internal var cachedDirectCloudTriggerIds: Set<String> = []
 

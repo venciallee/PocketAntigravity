@@ -23,6 +23,7 @@ import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -820,6 +822,7 @@ public class CascadeChatDomainStore(
         isOptimisticDraft: Boolean = false,
         isVerificationMode: Boolean = this.isVerificationMode,
         isModelAlias: Boolean = false,
+        onInFlightSendReadyForStream: ((String) -> Unit)? = null,
     ): SendMessageOutcome {
         val trimmed = message.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) {
@@ -932,20 +935,35 @@ public class CascadeChatDomainStore(
                 }
             }
 
-            suspend fun dispatchSend(cid: String) {
-                client.sendUserCascadeMessage(
-                    cascadeId = cid,
-                    message = effectiveMessage,
-                    attachments = attachments,
-                    modelId = modelId,
-                    effort = effort,
-                    mode = mode,
-                    agentPersona = agentPersona,
-                    isCloud = isCloud,
-                    permissionPreset = permissionPreset,
-                    instanceUuidOverride = instanceUuidOverride,
-                    isModelAlias = isModelAlias,
-                )
+            suspend fun dispatchSend(cid: String) = coroutineScope {
+                val delayedStreamJob = if (onInFlightSendReadyForStream != null &&
+                    cid.isNotEmpty() &&
+                    !isOptimisticLocalDraftId(cid)
+                ) {
+                    launch {
+                        delay(1_200L)
+                        onInFlightSendReadyForStream.invoke(cid)
+                    }
+                } else {
+                    null
+                }
+                try {
+                    client.sendUserCascadeMessage(
+                        cascadeId = cid,
+                        message = effectiveMessage,
+                        attachments = attachments,
+                        modelId = modelId,
+                        effort = effort,
+                        mode = mode,
+                        agentPersona = agentPersona,
+                        isCloud = isCloud,
+                        permissionPreset = permissionPreset,
+                        instanceUuidOverride = instanceUuidOverride,
+                        isModelAlias = isModelAlias,
+                    )
+                } finally {
+                    delayedStreamJob?.cancel()
+                }
             }
 
             if (!directCloudAtomicSent) {
@@ -1084,6 +1102,7 @@ public class CascadeChatDomainStore(
         cascadeId: String,
         isDeviceNetworkReachable: Boolean = true,
         isVerificationMode: Boolean = this.isVerificationMode,
+        onInFlightSendReadyForStream: ((String) -> Unit)? = null,
     ): SendMessageOutcome? {
         val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
         val failed = _state.value.lastFailedSendByCascadeId[targetCascadeId] ?: return null
@@ -1124,6 +1143,7 @@ public class CascadeChatDomainStore(
             isOptimisticDraft = failed.isOptimisticDraft,
             isVerificationMode = isVerificationMode,
             isModelAlias = failed.isModelAlias,
+            onInFlightSendReadyForStream = onInFlightSendReadyForStream,
         )
     }
 

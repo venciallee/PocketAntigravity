@@ -615,21 +615,54 @@ public object ProtobufStepCodec {
     public fun encodeDeleteTriggerRequest(triggerId: String): ByteArray =
         DirectOnePlatformCodec.encodeDeleteTriggerRequest(triggerId)
 
+    /**
+     * Synthetic fallback UI model enum tags (`401..413`, e.g. `MODEL_GOOGLE_GEMINI_4_NEON`) are local
+     * display placeholders and NOT valid Google `exa.codeium_common_pb.Model` wire numbers on
+     * `aicode.clients6.google.com` (which expects server `MODEL_PLACEHOLDER_M*` = `1000+N` or `246..342`).
+     */
+    public fun isValidDirectOnePlatformModelEnum(protoInt: Int): Boolean =
+        protoInt > 0 && protoInt !in 400..499
+
+    public fun sanitizeDirectCloudWorkspaceUri(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || AntigravityCloudDetector.isGenericContainerUri(trimmed)) return null
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("cloud://") ||
+            lower.startsWith("https://") ||
+            lower.startsWith("http://") ||
+            lower.startsWith("antigravity-cloud://") ||
+            lower.startsWith("antigravity-remote://") ||
+            lower.startsWith("jetski://") ||
+            lower.startsWith("attachment://") ||
+            lower.startsWith("antigravity://")
+        ) {
+            return null
+        }
+        val cleaned = trimmed.removePrefix("file://").trim()
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
     public fun encodeStartCascadeRequest(
         initialPrompt: String? = null,
         workspaceUris: List<String> = emptyList(),
         projectId: String? = null,
         modelProtoName: String? = null,
         media: List<DirectCloudMediaItem> = emptyList(),
+        includeConfigOverrides: Boolean = true,
     ): ByteArray {
         val parts = ArrayList<ByteArray>(16)
         if (!initialPrompt.isNullOrEmpty()) {
             appendProtoString(parts, 2, initialPrompt)
         }
         for (uri in workspaceUris) {
-            if (uri.isNotEmpty()) appendProtoString(parts, 4, uri)
+            val cleaned = sanitizeDirectCloudWorkspaceUri(uri)
+            if (cleaned != null) appendProtoString(parts, 4, cleaned)
         }
-        val modelInt = modelProtoName?.let { modelEnumInt(it) }
+        val modelInt = if (includeConfigOverrides) {
+            modelProtoName?.let { modelEnumInt(it) }?.takeIf { isValidDirectOnePlatformModelEnum(it) }
+        } else {
+            null
+        }
         if (modelInt != null) {
             val ov = ArrayList<ByteArray>(2)
             appendProtoVarint(ov, 1, modelInt.toULong())
@@ -666,11 +699,16 @@ public object ProtobufStepCodec {
         messageText: String,
         modelProtoName: String? = null,
         media: List<DirectCloudMediaItem> = emptyList(),
+        includeConfigOverrides: Boolean = true,
     ): ByteArray {
         val parts = ArrayList<ByteArray>(16)
         appendProtoString(parts, 1, cascadeId)
         appendProtoString(parts, 2, messageText)
-        val modelInt = modelProtoName?.let { modelEnumInt(it) }
+        val modelInt = if (includeConfigOverrides) {
+            modelProtoName?.let { modelEnumInt(it) }?.takeIf { isValidDirectOnePlatformModelEnum(it) }
+        } else {
+            null
+        }
         if (modelInt != null) {
             val ov = ArrayList<ByteArray>(2)
             appendProtoVarint(ov, 1, modelInt.toULong())

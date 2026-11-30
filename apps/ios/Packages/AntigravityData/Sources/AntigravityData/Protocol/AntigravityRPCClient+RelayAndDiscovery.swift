@@ -676,10 +676,13 @@ extension AntigravityRPCClient {
                 prewarmedCloudTask?.cancel()
                 throw error
             }
-            if self.authUser != initialAuthUser {
+            let normalizedInitialAuth = Self.nonEmptyString(initialAuthUser) ?? "0"
+            let normalizedResolvedAuth = Self.nonEmptyString(self.authUser) ?? "0"
+            if normalizedResolvedAuth != normalizedInitialAuth {
                 prewarmedCloudTask?.cancel()
                 prewarmedCloudTask = nil
                 self.cachedCloudProjectsById.removeAll()
+                self.directCloudMissingCascadeIds.removeAll()
                 self.pendingCloudNextPageToken = nil
             }
             resolvedName = resolution.selected.name
@@ -795,8 +798,45 @@ extension AntigravityRPCClient {
                 handshakeDiagBox.record("sync:unregistered")
                 federated = ([], [], [], false, cachedRelayInstances.isEmpty ? allRelayInstances : cachedRelayInstances, [], false)
             case .deferred:
-                handshakeDiagBox.record("sync:deferred")
-                federated = ([], [], [], false, allRelayInstances, [], false)
+                var prewarmProjects: [ProjectWorkspace] = []
+                var prewarmSummaries: [CascadeSummary] = []
+                var prewarmWarmingUp = false
+                var prewarmSucceeded = false
+                if let capturedPrewarmTask {
+                    let harvested: (
+                        projects: (projects: [ProjectWorkspace], warmingUp: Bool),
+                        summaries: (summaries: [CascadeSummary], succeeded: Bool)
+                    )? = await withTaskGroup(of: Optional<(
+                        projects: (projects: [ProjectWorkspace], warmingUp: Bool),
+                        summaries: (summaries: [CascadeSummary], succeeded: Bool)
+                    )>.self) { group in
+                        group.addTask { await capturedPrewarmTask.value }
+                        group.addTask {
+                            try? await Task.sleep(nanoseconds: 150_000_000)
+                            return nil
+                        }
+                        let first = await group.next() ?? nil
+                        group.cancelAll()
+                        return first
+                    }
+                    if let harvested {
+                        prewarmProjects = harvested.projects.projects
+                        prewarmWarmingUp = harvested.projects.warmingUp
+                        prewarmSummaries = harvested.summaries.summaries
+                        prewarmSucceeded = harvested.summaries.succeeded
+                    }
+                    capturedPrewarmTask.cancel()
+                }
+                handshakeDiagBox.record("sync:deferred(cloudSum=\(prewarmSummaries.count),cloudProj=\(prewarmProjects.count))")
+                federated = (
+                    [],
+                    prewarmSummaries,
+                    prewarmProjects,
+                    prewarmWarmingUp,
+                    allRelayInstances,
+                    [],
+                    prewarmSucceeded
+                )
             }
         } else {
             initialSyncCompleted = true

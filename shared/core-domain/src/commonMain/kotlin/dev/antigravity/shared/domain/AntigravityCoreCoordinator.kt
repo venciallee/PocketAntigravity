@@ -1988,6 +1988,11 @@ public class AntigravityCoreCoordinator(
             isOptimisticDraft = isOptimisticDraft,
             isVerificationMode = isVerificationMode,
             isModelAlias = resolvedIsAlias,
+            onInFlightSendReadyForStream = { readyCid ->
+                optimisticSendActiveUntilMsByCascadeId.update { it + (readyCid to (currentTimeMillis() + 60_000L)) }
+                conversationSyncStore.protectSummaryTemporarily(readyCid)
+                startLiveChatStream(readyCid)
+            },
         )
         applySendMessageOutcome(
             originalCascadeId = cascadeId,
@@ -2013,6 +2018,11 @@ public class AntigravityCoreCoordinator(
             cascadeId = effectiveCid,
             isDeviceNetworkReachable = isReachable,
             isVerificationMode = isVerificationMode,
+            onInFlightSendReadyForStream = { readyCid ->
+                optimisticSendActiveUntilMsByCascadeId.update { it + (readyCid to (currentTimeMillis() + 60_000L)) }
+                conversationSyncStore.protectSummaryTemporarily(readyCid)
+                startLiveChatStream(readyCid)
+            },
         ) ?: return null
         applySendMessageOutcome(
             originalCascadeId = effectiveCid,
