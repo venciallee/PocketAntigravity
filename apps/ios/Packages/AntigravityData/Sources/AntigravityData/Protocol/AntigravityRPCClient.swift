@@ -148,6 +148,8 @@ public actor AntigravityRPCClient {
     internal var unsupportedDirectOnePlatformMethods: Set<String> = []
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
+    internal var authoritativeCloudIds: Set<String> = []
+    internal var pendingCloudNextPageToken: String? = nil
     internal var cachedDirectCloudTriggerIds: Set<String> = []
 
     internal func recordPinnedInstance(for cascadeId: String, instanceUuid: String?) {
@@ -443,14 +445,22 @@ public actor AntigravityRPCClient {
         relayApiKey
     }
 
-    /// Seeds resolved Cloud Relay metadata (instance UUID, `X-Goog-AuthUser`, API key, and cached instance roster)
-    /// obtained from the KMP engine handshake so follow-up Swift-only RPCs (`fetchModelCatalog`, `listAutomations`,
-    /// artifact/diff review) reuse the warm state without re-running `ListInstances` or API key discovery.
+    /// Returns `true` when 1-hop Direct OnePlatform (`aicode.clients6.google.com`) is active for Antigravity Cloud.
+    public func canUseDirectOnePlatformCloud() -> Bool {
+        channel == .cloudRelay
+            && !(sessionCookie?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && !directOnePlatformCloudUnsupported
+    }
+
+    /// Seeds resolved Cloud Relay metadata (instance UUID, `X-Goog-AuthUser`, API key, cached instance roster,
+    /// and authoritative Cloud conversation IDs) obtained from the KMP engine handshake so follow-up Swift-only RPCs
+    /// reuse the warm state without re-running `ListInstances`, API key discovery, or prefix probes.
     public func seedRelayState(
         resolvedInstanceUuid: String?,
         authUser: String?,
         relayApiKey: String?,
-        relayInstances: [RelayInstanceInfo]
+        relayInstances: [RelayInstanceInfo],
+        cloudConversationIds: [String] = []
     ) {
         if let uuid = resolvedInstanceUuid?.trimmingCharacters(in: .whitespacesAndNewlines),
            !uuid.isEmpty,
@@ -465,6 +475,9 @@ public actor AntigravityRPCClient {
         }
         if !relayInstances.isEmpty {
             self.cachedRelayInstances = relayInstances
+        }
+        for cid in cloudConversationIds {
+            recordQualifiedCloudConversationId(cid)
         }
     }
 
@@ -2477,7 +2490,7 @@ public actor AntigravityRPCClient {
 /// Delivers raw `URLSession` response `Data` chunks directly via per-task `URLSessionDataDelegate`
 /// instead of Swift `URLSession.bytes(for:)` 1-byte-at-a-time async iteration (which runs at ~30 KB/s
 /// in unoptimized Debug builds and stalls 185KB–4MB Cloud Relay frames for 6–60+ seconds).
-private struct AntigravityChunkStream: Sendable {
+internal struct AntigravityChunkStream: Sendable {
     let response: HTTPURLResponse
     let chunks: AsyncThrowingStream<Data, Error>
     let cancel: @Sendable () -> Void

@@ -73,8 +73,8 @@ extension AntigravitySessionStore {
         guard hasPairedBackend else { return true }
         guard isDeviceNetworkReachable else { return false }
         if let summary, isSummaryCloudRuntime(summary) {
-            if activeHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
-                return availableRelayInstances.contains(where: \.status.isReachable)
+            if activeHost.channel == .cloudRelay {
+                return true
             }
             return isLiveBackendConnected && activeHost.isOnline
         }

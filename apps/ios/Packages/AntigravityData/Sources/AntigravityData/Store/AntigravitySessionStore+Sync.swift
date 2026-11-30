@@ -114,60 +114,122 @@ extension AntigravitySessionStore {
         }
 
         if cloudSummaryStreamTask == nil {
-            cloudSummaryStreamTask = Task { [weak self] in
-                let cloudTargetUuid: String? = {
-                    guard let self else { return nil }
-                    return self.activeHost.channel == .cloudRelay ? self.activeHost.instanceId : nil
-                }()
-                let resolvedCloudTarget: String?
-                if cloudTargetUuid != nil {
-                    resolvedCloudTarget = await client.currentPreferredCloudInstanceUuid() ?? cloudTargetUuid
-                } else {
-                    resolvedCloudTarget = nil
-                }
-
-                let payloads: [[String: JSONValue]] = [
-                    ["backend": .string("BACKEND_TYPE_REMOTE_AICODE")],
-                    ["backendType": .string("BACKEND_TYPE_REMOTE_AICODE")]
-                ]
-                for (idx, payload) in payloads.enumerated() {
-                    guard !Task.isCancelled else { break }
-                    guard let stream = try? await client.subscribeEnvelopeStream(
-                        method: "JetboxSubscribeToSummaries",
-                        requestPayload: payload,
-                        instanceUuidOverride: resolvedCloudTarget,
-                        allowCrossHostFailover: true
-                    ) else {
-                        break
-                    }
-                    do {
-                        for try await event in stream {
-                            guard let self,
-                                  !Task.isCancelled,
-                                  self.summaryStreamGeneration == generation,
-                                  self.hostSwitchGeneration == boundHostGen else { break }
-                            self.hasReceivedCloudStreamEvent = true
-                            self.lastBackendActivityAt = Date()
-                            self.applyJetboxSummaryEvent(
-                                event,
-                                forceCloud: true,
-                                originInstanceUuid: resolvedCloudTarget,
-                                originHostName: "Antigravity"
-                            )
+            let isRelayChannel = activeHost.channel == .cloudRelay
+            let hasReachableRelayMac = availableRelayInstances.contains(where: \.status.isReachable)
+            // Chrome Remote Control parity: when Direct OnePlatform Cloud (`aicode.clients6.google.com`)
+            // is active or all Desktop Macs are offline, NEVER open `JetboxSubscribeToSummaries(REMOTE_AICODE)`
+            // through a Desktop Relay `StreamProxyCommand` tunnel.
+            if !isRelayChannel || hasReachableRelayMac {
+                cloudSummaryStreamTask = Task { [weak self] in
+                    if isRelayChannel, await client.canUseDirectOnePlatformCloud() {
+                        if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                            self.cloudSummaryStreamTask = nil
                         }
-                        break
-                    } catch let AntigravityRPCError.httpError(_, body)
-                        where idx == 0 && ProtocolCompatibilityEngine.extractUnknownProtoFieldName(from: body)?.lowercased() == "backend" {
-                        continue
-                    } catch {
-                        break
+                        return
                     }
-                }
-                if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
-                    self.cloudSummaryStreamTask = nil
-                    self.hasReceivedCloudStreamEvent = false
+                    let cloudTargetUuid: String? = {
+                        guard let self else { return nil }
+                        return self.activeHost.channel == .cloudRelay ? self.activeHost.instanceId : nil
+                    }()
+                    let resolvedCloudTarget: String?
+                    if cloudTargetUuid != nil {
+                        resolvedCloudTarget = await client.currentPreferredCloudInstanceUuid() ?? cloudTargetUuid
+                    } else {
+                        resolvedCloudTarget = nil
+                    }
+
+                    let payloads: [[String: JSONValue]] = [
+                        ["backend": .string("BACKEND_TYPE_REMOTE_AICODE")],
+                        ["backendType": .string("BACKEND_TYPE_REMOTE_AICODE")]
+                    ]
+                    for (idx, payload) in payloads.enumerated() {
+                        guard !Task.isCancelled else { break }
+                        guard let stream = try? await client.subscribeEnvelopeStream(
+                            method: "JetboxSubscribeToSummaries",
+                            requestPayload: payload,
+                            instanceUuidOverride: resolvedCloudTarget,
+                            allowCrossHostFailover: true
+                        ) else {
+                            break
+                        }
+                        do {
+                            for try await event in stream {
+                                guard let self,
+                                      !Task.isCancelled,
+                                      self.summaryStreamGeneration == generation,
+                                      self.hostSwitchGeneration == boundHostGen else { break }
+                                self.hasReceivedCloudStreamEvent = true
+                                self.lastBackendActivityAt = Date()
+                                self.applyJetboxSummaryEvent(
+                                    event,
+                                    forceCloud: true,
+                                    originInstanceUuid: resolvedCloudTarget,
+                                    originHostName: "Antigravity"
+                                )
+                            }
+                            break
+                        } catch let AntigravityRPCError.httpError(_, body)
+                            where idx == 0 && ProtocolCompatibilityEngine.extractUnknownProtoFieldName(from: body)?.lowercased() == "backend" {
+                            continue
+                        } catch {
+                            break
+                        }
+                    }
+                    if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                        self.cloudSummaryStreamTask = nil
+                        self.hasReceivedCloudStreamEvent = false
+                    }
                 }
             }
+        }
+    }
+
+    /// Non-blocking background pagination (`boq-jetski` `backfillWalk`) that merges older pages of
+    /// Direct OnePlatform Cloud conversations after initial handshake completes.
+    internal func backfillNextCloudConversationsPageIfNeeded() async {
+        guard !isVerificationMode,
+              !isNetworkingSuspended,
+              isDeviceNetworkReachable,
+              activeHost.channel == .cloudRelay,
+              kmpEngine == nil,
+              let client = rpcClient else {
+            return
+        }
+        let boundGen = hostSwitchGeneration
+        for _ in 0..<2 {
+            guard !Task.isCancelled,
+                  hostSwitchGeneration == boundGen,
+                  !isNetworkingSuspended,
+                  await client.hasPendingCloudConversationsPage() else {
+                break
+            }
+            let extraPage = await client.fetchNextCloudConversationsPageIfAvailable(pageSize: 100)
+            guard !Task.isCancelled, hostSwitchGeneration == boundGen, !extraPage.isEmpty else { break }
+
+            var existingById = Dictionary(
+                summaries.map { ($0.cascadeId, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            var addedAny = false
+            for incoming in extraPage where existingById[incoming.cascadeId] == nil {
+                existingById[incoming.cascadeId] = incoming
+                addedAny = true
+            }
+            guard addedAny else { continue }
+            var merged = existingById.values.sorted { lhs, rhs in
+                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+                return lhs.cascadeId < rhs.cascadeId
+            }
+            let existingCloudProjects = projects.filter { $0.runtime == .cloud && $0.cloudProjectId != nil }
+            projects = Self.reconcileLiveProjects(
+                workspaces: workspaces,
+                summaries: &merged,
+                existingProjects: projects,
+                hostName: activeHost.hostname,
+                cloudProjects: existingCloudProjects
+            )
+            summaries = merged
+            await persistHostProjections(refreshedHostKeys: ["cloud"])
         }
     }
 
@@ -1658,10 +1720,10 @@ extension AntigravitySessionStore {
                 let isViewingThisChat = (self.activeRoute == .cascadeChat(cascadeId) && self.activeCascadeId == cascadeId)
                 let isTargetHostOffline: Bool = {
                     if summaryIsCloud {
-                        if self.activeHost.channel == .cloudRelay && !self.availableRelayInstances.isEmpty {
-                            return !self.availableRelayInstances.contains(where: \.status.isReachable)
+                        if self.activeHost.channel == .cloudRelay {
+                            return !self.isDeviceNetworkReachable
                         }
-                        return false
+                        return !self.isLiveBackendConnected || !self.activeHost.isOnline
                     }
                     if let originUuid, !originUuid.isEmpty {
                         return !self.isLocalHostOnline(instanceId: originUuid, hostname: summaryMeta?.originHostName)
@@ -1685,6 +1747,35 @@ extension AntigravitySessionStore {
                         )
                     }
                     break
+                }
+
+                // `Swift-URLSession` parity (local Xcode builds without prebuilt XCFramework):
+                // stream active Cloud turns directly over 1-hop `JetskiRemoteAgentProxyService/StreamAgentStateUpdates`
+                // before falling back to lightweight Tail-First `GetConversation` polling.
+                if summaryIsCloud,
+                   stillActive,
+                   isViewingThisChat,
+                   self.activeHost.channel == .cloudRelay,
+                   let clientRef = self.rpcClient {
+                    let seedSteps = self.stepsByCascadeId[cascadeId] ?? []
+                    let streamedDirect: Bool
+                    do {
+                        streamedDirect = try await clientRef.subscribeAgentStateStreamDirectCloud(
+                            cascadeId: cascadeId,
+                            initialSteps: seedSteps
+                        ) { [weak self] update in
+                            await MainActor.run {
+                                self?.applyKmpLiveChatUpdate(update)
+                            }
+                        }
+                    } catch {
+                        if Task.isCancelled { break }
+                        streamedDirect = false
+                    }
+                    if streamedDirect {
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        continue
+                    }
                 }
 
                 if stillActive {
