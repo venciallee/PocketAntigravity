@@ -1688,7 +1688,16 @@ extension AntigravitySessionStore {
                     }
                 } catch {
                     if !Task.isCancelled {
-                        if !summaryIsCloud && ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
+                        if case let AntigravityRPCError.unauthorized(reason) = error,
+                           self.activeHost.channel == .cloudRelay {
+                            self.isCloudReauthRequired = true
+                            self.shouldClearCookiesOnNextCloudReauth = true
+                            self.connectionStatusText = "Google Sign-In Expired"
+                            self.connectionErrorText = "Google session unauthorized: please sign in again. (\(reason))"
+                            if !self.isVerificationMode && self.hasPairedBackend {
+                                self.isPresentingCloudReauthSheet = true
+                            }
+                        } else if !summaryIsCloud && ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
                             self.markLocalHostOffline(
                                 instanceUuid: originUuid ?? self.activeHost.instanceId,
                                 hostname: summaryMeta?.originHostName,
