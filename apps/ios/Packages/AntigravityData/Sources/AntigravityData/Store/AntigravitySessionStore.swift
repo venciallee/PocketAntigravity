@@ -396,6 +396,9 @@ public final class AntigravitySessionStore {
     public var refreshingHostScopeKeys: Set<String> = []
     public var hostCapabilitiesByKey: [String: HostCapabilityProfile] = [:]
     public var compatibilityNoticeText: String? = nil
+    public var isCloudReauthRequired: Bool = false
+    public var isPresentingCloudReauthSheet: Bool = false
+    public var shouldClearCookiesOnNextCloudReauth: Bool = false
 
     /// Runtime-discovered compatibility profile for the currently active host.
     public var activeHostCapabilities: HostCapabilityProfile {
@@ -535,6 +538,7 @@ public final class AntigravitySessionStore {
     public var isUsingKmpEngine: Bool { kmpEngine != nil }
     @ObservationIgnored public var liveCookieReader: (@Sendable (String) async -> String?)? = nil
     @ObservationIgnored public var liveCookieSetter: (@Sendable (String, [String]) async -> Void)? = nil
+    @ObservationIgnored public var liveCookieSeeder: (@Sendable (String, String) async -> Void)? = nil
     @ObservationIgnored public var liveCookieCleaner: (@Sendable () async -> Void)? = nil
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil

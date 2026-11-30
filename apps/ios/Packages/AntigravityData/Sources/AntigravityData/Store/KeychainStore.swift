@@ -40,15 +40,20 @@ public struct SavedBackendCredentials: Codable, Sendable, Equatable {
         self.pairedAt = pairedAt
     }
 
-    /// Strips raw Google session cookies and CSRF tokens when persisting `cloudRelay` routing metadata
-    /// alongside a live browser Cookie Jar (`WKWebsiteDataStore.default().httpCookieStore`), preventing
-    /// stale continuity-cookie (`SIDCC` / `PSIDTS`) replay and eliminating duplicated tokens on disk.
-    public func sanitizedForCloudRelayStorage(stripSessionCookie: Bool) -> SavedBackendCredentials {
+    /// Enforces Cloud Relay credential hygiene before writing to iOS Hardware Keychain:
+    /// - Always strips `csrfToken` (`nil` on Cloud Relay).
+    /// - Filters `sessionCookie` strictly through `googleAuthCookieAllowlist` (dropping analytics
+    ///   cookies and rejecting OAuth `Bearer`/`ya29.*`/`1//*` tokens), or strips it completely when
+    ///   `stripSessionCookie == true`.
+    public func sanitizedForCloudRelayStorage(stripSessionCookie: Bool = false) -> SavedBackendCredentials {
         guard channel == .cloudRelay else { return self }
         var copy = self
         copy.csrfToken = nil
         if stripSessionCookie {
             copy.sessionCookie = nil
+        } else if let rawCookie = copy.sessionCookie {
+            let clean = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(rawCookie)
+            copy.sessionCookie = clean.isEmpty ? nil : clean
         }
         return copy
     }

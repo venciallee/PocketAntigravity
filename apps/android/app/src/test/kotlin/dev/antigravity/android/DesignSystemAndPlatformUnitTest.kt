@@ -415,7 +415,7 @@ class DesignSystemAndPlatformUnitTest {
                 channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
                 hostname = "MacBook Pro",
                 csrfToken = "should-be-stripped",
-                sessionCookie = "SAPISID=raw_secret_cookie; SID=raw_sid",
+                sessionCookie = "SAPISID=raw_secret_cookie; SID=raw_sid; _ga=drop_analytics; NID=drop_ad",
                 authUser = "0",
                 resolvedInstanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2",
                 relayApiKey = relayKey,
@@ -424,11 +424,18 @@ class DesignSystemAndPlatformUnitTest {
 
         val loaded = secretStore.loadCredentials()
         assertNotNull(loaded)
-        assertNull("AndroidSecretStore must never persist Cloud Relay sessionCookie on disk", loaded!!.sessionCookie)
+        assertEquals(
+            "SAPISID=raw_secret_cookie; SID=raw_sid",
+            loaded!!.sessionCookie,
+        )
         assertNull("AndroidSecretStore must strip csrfToken on Cloud Relay credentials", loaded.csrfToken)
         assertEquals(relayKey, loaded.relayApiKey)
 
-        // Verify SharedPreferences never contains unencrypted `v1:b64:` or raw cookie values
+        // OAuth Bearer / ya29.* tokens are completely rejected and scrubbed to null
+        secretStore.saveCredentials(loaded.copy(sessionCookie = "Bearer ya29.a0AfH6SM_oauth"))
+        assertNull(secretStore.loadCredentials()?.sessionCookie)
+
+        // Verify SharedPreferences NEVER contains unencrypted `v1:b64:` or raw cookie values on disk
         for ((_, rawVal) in rawPrefs.all) {
             val strVal = rawVal?.toString().orEmpty()
             assertFalse("SharedPreferences must never write v1:b64: plaintext fallback", strVal.startsWith("v1:b64:"))

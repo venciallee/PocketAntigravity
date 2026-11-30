@@ -545,6 +545,38 @@ public struct AntigravityRootContainerView: View {
                     }
                 }
         }
+        .background {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .sheet(isPresented: $store.isPresentingCloudReauthSheet) {
+                    let targetURL = store.lastScannedRelayURL.isEmpty
+                        ? store.activeHost.endpointURL.absoluteString
+                        : store.lastScannedRelayURL
+                    CloudRelaySignInSheet(
+                        targetRelayURLString: targetURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : targetURL,
+                        clearExistingSession: store.shouldClearCookiesOnNextCloudReauth,
+                        onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
+                            store.isPresentingCloudReauthSheet = false
+                            let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(
+                                scannedInput: targetURL,
+                                webViewFinalURL: finalURL
+                            )
+                            Task {
+                                _ = await store.connectCloudRelay(
+                                    relayURLString: effectiveURL,
+                                    sessionCookie: cookieHeader,
+                                    authUser: detectedAuthUser,
+                                    relayApiKey: detectedRelayApiKey,
+                                    ignoreCachedRelayApiKey: true
+                                )
+                            }
+                        },
+                        onDismiss: {
+                            store.isPresentingCloudReauthSheet = false
+                        }
+                    )
+                }
+        }
         .sheet(item: $activeModalSheet) { sheet in
             switch sheet {
             case .displayOptions:

@@ -1,6 +1,7 @@
 package dev.antigravity.shared.platform
 
 import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.protocol.SapisidHashGenerator
 import kotlinx.serialization.Serializable
 
 /**
@@ -20,16 +21,22 @@ public data class SavedBackendCredentials(
     public val pairedAtEpochMs: Long = 0L,
 ) {
     /**
-     * Strips raw Google session cookies & LAN CSRF tokens before writing `.CLOUD_RELAY` metadata
-     * when the platform's native browser Cookie Jar (`WKWebsiteDataStore` / `CookieManager`)
-     * is the authoritative live credential store.
+     * Enforces Cloud Relay credential hygiene before writing to hardware-encrypted storage:
+     * - Always strips `csrfToken` (`null` on Cloud Relay).
+     * - Filters `sessionCookie` strictly through `GOOGLE_AUTH_COOKIE_ALLOWLIST` (dropping analytics
+     *   cookies and rejecting OAuth `Bearer`/`ya29.`/`1//` tokens), or strips it completely when
+     *   `stripSessionCookie == true`.
      */
-    public fun sanitizedForCloudRelayStorage(stripSessionCookie: Boolean): SavedBackendCredentials =
-        if (channel == RemoteConnectionChannel.CLOUD_RELAY && stripSessionCookie) {
-            copy(sessionCookie = null, csrfToken = null)
-        } else {
-            this
+    public fun sanitizedForCloudRelayStorage(stripSessionCookie: Boolean = false): SavedBackendCredentials {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return this
+        if (stripSessionCookie) {
+            return copy(sessionCookie = null, csrfToken = null)
         }
+        val cleanCookie = sessionCookie
+            ?.let(SapisidHashGenerator::sanitizeGoogleRelayCookieHeader)
+            ?.takeIf { it.isNotEmpty() }
+        return copy(sessionCookie = cleanCookie, csrfToken = null)
+    }
 }
 
 /**

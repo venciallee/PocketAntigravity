@@ -347,8 +347,10 @@ public struct AgentsHomeViewController: View {
 
             if usesLiveStoreData
                 && store.activeHost.channel == .cloudRelay
-                && (store.connectionStatusText.contains("Expired")
-                    || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)) {
+                && (store.isCloudReauthRequired
+                    || store.connectionStatusText.contains("Expired")
+                    || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
+                    || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
                 googleSessionExpiredBanner
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
@@ -438,7 +440,7 @@ public struct AgentsHomeViewController: View {
                     : store.lastScannedRelayURL
                 CloudRelaySignInSheet(
                     targetRelayURLString: targetURL.isEmpty ? SAPISIDHashGenerator.defaultOrigin : targetURL,
-                    clearExistingSession: true,
+                    clearExistingSession: store.shouldClearCookiesOnNextCloudReauth,
                     onAuthenticated: { cookieHeader, finalURL, detectedAuthUser, detectedRelayApiKey in
                         activeHomeSheet = nil
                         let effectiveURL = RemoteHostInstance.resolveEffectiveRelayTarget(

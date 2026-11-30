@@ -457,6 +457,40 @@ public enum SAPISIDHashGenerator: Sendable {
         return orderedPairs.joined(separator: "; ")
     }
 
+    /// Merges a hardware-encrypted fallback cookie header with the live browser Cookie Jar header
+    /// (`WKWebsiteDataStore.default().httpCookieStore`), strictly enforcing `googleAuthCookieAllowlist`
+    /// and giving precedence to `liveCookieHeader` so rotated `SIDCC` / `__Secure-1PSIDTS` values win
+    /// while preserving allowlisted session cookies across OS / WebKit process restarts.
+    public static func mergeRelayCookieHeaders(
+        fallbackCookieHeader: String,
+        liveCookieHeader: String
+    ) -> String {
+        let sanitizedFallback = sanitizeGoogleRelayCookieHeader(fallbackCookieHeader)
+        let sanitizedLive = sanitizeGoogleRelayCookieHeader(liveCookieHeader)
+        if sanitizedFallback.isEmpty { return sanitizedLive }
+        if sanitizedLive.isEmpty { return sanitizedFallback }
+
+        var orderedNames: [String] = []
+        var valuesByName: [String: String] = [:]
+        for source in [sanitizedFallback, sanitizedLive] {
+            for part in source.split(separator: ";") {
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let eqIdx = trimmed.firstIndex(of: "=") else { continue }
+                let name = String(trimmed[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let val = String(trimmed[trimmed.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard googleAuthCookieAllowlist.contains(name), !val.isEmpty else { continue }
+                if valuesByName[name] == nil {
+                    orderedNames.append(name)
+                }
+                valuesByName[name] = val
+            }
+        }
+        return orderedNames.compactMap { name -> String? in
+            guard let val = valuesByName[name] else { return nil }
+            return "\(name)=\(val)"
+        }.joined(separator: "; ")
+    }
+
     /// Applies `Set-Cookie` rotation headers (`SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, etc.)
     /// to `currentCookieHeader` so subsequent requests never replay stale continuity cookies.
     public static func applySetCookieHeaders(
