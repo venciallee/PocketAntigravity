@@ -670,7 +670,7 @@ extension AntigravityRPCClient {
                 }
             }
             let preferred = (resolvedInstanceUuid?.isEmpty == false) ? resolvedInstanceUuid : targetInstanceIdentifier
-            let resolution: (selected: RelayInstanceInfo, allInstances: [RelayInstanceInfo])
+            let resolution: (selected: RelayInstanceInfo, allInstances: [RelayInstanceInfo], matchedAuthUser: String)
             do {
                 resolution = try await resolveCloudRelayInstance(
                     preferredIdentifier: preferred,
