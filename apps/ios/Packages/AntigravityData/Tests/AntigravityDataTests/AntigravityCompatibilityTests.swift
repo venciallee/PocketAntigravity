@@ -4401,6 +4401,149 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(box.relayHits, 0)
     }
 
+    func testDirectCloudIsolatesOnlineDesktopRelayFromPoisoningUnpagedRecoveryAndReauth() async throws {
+        func pbTag(_ field: Int, _ wire: Int) -> Data {
+            Data(ProtobufStepCodec.encodeVarint(UInt64((field << 3) | (wire & 0x07))))
+        }
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var d = pbTag(field, 2)
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            d.append(payload)
+            return d
+        }
+        func pbStr(_ field: Int, _ value: String) -> Data {
+            pbLen(field, Data(value.utf8))
+        }
+        func pbVarint(_ field: Int, _ value: UInt64) -> Data {
+            var d = pbTag(field, 0)
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(value))
+            return d
+        }
+
+        let cloudGitId = "v1/default/jetski_remote_agents_3p_devbox/git-simplify-cold-001"
+        let cloudUnpagedId = "v1/default/jetski_remote_agents_3p_devbox/unpaged-hydrate-002"
+        let cloudTimeoutId = "v1/default/jetski_remote_agents_3p_devbox/cold-timeout-003"
+        let cloudAuthId = "v1/default/jetski_remote_agents_3p_devbox/expired-cookie-004"
+
+        let convGit = pbStr(1, "Git命令显示简化设置")
+            + pbVarint(2, 12)
+            + pbLen(3, pbVarint(1, 1_740_002_000))
+            + pbStr(4, cloudGitId)
+            + pbVarint(5, 1)
+        let listResp = pbLen(1, convGit)
+
+        let gitStep = pbVarint(1, 15) + pbVarint(4, 3) + pbLen(20, pbStr(1, "Loaded directly from aicode without Desktop 504"))
+        let gitStepsUpdate = pbLen(1, Data(ProtobufStepCodec.encodeVarint(0))) + pbLen(2, gitStep) + pbVarint(3, 1)
+        let gitAgentUpdate = pbStr(1, cloudGitId) + pbVarint(3, 1) + pbLen(7, pbLen(1, gitStepsUpdate))
+        let gitGetResp = pbStr(1, cloudGitId) + pbLen(2, gitAgentUpdate)
+
+        let emptyGetResp = pbStr(1, cloudUnpagedId)
+        let unpagedStep = pbVarint(1, 15) + pbVarint(4, 3) + pbLen(20, pbStr(1, "Recovered via unpaged GetConversation"))
+        let unpagedStepsUpdate = pbLen(1, Data(ProtobufStepCodec.encodeVarint(0))) + pbLen(2, unpagedStep) + pbVarint(3, 1)
+        let unpagedAgentUpdate = pbStr(1, cloudUnpagedId) + pbVarint(3, 1) + pbLen(7, pbLen(1, unpagedStepsUpdate))
+        let unpagedGetResp = pbStr(1, cloudUnpagedId) + pbLen(2, unpagedAgentUpdate)
+
+        final class IsolationProbeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var desktopStreamProxyHits = 0
+            var unpagedCalls = 0
+            func recordDesktopStream() { lock.lock(); desktopStreamProxyHits += 1; lock.unlock() }
+            func recordUnpaged() { lock.lock(); unpagedCalls += 1; lock.unlock() }
+        }
+        let probe = IsolationProbeBox()
+
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let body = CompatMockURLProtocol.readBody(from: req)
+            let bodyStr = String(decoding: body, as: UTF8.self)
+            if req.url?.host == "aicode.clients6.google.com" {
+                let rpc = (path as NSString).lastPathComponent
+                switch rpc {
+                case "ListProjects":
+                    return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, Data())
+                case "ListConversations":
+                    return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, listResp)
+                case "StreamAgentStateUpdates":
+                    return (HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, Data("permission_denied".utf8))
+                case "GetConversation":
+                    let rawBytes = [UInt8](body)
+                    let hasPageSizeTag = (0..<max(0, rawBytes.count - 1)).contains { rawBytes[$0] == 0x18 }
+                    if bodyStr.contains(cloudGitId) {
+                        return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, gitGetResp)
+                    } else if bodyStr.contains(cloudUnpagedId) {
+                        if hasPageSizeTag {
+                            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, emptyGetResp)
+                        }
+                        probe.recordUnpaged()
+                        return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, unpagedGetResp)
+                    } else if bodyStr.contains(cloudTimeoutId) {
+                        throw URLError(.timedOut)
+                    } else if bodyStr.contains(cloudAuthId) {
+                        return (HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, Data("unauthenticated".utf8))
+                    }
+                    return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, Data())
+                default:
+                    return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, Data())
+                }
+            }
+            if path.hasSuffix("/ListInstances") {
+                let onlineJspb = """
+                [[["online-mac-1",["huangjiafandemac-mini","2.34.0",true],1,[1740000000,0]]],5]
+                """
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!, Data(onlineJspb.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand") {
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!, Data("[\"e30=\",[[\"content-type\",\"application/json\"]],200]".utf8))
+            }
+            if path.hasSuffix("/StreamProxyCommand") {
+                probe.recordDesktopStream()
+                throw URLError(.timedOut)
+            }
+            return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "online-mac-1",
+                hostname: "huangjiafandemac-mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        _ = try await client.verifyConnection()
+        _ = try await client.subscribeAgentStateStreamDirectCloud(cascadeId: cloudGitId, initialSteps: []) { _ in }
+
+        let gitSteps = try await client.fetchAllTrajectorySteps(cascadeId: cloudGitId, knownStepCount: 12, isCloud: true)
+        XCTAssertEqual(gitSteps.count, 1)
+        XCTAssertEqual(gitSteps.first?.plannerResponse?.response, "Loaded directly from aicode without Desktop 504")
+
+        let unpagedSteps = try await client.fetchAllTrajectorySteps(cascadeId: cloudUnpagedId, knownStepCount: 4, isCloud: true)
+        XCTAssertEqual(unpagedSteps.count, 1)
+        XCTAssertEqual(unpagedSteps.first?.plannerResponse?.response, "Recovered via unpaged GetConversation")
+        XCTAssertEqual(probe.unpagedCalls, 1)
+
+        do {
+            _ = try await client.fetchAllTrajectorySteps(cascadeId: cloudTimeoutId, knownStepCount: 8, isCloud: true)
+            XCTFail("Expected Cloud 504 timeout")
+        } catch let AntigravityRPCError.httpError(code, body) {
+            XCTAssertEqual(code, 504)
+            XCTAssertTrue(body.contains("Antigravity Cloud timed out"))
+            XCTAssertFalse(body.contains("Antigravity Desktop"))
+        }
+
+        do {
+            _ = try await client.fetchAllTrajectorySteps(cascadeId: cloudAuthId, knownStepCount: 5, isCloud: true)
+            XCTFail("Expected Unauthorized on 401")
+        } catch AntigravityRPCError.unauthorized {
+            // Expected
+        }
+        XCTAssertEqual(probe.desktopStreamProxyHits, 0)
+    }
+
     func testMessageSendLatencyGuardrailsDirectCloudSelfHealNegativeCacheAndProto3EmptyStream() async throws {
         func pbLen(_ field: Int, _ payload: Data) -> Data {
             var out = Data()

@@ -1381,6 +1381,13 @@ public class AntigravityCoreCoordinator(
             return emptyList()
         }
         val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
+        if (isCloud &&
+            client.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            !connectionStore.state.value.isConnected &&
+            summary?.isCloud == true
+        ) {
+            client.seedRelayState(cloudConversationIds = listOf(cascadeId))
+        }
         val effectiveKnownCount = maxOf(knownStepCount, summary?.stepCount ?: 0)
         val shouldPreemptTargetPreload = isCloud || effectiveKnownCount >= 50
         activeForegroundSyncCount.update { it + 1 }
@@ -1433,7 +1440,11 @@ public class AntigravityCoreCoordinator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (!isCloud) {
+            if (e is AntigravityRpcError.Unauthorized &&
+                connectionStore.state.value.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
+            ) {
+                connectionStore.markAllChannelHostsOffline(error = e)
+            } else if (!isCloud) {
                 val targetUuid = instanceUuidOverride ?: summary?.originInstanceUuid
                 if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
                     connectionStore.markInstanceOffline(

@@ -23,6 +23,7 @@ public actor AntigravityRPCClient {
         #if canImport(os)
         stepSyncLogger.notice("\(message, privacy: .public)")
         #endif
+        print("[CloudRelay] \(message)")
     }
 
     internal let channel: RemoteConnectionChannel
@@ -360,7 +361,7 @@ public actor AntigravityRPCClient {
                 for: host.endpointURL,
                 pinnedFingerprintSHA256: pinnedFingerprintSHA256,
                 allowLocalSelfSignedTOFU: host.channel == .directHost,
-                requestTimeout: 30,
+                requestTimeout: 95,
                 resourceTimeout: 300,
                 maxConnectionsPerHost: 16
             )
@@ -428,7 +429,7 @@ public actor AntigravityRPCClient {
                 for: baseURL,
                 pinnedFingerprintSHA256: pinnedFingerprintSHA256,
                 allowLocalSelfSignedTOFU: true,
-                requestTimeout: 30,
+                requestTimeout: 95,
                 resourceTimeout: 300,
                 maxConnectionsPerHost: 16
             )
