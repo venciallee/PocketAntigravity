@@ -1301,11 +1301,12 @@ final class KmpEnginePortTests: XCTestCase {
             kmpEngine: engine
         )
 
-        try await store.connectDirectLan(
+        let connected = await store.connectDirectLAN(
             endpointURLString: "http://127.0.0.1:42100",
             csrfToken: "test-csrf",
             hostName: "MacBook Pro"
         )
+        XCTAssertTrue(connected)
 
         // Deliberately inject a duplicate `cascadeId` entry (mirroring concurrent StartCascade + summary stream race)
         let dupOld = CascadeSummary(
