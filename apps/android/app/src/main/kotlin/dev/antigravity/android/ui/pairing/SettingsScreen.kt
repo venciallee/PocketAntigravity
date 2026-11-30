@@ -131,10 +131,11 @@ fun SettingsAndCustomizationsScreen(
     LaunchedEffect(connectionState.hasPairedBackend, activeHost?.channel) {
         if (!coordinator.isVerificationMode &&
             connectionState.hasPairedBackend &&
+            !connectionState.isConnecting &&
             activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
         ) {
             try {
-                coordinator.refreshAvailableRelayHosts(verifyEndToEnd = true)
+                coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
