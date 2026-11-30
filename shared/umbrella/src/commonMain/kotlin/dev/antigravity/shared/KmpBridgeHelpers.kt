@@ -23,6 +23,7 @@ import dev.antigravity.shared.model.RunCommandPayload
 import dev.antigravity.shared.model.TaskChecklistStatus
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkflowScriptInteractionSpec
+import dev.antigravity.shared.platform.LiveCookieProvider
 import dev.antigravity.shared.platform.NetworkReachabilityStatus
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.SecretStore
@@ -52,6 +53,29 @@ public class SyncSecretStoreAdapter(
     override suspend fun saveCredentials(credentials: SavedBackendCredentials) = delegate.saveCredentialsSync(credentials)
     override suspend fun loadCredentials(): SavedBackendCredentials? = delegate.loadCredentialsSync()
     override suspend fun clearCredentials() = delegate.clearCredentialsSync()
+}
+
+/**
+ * Non-blocking synchronous live cookie bridge for Swift / iOS (`WKWebsiteDataStore`) so KMP can
+ * propagate rolling `Set-Cookie` headers (`SIDCC`, `__Secure-1PSIDTS`) and clear cookies on sign-out
+ * without ObjC `suspend` completion-handler boilerplate.
+ */
+public interface SyncLiveCookieProvider {
+    public fun readCookieHeaderSync(targetOrigin: String): String?
+    public fun applySetCookieHeadersSync(originUrl: String, setCookieHeaders: List<String>)
+    public fun clearCookiesSync()
+}
+
+public class SyncLiveCookieProviderAdapter(
+    private val delegate: SyncLiveCookieProvider,
+) : LiveCookieProvider {
+    override suspend fun readCookieHeader(targetOrigin: String): String? =
+        delegate.readCookieHeaderSync(targetOrigin)
+
+    override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) =
+        delegate.applySetCookieHeadersSync(originUrl, setCookieHeaders)
+
+    override suspend fun clearCookies() = delegate.clearCookiesSync()
 }
 
 /**

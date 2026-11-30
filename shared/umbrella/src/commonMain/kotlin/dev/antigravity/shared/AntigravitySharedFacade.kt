@@ -9,6 +9,7 @@ import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
+import dev.antigravity.shared.platform.LiveCookieProvider
 import dev.antigravity.shared.platform.NetworkReachabilityMonitoring
 import dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor
 import dev.antigravity.shared.platform.PowerStateProviding
@@ -32,12 +33,14 @@ public object AntigravitySharedFacade {
         powerStateProvider: PowerStateProviding = StaticPowerStateProvider(),
         preferencesStore: KeyValuePreferencesStore = InMemoryPreferencesStore(),
         projectionStorage: ProjectionStoragePort = InMemoryProjectionStorage(),
+        liveCookieProvider: LiveCookieProvider? = null,
     ): AntigravityCoreCoordinator = AntigravityCoreCoordinator(
         secretStore = secretStore,
         networkMonitor = networkMonitor,
         powerStateProvider = powerStateProvider,
         preferencesStore = preferencesStore,
         projectionStorage = projectionStorage,
+        liveCookieProvider = liveCookieProvider,
     )
 
     public fun createCoordinatorWithSyncPorts(
@@ -45,6 +48,20 @@ public object AntigravitySharedFacade {
         networkMonitor: NetworkReachabilityMonitoring,
         powerStateProvider: PowerStateProviding,
         preferencesStore: KeyValuePreferencesStore,
+    ): AntigravityCoreCoordinator = createCoordinatorWithSyncPorts(
+        secretStore = secretStore,
+        networkMonitor = networkMonitor,
+        powerStateProvider = powerStateProvider,
+        preferencesStore = preferencesStore,
+        liveCookieProvider = null,
+    )
+
+    public fun createCoordinatorWithSyncPorts(
+        secretStore: SyncSecretStore,
+        networkMonitor: NetworkReachabilityMonitoring,
+        powerStateProvider: PowerStateProviding,
+        preferencesStore: KeyValuePreferencesStore,
+        liveCookieProvider: SyncLiveCookieProvider?,
     ): AntigravityCoreCoordinator = AntigravityCoreCoordinator(
         secretStore = SyncSecretStoreAdapter(secretStore),
         networkMonitor = networkMonitor,
@@ -53,6 +70,7 @@ public object AntigravitySharedFacade {
         projectionStorage = InMemoryProjectionStorage(),
         autoPreloadConversations = false,
         enableForegroundHeartbeatLoop = false,
+        liveCookieProvider = liveCookieProvider?.let(::SyncLiveCookieProviderAdapter),
     )
 
     public fun createEsddVerificationCoordinator(): AntigravityCoreCoordinator =

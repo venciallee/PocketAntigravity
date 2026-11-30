@@ -401,9 +401,154 @@ public enum SAPISIDHashGenerator: Sendable {
         return requestPath.hasPrefix(trimmed + "/")
     }
 
+    /// Allowlisted first-party Google session & rolling continuity cookies matching Chrome Remote Control.
+    /// Analytics/advertising cookies (`_ga`, `_gid`, `OTZ`, `NID`, `AEC`, `SOCS`) and OAuth `Bearer`/`ya29.*`
+    /// tokens are strictly excluded from outbound Cloud Relay requests.
+    public static let googleAuthCookieAllowlist: Set<String> = [
+        "SID",
+        "HSID",
+        "SSID",
+        "APISID",
+        "SAPISID",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "__Secure-1PSIDTS",
+        "__Secure-3PSIDTS",
+        "__Secure-1PSIDCC",
+        "__Secure-3PSIDCC",
+        "SIDCC",
+        "OSID",
+        "__Secure-OSID",
+        "LSID",
+        "__Host-GAPS",
+        "__Host-1PLSID",
+        "__Host-3PLSID"
+    ]
+
+    /// Filters a raw `Cookie` header down to `googleAuthCookieAllowlist`, rejecting OAuth `Bearer`/`ya29.*`/`1//*` tokens.
+    public static func sanitizeGoogleRelayCookieHeader(_ rawCookieHeader: String) -> String {
+        var cleaned = rawCookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.lowercased().hasPrefix("cookie:") {
+            cleaned = String(cleaned.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !cleaned.isEmpty else { return "" }
+        let lower = cleaned.lowercased()
+        if lower.hasPrefix("bearer ") || cleaned.hasPrefix("ya29.") || cleaned.hasPrefix("1//") {
+            return ""
+        }
+        var orderedPairs: [String] = []
+        var seen = Set<String>()
+        for part in cleaned.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eqIndex = trimmed.firstIndex(of: "=") else { continue }
+            let name = String(trimmed[..<eqIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(trimmed[trimmed.index(after: eqIndex)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard googleAuthCookieAllowlist.contains(name),
+                  !value.isEmpty,
+                  !value.hasPrefix("ya29."),
+                  !value.hasPrefix("1//"),
+                  seen.insert(name).inserted else {
+                continue
+            }
+            orderedPairs.append("\(name)=\(value)")
+        }
+        return orderedPairs.joined(separator: "; ")
+    }
+
+    /// Applies `Set-Cookie` rotation headers (`SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, etc.)
+    /// to `currentCookieHeader` so subsequent requests never replay stale continuity cookies.
+    public static func applySetCookieHeaders(
+        currentCookieHeader: String,
+        setCookieHeaders: [String]
+    ) -> String {
+        guard !setCookieHeaders.isEmpty else {
+            return sanitizeGoogleRelayCookieHeader(currentCookieHeader)
+        }
+        var orderedNames: [String] = []
+        var valuesByName: [String: String] = [:]
+
+        let sanitizedCurrent = sanitizeGoogleRelayCookieHeader(currentCookieHeader)
+        for part in sanitizedCurrent.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eqIndex = trimmed.firstIndex(of: "=") else { continue }
+            let name = String(trimmed[..<eqIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(trimmed[trimmed.index(after: eqIndex)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if googleAuthCookieAllowlist.contains(name) && !value.isEmpty {
+                if valuesByName[name] == nil {
+                    orderedNames.append(name)
+                }
+                valuesByName[name] = value
+            }
+        }
+
+        for rawSetCookie in setCookieHeaders {
+            let segments = rawSetCookie.split(separator: ";", omittingEmptySubsequences: false)
+            guard let firstSegment = segments.first else { continue }
+            let nameVal = firstSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eqIdx = nameVal.firstIndex(of: "=") else { continue }
+            let name = String(nameVal[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(nameVal[nameVal.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard googleAuthCookieAllowlist.contains(name) else { continue }
+
+            let isDeletion = value.isEmpty
+                || value.caseInsensitiveCompare("deleted") == .orderedSame
+                || segments.dropFirst().contains { attr in
+                    let cleanAttr = attr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return cleanAttr.hasPrefix("max-age=0") || cleanAttr.hasPrefix("max-age=-")
+                }
+            if isDeletion {
+                valuesByName.removeValue(forKey: name)
+                orderedNames.removeAll { $0 == name }
+            } else {
+                if valuesByName[name] == nil {
+                    orderedNames.append(name)
+                }
+                valuesByName[name] = value
+            }
+        }
+
+        return orderedNames.compactMap { name -> String? in
+            guard let val = valuesByName[name] else { return nil }
+            return "\(name)=\(val)"
+        }.joined(separator: "; ")
+    }
+
+    /// Extracts normalized `Set-Cookie` directives from an `HTTPURLResponse` (handling both single and folded headers).
+    public static func extractSetCookieHeaders(from response: HTTPURLResponse, for originURL: URL) -> [String] {
+        var stringHeaders: [String: String] = [:]
+        var rawSetCookieValue: String? = nil
+        for (rawKey, rawVal) in response.allHeaderFields {
+            guard let k = rawKey as? String, let v = rawVal as? String else { continue }
+            stringHeaders[k] = v
+            if k.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
+                rawSetCookieValue = v
+            }
+        }
+        guard let rawSetCookieValue, !rawSetCookieValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+        let parsedCookies = HTTPCookie.cookies(withResponseHeaderFields: stringHeaders, for: originURL)
+        if !parsedCookies.isEmpty {
+            let now = Date()
+            return parsedCookies.compactMap { cookie -> String? in
+                guard googleAuthCookieAllowlist.contains(cookie.name) else { return nil }
+                if let exp = cookie.expiresDate, exp <= now {
+                    return "\(cookie.name)=; Max-Age=0"
+                }
+                if cookie.value.isEmpty || cookie.value.caseInsensitiveCompare("deleted") == .orderedSame {
+                    return "\(cookie.name)=; Max-Age=0"
+                }
+                return "\(cookie.name)=\(cookie.value)"
+            }
+        }
+        return [rawSetCookieValue]
+    }
+
     /// Builds a deduplicated `Cookie` header strictly scoped to `targetHost` (default `antigravity.google.com`)
-    /// and `/$rpc` request paths. Excludes expired cookies, path-mismatched cookies (such as `/r`-only cookies
-    /// shadowing root cookies), and unrelated sibling subdomains.
+    /// and `/$rpc` request paths. Excludes expired cookies, analytics cookies, path-mismatched cookies,
+    /// and unrelated sibling subdomains.
     public static func buildCookieHeader(
         from cookies: [RelayCookieDescriptor],
         forHost targetHost: String = "antigravity.google.com",
@@ -415,7 +560,11 @@ public enum SAPISIDHashGenerator: Sendable {
         for cookie in cookies {
             let trimmedName = cookie.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedValue = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty, !trimmedValue.isEmpty else { continue }
+            guard !trimmedName.isEmpty,
+                  !trimmedValue.isEmpty,
+                  googleAuthCookieAllowlist.contains(trimmedName) else {
+                continue
+            }
             if let expires = cookie.expiresDate, expires <= now {
                 continue
             }
@@ -461,12 +610,13 @@ public enum SAPISIDHashGenerator: Sendable {
         return hasRequiredGoogleAuthCookies(header) ? header : nil
     }
 
-    /// Returns `true` when the cookie string or token contains valid Google session credentials
-    /// (`SAPISID` / `__Secure-1PAPISID` / `__Secure-3PAPISID`, or an OAuth `Bearer` token).
+    /// Returns `true` when the cookie string contains valid first-party Google session cookies
+    /// (`SAPISID` / `__Secure-1PAPISID` / `__Secure-3PAPISID`). OAuth `Bearer` / `ya29.*` / `1//*` tokens are rejected.
     public static func hasRequiredGoogleAuthCookies(_ rawCookieOrToken: String) -> Bool {
         let trimmed = rawCookieOrToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.lowercased().hasPrefix("bearer ") || trimmed.hasPrefix("ya29.") {
-            return true
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.lowercased().hasPrefix("bearer ") || trimmed.hasPrefix("ya29.") || trimmed.hasPrefix("1//") {
+            return false
         }
         let cookies = parseCookies(trimmed)
         let hasApiSid = cookies["SAPISID"] != nil
@@ -486,11 +636,8 @@ public enum SAPISIDHashGenerator: Sendable {
     ) -> String? {
         let trimmed = cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.lowercased().hasPrefix("bearer ") {
-            return trimmed
-        }
-        if trimmed.hasPrefix("ya29.") && !trimmed.contains("=") {
-            return "Bearer \(trimmed)"
+        if trimmed.lowercased().hasPrefix("bearer ") || trimmed.hasPrefix("ya29.") || trimmed.hasPrefix("1//") {
+            return nil
         }
 
         let normalizedOrigin = normalizeOrigin(origin)
@@ -570,11 +717,8 @@ public enum SAPISIDHashGenerator: Sendable {
             request.setValue(isStreaming ? "true" : "false", forHTTPHeaderField: "x-is-streaming")
         }
 
-        var cleanedCookie = cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanedCookie.lowercased().hasPrefix("cookie:") {
-            cleanedCookie = String(cleanedCookie.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if !cleanedCookie.isEmpty && !cleanedCookie.lowercased().hasPrefix("bearer ") && !cleanedCookie.hasPrefix("ya29.") {
+        let cleanedCookie = sanitizeGoogleRelayCookieHeader(cookieHeader)
+        if !cleanedCookie.isEmpty {
             request.setValue(cleanedCookie, forHTTPHeaderField: "Cookie")
         }
         if let auth = computeAuthorizationHeader(
@@ -617,11 +761,8 @@ public enum SAPISIDHashGenerator: Sendable {
         request.setValue(normalizedOrigin, forHTTPHeaderField: "Origin")
         request.setValue("\(normalizedOrigin)/", forHTTPHeaderField: "Referer")
 
-        var cleanedCookie = cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanedCookie.lowercased().hasPrefix("cookie:") {
-            cleanedCookie = String(cleanedCookie.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if !cleanedCookie.isEmpty && !cleanedCookie.lowercased().hasPrefix("bearer ") && !cleanedCookie.hasPrefix("ya29.") {
+        let cleanedCookie = sanitizeGoogleRelayCookieHeader(cookieHeader)
+        if !cleanedCookie.isEmpty {
             request.setValue(cleanedCookie, forHTTPHeaderField: "Cookie")
         }
         if let auth = computeAuthorizationHeader(

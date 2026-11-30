@@ -2723,9 +2723,13 @@ class CoreDomainStoreTest {
 
             // Watchdog must detect the stalled stream, pull step 1+2 via tail catch-up, clear streaming, and mark summary ERROR
             var observedSteps = emptyList<CascadeStep>()
-            for (i in 0 until 40) {
+            for (i in 0 until 60) {
                 observedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
-                if (observedSteps.any { it.isErrorMessageStep } && !coordinator.isCascadeActivelyStreaming(cid)) {
+                val summaryStatus = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }?.status
+                if (observedSteps.any { it.isErrorMessageStep } &&
+                    !coordinator.isCascadeActivelyStreaming(cid) &&
+                    summaryStatus == CortexStepStatus.ERROR
+                ) {
                     break
                 }
                 delay(40L)
@@ -3013,6 +3017,118 @@ class CoreDomainStoreTest {
             assertFalse(coordinator.isHostOnlineForSummary(localSummary))
         }
     }
+
+    @Test
+    fun testLiveCookieProviderStripsPersistedCloudRelayCookiesScrubsLegacyAndClearsOnDisconnect() = runTest {
+        withContext(Dispatchers.Default) {
+            val secretStore = dev.antigravity.shared.platform.InMemorySecretStore()
+            val validKey = "AI" + "zaSyLIVECOOKIEKEY00000000000000000000"
+            val instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
+            var currentJarCookie: String? = "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v1; _ga=drop_me"
+            var clearCookiesCallCount = 0
+
+            val fakeJar = object : dev.antigravity.shared.platform.LiveCookieProvider {
+                override suspend fun readCookieHeader(targetOrigin: String): String? = currentJarCookie
+                override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {
+                    currentJarCookie = dev.antigravity.shared.protocol.SapisidHashGenerator.applySetCookieHeaders(
+                        currentCookieHeader = currentJarCookie.orEmpty(),
+                        setCookieHeaders = setCookieHeaders,
+                    )
+                }
+                override suspend fun clearCookies() {
+                    clearCookiesCallCount += 1
+                    currentJarCookie = null
+                }
+            }
+
+            val observedCookieHeaders = mutableListOf<String>()
+            val mockEngine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        observedCookieHeaders.add(request.headers["Cookie"].orEmpty())
+                        respond(
+                            content = """[[["$instanceUuid",["Mac Studio","2.33.0",true],1,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(
+                                HttpHeaders.ContentType to listOf("application/json+protobuf"),
+                                HttpHeaders.SetCookie to listOf("SIDCC=jar_sidcc_v2; Path=/; Domain=.google.com; Secure"),
+                            ),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val b64 = """{"workspaces":[],"trajectorySummaries":{}}""".encodeToByteArray().let {
+                            okio.ByteString.of(*it).base64()
+                        }
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val store = ConnectionDomainStore(
+                secretStore = secretStore,
+                networkMonitor = dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor(),
+                powerStateProvider = dev.antigravity.shared.platform.StaticPowerStateProvider(),
+                preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                liveCookieProvider = fakeJar,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(mockEngine),
+                        onSetCookieReceived = { origin, setCookies ->
+                            fakeJar.applySetCookieHeaders(origin, setCookies)
+                        },
+                    )
+                },
+            )
+
+            // 1. Pairing with empty explicit cookie reads from LiveCookieProvider, strips analytics,
+            //    rotates Set-Cookie back into LiveCookieProvider, and persists NULL sessionCookie on disk!
+            store.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$instanceUuid",
+                sessionCookie = "",
+                relayApiKey = validKey,
+                hostName = "Mac Studio",
+            )
+            val savedAfterPair = secretStore.loadCredentials()
+            assertNotNull(savedAfterPair)
+            assertEquals(null, savedAfterPair.sessionCookie, "Google sessionCookie MUST NOT be persisted to SecretStore when LiveCookieProvider is active")
+            assertEquals(null, savedAfterPair.csrfToken)
+            assertEquals(validKey, savedAfterPair.relayApiKey)
+            assertEquals("SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2", currentJarCookie)
+
+            // 2. Simulate a legacy upgrade with a frozen cookie on disk: restoreSavedSession MUST use the fresh
+            //    LiveCookieProvider cookie (jar_sidcc_v2) AND scrub the legacy cookie off SecretStore!
+            secretStore.saveCredentials(
+                savedAfterPair.copy(sessionCookie = "SAPISID=legacy_stale; SID=legacy_sid; SIDCC=stale_frozen"),
+            )
+            store.restoreSavedSession()
+            assertEquals(
+                "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2",
+                observedCookieHeaders.last(),
+                "Session restore must use live Cookie Jar instead of replaying frozen legacy cookie",
+            )
+            val savedAfterRestore = secretStore.loadCredentials()
+            assertNotNull(savedAfterRestore)
+            assertEquals(null, savedAfterRestore.sessionCookie, "Legacy persisted sessionCookie must be scrubbed off disk on restore")
+
+            // 3. Disconnect clears both SecretStore credentials and LiveCookieProvider browser cookies
+            store.disconnectAndClearCredentials()
+            assertEquals(null, secretStore.loadCredentials())
+            assertEquals(1, clearCookiesCallCount)
+            assertEquals(null, currentJarCookie)
+        }
+    }
 }
-
-

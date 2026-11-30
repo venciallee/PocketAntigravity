@@ -5034,6 +5034,129 @@ final class AntigravityProtocolTests: XCTestCase {
             "Local Desktop Mac summary must report Offline when its paired Mac is disconnected"
         )
     }
+
+    @MainActor
+    func testSwiftCloudRelayCookieAllowlistSetCookieRotationNoAuthUserBruteForceAndZeroKeychainCookie() async throws {
+        // 1. Cookie allowlist drops analytics/ad cookies & rejects OAuth Bearer / ya29.* / 1//* tokens
+        let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(
+            "_ga=GA1.1.123; SAPISID=sap_val; NID=511=ad_track; __Secure-1PSID=psid_1; SIDCC=sidcc_v1; __Secure-1PSIDTS=ts_v1"
+        )
+        XCTAssertEqual(sanitized, "SAPISID=sap_val; __Secure-1PSID=psid_1; SIDCC=sidcc_v1; __Secure-1PSIDTS=ts_v1")
+        XCTAssertEqual(SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader("Bearer ya29.a0AfH6SM"), "")
+        XCTAssertEqual(SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader("ya29.a0AfH6SM"), "")
+        XCTAssertEqual(SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader("1//0gRefreshToken"), "")
+        XCTAssertFalse(SAPISIDHashGenerator.hasRequiredGoogleAuthCookies("Bearer ya29.a0AfH6SM"))
+        XCTAssertNil(SAPISIDHashGenerator.computeAuthorizationHeader(cookieHeader: "Bearer ya29.a0AfH6SM", timestamp: 1700000000))
+
+        // 2. Set-Cookie rotation updates SIDCC / __Secure-1PSIDTS and deletes Max-Age=0 cookies
+        let rotated = SAPISIDHashGenerator.applySetCookieHeaders(
+            currentCookieHeader: sanitized,
+            setCookieHeaders: [
+                "SIDCC=sidcc_v2; Path=/; Domain=.google.com; Secure; HttpOnly",
+                "__Secure-1PSIDTS=ts_v2; Path=/; Domain=.google.com; Secure; HttpOnly",
+                "_gid=ignored_analytics; Path=/",
+                "__Secure-1PSID=deleted; Max-Age=0; Path=/"
+            ]
+        )
+        XCTAssertEqual(rotated, "SAPISID=sap_val; SIDCC=sidcc_v2; __Secure-1PSIDTS=ts_v2")
+
+        // 3. Offline ListInstances makes ZERO authUser=1..4 brute-force calls AND rotates live Cookie on Set-Cookie
+        let validKey = "AI" + "zaSySWIFTANTIBAN00000000000000000000"
+        let offlineUuid = "mbp01a2b3c-dark-ray"
+        let probedAuthUsers = AtomicTestString("")
+        let callIndex = AtomicTestInt(0)
+
+        MockRelayURLProtocol.state.setResponder { urlString, authUser, _ in
+            if urlString.contains("/ListInstances") {
+                let idx = callIndex.increment()
+                let prev = probedAuthUsers.get()
+                probedAuthUsers.set(prev.isEmpty ? (authUser ?? "nil") : "\(prev),\(authUser ?? "nil")")
+                if idx == 1 {
+                    return (
+                        200,
+                        [
+                            "Content-Type": "application/json+protobuf",
+                            "Set-Cookie": "SIDCC=sidcc_rotated_swift; Path=/; Domain=.google.com; Secure; HttpOnly"
+                        ],
+                        Data(")]}'\n[[[\"\(offlineUuid)\",[\"dark-ray\",\"2.33.0\",true],2,[1740000000,0]]],5]".utf8)
+                    )
+                }
+                return (
+                    403,
+                    ["Content-Type": "application/json"],
+                    Data(#"{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Permission denied"}}"#.utf8)
+                )
+            }
+            return (404, [:], Data())
+        }
+        defer { MockRelayURLProtocol.state.setResponder(nil) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        let host = RemoteHostInstance(
+            instanceId: offlineUuid,
+            hostname: "dark-ray",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(offlineUuid)")!,
+            isOnline: true
+        )
+        let rotatedCallbackLog = AtomicTestString("")
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift; SIDCC=sidcc_v1; _ga=drop_me",
+            relayApiKey: validKey,
+            urlSession: mockSession,
+            onSetCookieReceived: { _, hdrs in
+                rotatedCallbackLog.set(hdrs.joined(separator: "|"))
+            }
+        )
+
+        let resolved = try await client.resolveCloudRelayInstance(preferredIdentifier: offlineUuid, allowCrossHostFallback: true)
+        XCTAssertEqual(resolved.selected.status, .disconnected)
+        XCTAssertEqual(probedAuthUsers.get(), "0", "Offline ListInstances must NEVER brute-force authUser=1..4")
+        let activeCookieAfterSetCookie = await client.currentSessionCookieHeader()
+        XCTAssertEqual(activeCookieAfterSetCookie, "SAPISID=sap_swift; SID=sid_swift; SIDCC=sidcc_rotated_swift")
+        XCTAssertTrue(rotatedCallbackLog.get().contains("SIDCC=sidcc_rotated_swift"))
+
+        // 4. AntigravitySessionStore with liveCookieReader strips sessionCookie on Keychain save, scrubs legacy cookie, & clears on disconnect
+        let memSecrets = InMemorySecretStore()
+        await memSecrets.saveCredentials(
+            SavedBackendCredentials(
+                endpointURLString: "https://antigravity.google.com/r/\(offlineUuid)",
+                channel: .cloudRelay,
+                hostname: "dark-ray",
+                csrfToken: "legacy-csrf",
+                sessionCookie: "SAPISID=legacy_persisted_cookie; SID=legacy_sid",
+                authUser: "0",
+                resolvedInstanceUuid: offlineUuid,
+                relayApiKey: validKey
+            )
+        )
+        let store = AntigravitySessionStore.makeLiveStore(secretStore: memSecrets)
+        let cleanerCalls = AtomicTestInt(0)
+        store.liveCookieReader = { _ in
+            "SAPISID=live_webkit_sapisid; SID=live_webkit_sid; _ga=ignored"
+        }
+        store.liveCookieCleaner = {
+            cleanerCalls.increment()
+        }
+
+        let hydrated = await store.hydrateSavedSessionFromDisk()
+        XCTAssertNotNil(hydrated)
+        XCTAssertNil(hydrated?.sessionCookie, "hydrateSavedSessionFromDisk must scrub legacy persisted sessionCookie when liveCookieReader is active")
+        let scrubbedInStore = await memSecrets.loadCredentials()
+        XCTAssertNil(scrubbedInStore?.sessionCookie)
+
+        let liveLoaded = await store.loadSavedSessionCookie()
+        XCTAssertEqual(liveLoaded?.cookie, "SAPISID=live_webkit_sapisid; SID=live_webkit_sid")
+
+        await store.disconnectBackendAndClearKeychain()
+        let postDisconnect = await memSecrets.loadCredentials()
+        XCTAssertNil(postDisconnect)
+        XCTAssertEqual(cleanerCalls.get(), 1)
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {

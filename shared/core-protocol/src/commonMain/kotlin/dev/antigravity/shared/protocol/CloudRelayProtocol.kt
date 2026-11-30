@@ -319,9 +319,95 @@ public object SapisidHashGenerator {
         return result
     }
 
+    /**
+     * Strict first-party Google session & continuity cookie allowlist matching Chrome Remote Control.
+     * Drops unrelated analytics/ad cookies (`_ga`, `_gid`, `OTZ`, `NID`, `AEC`, `SOCS`) and rejects
+     * OAuth `Bearer` / `ya29.` / `1//` tokens so only standard browser session cookies are transmitted.
+     */
+    public val GOOGLE_AUTH_COOKIE_ALLOWLIST: Set<String> = setOf(
+        "SID",
+        "HSID",
+        "SSID",
+        "APISID",
+        "SAPISID",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "__Secure-1PSIDTS",
+        "__Secure-3PSIDTS",
+        "__Secure-1PSIDCC",
+        "__Secure-3PSIDCC",
+        "SIDCC",
+        "OSID",
+        "__Secure-OSID",
+        "LSID",
+        "__Host-GAPS",
+        "__Host-1PLSID",
+        "__Host-3PLSID",
+    )
+
+    public fun sanitizeGoogleRelayCookieHeader(rawCookieHeader: String): String {
+        val trimmed = rawCookieHeader.trim()
+        if (trimmed.isEmpty()) return ""
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("bearer ") || trimmed.startsWith("ya29.") || trimmed.startsWith("1//")) {
+            return ""
+        }
+        val parsed = parseCookies(trimmed)
+        if (parsed.isEmpty()) return ""
+        val filtered = parsed.entries.filter { (name, value) ->
+            name in GOOGLE_AUTH_COOKIE_ALLOWLIST &&
+                value.isNotEmpty() &&
+                !value.startsWith("ya29.") &&
+                !value.startsWith("1//")
+        }
+        return filtered.joinToString("; ") { (k, v) -> "$k=$v" }
+    }
+
+    /**
+     * Applies `Set-Cookie` rotation headers returned by `antigravity.google.com` or `aicode.clients6.google.com`
+     * (such as rolling `SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, `__Secure-3PSIDTS`),
+     * preventing stale continuity-cookie replay across long-lived sessions.
+     */
+    public fun applySetCookieHeaders(
+        currentCookieHeader: String,
+        setCookieHeaders: List<String>,
+    ): String {
+        if (setCookieHeaders.isEmpty()) return sanitizeGoogleRelayCookieHeader(currentCookieHeader)
+        val merged = linkedMapOf<String, String>()
+        for ((k, v) in parseCookies(currentCookieHeader)) {
+            if (k in GOOGLE_AUTH_COOKIE_ALLOWLIST) merged[k] = v
+        }
+        for (rawSetCookie in setCookieHeaders) {
+            val segments = rawSetCookie.split(';')
+            val nameVal = segments.firstOrNull()?.trim().orEmpty()
+            val eqIdx = nameVal.indexOf('=')
+            if (eqIdx <= 0) continue
+            val name = nameVal.substring(0, eqIdx).trim()
+            val value = nameVal.substring(eqIdx + 1).trim()
+            if (name !in GOOGLE_AUTH_COOKIE_ALLOWLIST) continue
+            val isDeletion = value.isEmpty() ||
+                value.equals("deleted", ignoreCase = true) ||
+                segments.drop(1).any { attr ->
+                    val cleanAttr = attr.trim().lowercase()
+                    cleanAttr.startsWith("max-age=0") || cleanAttr.startsWith("max-age=-")
+                }
+            if (isDeletion) {
+                merged.remove(name)
+            } else {
+                merged[name] = value
+            }
+        }
+        return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+    }
+
     public fun hasRequiredGoogleAuthCookies(rawCookieOrToken: String): Boolean {
         val trimmed = rawCookieOrToken.trim()
-        if (trimmed.lowercase().startsWith("bearer ") || trimmed.startsWith("ya29.")) return true
+        if (trimmed.isEmpty()) return false
+        if (trimmed.lowercase().startsWith("bearer ") || trimmed.startsWith("ya29.") || trimmed.startsWith("1//")) {
+            return false
+        }
         val cookies = parseCookies(trimmed)
         val hasApiSid = cookies.containsKey("SAPISID") ||
             cookies.containsKey("__Secure-1PAPISID") ||
@@ -339,8 +425,9 @@ public object SapisidHashGenerator {
     ): String? {
         val trimmed = cookieHeader.trim()
         if (trimmed.isEmpty()) return null
-        if (trimmed.lowercase().startsWith("bearer ")) return trimmed
-        if (trimmed.startsWith("ya29.") && !trimmed.contains('=')) return "Bearer $trimmed"
+        if (trimmed.lowercase().startsWith("bearer ") || trimmed.startsWith("ya29.") || trimmed.startsWith("1//")) {
+            return null
+        }
 
         val normalizedOrigin = normalizeOrigin(origin)
         val cookies = parseCookies(trimmed)
@@ -368,12 +455,13 @@ public object SapisidHashGenerator {
         apiKey: String? = null,
         isStreaming: Boolean? = null,
         timestampSeconds: Long,
+        userAgent: String = PlatformRelayUserAgentRegistry.effectiveUserAgent(MOBILE_REMOTE_USER_AGENT),
     ): Map<String, String> {
         val normalizedOrigin = normalizeOrigin(origin)
         val headers = linkedMapOf(
             "Content-Type" to "application/json+protobuf",
             "Accept" to "*/*",
-            "User-Agent" to MOBILE_REMOTE_USER_AGENT,
+            "User-Agent" to userAgent,
             "X-User-Agent" to "grpc-web-javascript/0.1",
             "X-Goog-AuthUser" to authUser.ifEmpty { "0" },
             "Origin" to normalizedOrigin,
@@ -390,11 +478,8 @@ public object SapisidHashGenerator {
         if (isStreaming != null) {
             headers["x-is-streaming"] = if (isStreaming) "true" else "false"
         }
-        var cleanedCookie = cookieHeader.trim()
-        if (cleanedCookie.lowercase().startsWith("cookie:")) {
-            cleanedCookie = cleanedCookie.drop("cookie:".length).trim()
-        }
-        if (cleanedCookie.isNotEmpty() && !cleanedCookie.lowercase().startsWith("bearer ") && !cleanedCookie.startsWith("ya29.")) {
+        val cleanedCookie = sanitizeGoogleRelayCookieHeader(cookieHeader)
+        if (cleanedCookie.isNotEmpty()) {
             headers["Cookie"] = cleanedCookie
         }
         computeAuthorizationHeader(cleanedCookie, normalizedOrigin, timestampSeconds)?.let {
@@ -415,12 +500,13 @@ public object SapisidHashGenerator {
         authUser: String = "0",
         apiKey: String? = null,
         timestampSeconds: Long,
+        userAgent: String = PlatformRelayUserAgentRegistry.effectiveUserAgent(MOBILE_REMOTE_USER_AGENT),
     ): Map<String, String> {
         val normalizedOrigin = normalizeOrigin(origin)
         val headers = linkedMapOf(
             "Content-Type" to "application/x-protobuf",
             "Accept" to "*/*",
-            "User-Agent" to MOBILE_REMOTE_USER_AGENT,
+            "User-Agent" to userAgent,
             "X-User-Agent" to "grpc-web-javascript/0.1",
             "X-Goog-AuthUser" to authUser.ifEmpty { "0" },
             // Mandatory for binary `application/x-protobuf` + SAPISIDHASH on trusted `*.clients6.google.com`
@@ -433,11 +519,8 @@ public object SapisidHashGenerator {
         apiKey?.trim()?.takeIf { it.isNotEmpty() }?.let { resolvedKey ->
             headers["X-Goog-Api-Key"] = resolvedKey
         }
-        var cleanedCookie = cookieHeader.trim()
-        if (cleanedCookie.lowercase().startsWith("cookie:")) {
-            cleanedCookie = cleanedCookie.drop("cookie:".length).trim()
-        }
-        if (cleanedCookie.isNotEmpty() && !cleanedCookie.lowercase().startsWith("bearer ") && !cleanedCookie.startsWith("ya29.")) {
+        val cleanedCookie = sanitizeGoogleRelayCookieHeader(cookieHeader)
+        if (cleanedCookie.isNotEmpty()) {
             headers["Cookie"] = cleanedCookie
         }
         computeAuthorizationHeader(cleanedCookie, normalizedOrigin, timestampSeconds)?.let {
@@ -709,7 +792,9 @@ public object CloudRelayJspbCodec {
         payload: ByteArray,
         contentType: String = "application/json",
         isStreaming: Boolean = false,
-        remoteUserAgent: String = SapisidHashGenerator.MOBILE_REMOTE_USER_AGENT,
+        remoteUserAgent: String = PlatformRelayUserAgentRegistry.effectiveUserAgent(
+            SapisidHashGenerator.MOBILE_REMOTE_USER_AGENT
+        ),
     ): ByteArray {
         val base64Payload = if (payload.isEmpty()) "" else payload.toByteString().base64()
         val headerPairs = buildList {

@@ -161,6 +161,7 @@ public class AntigravityKmpRpcClient(
         allowLocalSelfSignedTofu = host.channel == RemoteConnectionChannel.DIRECT_HOST,
     ),
     httpClientOverride: HttpClient? = null,
+    private val onSetCookieReceived: (suspend (String, List<String>) -> Unit)? = null,
 ) {
     public companion object {
         public const val SERVICE_PREFIX: String = "/exa.language_server_pb.LanguageServerService"
@@ -347,6 +348,12 @@ public class AntigravityKmpRpcClient(
 
     private val explicitAuthUser: String? = authUser ?: parsedTarget?.authUser
     private var currentAuthUser: String = explicitAuthUser ?: "0"
+    @kotlin.concurrent.Volatile
+    private var activeSessionCookie: String? = if (host.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+        sessionCookie?.let { SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(it) }?.takeIf { it.isNotEmpty() }
+    } else {
+        sessionCookie
+    }
     private var targetInstanceIdentifier: String =
         parsedTarget?.instanceId?.takeIf { it.isNotEmpty() } ?: host.instanceId
     private var resolvedInstanceUuidState: String? = resolvedInstanceUuid
@@ -458,9 +465,33 @@ public class AntigravityKmpRpcClient(
      */
     public fun currentHandshakeDiagnostic(): String {
         val originHost = extractHostFromUrl(relayOrigin).ifEmpty { relayOrigin }
-        val ck = SapisidHashGenerator.summarizeCookieNames(sessionCookie.orEmpty())
+        val ck = SapisidHashGenerator.summarizeCookieNames(activeSessionCookie.orEmpty())
         val trace = handshakeTraceEvents.joinToString("->").ifEmpty { "init" }
         return "engine=${platformTransportEngineName()} origin=$originHost key=$handshakeKeySource ck=$ck trace=$trace"
+    }
+
+    public suspend fun currentSessionCookieHeader(): String? =
+        stateMutex.withLock { activeSessionCookie }
+
+    private suspend fun recordResponseSetCookies(originUrl: String, response: HttpResponse) {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return
+        val setCookies = response.headers.getAll(io.ktor.http.HttpHeaders.SetCookie)
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        if (setCookies.isEmpty()) return
+        stateMutex.withLock {
+            val updated = SapisidHashGenerator.applySetCookieHeaders(activeSessionCookie.orEmpty(), setCookies)
+            if (updated.isNotEmpty()) {
+                activeSessionCookie = updated
+            }
+        }
+        try {
+            onSetCookieReceived?.invoke(originUrl, setCookies)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort propagation to live platform cookie store.
+        }
     }
 
     private var directOnePlatformCloudUnsupported: Boolean = false
@@ -557,7 +588,7 @@ public class AntigravityKmpRpcClient(
 
     public suspend fun canUseDirectOnePlatformCloud(): Boolean =
         channel == RemoteConnectionChannel.CLOUD_RELAY &&
-            !sessionCookie.isNullOrBlank() &&
+            !stateMutex.withLock { activeSessionCookie }.isNullOrBlank() &&
             !stateMutex.withLock { directOnePlatformCloudUnsupported }
 
     public suspend fun updateReportedHostVersion(version: String, instanceUuidOverride: String? = null) {
@@ -764,11 +795,10 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        val cleanedCookie = sessionCookie?.trim()?.let { raw ->
-            if (raw.lowercase().startsWith("cookie:")) raw.drop("cookie:".length).trim() else raw
-        }?.takeIf {
-            it.isNotEmpty() && !it.lowercase().startsWith("bearer ") && !it.startsWith("ya29.")
-        }
+        val cleanedCookie = currentSessionCookieHeader()?.takeIf { it.isNotEmpty() }
+        val effectiveUa = PlatformRelayUserAgentRegistry.effectiveUserAgent(
+            SapisidHashGenerator.MOBILE_REMOTE_USER_AGENT
+        )
 
         val collectedKeys = linkedSetOf<String>()
         val scriptUrlsToInspect = linkedSetOf<String>()
@@ -787,11 +817,14 @@ public class AntigravityKmpRpcClient(
                     withSafeTimeoutOrNull(if (pageIdx == 0) 3_000L else 2_500L) {
                         val pageResp = httpClient.get(pageUrl) {
                             header("Accept", "text/html,application/xhtml+xml,application/javascript,*/*;q=0.8")
-                            header("User-Agent", SapisidHashGenerator.MOBILE_REMOTE_USER_AGENT)
+                            header("User-Agent", effectiveUa)
                             header("Referer", "${relayOrigin.trimEnd('/')}/")
                             if (pageHost == originHost && cleanedCookie != null) {
                                 header("Cookie", cleanedCookie)
                             }
+                        }
+                        if (pageHost == originHost) {
+                            recordResponseSetCookies(relayOrigin, pageResp)
                         }
                         if (pageResp.status.value !in 200..399) {
                             return@withSafeTimeoutOrNull null
@@ -822,15 +855,15 @@ public class AntigravityKmpRpcClient(
                     SapisidHashGenerator.extractBootstrapScriptUrls(
                         html = html,
                         baseUrl = effectiveBaseUrl,
-                        limit = 8,
+                        limit = 2,
                     )
                 )
-                if (collectedKeys.size >= 4) break
+                if (collectedKeys.size >= 2) break
             }
 
-            // Inspect prioritized bootstrap script bundles IN PARALLEL with a tight 3s per-script budget.
-            if (collectedKeys.size < 3 && scriptUrlsToInspect.isNotEmpty()) {
-                val batch = scriptUrlsToInspect.take(6)
+            // Inspect at most 2 prioritized bootstrap script bundles IN PARALLEL with a tight 3s per-script budget.
+            if (collectedKeys.size < 2 && scriptUrlsToInspect.isNotEmpty()) {
+                val batch = scriptUrlsToInspect.take(2)
                 val scriptResults = coroutineScope {
                     batch.map { scriptUrl ->
                         async {
@@ -839,7 +872,7 @@ public class AntigravityKmpRpcClient(
                                 withSafeTimeoutOrNull(3_000L) {
                                     val sResp = httpClient.get(scriptUrl) {
                                         header("Accept", "application/javascript,*/*;q=0.8")
-                                        header("User-Agent", SapisidHashGenerator.MOBILE_REMOTE_USER_AGENT)
+                                        header("User-Agent", effectiveUa)
                                         header("Referer", "${relayOrigin.trimEnd('/')}/")
                                         if (scriptHost == originHost && cleanedCookie != null) {
                                             header("Cookie", cleanedCookie)
@@ -861,7 +894,7 @@ public class AntigravityKmpRpcClient(
                 }
                 for (keys in scriptResults) {
                     collectedKeys.addAll(keys)
-                    if (collectedKeys.size >= 6) break
+                    if (collectedKeys.size >= 4) break
                 }
             }
         }
@@ -897,7 +930,7 @@ public class AntigravityKmpRpcClient(
             .trim()
         val snippet = if (decoded.length > 160) decoded.take(160) + "…" else decoded
         val keyState = if (apiKey.isNullOrEmpty()) "none" else "len:${apiKey.length}"
-        val ckState = SapisidHashGenerator.summarizeCookieNames(sessionCookie.orEmpty())
+        val ckState = SapisidHashGenerator.summarizeCookieNames(activeSessionCookie.orEmpty())
         val base = "HTTP $statusCode [$operation u=$authUser key=$keyState ck=$ckState]"
         return if (snippet.isEmpty()) base else "$base: $snippet"
     }
@@ -941,7 +974,7 @@ public class AntigravityKmpRpcClient(
 
         suspend fun perform(apiKey: String?, attemptTimeoutMs: Long = timeoutMs): Pair<HttpResponse, ByteArray> {
             val headers = SapisidHashGenerator.buildApiServiceHeaders(
-                cookieHeader = sessionCookie.orEmpty(),
+                cookieHeader = currentSessionCookieHeader().orEmpty(),
                 origin = relayOrigin,
                 authUser = activeAuthUser,
                 apiKey = apiKey,
@@ -961,7 +994,9 @@ public class AntigravityKmpRpcClient(
                         )
                     )
                 }
-                response to response.bodyAsBytes()
+                val bytes = response.bodyAsBytes()
+                recordResponseSetCookies(relayOrigin, response)
+                response to bytes
             } ?: run {
                 recordHandshakeTrace("list(u=$activeAuthUser):timeout(${attemptTimeoutMs}ms)")
                 throw AntigravityRpcError.HttpError(
@@ -996,7 +1031,9 @@ public class AntigravityKmpRpcClient(
             if (isExplicitKeyError && !activeApiKey.isNullOrEmpty()) {
                 stateMutex.withLock { rejectedRelayApiKeys.add(activeApiKey!!) }
             }
-            val shouldRotateApiKey = activeApiKey.isNullOrEmpty() || isExplicitKeyError || statusCode == 403
+            // Only rotate/discover API keys when no key was provided or Google explicitly reported an
+            // invalid/blocked API key — never crawl JS or retry on generic 403 account permission errors.
+            val shouldRotateApiKey = activeApiKey.isNullOrEmpty() || isExplicitKeyError
             if (shouldRotateApiKey) {
                 val candidates = discoverCandidateRelayApiKeys(forceRefresh = false)
                 val knownRejected = stateMutex.withLock { rejectedRelayApiKeys.toSet() }
@@ -1067,10 +1104,17 @@ public class AntigravityKmpRpcClient(
                 !it.equals(rawTarget, ignoreCase = true)
         }
 
+        // Avoid parallel `authUser = 1..4` 403 bursts: probe primary slot first, stop immediately whenever
+        // instances are returned (even if offline) or primary auth fails, and only step sequentially through
+        // contiguous multi-login slots (`1`, `2`) when `u=0` returned an empty HTTP 200 (`[[], 5]`).
         val candidateAuthUsers = buildList {
-            explicitAuthUser?.takeIf { it.isNotEmpty() }?.let { add(it) }
-            for (idx in listOf("0", "1", "2", "3", "4")) {
-                if (idx !in this) add(idx)
+            if (!explicitAuthUser.isNullOrEmpty()) {
+                add(explicitAuthUser)
+                if ("0" !in this) add("0")
+            } else {
+                add("0")
+                add("1")
+                add("2")
             }
         }
 
@@ -1134,7 +1178,8 @@ public class AntigravityKmpRpcClient(
                 recordHandshakeTrace("resolve:ok(u=$primaryUser,n=${primaryInstances.size})")
                 return it
             }
-            if (!isWildcard && primaryInstances.any { it.matches(rawTarget) }) {
+            // If primary account already owns registered instances (even if currently offline), never probe other slots.
+            if (primaryInstances.isNotEmpty()) {
                 stopFallbacks = true
             }
         } catch (e: CancellationException) {
@@ -1142,53 +1187,41 @@ public class AntigravityKmpRpcClient(
         } catch (e: Throwable) {
             primaryError = e
             lastError = e
-            // Fail fast on network/timeout errors: probing authUser=1..4 cannot fix an unreachable relay/VPN.
+            val isUnauthenticated401 = e is AntigravityRpcError.Unauthorized && e.detail.startsWith("HTTP 401")
             val isTransportOrTimeout = (e is AntigravityRpcError.HttpError && (e.statusCode == 504 || e.statusCode == -1)) ||
                 (e !is AntigravityRpcError)
-            if (isTransportOrTimeout) {
+            if (explicitAuthUser.isNullOrEmpty() || isTransportOrTimeout || isUnauthenticated401) {
                 recordHandshakeTrace("resolve:failFast(u=$primaryUser)")
                 stopFallbacks = true
             }
         }
 
-        // 2. If primary authUser did not return a reachable match, probe remaining multi-login slots IN PARALLEL
-        // with a tight 4.5s budget instead of 4 sequential retries.
+        // 2. Sequential contiguous fallback (only when u=0 returned HTTP 200 empty `[]`, or explicit `/u/<N>/` got 403 -> u=0).
+        // Stops immediately on the first non-empty instance list or the first unlogged multi-login slot error.
         val fallbackUsers = if (stopFallbacks) emptyList() else candidateAuthUsers.drop(1)
         if (fallbackUsers.isNotEmpty()) {
             recordHandshakeTrace("resolve:fallback(${fallbackUsers.joinToString(",")})")
-            val parallelOutcomes = coroutineScope {
-                fallbackUsers.map { candidateUser ->
-                    async {
-                        try {
-                            val list = withSafeTimeoutOrNull(4_500L) {
-                                listRelayInstances(authUserOverride = candidateUser, timeoutMs = 4_000L)
-                            }
-                            candidateUser to (if (list != null) Result.success(list) else null)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            candidateUser to Result.failure<List<RelayInstanceInfo>>(e)
-                        }
+            for (candidateUser in fallbackUsers) {
+                val instances = try {
+                    withSafeTimeoutOrNull(4_000L) {
+                        listRelayInstances(authUserOverride = candidateUser, timeoutMs = 3_500L)
                     }
-                }.awaitAll()
-            }
-            for ((candidateUser, outcome) in parallelOutcomes) {
-                if (outcome == null) continue
-                val instances = outcome.getOrNull()
-                if (instances != null) {
-                    evaluateCandidateResult(candidateUser, instances)?.let {
-                        recordHandshakeTrace("resolve:ok(u=$candidateUser,n=${instances.size})")
-                        return it
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (!anySucceededCall) {
+                        if (primaryError == null) primaryError = e
+                        lastError = e
                     }
-                    if (!isWildcard && instances.any { it.matches(rawTarget) }) {
-                        break
-                    }
-                } else {
-                    val err = outcome.exceptionOrNull()
-                    if (err != null) {
-                        if (primaryError == null) primaryError = err
-                        lastError = err
-                    }
+                    break
+                } ?: break
+
+                evaluateCandidateResult(candidateUser, instances)?.let {
+                    recordHandshakeTrace("resolve:ok(u=$candidateUser,n=${instances.size})")
+                    return it
+                }
+                if (instances.isNotEmpty()) {
+                    break
                 }
             }
         }
@@ -1443,7 +1476,7 @@ public class AntigravityKmpRpcClient(
                 val (initialAuthUser, canPrewarmDirectCloud) = stateMutex.withLock {
                     currentAuthUser to (
                         !currentRelayApiKey.isNullOrEmpty() &&
-                            !sessionCookie.isNullOrBlank() &&
+                            !activeSessionCookie.isNullOrBlank() &&
                             !directOnePlatformCloudUnsupported
                         )
                 }
@@ -2081,7 +2114,7 @@ public class AntigravityKmpRpcClient(
 
             suspend fun postWithKey(apiKey: String?, timeoutMs: Long = effectiveTimeoutMs): Pair<HttpResponse, ByteArray> {
                 val headers = SapisidHashGenerator.buildApiServiceHeaders(
-                    cookieHeader = sessionCookie.orEmpty(),
+                    cookieHeader = currentSessionCookieHeader().orEmpty(),
                     origin = relayOrigin,
                     authUser = activeAuth,
                     apiKey = apiKey,
@@ -2102,7 +2135,9 @@ public class AntigravityKmpRpcClient(
                         }
                         setBody(ByteArrayContent(jspbBody, ContentType.parse("application/json+protobuf")))
                     }
-                    response to response.bodyAsBytes()
+                    val bytes = response.bodyAsBytes()
+                    recordResponseSetCookies(relayOrigin, response)
+                    response to bytes
                 } ?: throw AntigravityRpcError.HttpError(504, "ProxyCommand/$method timed out")
             }
 
@@ -2120,7 +2155,7 @@ public class AntigravityKmpRpcClient(
                 if (isExplicitKeyError && !activeApiKey.isNullOrEmpty()) {
                     stateMutex.withLock { rejectedRelayApiKeys.add(activeApiKey!!) }
                 }
-                val shouldRotate = activeApiKey.isNullOrEmpty() || isExplicitKeyError || code == 403
+                val shouldRotate = activeApiKey.isNullOrEmpty() || isExplicitKeyError
                 if (shouldRotate) {
                     val candidates = discoverCandidateRelayApiKeys(forceRefresh = false)
                     val knownRejected = stateMutex.withLock { rejectedRelayApiKeys.toSet() }
@@ -3940,8 +3975,8 @@ public class AntigravityKmpRpcClient(
         val normalizedRelayOrigin = SapisidHashGenerator.normalizeOrigin(relayOrigin)
         val aicodeOrigin = SapisidHashGenerator.aicodeFirstPartyOrigin(normalizedRelayOrigin)
             ?: return DirectOnePlatformUnaryResult.Unavailable("no-origin")
-        val cookie = sessionCookie?.trim().orEmpty()
-        if (cookie.isEmpty()) {
+        val initialCookie = currentSessionCookieHeader()?.trim().orEmpty()
+        if (initialCookie.isEmpty()) {
             return DirectOnePlatformUnaryResult.Unavailable("no-cookie")
         }
         val url = "$aicodeOrigin${SapisidHashGenerator.REMOTE_AGENT_PROXY_SERVICE_PREFIX}/$rpcMethod"
@@ -3952,7 +3987,7 @@ public class AntigravityKmpRpcClient(
 
         suspend fun executeOnce(apiKey: String?): HttpResponse {
             val headersMap = SapisidHashGenerator.buildRemoteAgentOnePlatformHeaders(
-                cookieHeader = cookie,
+                cookieHeader = currentSessionCookieHeader().orEmpty(),
                 origin = normalizedRelayOrigin,
                 authUser = authUser,
                 apiKey = apiKey,
@@ -3970,6 +4005,7 @@ public class AntigravityKmpRpcClient(
 
         var response = withSafeTimeoutOrNull(perCallTimeoutMs) { executeOnce(activeApiKey) }
             ?: return DirectOnePlatformUnaryResult.Unavailable("timeout")
+        recordResponseSetCookies(aicodeOrigin, response)
         var statusCode = response.status.value
         var data = response.bodyAsBytes()
 
@@ -4560,8 +4596,8 @@ public class AntigravityKmpRpcClient(
         if (disabled) return false
         val normalizedRelayOrigin = SapisidHashGenerator.normalizeOrigin(relayOrigin)
         val aicodeOrigin = SapisidHashGenerator.aicodeFirstPartyOrigin(normalizedRelayOrigin) ?: return false
-        val cookie = sessionCookie?.trim().orEmpty()
-        if (cookie.isEmpty()) return false
+        val initialCookie = currentSessionCookieHeader()?.trim().orEmpty()
+        if (initialCookie.isEmpty()) return false
         val isLoopback = SapisidHashGenerator.isLoopbackOrigin(aicodeOrigin)
         val url = "$aicodeOrigin${SapisidHashGenerator.REMOTE_AGENT_PROXY_SERVICE_PREFIX}/StreamAgentStateUpdates"
         val candidates = buildDirectCloudConversationCandidates(cascadeId)
@@ -4604,7 +4640,7 @@ public class AntigravityKmpRpcClient(
 
             suspend fun runOnce(apiKey: String?, allowKeyRefresh: Boolean) {
                 val headersMap = SapisidHashGenerator.buildRemoteAgentOnePlatformHeaders(
-                    cookieHeader = cookie,
+                    cookieHeader = currentSessionCookieHeader().orEmpty(),
                     origin = normalizedRelayOrigin,
                     authUser = authUser,
                     apiKey = apiKey,
@@ -4616,6 +4652,7 @@ public class AntigravityKmpRpcClient(
                     }
                     setBody(ByteArrayContent(reqBytes, ContentType.parse("application/x-protobuf")))
                 }.execute { response ->
+                    recordResponseSetCookies(aicodeOrigin, response)
                     val statusCode = response.status.value
                     val flatHeaders = response.flattenHeaders()
                     val isBase64 = flatHeaders["x-goog-safety-encoding"]?.contains("base64", ignoreCase = true) == true ||
@@ -9477,7 +9514,7 @@ public class AntigravityKmpRpcClient(
                 val traceStream = method == "StreamAgentStateUpdates"
                 val streamStartMs = currentTimeMillis()
                 val headers = SapisidHashGenerator.buildApiServiceHeaders(
-                    cookieHeader = sessionCookie.orEmpty(),
+                    cookieHeader = currentSessionCookieHeader().orEmpty(),
                     origin = relayOrigin,
                     authUser = activeAuth,
                     apiKey = apiKey,
@@ -9492,6 +9529,7 @@ public class AntigravityKmpRpcClient(
                         }
                         setBody(ByteArrayContent(reqBytes, ContentType.parse("application/json+protobuf")))
                     }.execute { response ->
+                        recordResponseSetCookies(relayOrigin, response)
                         val code = response.status.value
                         val respHeaders = response.flattenHeaders()
                         val headerBase64 = respHeaders.any { (k, v) ->

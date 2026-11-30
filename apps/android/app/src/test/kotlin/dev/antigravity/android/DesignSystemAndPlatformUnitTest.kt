@@ -396,4 +396,64 @@ class DesignSystemAndPlatformUnitTest {
             ),
         )
     }
+
+    @Test
+    fun androidSecretStoreStripsCloudRelayTokensPurgesLegacyPlaintextAndGuardsWebViewJs() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefsName = "test_secret_hygiene_prefs"
+        val rawPrefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        rawPrefs.edit().clear().commit()
+
+        val secretStore = dev.antigravity.android.core.platform.AndroidSecretStore(
+            context = context,
+            prefsName = prefsName,
+        )
+        val relayKey = "AI" + "zaSyANDROIDSECRET0000000000000000000"
+        secretStore.saveCredentials(
+            dev.antigravity.shared.platform.SavedBackendCredentials(
+                endpointUrlString = "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                hostname = "MacBook Pro",
+                csrfToken = "should-be-stripped",
+                sessionCookie = "SAPISID=raw_secret_cookie; SID=raw_sid",
+                authUser = "0",
+                resolvedInstanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2",
+                relayApiKey = relayKey,
+            ),
+        )
+
+        val loaded = secretStore.loadCredentials()
+        assertNotNull(loaded)
+        assertNull("AndroidSecretStore must never persist Cloud Relay sessionCookie on disk", loaded!!.sessionCookie)
+        assertNull("AndroidSecretStore must strip csrfToken on Cloud Relay credentials", loaded.csrfToken)
+        assertEquals(relayKey, loaded.relayApiKey)
+
+        // Verify SharedPreferences never contains unencrypted `v1:b64:` or raw cookie values
+        for ((_, rawVal) in rawPrefs.all) {
+            val strVal = rawVal?.toString().orEmpty()
+            assertFalse("SharedPreferences must never write v1:b64: plaintext fallback", strVal.startsWith("v1:b64:"))
+            assertFalse("SharedPreferences must never contain raw SAPISID cookie", strVal.contains("raw_secret_cookie"))
+        }
+
+        // Legacy `v1:b64:` entry is migrated/purged off disk immediately upon read
+        val legacyB64 = "v1:b64:" + android.util.Base64.encodeToString(
+            "legacy-secret-payload".toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP,
+        )
+        rawPrefs.edit().putString("legacy_key", legacyB64).commit()
+        assertEquals("legacy-secret-payload", secretStore.readSecret("legacy_key"))
+        val postMigrateRaw = rawPrefs.getString("legacy_key", null).orEmpty()
+        assertFalse("Legacy v1:b64: entry must be purged or re-encrypted on first read", postMigrateRaw.startsWith("v1:b64:"))
+
+        // Verify ANDROID_API_KEY_CAPTURE_JS exits on non-relay hosts BEFORE setting window globals or wrapping XHR/fetch
+        val captureJs = dev.antigravity.android.ui.pairing.ANDROID_API_KEY_CAPTURE_JS
+        val guardIdx = captureJs.indexOf("if (!onRelayOrigin) { return; }")
+        val hookFlagIdx = captureJs.indexOf("window.__agRelayApiKeyHookInstalled = true")
+        val xhrWrapIdx = captureJs.indexOf("XMLHttpRequest.prototype.open =")
+        val fetchWrapIdx = captureJs.indexOf("window.fetch =")
+        assertTrue("Relay origin guard must exist in ANDROID_API_KEY_CAPTURE_JS", guardIdx > 0)
+        assertTrue("Relay origin guard must execute before setting window globals", guardIdx < hookFlagIdx)
+        assertTrue("Relay origin guard must execute before wrapping XMLHttpRequest", guardIdx < xhrWrapIdx)
+        assertTrue("Relay origin guard must execute before wrapping fetch", guardIdx < fetchWrapIdx)
+    }
 }
