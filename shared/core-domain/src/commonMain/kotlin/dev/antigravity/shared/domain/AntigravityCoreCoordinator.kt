@@ -2006,16 +2006,17 @@ public class AntigravityCoreCoordinator(
             ?: summaries.first()
 
         val steps = chatStore.state.value.stepsByCascadeId[target.cascadeId].orEmpty()
-        val waitingStep = steps.lastOrNull { it.status == CortexStepStatus.WAITING }
-        val taskBoundary = steps.lastOrNull { it.taskBoundary != null }?.taskBoundary
+        val waitingStep = steps.lastOrNull { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED }
+        val taskBoundary = steps.lastOrNull { (it.taskBoundary?.totalCount ?: 0) > 0 }?.taskBoundary
+            ?: steps.lastOrNull { it.taskBoundary != null }?.taskBoundary
 
         val phase = when {
             waitingStep != null || target.status == CortexStepStatus.WAITING || target.status == CortexStepStatus.BLOCKED ->
                 LiveProgressPhase.WAITING_APPROVAL
-            target.status == CortexStepStatus.DONE ->
-                LiveProgressPhase.COMPLETED
-            else ->
+            target.status == CortexStepStatus.IN_PROGRESS || target.status == CortexStepStatus.PENDING ->
                 LiveProgressPhase.RUNNING
+            else ->
+                LiveProgressPhase.COMPLETED
         }
 
         val pendingCommand = waitingStep?.runCommand?.proposedCommandLine
@@ -2023,8 +2024,24 @@ public class AntigravityCoreCoordinator(
             ?: waitingStep?.requestedInteraction?.runCommand?.proposedCommandLine
             ?: target.pendingInteractionTitle
 
-        val totalSteps = (taskBoundary?.totalCount ?: target.totalSteps).coerceAtLeast(1)
-        val currentStep = (taskBoundary?.completedCount ?: target.currentStepIndex).coerceIn(0, totalSteps)
+        val hasTaskBoundaryTotal = (taskBoundary?.totalCount ?: 0) > 0
+        val hasSummaryDeterminateTotal = target.totalSteps > target.currentStepIndex && target.totalSteps > 0
+        val (currentStep, totalSteps) = when {
+            hasTaskBoundaryTotal -> {
+                val total = taskBoundary!!.totalCount.coerceAtLeast(1)
+                val current = taskBoundary.completedCount.coerceIn(0, total)
+                current to total
+            }
+            hasSummaryDeterminateTotal -> {
+                target.currentStepIndex.coerceAtLeast(1) to target.totalSteps
+            }
+            else -> {
+                // Open-ended execution: backend only provides cumulative `stepCount`.
+                // Emit `totalSteps = 0` so iOS/Android show `Step N` instead of `N/N`.
+                val executed = (if (target.stepCount > 0) target.stepCount else target.currentStepIndex).coerceAtLeast(1)
+                executed to 0
+            }
+        }
         val elapsedSeconds = parseElapsedSeconds(taskBoundary?.elapsedLabel)
 
         val multiAgentItems = summaries
@@ -2033,13 +2050,24 @@ public class AntigravityCoreCoordinator(
             .map { summary ->
                 val itemPhase = when (summary.status) {
                     CortexStepStatus.WAITING, CortexStepStatus.BLOCKED -> LiveProgressPhase.WAITING_APPROVAL
-                    CortexStepStatus.DONE -> LiveProgressPhase.COMPLETED
-                    else -> LiveProgressPhase.RUNNING
+                    CortexStepStatus.IN_PROGRESS, CortexStepStatus.PENDING -> LiveProgressPhase.RUNNING
+                    else -> LiveProgressPhase.COMPLETED
                 }
                 val trailing = when (itemPhase) {
                     LiveProgressPhase.WAITING_APPROVAL -> "Approve"
-                    LiveProgressPhase.COMPLETED -> "+${summary.totalAdditions} -${summary.totalDeletions}"
-                    LiveProgressPhase.RUNNING -> "${summary.currentStepIndex}/${summary.totalSteps.coerceAtLeast(1)}"
+                    LiveProgressPhase.COMPLETED ->
+                        if (summary.totalAdditions == 0 && summary.totalDeletions == 0) {
+                            "Done"
+                        } else {
+                            "+${summary.totalAdditions} -${summary.totalDeletions}"
+                        }
+                    LiveProgressPhase.RUNNING ->
+                        if (summary.totalSteps > summary.currentStepIndex && summary.totalSteps > 0) {
+                            "${summary.currentStepIndex}/${summary.totalSteps}"
+                        } else {
+                            val executed = (if (summary.stepCount > 0) summary.stepCount else summary.currentStepIndex).coerceAtLeast(1)
+                            "Step $executed"
+                        }
                 }
                 LiveProgressAgentSummary(
                     id = summary.cascadeId,

@@ -452,4 +452,43 @@ class ExtendedDomainStoresTest {
         assertFalse(coordinator.isSummaryCloudRuntime(localSummary.cascadeId, localSummary))
         assertTrue(coordinator.isSummaryCloudRuntime(cloudSummary.cascadeId, cloudSummary))
     }
+
+    @Test
+    fun liveProgressSnapshotUsesOpenEndedStepCountAndTreatsIdleAsCompleted() {
+        val coordinator = AntigravityCoreCoordinator()
+        val runningOpenEnded = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-open-53",
+            title = "Refactor relay streaming",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/code/PocketAntigravity",
+            status = dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS,
+            stepCount = 53,
+            currentStepIndex = 53,
+            totalSteps = 53,
+        )
+        val idleFinished = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = "cas-idle-done",
+            title = "Finished idle session",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/code/PocketAntigravity",
+            status = dev.antigravity.shared.model.CortexStepStatus.UNSPECIFIED,
+            stepCount = 12,
+            currentStepIndex = 12,
+            totalSteps = 12,
+        )
+        coordinator.conversationSyncStore.updateSummaries { listOf(runningOpenEnded, idleFinished) }
+
+        val snapshot = assertNotNull(coordinator.liveProgressSnapshot())
+        assertEquals("cas-open-53", snapshot.cascadeId)
+        assertEquals(dev.antigravity.shared.model.LiveProgressPhase.RUNNING, snapshot.phase)
+        assertEquals(53, snapshot.currentStepIndex)
+        assertEquals(0, snapshot.totalSteps)
+
+        val runningRow = assertNotNull(snapshot.multiAgentItems.firstOrNull { it.id == "cas-open-53" })
+        assertEquals("Step 53", runningRow.trailingLabel)
+
+        val idleRow = assertNotNull(snapshot.multiAgentItems.firstOrNull { it.id == "cas-idle-done" })
+        assertEquals(dev.antigravity.shared.model.LiveProgressPhase.COMPLETED, idleRow.phase)
+        assertEquals("Done", idleRow.trailingLabel)
+    }
 }

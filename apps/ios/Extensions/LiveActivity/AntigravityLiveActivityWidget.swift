@@ -229,6 +229,7 @@ public struct AntigravityLiveActivityWidget: Widget {
             )
             .activityBackgroundTint(AntigravityTheme.surfaceCard)
             .activitySystemActionForegroundColor(AntigravityTheme.inkReading)
+            .widgetURL(URL(string: "agpocket://cascade/\(context.attributes.cascadeId)"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -243,8 +244,10 @@ public struct AntigravityLiveActivityWidget: Widget {
                         }
                     } else {
                         AntigravityProgressRingGlyph(
-                            progress: context.state.progressFraction,
-                            tint: LiveActivityPalette.periwinkle,
+                            progress: context.state.ringProgressFraction,
+                            tint: context.state.phase == .completed
+                                ? LiveActivityPalette.emeraldDone
+                                : LiveActivityPalette.periwinkle,
                             size: 26
                         )
                     }
@@ -256,7 +259,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                             Text("Run this command?")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(LiveActivityPalette.warmAmber)
-                            Text("\(context.attributes.cascadeTitle) · step \(context.state.currentStepIndex) of \(context.state.totalSteps)")
+                            Text("\(context.attributes.cascadeTitle) · \(context.state.expandedStepSubtitle)")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.white.opacity(0.6))
                                 .lineLimit(1)
@@ -334,11 +337,13 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 .lineLimit(1)
 
                             HStack(spacing: 4) {
-                                ForEach(0..<max(1, context.state.totalSteps), id: \.self) { idx in
+                                ForEach(0..<context.state.displaySegmentCount, id: \.self) { idx in
                                     Capsule()
                                         .fill(
-                                            idx < context.state.currentStepIndex
-                                                ? LiveActivityPalette.periwinkle
+                                            idx < context.state.displayFilledSegments
+                                                ? (context.state.phase == .completed
+                                                    ? LiveActivityPalette.emeraldDone
+                                                    : LiveActivityPalette.periwinkle)
                                                 : Color.white.opacity(0.16)
                                         )
                                         .frame(height: 3.5)
@@ -372,57 +377,95 @@ public struct AntigravityLiveActivityWidget: Widget {
                 switch context.state.phase {
                 case .running:
                     AntigravityProgressRingGlyph(
-                        progress: context.state.progressFraction,
+                        progress: context.state.ringProgressFraction,
                         tint: LiveActivityPalette.periwinkle,
-                        size: 20
+                        size: 18
                     )
+                    .padding(.leading, 2)
                 case .waitingApproval:
                     ZStack {
                         Circle()
                             .fill(LiveActivityPalette.warmAmber.opacity(0.24))
-                            .frame(width: 20, height: 20)
+                            .frame(width: 18, height: 18)
                         Circle()
                             .fill(LiveActivityPalette.warmAmber)
-                            .frame(width: 9, height: 9)
+                            .frame(width: 8, height: 8)
                     }
+                    .padding(.leading, 2)
                 case .completed:
                     ZStack {
                         Circle()
                             .fill(LiveActivityPalette.emeraldDone.opacity(0.2))
-                            .frame(width: 20, height: 20)
+                            .frame(width: 18, height: 18)
                         Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(LiveActivityPalette.emeraldDone)
                     }
+                    .padding(.leading, 2)
                 }
             } compactTrailing: {
                 switch context.state.phase {
                 case .running:
-                    Text("\(context.state.currentStepIndex)/\(context.state.totalSteps)")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    Text(context.state.compactRunningLabel)
+                        .font(
+                            .system(
+                                size: context.state.hasDeterminateTotal ? 12 : 11,
+                                weight: .semibold,
+                                design: context.state.hasDeterminateTotal ? .monospaced : .rounded
+                            )
+                        )
+                        .monospacedDigit()
                         .foregroundStyle(LiveActivityPalette.periwinkle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.trailing, 2)
                 case .waitingApproval:
                     Text("Approve")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(LiveActivityPalette.warmAmber)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.trailing, 2)
                 case .completed:
-                    HStack(spacing: 4) {
-                        Text("+\(context.state.additions)")
+                    if context.state.additions == 0 && context.state.deletions == 0 {
+                        Text("Done")
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(LiveActivityPalette.emeraldDone)
-                        Text("-\(context.state.deletions)")
-                            .foregroundStyle(LiveActivityPalette.coralDel)
+                            .lineLimit(1)
+                            .padding(.trailing, 2)
+                    } else {
+                        HStack(spacing: 3) {
+                            Text("+\(context.state.additions)")
+                                .foregroundStyle(LiveActivityPalette.emeraldDone)
+                            Text("-\(context.state.deletions)")
+                                .foregroundStyle(LiveActivityPalette.coralDel)
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.trailing, 2)
                     }
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 }
             } minimal: {
                 AntigravityProgressRingGlyph(
-                    progress: context.state.progressFraction,
+                    progress: context.state.ringProgressFraction,
                     tint: context.state.phase == .waitingApproval
                         ? LiveActivityPalette.warmAmber
-                        : LiveActivityPalette.periwinkle,
-                    size: 20
+                        : (context.state.phase == .completed
+                            ? LiveActivityPalette.emeraldDone
+                            : LiveActivityPalette.periwinkle),
+                    size: 18
                 )
+                .padding(1)
             }
+            .widgetURL(URL(string: "agpocket://cascade/\(context.attributes.cascadeId)"))
+            .keylineTint(
+                context.state.phase == .waitingApproval
+                    ? LiveActivityPalette.warmAmber
+                    : (context.state.phase == .completed
+                        ? LiveActivityPalette.emeraldDone
+                        : LiveActivityPalette.periwinkle)
+            )
         }
     }
 }
@@ -473,7 +516,7 @@ public struct AntigravityLiveActivityView: View {
                             .foregroundStyle(AntigravityTheme.statusWaiting)
                             .lineLimit(1)
                     } else {
-                        Text("\(attributes.hostName) · step \(state.currentStepIndex) of \(state.totalSteps)")
+                        Text("\(attributes.hostName) · \(state.expandedStepSubtitle)")
                             .font(.system(size: 12))
                             .foregroundStyle(AntigravityTheme.inkSecondary)
                     }
@@ -510,16 +553,25 @@ private struct AntigravityProgressRingGlyph: View {
     let tint: Color
     let size: CGFloat
 
+    private var lineWidth: CGFloat {
+        size <= 18 ? 1.8 : 2.1
+    }
+
     var body: some View {
+        let strokeInset = lineWidth / 2
         ZStack {
             Circle()
-                .stroke(tint.opacity(0.22), lineWidth: 2.2)
+                .stroke(tint.opacity(0.22), lineWidth: lineWidth)
+                .padding(strokeInset)
             Circle()
-                .trim(from: 0, to: progress)
-                .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .trim(from: 0, to: min(1.0, max(0.08, progress)))
+                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
+                .padding(strokeInset)
             Image(systemName: "eye")
-                .font(.system(size: size * 0.38, weight: .semibold))
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size * 0.46, height: size * 0.46)
                 .foregroundStyle(tint)
         }
         .frame(width: size, height: size)

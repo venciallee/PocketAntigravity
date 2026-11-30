@@ -102,9 +102,25 @@ class DesignSystemAndPlatformUnitTest {
         val doneSpec = AndroidLiveUpdateBuilder.buildRenderSpec(done)
         assertEquals("+128 -14", doneSpec.shortCriticalText)
 
+        val doneZeroDiff = running.copy(phase = LiveProgressPhase.COMPLETED, additions = 0, deletions = 0)
+        assertEquals("Done", AndroidLiveUpdateBuilder.buildRenderSpec(doneZeroDiff).shortCriticalText)
+
+        // Open-ended run (totalSteps == 0) and legacy 53/53 snapshot must render "Step 53" with 7 segments (never 53/53)
+        val openEnded = running.copy(currentStepIndex = 53, totalSteps = 0)
+        val openEndedSpec = AndroidLiveUpdateBuilder.buildRenderSpec(openEnded)
+        assertEquals("Step 53", openEndedSpec.shortCriticalText)
+        assertEquals(7, openEndedSpec.totalSegments)
+        assertTrue(openEndedSpec.completedSegments in 1..6)
+
+        val legacy53 = running.copy(currentStepIndex = 53, totalSteps = 53)
+        val legacy53Spec = AndroidLiveUpdateBuilder.buildRenderSpec(legacy53)
+        assertEquals("Step 53", legacy53Spec.shortCriticalText)
+        assertEquals(7, legacy53Spec.totalSegments)
+
         // Build real Android notification without crashing on Robolectric API 35
         val notification = AndroidLiveUpdateBuilder.buildNotification(context, waiting)
         assertNotNull(notification)
+        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
 
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts
         val dismissTracker = LiveUpdateDismissTracker()
