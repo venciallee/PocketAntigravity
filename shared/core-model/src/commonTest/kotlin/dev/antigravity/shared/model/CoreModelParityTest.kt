@@ -133,6 +133,25 @@ class CoreModelParityTest {
         assertEquals("cas-1-group-2-3", group.id)
         assertTrue(items[2] is CascadeDisplayItem.Single)
 
+        // RUN_COMMAND grouping & duration formatting parity (Antigravity web parity)
+        val stepsWithCmd = listOf(
+            CascadeStep("cas-2", 0, CortexStepType.USER_INPUT, CortexStepStatus.DONE, userInput = "Run tests"),
+            CascadeStep("cas-2", 1, CortexStepType.RUN_COMMAND, CortexStepStatus.DONE, runCommand = RunCommandPayload("cmd-1", "gh run view 123", cwd = "~", durationMs = 35000, exitCode = 0)),
+            CascadeStep("cas-2", 2, CortexStepType.RUN_COMMAND, CortexStepStatus.DONE, runCommand = RunCommandPayload("cmd-2", "gh run watch 123", cwd = "~", durationMs = 60000, exitCode = 0)),
+            CascadeStep("cas-2", 3, CortexStepType.PLANNER_RESPONSE, CortexStepStatus.DONE, plannerResponse = PlannerResponsePayload("CI passed")),
+        )
+        val cmdItems = CascadeDisplayItem.buildDisplayItems(stepsWithCmd)
+        assertEquals(3, cmdItems.size)
+        val cmdGroup = cmdItems[1] as CascadeDisplayItem.EvidenceGroup
+        assertEquals(2, cmdGroup.steps.size)
+        assertEquals("1m 35s", cmdGroup.formatWorkedDuration())
+
+        // Waiting RUN_COMMAND approval MUST remain standalone Single
+        val waitingCmdStep = CascadeStep("cas-3", 1, CortexStepType.RUN_COMMAND, CortexStepStatus.WAITING, runCommand = RunCommandPayload("cmd-3", "git push", cwd = "~"))
+        val waitingItems = CascadeDisplayItem.buildDisplayItems(listOf(waitingCmdStep))
+        assertEquals(1, waitingItems.size)
+        assertTrue(waitingItems[0] is CascadeDisplayItem.Single)
+
         // Status mapping parity
         assertEquals(CortexStepStatus.IN_PROGRESS, CortexStepStatus.fromJsonName("CORTEX_STEP_STATUS_GENERATING"))
         assertEquals(CortexStepStatus.CANCELLED, CortexStepStatus.fromJsonName("CORTEX_STEP_STATUS_INTERRUPTED"))

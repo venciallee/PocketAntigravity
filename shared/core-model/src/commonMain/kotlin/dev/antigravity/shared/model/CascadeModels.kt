@@ -126,7 +126,7 @@ public enum class CortexStepType(public val rawValue: Int) {
 
     public val isGroupableEvidenceStep: Boolean
         get() = when (this) {
-            CODE_ACTION, VIEW_FILE, LIST_DIRECTORY, SEARCH, VIEW_CONTENT_CHUNK -> true
+            CODE_ACTION, VIEW_FILE, LIST_DIRECTORY, SEARCH, VIEW_CONTENT_CHUNK, RUN_COMMAND -> true
             else -> false
         }
 
@@ -494,7 +494,25 @@ public sealed interface CascadeDisplayItem {
     public data class EvidenceGroup(
         override val id: String,
         public val steps: List<CascadeStep>,
-    ) : CascadeDisplayItem
+    ) : CascadeDisplayItem {
+        public fun resolveWorkedDurationSeconds(): Int {
+            val totalMs = steps.sumOf { it.runCommand?.durationMs?.toLong() ?: 0L }
+            val thinkSec = steps.sumOf { (it.plannerResponse?.thinkingDurationSeconds ?: 0.0).toLong() }
+            val sumSec = ((totalMs / 1000L) + thinkSec).toInt()
+            val timeDiffSec = if (steps.size >= 2) {
+                ((steps.last().createdAtEpochMs - steps.first().createdAtEpochMs) / 1000L).toInt()
+            } else 0
+            return maxOf(1, maxOf(sumSec, timeDiffSec))
+        }
+
+        public fun formatWorkedDuration(): String {
+            val s = resolveWorkedDurationSeconds()
+            if (s < 60) return "${s}s"
+            val mins = s / 60
+            val rem = s % 60
+            return if (rem == 0) "${mins}m" else "${mins}m ${rem}s"
+        }
+    }
 
     public companion object {
         public fun buildDisplayItems(steps: List<CascadeStep>): List<CascadeDisplayItem> {

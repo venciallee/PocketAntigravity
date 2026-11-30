@@ -2518,6 +2518,25 @@ final class AntigravityProtocolTests: XCTestCase {
             ])
         ])
         let cmdStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(cmdStepJSON, cascadeId: "cid-demo", fallbackIndex: 78))
+        let waitingCmdItems = CascadeDisplayItem.buildDisplayItems(from: [cmdStep])
+        XCTAssertEqual(waitingCmdItems.count, 1)
+        if case .single(let single) = waitingCmdItems[0] {
+            XCTAssertEqual(single.stepIndex, 78)
+        } else {
+            XCTFail("Waiting runCommand must remain standalone .single display item")
+        }
+
+        // Completed runCommands group into evidenceGroup with worked duration (Antigravity web parity)
+        let completedCmd1 = CascadeStep(cascadeId: "cid-demo", stepIndex: 81, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c1", commandLine: "gh run view", cwd: "~", exitCode: 0, durationMs: 41000))
+        let completedCmd2 = CascadeStep(cascadeId: "cid-demo", stepIndex: 82, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c2", commandLine: "gh run watch", cwd: "~", exitCode: 0, durationMs: 20000))
+        let groupedCmdItems = CascadeDisplayItem.buildDisplayItems(from: [completedCmd1, completedCmd2])
+        XCTAssertEqual(groupedCmdItems.count, 1)
+        if case .evidenceGroup(_, let steps) = groupedCmdItems[0] {
+            XCTAssertEqual(steps.count, 2)
+            XCTAssertEqual(steps.formatWorkedDuration(), "1m 1s")
+        } else {
+            XCTFail("Completed runCommands must be grouped into evidenceGroup")
+        }
         XCTAssertEqual(cmdStep.runCommand?.commandLine, "go test ./...")
         XCTAssertEqual(cmdStep.requestedInteraction?.kind, .runCommand)
 
