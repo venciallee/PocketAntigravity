@@ -93,7 +93,6 @@ import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
-import dev.antigravity.android.ui.chat.VoiceListeningLanguageBar
 import dev.antigravity.android.ui.chat.formatComposerModelPillName
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -971,12 +970,6 @@ fun AgentsHomeScreen(
                                 val placeholderCopy = tr(
                                     "Ask anything, @ to mention, / for actions",
                                     "随便问点什么，输入 @ 引用，/ 调用指令",
-                                )
-
-                                VoiceListeningLanguageBar(
-                                    controller = voiceController,
-                                    existingDraft = draftText,
-                                    onDraftUpdated = { draftText = it },
                                 )
 
                                 voiceController.errorMessage?.let { voiceErr ->

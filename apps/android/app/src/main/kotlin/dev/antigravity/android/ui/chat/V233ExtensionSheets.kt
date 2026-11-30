@@ -931,7 +931,6 @@ fun VoiceModeSheet(
     }
 
     var turnDraft by remember { mutableStateOf("") }
-    var voiceLanguageMenuExpanded by remember { mutableStateOf(false) }
     val voices = listOf("Kore", "Aoede", "Puck", "Charon", "Fenrir")
 
     Surface(
@@ -1014,39 +1013,6 @@ fun VoiceModeSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val voiceContextHint = remember(turnDraft, orchState.voiceTranscriptTurns) {
-                            buildList {
-                                turnDraft.trim().takeIf { it.isNotEmpty() }?.let(::add)
-                                orchState.voiceTranscriptTurns
-                                    .takeLast(3)
-                                    .map { it.text.trim() }
-                                    .filter { it.isNotEmpty() }
-                                    .forEach(::add)
-                            }.joinToString(" ").ifBlank { null }
-                        }
-                        Box {
-                            AntigravityChip(
-                                label = voiceController.activeLanguageBadgeLabel(appLanguage, voiceContextHint),
-                                selected = true,
-                                onClick = { voiceLanguageMenuExpanded = true },
-                                modifier = Modifier.testTag("menu-voice-language"),
-                            )
-                            VoiceLanguageDropdownMenu(
-                                expanded = voiceLanguageMenuExpanded,
-                                selectedLanguage = voiceController.preferredLanguage,
-                                onDismiss = { voiceLanguageMenuExpanded = false },
-                                onSelect = { chosen ->
-                                    voiceLanguageMenuExpanded = false
-                                    voiceController.selectLanguage(
-                                        language = chosen,
-                                        appLanguage = appLanguage,
-                                        existingDraft = turnDraft,
-                                        contextTextHint = voiceContextHint,
-                                        onDraftUpdated = { turnDraft = it },
-                                    )
-                                },
-                            )
-                        }
                         voices.forEach { voice ->
                             AntigravityChip(
                                 label = voice,

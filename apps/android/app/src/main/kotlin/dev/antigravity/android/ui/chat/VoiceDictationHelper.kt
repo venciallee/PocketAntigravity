@@ -18,26 +18,12 @@ import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,14 +32,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -656,101 +638,6 @@ fun rememberVoiceDictationController(): VoiceDictationController {
     }
 
     return controller
-}
-
-/**
- * Compact active-listening bar shown ONLY while recording/starting (zero idle composer clutter),
- * displaying active recognition language with a 1-tap dropdown switcher.
- */
-@Composable
-internal fun VoiceListeningLanguageBar(
-    controller: VoiceDictationController,
-    existingDraft: String,
-    onDraftUpdated: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    contextTextHint: String? = null,
-) {
-    if (!controller.isRecording && !controller.isStarting) return
-    val colors = LocalAntigravityColors.current
-    val appLanguage = LocalAppLanguage.current
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("composer-voice-listening-bar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(if (controller.isRecording) colors.statusError else colors.accentPeriwinkle),
-        )
-        Text(
-            text = if (controller.isRecording) {
-                appLanguage.t("Listening", "正在聆听")
-            } else {
-                appLanguage.t("Starting microphone...", "正在启动麦克风...")
-            },
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-            color = colors.inkSecondary,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Box {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = colors.surfaceElevated,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { menuExpanded = true }
-                    .testTag("composer-voice-language-menu"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Language,
-                        contentDescription = null,
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = controller.activeLanguageBadgeLabel(appLanguage, contextTextHint),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = colors.accentPeriwinkle,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = appLanguage.t("Switch dictation language", "切换语音识别语言"),
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
-            VoiceLanguageDropdownMenu(
-                expanded = menuExpanded,
-                selectedLanguage = controller.preferredLanguage,
-                onDismiss = { menuExpanded = false },
-                onSelect = { chosen ->
-                    menuExpanded = false
-                    controller.selectLanguage(
-                        language = chosen,
-                        appLanguage = appLanguage,
-                        existingDraft = existingDraft,
-                        contextTextHint = contextTextHint,
-                        onDraftUpdated = onDraftUpdated,
-                    )
-                },
-            )
-        }
-    }
 }
 
 @Composable

@@ -2460,13 +2460,6 @@ private fun ChatComposerCard(
                 )
             }
 
-            VoiceListeningLanguageBar(
-                controller = voiceController,
-                existingDraft = draftText,
-                onDraftUpdated = onDraftChange,
-                contextTextHint = voiceContextHint,
-            )
-
             if (!voiceErrorMessage.isNullOrBlank()) {
                 Text(
                     text = voiceErrorMessage,
