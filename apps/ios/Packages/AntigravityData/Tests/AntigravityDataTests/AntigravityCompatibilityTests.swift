@@ -3419,6 +3419,165 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(snapB.stream, 0)
         XCTAssertEqual(snapB.directCloud, 1)
     }
+
+    @MainActor
+    func testSystemMessageHiddenErrorTerminationAndRetryErrorTurn() async throws {
+        let cid = "348ad168-272c-4af9-9691-f5b2e84832fb"
+
+        // 1. Fresh JSON CORTEX_STEP_TYPE_SYSTEM_MESSAGE decodes as hidden .ephemeralMessage
+        let sysJson: JSONValue = .object([
+            "stepIndex": .int(525),
+            "type": .string("CORTEX_STEP_TYPE_SYSTEM_MESSAGE"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "systemMessage": .object([
+                "content": .string("[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.")
+            ])
+        ])
+        let decodedSys = try XCTUnwrap(
+            AntigravityRPCClient.decodeJSONStep(sysJson, cascadeId: cid, fallbackIndex: 525)
+        )
+        XCTAssertEqual(decodedSys.type, .ephemeralMessage)
+        XCTAssertTrue(decodedSys.isInternalHousekeepingStep)
+        XCTAssertFalse(decodedSys.isUnrecognizedForwardStep)
+        XCTAssertFalse(decodedSys.hasRenderableChatContent)
+
+        // 2. Legacy disk-cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_SYSTEM_MESSAGE & envelope are ALSO hidden
+        let cachedSys = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 525,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+            fallbackSummary: "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart."
+        )
+        let cachedEnvelopeOnly = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 525,
+            type: .unspecified,
+            status: .done,
+            rawTypeName: "STEP_TYPE_119",
+            fallbackSummary: "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart."
+        )
+        XCTAssertTrue(cachedSys.isInternalHousekeepingStep)
+        XCTAssertFalse(cachedSys.hasRenderableChatContent)
+        XCTAssertTrue(cachedEnvelopeOnly.isInternalHousekeepingStep)
+        XCTAssertFalse(cachedEnvelopeOnly.hasRenderableChatContent)
+
+        // 3. Reconciling ERROR_MESSAGE followed by trailing CHECKPOINT immediately stops streaming even inside 60s optimistic window
+        let userStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 524,
+            type: .userInput,
+            status: .done,
+            userInput: "MQ 机制还需要优化吗，要怎么优化"
+        )
+        let errStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 526,
+            type: .errorMessage,
+            status: .error,
+            errorMessage: ErrorMessagePayload(
+                message: "Agent execution terminated due to error.",
+                detail: "HTTP 400 Bad Request: User location is not supported for the API use.",
+                errorCode: "400"
+            )
+        )
+        let trailingCheckpoint = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 527,
+            type: .checkpoint,
+            status: .done
+        )
+        let turnSteps = [userStep, decodedSys, errStep, trailingCheckpoint]
+        let displayItems = CascadeDisplayItem.buildDisplayItems(from: turnSteps)
+        XCTAssertEqual(displayItems.count, 2, "Only USER_INPUT and ERROR_MESSAGE should appear in displayItems")
+
+        let staleTaskBoundary = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 525,
+            type: .taskBoundary,
+            status: .inProgress
+        )
+        let turnStepsWithStaleInProgress = [userStep, staleTaskBoundary, decodedSys, errStep, trailingCheckpoint]
+        let reconciledWithStale = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: turnStepsWithStaleInProgress,
+            withinOptimisticSendWindow: true
+        )
+        XCTAssertEqual(reconciledWithStale.status, .error)
+        XCTAssertFalse(reconciledWithStale.stillActive)
+        XCTAssertTrue(CascadeStep.canRetryErrorStep(in: turnStepsWithStaleInProgress, errorStepIndex: 526))
+
+        let reconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
+            currentStatus: .inProgress,
+            remoteSteps: turnSteps,
+            withinOptimisticSendWindow: true
+        )
+        XCTAssertEqual(reconciled.status, .error)
+        XCTAssertFalse(reconciled.stillActive)
+        XCTAssertTrue(CascadeStep.canRetryErrorStep(in: turnSteps, errorStepIndex: 526))
+        XCTAssertEqual(
+            CascadeStep.resolveErrorTurnRetryPrompt(in: turnSteps, errorStepIndex: 526),
+            "MQ 机制还需要优化吗，要怎么优化"
+        )
+        XCTAssertTrue(errStep.formatErrorDebugInfo().contains("Error ID: \(cid)-526"))
+
+        // 4. applyKmpLiveChatUpdate clears optimistic window & stops isCascadeStreaming immediately on ERROR_MESSAGE
+        let host = RemoteHostInstance(
+            instanceId: "host-err-test",
+            hostname: "MacBook-Pro",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42424")!,
+            isOnline: true
+        )
+        let summary = CascadeSummary(
+            cascadeId: cid,
+            title: "Slardar Tag",
+            projectSlug: "slardar_app_ai",
+            workspaceUri: "file:///Users/dev/slardar_app_ai",
+            branchName: "feat/support_slardar_pc",
+            status: .inProgress,
+            stepCount: 525,
+            currentStepIndex: 525,
+            totalSteps: 525,
+            updatedAt: Date(),
+            relativeTimeLabel: "now",
+            statusSubtitle: "Running...",
+            isPinned: false,
+            isArchived: false,
+            isUnread: false,
+            modelLabel: "Gemini 4 Neon"
+        )
+        let store = AntigravitySessionStore(
+            activeHost: host,
+            summaries: [summary],
+            activeCascadeId: cid,
+            stepsByCascadeId: [cid: [userStep]],
+            createInitialRPCClient: false
+        )
+        store.optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(60)
+        XCTAssertTrue(store.isCascadeStreaming)
+
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: turnSteps,
+                totalLength: 528,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        XCTAssertEqual(store.summaries.first?.status, .error)
+        XCTAssertFalse(store.isCascadeStreaming, "isCascadeStreaming must flip to false immediately on ERROR_MESSAGE arrival")
+        XCTAssertNil(store.optimisticActiveUntilByCascadeId[cid])
+
+        // 5. retryErrorTurn re-sends the failed user prompt while preserving any composer draft text
+        store.composerDraftText = "keep my draft"
+        store.retryErrorTurn(forErrorStepIndex: 526)
+        XCTAssertEqual(store.composerDraftText, "keep my draft")
+        let appendedUserStep = store.activeSteps.last(where: { $0.type == .userInput })
+        XCTAssertEqual(appendedUserStep?.userInput, "MQ 机制还需要优化吗，要怎么优化")
+    }
 }
 
 // MARK: - Swift 6 Strict-Concurrency Mock URLProtocol Helpers

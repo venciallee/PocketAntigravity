@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeviceHub
 import androidx.compose.material.icons.rounded.Dns
@@ -87,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1095,6 +1097,27 @@ fun CascadeChatScreen(
                                             )
                                         }
                                     },
+                                    canRetryError = !isCascadeStreaming &&
+                                        CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
+                                    onRetryErrorTurn = {
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            runCatching {
+                                                coordinator.retryErrorTurn(
+                                                    cascadeId = activeCascadeId,
+                                                    errorStepIndex = step.stepIndex,
+                                                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                                                    modelId = settingsState.selectedModelId,
+                                                    effort = settingsState.selectedEffort,
+                                                    mode = settingsState.selectedMode,
+                                                    agentPersona = settingsState.selectedAgentPersona,
+                                                    isCloud = resolvedIsCloud,
+                                                    cloudProjectId = activeSummary?.cloudProjectId,
+                                                    permissionPreset = activePermissionPreset,
+                                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                                )
+                                            }
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -1134,6 +1157,8 @@ private fun CascadeStepItemView(
     onApproveCommand: () -> Unit,
     onDenyCommand: () -> Unit,
     onStopSubagent: (String) -> Unit,
+    canRetryError: Boolean = false,
+    onRetryErrorTurn: () -> Unit = {},
 ) {
     when {
         // 1. Run Command Approval / Output Card (must take precedence over generic fallback gate)
@@ -1156,7 +1181,11 @@ private fun CascadeStepItemView(
 
         // 3. First-Class Error Message Step Card (CORTEX_STEP_TYPE_ERROR_MESSAGE)
         step.isErrorMessageStep -> {
-            ErrorMessageStepCard(step = step)
+            ErrorMessageStepCard(
+                step = step,
+                canRetry = canRetryError,
+                onRetry = onRetryErrorTurn,
+            )
         }
 
         // 4. Forward-Compatible Unknown Step Card (non-waiting)
@@ -1791,9 +1820,16 @@ private fun GenericFallbackInteractionCard(
  * (including legacy offline-cached steps decoded before explicit `errorMessage` support).
  */
 @Composable
-private fun ErrorMessageStepCard(step: CascadeStep) {
+private fun ErrorMessageStepCard(
+    step: CascadeStep,
+    canRetry: Boolean = false,
+    onRetry: () -> Unit = {},
+) {
     val colors = LocalAntigravityColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var isDetailExpanded by remember(step.id) { mutableStateOf(false) }
+    var didCopyDebugInfo by remember(step.id) { mutableStateOf(false) }
 
     val primaryMessage = remember(step.errorMessage, step.fallbackSummary, step.plannerResponse) {
         listOf(
@@ -1923,6 +1959,87 @@ private fun ErrorMessageStepCard(step: CascadeStep) {
                         color = colors.inkSecondary,
                         modifier = Modifier.padding(8.dp),
                     )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = colors.surfaceSubtleBox,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        val payload = step.formatErrorDebugInfo()
+                        if (payload.isNotEmpty()) {
+                            val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Error Debug Info", payload))
+                            didCopyDebugInfo = true
+                            scope.launch {
+                                delay(1_500L)
+                                didCopyDebugInfo = false
+                            }
+                        }
+                    }
+                    .testTag("btn-step-error-copy-${step.stepIndex}"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = if (didCopyDebugInfo) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (didCopyDebugInfo) {
+                            tr("Copied", "已复制")
+                        } else {
+                            tr("Copy debug info", "复制调试信息")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            if (canRetry) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.accentPeriwinkle,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onRetry)
+                        .testTag("btn-step-error-retry-${step.stepIndex}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = tr("Retry", "重试"),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                    }
                 }
             }
         }
