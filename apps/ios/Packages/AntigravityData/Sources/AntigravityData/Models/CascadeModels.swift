@@ -904,11 +904,11 @@ public extension Array where Element == CascadeStep {
         let sumSec = (totalMs / 1000) + Int(thinkSec)
         let timeDiffSec: Int
         if count >= 2, let first = first?.createdAt, let last = last?.createdAt {
-            timeDiffSec = max(0, Int(last.timeIntervalSince(first)))
+            timeDiffSec = Swift.max(0, Int(last.timeIntervalSince(first)))
         } else {
             timeDiffSec = 0
         }
-        return max(1, max(sumSec, timeDiffSec))
+        return Swift.max(1, Swift.max(sumSec, timeDiffSec))
     }
 
     func formatWorkedDuration() -> String {

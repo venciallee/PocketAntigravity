@@ -2527,8 +2527,8 @@ final class AntigravityProtocolTests: XCTestCase {
         }
 
         // Completed runCommands group into evidenceGroup with worked duration (Antigravity web parity)
-        let completedCmd1 = CascadeStep(cascadeId: "cid-dsh", stepIndex: 81, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c1", commandLine: "gh run view", cwd: "~", durationMs: 41000, exitCode: 0))
-        let completedCmd2 = CascadeStep(cascadeId: "cid-dsh", stepIndex: 82, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c2", commandLine: "gh run watch", cwd: "~", durationMs: 20000, exitCode: 0))
+        let completedCmd1 = CascadeStep(cascadeId: "cid-dsh", stepIndex: 81, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c1", commandLine: "gh run view", cwd: "~", exitCode: 0, durationMs: 41000))
+        let completedCmd2 = CascadeStep(cascadeId: "cid-dsh", stepIndex: 82, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c2", commandLine: "gh run watch", cwd: "~", exitCode: 0, durationMs: 20000))
         let groupedCmdItems = CascadeDisplayItem.buildDisplayItems(from: [completedCmd1, completedCmd2])
         XCTAssertEqual(groupedCmdItems.count, 1)
         if case .evidenceGroup(_, let steps) = groupedCmdItems[0] {
