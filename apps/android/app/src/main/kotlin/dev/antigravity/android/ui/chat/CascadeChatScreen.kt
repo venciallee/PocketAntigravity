@@ -671,7 +671,7 @@ fun CascadeChatScreen(
             } else if (!coordinator.isVerificationMode && displayItems.isEmpty()) {
                 if (!isShowingHistoryLoadPill) {
                     val isNoInternet = connectionState.hasPairedBackend && !connectionState.isDeviceNetworkReachable
-                    val isOfflinePaired = connectionState.hasPairedBackend && !isActiveSessionHostOnline
+                    val isOfflinePaired = !resolvedIsCloud && connectionState.hasPairedBackend && !isActiveSessionHostOnline
                     val isBrandNewEmpty = activeCascadeId.startsWith("cascade-new-") ||
                         (activeSummary == null && chatState.activeSteps.isEmpty()) ||
                         (activeSummary != null &&

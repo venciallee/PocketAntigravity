@@ -110,8 +110,8 @@ public data class ConnectionState(
         return when (scope) {
             is AgentsHostFilterScope.LocalHost -> isLocalHostOnline(scope.id, scope.name)
             AgentsHostFilterScope.AntigravityCloud -> {
-                if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && availableRelayInstances.isNotEmpty()) {
-                    availableRelayInstances.any { it.status.isReachable }
+                if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                    true
                 } else {
                     isConnected
                 }

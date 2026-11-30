@@ -163,6 +163,37 @@ public class ConversationSyncStore(
         }
     }
 
+    /**
+     * Non-blocking background pagination (`boq-jetski` `backfillWalk`) that merges older pages of
+     * Direct OnePlatform Cloud conversations without delaying handshake or first paint.
+     */
+    @Throws(Throwable::class)
+    public suspend fun backfillRemainingCloudPagesIfNeeded(
+        client: AntigravityKmpRpcClient,
+        host: RemoteHostInstance,
+    ) {
+        if (host.channel != RemoteConnectionChannel.CLOUD_RELAY) return
+        for (page in 0 until 2) {
+            if (!client.hasPendingCloudConversationsPage()) break
+            val extra = client.fetchNextCloudConversationsPageIfAvailable(pageSize = 100)
+            if (extra.isEmpty()) break
+            mergeAndPersist(
+                host = host,
+                incomingWorkspaces = emptyList(),
+                incomingSummaries = extra,
+                incomingCloudProjects = emptyList(),
+                refreshedHostKeys = emptySet(),
+            )
+            val snapshot = _state.value
+            persistShards(
+                host = host,
+                summaries = snapshot.summaries,
+                projects = snapshot.projects,
+                refreshedHostKeys = setOf("cloud"),
+            )
+        }
+    }
+
     public fun startSummarySubscriptionStream(
         client: AntigravityKmpRpcClient,
         host: RemoteHostInstance,

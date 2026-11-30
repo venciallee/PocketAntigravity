@@ -4150,6 +4150,256 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertTrue(store.isConnectingToBackend, "Automatic reconnectNow must NOT cancel or replace an active handshake")
         XCTAssertEqual(store.connectionStatusText, "Handshaking...")
     }
+
+    @MainActor
+    func testChromeRemoteControlCloudParityAuthoritativeHexIdTailFirstRetryAndFastOfflineFail() async throws {
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbVarint(_ field: Int, _ value: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, value))))
+            return out
+        }
+        func pbStr(_ field: Int, _ value: String) -> Data { pbLen(field, Data(value.utf8)) }
+
+        final class ChromeParityBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var listConvCalls = 0
+            var hex1GetAttempts = 0
+            var hex2GetAttempts = 0
+            var relayHits = 0
+            var getBodies: [Data] = []
+            var sendBodies: [Data] = []
+            var cancelBodies: [Data] = []
+            var streamedUpdates: [KmpLiveChatUpdate] = []
+
+            func nextListCall() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                listConvCalls += 1
+                return listConvCalls
+            }
+            func recordGet(_ body: Data, isHex1: Bool, isHex2: Bool) -> Int {
+                lock.lock(); defer { lock.unlock() }
+                getBodies.append(body)
+                if isHex1 {
+                    hex1GetAttempts += 1
+                    return hex1GetAttempts
+                }
+                if isHex2 {
+                    hex2GetAttempts += 1
+                    return hex2GetAttempts
+                }
+                return 0
+            }
+            func recordSend(_ body: Data) {
+                lock.lock(); defer { lock.unlock() }
+                sendBodies.append(body)
+            }
+            func recordCancel(_ body: Data) {
+                lock.lock(); defer { lock.unlock() }
+                cancelBodies.append(body)
+            }
+            func recordRelay() {
+                lock.lock(); defer { lock.unlock() }
+                relayHits += 1
+            }
+            func recordStream(_ upd: KmpLiveChatUpdate) {
+                lock.lock(); defer { lock.unlock() }
+                streamedUpdates.append(upd)
+            }
+        }
+
+        let cloudProjId = "proj-swift-chrome-1"
+        let qualifiedId = "v1/default/jetski_remote_agents_3p_devbox/47c64272-a9c9-4550-bff8-eedc26f4e897"
+        let hexId1 = "5b6ff006d7c7b62eed25f8029806eef1"
+        let hexId2 = "5b6ff006d7c7b62eed25f8029806eef2"
+
+        let projectProto = pbStr(1, cloudProjId) + pbStr(2, "PocketAntigravity")
+        let listProjectsResp = pbLen(1, projectProto)
+
+        let convQualified = pbStr(1, "Qualified Cloud Chat")
+            + pbVarint(2, 18)
+            + pbLen(3, pbVarint(1, 1_740_001_000))
+            + pbStr(4, qualifiedId)
+            + pbVarint(5, 1)
+            + pbLen(15, pbStr(1, "Qualified Cloud Chat") + pbStr(23, cloudProjId))
+        let convHex1 = pbStr(1, "Slashless Hex Cloud Chat 1")
+            + pbVarint(2, 95)
+            + pbLen(3, pbVarint(1, 1_740_000_900))
+            + pbStr(4, hexId1)
+            + pbVarint(5, 1)
+            + pbLen(15, pbStr(1, "Slashless Hex Cloud Chat 1") + pbStr(23, cloudProjId))
+        let convHex2 = pbStr(1, "Slashless Hex Cloud Chat 2")
+            + pbVarint(2, 14)
+            + pbLen(3, pbVarint(1, 1_740_000_800))
+            + pbStr(4, hexId2)
+            + pbVarint(5, 1)
+            + pbLen(15, pbStr(1, "Slashless Hex Cloud Chat 2") + pbStr(23, cloudProjId))
+
+        let listPage1Resp = pbLen(1, convQualified) + pbLen(1, convHex1) + pbStr(2, "page-2")
+        let listPage2Resp = pbLen(1, convHex2)
+
+        let stepBytes = pbVarint(1, 15) + pbVarint(4, 3) + pbLen(20, pbStr(1, "Hydrated via Swift Tail-First Page 0"))
+        let stepsUpdate = pbLen(1, Data(ProtobufStepCodec.encodeVarint(0))) + pbLen(2, stepBytes) + pbVarint(3, 1)
+        let agentUpdate = pbStr(1, hexId1) + pbVarint(3, 1) + pbLen(7, pbLen(1, stepsUpdate))
+        let getConvHex1Resp = pbStr(1, hexId1) + pbLen(2, agentUpdate)
+
+        let streamMsg = pbLen(1, agentUpdate) + pbStr(2, "resume-swift-1")
+        let pbStreamBytes = pbLen(1, streamMsg) + pbLen(2, pbVarint(1, 0))
+        let sendHex1Resp = pbStr(1, hexId1)
+
+        let box = ChromeParityBox()
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let body = CompatMockURLProtocol.readBody(from: req)
+            let bodyStr = String(decoding: body, as: UTF8.self)
+            if req.url?.host == "aicode.clients6.google.com" {
+                let rpc = (path as NSString).lastPathComponent
+                switch rpc {
+                case "ListProjects":
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, listProjectsResp)
+                case "ListConversations":
+                    let callNo = box.nextListCall()
+                    let payload = (bodyStr.contains("page-2") || callNo >= 2) ? listPage2Resp : listPage1Resp
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, payload)
+                case "GetConversation":
+                    let isHex1 = bodyStr.contains(hexId1)
+                    let isHex2 = bodyStr.contains(hexId2)
+                    let attempt = box.recordGet(body, isHex1: isHex1, isHex2: isHex2)
+                    if isHex1 {
+                        if attempt == 1 {
+                            throw URLError(.timedOut)
+                        }
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                        return (resp, getConvHex1Resp)
+                    } else if isHex2 {
+                        throw URLError(.timedOut)
+                    } else {
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                        return (resp, Data())
+                    }
+                case "SendUserCascadeMessage":
+                    box.recordSend(body)
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, sendHex1Resp)
+                case "CancelCascade":
+                    box.recordCancel(body)
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, Data())
+                case "StreamAgentStateUpdates":
+                    let resp = HTTPURLResponse(
+                        url: req.url!,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "text/plain",
+                            "X-Goog-Safety-Encoding": "base64",
+                            "X-Goog-Safety-Content-Type": "application/x-protobuf"
+                        ]
+                    )!
+                    return (resp, Data(pbStreamBytes.base64EncodedString().utf8))
+                default:
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, Data())
+                }
+            }
+            if path.hasSuffix("/ListInstances") {
+                let offlineJspb = """
+                [[["offline-1",["Mac Mini","2.34.0",true],2,[1740000000,0]],["offline-2",["MacBook Pro","2.34.0",true],2,[1740000000,0]]],2]
+                """
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(offlineJspb.utf8))
+            }
+            box.recordRelay()
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data("Mac offline".utf8))
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-1",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-1")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+
+        // 1. Cold-start handshake fetches Page 1 concurrently with ListInstances
+        let handshake = try await client.verifyConnection()
+        XCTAssertFalse(handshake.isSelectedHostOnline)
+        XCTAssertEqual(box.listConvCalls, 1)
+        XCTAssertEqual(handshake.summaries.count, 2)
+        let pendingAfterHandshake = await client.hasPendingCloudConversationsPage()
+        XCTAssertTrue(pendingAfterHandshake)
+
+        // 2. Background Page 2 backfill
+        let page2 = await client.fetchNextCloudConversationsPageIfAvailable()
+        XCTAssertEqual(page2.map(\.cascadeId), [hexId2])
+        let pendingAfterPage2 = await client.hasPendingCloudConversationsPage()
+        XCTAssertFalse(pendingAfterPage2)
+
+        // 3. Authoritative hexId1 sends verbatim with pageSize=60 (0x18, 0x3C), retries 1x on timeout, and succeeds
+        let steps = try await client.fetchAllTrajectorySteps(
+            cascadeId: hexId1,
+            knownStepCount: 95,
+            isCloud: true
+        )
+        XCTAssertEqual(steps.count, 1)
+        XCTAssertEqual(steps.first?.plannerResponse?.response, "Hydrated via Swift Tail-First Page 0")
+        XCTAssertEqual(box.hex1GetAttempts, 2)
+        for reqBody in box.getBodies {
+            let s = String(decoding: reqBody, as: UTF8.self)
+            XCTAssertFalse(s.contains("jetski_remote_agents_3p"))
+            let bytes = [UInt8](reqBody)
+            let hasPageSize60 = (0..<max(0, bytes.count - 1)).contains { bytes[$0] == 0x18 && bytes[$0 + 1] == 0x3C }
+            XCTAssertTrue(hasPageSize60, "Cold Page 0 must pass Tail-First pageSize = 60")
+        }
+
+        // 4. 1-hop Direct OnePlatform StreamAgentStateUpdates in Swift-URLSession
+        let handledDirect = try await client.subscribeAgentStateStreamDirectCloud(
+            cascadeId: hexId1,
+            initialSteps: steps
+        ) { upd in
+            box.recordStream(upd)
+        }
+        XCTAssertTrue(handledDirect)
+        XCTAssertFalse(box.streamedUpdates.isEmpty)
+
+        // 5. Verbatim SendUserCascadeMessage & CancelCascade + fast 504 offline fail on hexId2
+        try await client.sendUserCascadeMessage(
+            cascadeId: hexId1,
+            message: "Ship fix",
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: true
+        )
+        try await client.cancelCascadeInvocation(cascadeId: hexId1)
+        XCTAssertEqual(box.sendBodies.count, 1)
+        XCTAssertFalse(String(decoding: box.sendBodies[0], as: UTF8.self).contains("jetski_remote_agents_3p"))
+        XCTAssertEqual(box.cancelBodies.count, 1)
+        XCTAssertFalse(String(decoding: box.cancelBodies[0], as: UTF8.self).contains("jetski_remote_agents_3p"))
+
+        do {
+            _ = try await client.fetchAllTrajectorySteps(cascadeId: hexId2, knownStepCount: 14, isCloud: true)
+            XCTFail("Expected HTTP 504 Cloud timeout")
+        } catch let AntigravityRPCError.httpError(code, body) {
+            XCTAssertEqual(code, 504)
+            XCTAssertTrue(body.contains("Antigravity Cloud timed out"))
+        }
+        XCTAssertEqual(box.hex2GetAttempts, 2)
+        XCTAssertEqual(box.relayHits, 0)
+    }
 }
 
 // MARK: - Swift 6 Strict-Concurrency Mock URLProtocol Helpers

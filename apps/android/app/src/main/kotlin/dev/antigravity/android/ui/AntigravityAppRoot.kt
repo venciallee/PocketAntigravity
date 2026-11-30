@@ -269,11 +269,19 @@ fun AntigravityAppRoot(
     val hasAnyReachableRelayHost = remember(connectionState.availableRelayInstances) {
         connectionState.availableRelayInstances.any { it.status.isReachable }
     }
+    val isCloudChatActive = remember(activeChatRouteId, activeChatSummary, syncState.projects) {
+        activeChatRouteId != null && isCloudConversation(activeChatRouteId, activeChatSummary)
+    }
+    val canSyncCloudDirectly = isCloudChatActive &&
+        connectionState.hasPairedBackend &&
+        connectionState.isDeviceNetworkReachable &&
+        connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY
     var lastHandledStepRetryNonce by remember { mutableStateOf(0) }
     LaunchedEffect(
         activeChatRouteId,
         connectionState.isConnected,
         hasAnyReachableRelayHost,
+        canSyncCloudDirectly,
         stepSyncRetryNonce,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
@@ -288,7 +296,12 @@ fun AntigravityAppRoot(
         val hasExistingSteps = !chatState.stepsByCascadeId[cid].isNullOrEmpty()
         runCatching {
             if (isManualRetry || !hasExistingSteps) {
-                if (isManualRetry && !connectionState.isConnected && !hasAnyReachableRelayHost && connectionState.hasPairedBackend) {
+                if (isManualRetry &&
+                    !resolvedIsCloud &&
+                    !connectionState.isConnected &&
+                    !hasAnyReachableRelayHost &&
+                    connectionState.hasPairedBackend
+                ) {
                     runCatching { coordinator.reconnectNow() }
                 }
                 coordinator.forceSyncSteps(
@@ -316,7 +329,7 @@ fun AntigravityAppRoot(
         val cid = activeChatRouteId ?: return@LaunchedEffect
         if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
         if (coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) return@LaunchedEffect
-        if (!connectionState.isConnected && !hasAnyReachableRelayHost) return@LaunchedEffect
+        if (!connectionState.isConnected && !hasAnyReachableRelayHost && !canSyncCloudDirectly) return@LaunchedEffect
         val summary = activeChatSummary ?: return@LaunchedEffect
         if (coordinator.chatState.value.isLoadingSteps) return@LaunchedEffect
         val loadedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
@@ -354,7 +367,7 @@ fun AntigravityAppRoot(
     val shouldRunLiveChatStream = !coordinator.isVerificationMode &&
         !activeChatRouteId.isNullOrBlank() &&
         !activeChatRouteId.startsWith("cascade-new-") &&
-        connectionState.isConnected &&
+        (connectionState.isConnected || canSyncCloudDirectly) &&
         !isInitialUncachedChatLoad
 
     DisposableEffect(activeChatRouteId, shouldRunLiveChatStream) {

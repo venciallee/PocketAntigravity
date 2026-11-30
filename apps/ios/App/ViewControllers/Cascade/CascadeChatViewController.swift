@@ -80,8 +80,8 @@ public struct CascadeChatViewController: View {
         if isActiveSessionCloud {
             guard store.hasPairedBackend else { return true }
             guard store.isDeviceNetworkReachable else { return false }
-            if store.activeHost.channel == .cloudRelay && !store.availableRelayInstances.isEmpty {
-                return store.availableRelayInstances.contains(where: \.status.isReachable)
+            if store.activeHost.channel == .cloudRelay {
+                return true
             }
             return store.isLiveBackendConnected && store.activeHost.isOnline
         }

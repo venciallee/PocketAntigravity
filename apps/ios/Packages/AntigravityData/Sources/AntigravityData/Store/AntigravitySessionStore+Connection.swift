@@ -1015,7 +1015,8 @@ extension AntigravitySessionStore {
                     resolvedInstanceUuid: finalUuid,
                     authUser: finalAuthUser,
                     relayApiKey: finalRelayApiKey,
-                    relayInstances: handshake.availableRelayInstances
+                    relayInstances: handshake.availableRelayInstances,
+                    cloudConversationIds: handshake.summaries.filter(\.isCloud).map(\.cascadeId)
                 )
             }
 
@@ -2513,10 +2514,14 @@ extension AntigravitySessionStore {
         }
 
         let keysToPersist = refreshedHostKeys
+        let isCloudRelay = updatedHost.channel == .cloudRelay
         let needsDeferredInitialSync = hostOnline && (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty && handshake.workspaces.isEmpty))
         Task { [weak self] in
             if !keysToPersist.isEmpty {
                 await self?.persistHostProjections(refreshedHostKeys: keysToPersist)
+            }
+            if isCloudRelay {
+                await self?.backfillNextCloudConversationsPageIfNeeded()
             }
             if needsDeferredInitialSync {
                 await self?.refreshWorkspacesAndSummaries(
@@ -2529,12 +2534,14 @@ extension AntigravitySessionStore {
                 await self?.refreshModelCatalog()
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()
+            } else if isCloudRelay {
+                await self?.refreshAutomations()
             }
         }
 
         startSummarySubscriptionStream()
         let canSyncActiveChat = hostOnline
-            || (isActiveSessionCloud && availableRelayInstances.contains(where: \.status.isReachable))
+            || (isActiveSessionCloud && isCloudRelay && isDeviceNetworkReachable)
         if canSyncActiveChat && !activeCascadeId.isEmpty && activeRoute == .cascadeChat(activeCascadeId) {
             syncStepsForCascade(
                 activeCascadeId,
