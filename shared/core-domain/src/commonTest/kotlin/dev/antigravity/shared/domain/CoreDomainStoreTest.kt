@@ -2867,6 +2867,152 @@ class CoreDomainStoreTest {
             assertEquals(0, relayCalls)
         }
     }
+
+    @Test
+    fun testCloudScopeAndSummariesStayOnlineWhenAllPairedDesktopMacsAreOffline() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+
+            val cloudProjId = "proj-domain-online-1"
+            val hexPage1Id = "5b6ff006d7c7b62eed25f8029806aa01"
+            val hexPage2Id = "5b6ff006d7c7b62eed25f8029806aa02"
+            val projectProto = pbStr(1, cloudProjId) + pbStr(2, "PocketAntigravity")
+            val conv1 = pbStr(1, "Cloud Chat Page 1") +
+                pbVarint(2, 8L) +
+                pbLen(3, pbVarint(1, 1_740_002_000L)) +
+                pbStr(4, hexPage1Id) +
+                pbVarint(5, 1L) +
+                pbLen(15, pbStr(1, "Cloud Chat Page 1") + pbStr(23, cloudProjId))
+            val conv2 = pbStr(1, "Cloud Chat Page 2") +
+                pbVarint(2, 4L) +
+                pbLen(3, pbVarint(1, 1_740_001_500L)) +
+                pbStr(4, hexPage2Id) +
+                pbVarint(5, 1L) +
+                pbLen(15, pbStr(1, "Cloud Chat Page 2") + pbStr(23, cloudProjId))
+
+            val listCallsMutex = Mutex()
+            var listCalls = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        when (path.substringAfterLast('/')) {
+                            "ListProjects" -> respond(pbLen(1, projectProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "ListConversations" -> {
+                                val callNo = listCallsMutex.withLock {
+                                    listCalls += 1
+                                    listCalls
+                                }
+                                val payload = if (bytes.decodeToString().contains("page-2") || callNo >= 2) {
+                                    pbLen(1, conv2)
+                                } else {
+                                    pbLen(1, conv1) + pbStr(2, "page-2")
+                                }
+                                respond(payload, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        val offlineJspb = """[[["offline-mac-1",["Mac Mini","2.34.0",true],2,[1740000000,0]]],3]"""
+                        respond(offlineJspb, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    }
+                    else -> respond("Mac offline", HttpStatusCode.ServiceUnavailable)
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            storage.saveHostShards(
+                listOf(
+                    HostProjectionShard(
+                        hostKey = "host:offline-mac-1",
+                        instanceId = "offline-mac-1",
+                        hostname = "Mac Mini",
+                        summaries = listOf(
+                            CascadeSummary(
+                                cascadeId = "local-mac-chat-1",
+                                title = "Offline Mac Work",
+                                projectSlug = "mac-repo",
+                                workspaceUri = "file:///Users/dev/mac-repo",
+                                status = CortexStepStatus.DONE,
+                                stepCount = 6,
+                                isCloud = false,
+                                originInstanceUuid = "offline-mac-1",
+                                originHostName = "Mac Mini",
+                            )
+                        ),
+                        projects = emptyList(),
+                    )
+                )
+            )
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.conversationSyncStore.hydrateFromCache()
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/offline-mac-1",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = "offline-mac-1",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                hostName = "Mac Mini",
+                startSummaryStream = false,
+            )
+
+            // Wait briefly for post-handshake Page 2 background backfill
+            for (i in 0 until 30) {
+                if (coordinator.syncState.value.summaries.any { it.cascadeId == hexPage2Id }) break
+                delay(25L)
+            }
+
+            // 1. AntigravityCloud scope and Cloud summaries MUST report Online even though all Desktop Macs are DISCONNECTED
+            assertTrue(
+                coordinator.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud),
+                "AntigravityCloud scope must stay Online on CLOUD_RELAY when all paired Desktop Macs are offline",
+            )
+            assertFalse(
+                coordinator.isLocalHostOnline("offline-mac-1", "Mac Mini"),
+                "Offline Desktop Mac must still accurately report Offline",
+            )
+
+            val cloudSummary1 = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == hexPage1Id }
+            val cloudSummary2 = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == hexPage2Id }
+            val localSummary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == "local-mac-chat-1" }
+            assertNotNull(cloudSummary1)
+            assertNotNull(cloudSummary2, "Background Page 2 Cloud conversation backfill must merge automatically")
+            assertNotNull(localSummary)
+            assertTrue(coordinator.isHostOnlineForSummary(cloudSummary1))
+            assertTrue(coordinator.isHostOnlineForSummary(cloudSummary2))
+            assertFalse(coordinator.isHostOnlineForSummary(localSummary))
+        }
+    }
 }
 
 

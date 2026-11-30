@@ -88,8 +88,8 @@ public struct AgentsHomeViewController: View {
         switch selectedHost {
         case .antigravityCloud:
             guard store.isDeviceNetworkReachable else { return false }
-            if store.activeHost.channel == .cloudRelay && !store.availableRelayInstances.isEmpty {
-                return store.availableRelayInstances.contains(where: \.status.isReachable)
+            if store.activeHost.channel == .cloudRelay {
+                return true
             }
             return !store.hasPairedBackend || store.isLiveBackendConnected
         case .localHost(let id, let name):

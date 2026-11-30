@@ -1595,16 +1595,27 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-chat-reload-empty").performClick()
         assertEquals(1, retryTapCount)
 
-        // 2. When all Desktop Relay hosts go offline, Cloud conversation must truthfully show offline card + Retry
+        // 2. When all Desktop Relay hosts go offline, Cloud conversation stays Online via Direct OnePlatform
+        // (matching Chrome Remote Control) and keeps the Reload recovery card rather than falsely claiming Desktop offline
         coordinator.connectionStore.markInstanceOffline(
             instanceUuid = hostUuid,
             errorMessage = "MacBook Pro is offline",
         )
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat-empty-history-card").assertIsDisplayed()
-        composeRule.onNodeWithText("Antigravity Desktop host offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("No conversation history loaded", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-chat-reload-empty").performClick()
         assertEquals(2, retryTapCount)
+
+        // 3. When mobile device loses internet, Cloud conversation truthfully shows No internet connection + Retry
+        coordinator.connectionStore.onNetworkStatusChanged(
+            dev.antigravity.shared.platform.NetworkReachabilityStatus.Unsatisfied
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-empty-history-card").assertIsDisplayed()
+        composeRule.onNodeWithText("No internet connection", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-chat-reload-empty").performClick()
+        assertEquals(3, retryTapCount)
     }
 
     @Test

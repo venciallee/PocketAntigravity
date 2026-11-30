@@ -19,6 +19,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -4086,5 +4088,201 @@ class AdaptiveTrajectorySyncTest {
         val status = frames[1] as DirectOnePlatformCodec.PbStreamFrameParser.Frame.Status
         assertEquals(5, status.status.code)
         assertEquals("404", status.status.message)
+    }
+
+    @Test
+    fun testChromeRemoteControlCloudParityAuthoritativeHexIdTailFirstRetryAndSinglePageBackfill() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+
+            val cloudProjId = "proj-chrome-parity-1"
+            val qualifiedId = "v1/default/jetski_remote_agents_3p_devbox/47c64272-a9c9-4550-bff8-eedc26f4e897"
+            val hexId1 = "5b6ff006d7c7b62eed25f8029806eef1"
+            val hexId2 = "5b6ff006d7c7b62eed25f8029806eef2"
+
+            val repoResMsg = pbStr(1, "github") +
+                pbStr(2, "venciallee/PocketAntigravity") +
+                pbStr(3, "venciallee/PocketAntigravity") +
+                pbStr(13, "main")
+            val projectProto = pbStr(1, cloudProjId) + pbStr(2, "PocketAntigravity") + pbLen(5, repoResMsg)
+            val listProjectsResp = pbLen(1, projectProto)
+
+            val convQualified = pbStr(1, "Qualified Cloud Chat") +
+                pbVarint(2, 18L) +
+                pbLen(3, pbVarint(1, 1_740_001_000L)) +
+                pbStr(4, qualifiedId) +
+                pbVarint(5, 1L) +
+                pbLen(15, pbStr(1, "Qualified Cloud Chat") + pbStr(23, cloudProjId))
+            val convHex1 = pbStr(1, "Slashless Hex Cloud Chat 1") +
+                pbVarint(2, 95L) +
+                pbLen(3, pbVarint(1, 1_740_000_900L)) +
+                pbStr(4, hexId1) +
+                pbVarint(5, 1L) +
+                pbLen(15, pbStr(1, "Slashless Hex Cloud Chat 1") + pbStr(23, cloudProjId))
+            val convHex2 = pbStr(1, "Slashless Hex Cloud Chat 2") +
+                pbVarint(2, 14L) +
+                pbLen(3, pbVarint(1, 1_740_000_800L)) +
+                pbStr(4, hexId2) +
+                pbVarint(5, 1L) +
+                pbLen(15, pbStr(1, "Slashless Hex Cloud Chat 2") + pbStr(23, cloudProjId))
+
+            val listPage1Resp = pbLen(1, convQualified) + pbLen(1, convHex1) + pbStr(2, "page-2")
+            val listPage2Resp = pbLen(1, convHex2)
+
+            val stepBytes = pbVarint(1, 15L) + pbVarint(4, 3L) + pbLen(20, pbStr(1, "Hydrated via Tail-First Page 0"))
+            val stepsUpdate = pbLen(1, ProtobufStepCodec.encodeVarint(0UL)) + pbLen(2, stepBytes) + pbVarint(3, 1L)
+            val agentUpdate = pbStr(1, hexId1) + pbVarint(3, 1L) + pbLen(7, pbLen(1, stepsUpdate))
+            val getConvHex1Resp = pbStr(1, hexId1) + pbLen(2, agentUpdate)
+
+            val mutex = kotlinx.coroutines.sync.Mutex()
+            var listConvCalls = 0
+            val getConvBodies = mutableListOf<ByteArray>()
+            val sendBodies = mutableListOf<ByteArray>()
+            val cancelBodies = mutableListOf<ByteArray>()
+            var hex1GetAttempts = 0
+            var hex2GetAttempts = 0
+            var relayTunnelHits = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        val rpc = path.substringAfterLast('/')
+                        when (rpc) {
+                            "ListProjects" ->
+                                respond(listProjectsResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "ListConversations" -> {
+                                val callIndex = mutex.withLock {
+                                    listConvCalls += 1
+                                    listConvCalls
+                                }
+                                val bodyStr = bytes.decodeToString()
+                                val payload = if (bodyStr.contains("page-2") || callIndex >= 2) listPage2Resp else listPage1Resp
+                                respond(payload, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "GetConversation" -> {
+                                val bodyStr = bytes.decodeToString()
+                                mutex.withLock { getConvBodies.add(bytes) }
+                                if (bodyStr.contains(hexId1)) {
+                                    val attempt = mutex.withLock {
+                                        hex1GetAttempts += 1
+                                        hex1GetAttempts
+                                    }
+                                    if (attempt == 1) {
+                                        throw IllegalStateException("The request timed out. (-1001)")
+                                    }
+                                    respond(getConvHex1Resp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                } else if (bodyStr.contains(hexId2)) {
+                                    mutex.withLock { hex2GetAttempts += 1 }
+                                    throw IllegalStateException("The request timed out. (-1001)")
+                                } else {
+                                    respond("", HttpStatusCode.NotFound)
+                                }
+                            }
+                            "SendUserCascadeMessage" -> {
+                                mutex.withLock { sendBodies.add(bytes) }
+                                respond(pbStr(1, hexId1), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "CancelCascade" -> {
+                                mutex.withLock { cancelBodies.add(bytes) }
+                                respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        val allOfflineJspb = """[[["offline-1",["Mac Mini","2.34.0",true],2,[1740000000,0]],["offline-2",["MacBook Pro","2.34.0",true],2,[1740000000,0]],["offline-3",["Mac Studio","2.34.0",true],2,[1740000000,0]]],3]"""
+                        respond(allOfflineJspb, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    }
+                    path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
+                        mutex.withLock { relayTunnelHits += 1 }
+                        respond("Mac offline", HttpStatusCode.ServiceUnavailable)
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-1",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-1",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. Cold-start verifyConnection fetches ONLY Page 1 of ListConversations concurrently with ListInstances
+            val handshake = client.verifyConnection()
+            assertFalse(handshake.isSelectedHostOnline, "All 3 paired Desktop Macs are DISCONNECTED")
+            assertEquals(1, listConvCalls, "Cold-start handshake must fetch only Page 1 of ListConversations")
+            assertEquals(2, handshake.summaries.size)
+            assertTrue(client.hasPendingCloudConversationsPage(), "Page 2 token must be preserved for background backfill")
+
+            // 2. Background backfill fetches Page 2 and registers hexId2 as authoritative
+            val page2 = client.fetchNextCloudConversationsPageIfAvailable()
+            assertEquals(1, page2.size)
+            assertEquals(hexId2, page2.first().cascadeId)
+            assertFalse(client.hasPendingCloudConversationsPage())
+            assertEquals(2, listConvCalls)
+
+            // 3. Slash-less hexId1 sends verbatim in 1 candidate (0 fake v1/default/... 404 probes),
+            // passes Tail-First pageSize=60 (0x18, 0x3C), retries 1x on timeout, and succeeds on Attempt 2!
+            val steps = client.fetchAllTrajectorySteps(
+                cascadeId = hexId1,
+                knownStepCount = 95,
+                isCloud = true,
+            )
+            assertEquals(1, steps.size)
+            assertEquals("Hydrated via Tail-First Page 0", steps.first().plannerResponse?.response)
+            assertEquals(2, hex1GetAttempts, "Page 0 timeout must automatically retry 1x and recover")
+            for (reqBody in getConvBodies) {
+                val decodedStr = reqBody.decodeToString()
+                assertFalse(decodedStr.contains("jetski_remote_agents_3p"), "Authoritative hex Cloud ID must NEVER be wrapped in fake v1/default/... prefixes")
+                // Verify Tail-First pageSize = 60 (tag 0x18, varint 60 = 0x3C)
+                val hasPageSize60 = (0 until reqBody.size - 1).any { idx ->
+                    reqBody[idx] == 0x18.toByte() && reqBody[idx + 1] == 0x3C.toByte()
+                }
+                assertTrue(hasPageSize60, "Cold Page 0 GetConversation must request Tail-First pageSize = 60")
+            }
+
+            // 4. SendUserCascadeMessage and CancelCascade on authoritative hexId1 also dispatch verbatim in 1 RPC
+            client.sendUserCascadeMessage(
+                cascadeId = hexId1,
+                message = "Continue fix",
+                isCloud = true,
+            )
+            client.cancelCascadeInvocation(cascadeId = hexId1)
+            assertEquals(1, sendBodies.size)
+            assertFalse(sendBodies.single().decodeToString().contains("jetski_remote_agents_3p"))
+            assertEquals(1, cancelBodies.size)
+            assertFalse(cancelBodies.single().decodeToString().contains("jetski_remote_agents_3p"))
+
+            // 5. Double timeout on hexId2 when all Desktop Macs are offline fast-fails with HTTP 504 Cloud timeout (0 dead Mac Relay calls)
+            val err = kotlin.test.assertFailsWith<AntigravityRpcError.HttpError> {
+                client.fetchAllTrajectorySteps(
+                    cascadeId = hexId2,
+                    knownStepCount = 14,
+                    isCloud = true,
+                )
+            }
+            assertEquals(504, err.statusCode)
+            assertTrue(err.body.contains("Antigravity Cloud timed out"))
+            assertEquals(2, hex2GetAttempts)
+            assertEquals(0, relayTunnelHits, "Offline Mac Relay tunnel must NEVER be called for Cloud conversations")
+        }
     }
 }

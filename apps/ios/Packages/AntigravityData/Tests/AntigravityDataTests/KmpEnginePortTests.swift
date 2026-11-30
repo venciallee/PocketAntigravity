@@ -1051,18 +1051,42 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertTrue(store.isLoadingSteps, "Uncached Cloud conversation must remain in loading state while connecting")
         XCTAssertNil(store.stepLoadErrorText)
 
-        // 2. Once connecting settles to offline (all Desktop Relay hosts offline), opening uncached Cloud chat
-        // must surface an explicit offline error instead of clearing loading into a silent blank screen.
+        // 2. Once handshake settles with all Desktop Relay hosts offline (.offlineBackoff), Cloud conversations
+        // hydrate directly via KMP Direct OnePlatform (`aicode.clients6.google.com`) without needing a live Mac!
         store.isConnectingToBackend = false
         store.connectionLifecyclePhase = .offlineBackoff(attempt: 1, nextRetrySeconds: 5)
         store.syncStepsForCascade(cloudId, pollUntilIdle: true, forceRefresh: true)
+        for _ in 0..<40 where (store.stepsByCascadeId[cloudId] ?? []).isEmpty {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(store.stepsByCascadeId[cloudId]?.count, 2, "Cloud conversation must hydrate via KMP Direct OnePlatform even when all Desktop Macs are offline")
+        XCTAssertFalse(store.isLoadingSteps)
+        XCTAssertNil(store.stepLoadErrorText)
+
+        // 3. Conversely, an uncached Local Desktop conversation while all Desktop Macs are offline
+        // must surface explicit offline guidance instead of a silent blank screen.
+        let localOfflineId = "local-mac-uncached-1"
+        store.summaries.append(
+            CascadeSummary(
+                cascadeId: localOfflineId,
+                title: "Local Mac Work",
+                projectSlug: "mac-repo",
+                workspaceUri: "file:///Users/dev/mac-repo",
+                status: .done,
+                stepCount: 4,
+                isCloud: false,
+                originInstanceUuid: "offline-mac-1",
+                originHostName: "MacBook Pro"
+            )
+        )
+        store.selectCascade(localOfflineId)
         for _ in 0..<40 where store.stepLoadErrorText == nil {
             try? await Task.sleep(nanoseconds: 25_000_000)
         }
         XCTAssertFalse(store.isLoadingSteps)
         XCTAssertTrue(
             store.stepLoadErrorText?.lowercased().contains("offline") == true,
-            "Uncached Cloud conversation while all hosts are offline must show offline guidance, got: \(String(describing: store.stepLoadErrorText))"
+            "Uncached Local Mac conversation while Mac is offline must show offline guidance, got: \(String(describing: store.stepLoadErrorText))"
         )
     }
 

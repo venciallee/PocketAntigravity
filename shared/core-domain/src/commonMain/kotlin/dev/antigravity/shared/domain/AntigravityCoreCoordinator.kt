@@ -3136,6 +3136,17 @@ public class AntigravityCoreCoordinator(
         reconcileSelectedProjectForScope(connectionStore.state.value.selectedHostScope)
         conversationSyncStore.resetSettledEmptyTitles()
         val client = connectionStore.activeClient()
+        if (client != null && host.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            scope.launch {
+                try {
+                    conversationSyncStore.backfillRemainingCloudPagesIfNeeded(client = client, host = host)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort background Cloud conversation pagination backfill.
+                }
+            }
+        }
         if (client != null && handshake.isSelectedHostOnline) {
             if (startSummaryStream) {
                 startManagedSummaryStream(client, host)

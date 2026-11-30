@@ -4982,6 +4982,58 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertTrue(store.isLoadingSteps, "Re-entering must keep step loading alive when steps are empty")
         store.suspendNetworkingForBackground()
     }
+
+    @MainActor
+    func testCloudSummariesStayOnlineOnCloudRelayWhenAllDesktopMacsAreOffline() {
+        let offlineHost = RemoteHostInstance(
+            instanceId: "offline-mac-1",
+            hostname: "Mac Mini",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-1")!,
+            isOnline: false
+        )
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = false
+        store.isDeviceNetworkReachable = true
+        store.activeHost = offlineHost
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "offline-mac-1", name: "Mac Mini", version: "2.34.0", status: .disconnected),
+            RelayInstanceInfo(uuid: "offline-mac-2", name: "MacBook Pro", version: "2.34.0", status: .disconnected)
+        ]
+
+        let cloudSummary = CascadeSummary(
+            cascadeId: "5b6ff006d7c7b62eed25f8029806eef1",
+            title: "Cloud Remote Control Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            status: .done,
+            stepCount: 20,
+            isCloud: true,
+            originInstanceUuid: "cloud:aicode",
+            originHostName: "Antigravity Cloud"
+        )
+        let localMacSummary = CascadeSummary(
+            cascadeId: "local-mac-task-1",
+            title: "Local Mac Task",
+            projectSlug: "mac-app",
+            workspaceUri: "file:///Users/dev/mac-app",
+            status: .done,
+            stepCount: 8,
+            isCloud: false,
+            originInstanceUuid: "offline-mac-1",
+            originHostName: "Mac Mini"
+        )
+
+        XCTAssertTrue(
+            store.isSummaryHostOnline(cloudSummary),
+            "Cloud summary must stay Online on .cloudRelay even when all paired Desktop Macs are disconnected"
+        )
+        XCTAssertFalse(
+            store.isSummaryHostOnline(localMacSummary),
+            "Local Desktop Mac summary must report Offline when its paired Mac is disconnected"
+        )
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {
