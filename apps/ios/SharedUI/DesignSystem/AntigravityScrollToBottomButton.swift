@@ -339,4 +339,35 @@ public extension View {
             )
         )
     }
+
+    /// Convenience overload bound directly to an iOS 18+ `ScrollPosition`, scrolling reliably to
+    /// the true `.bottom` edge even inside a `LazyVStack` with unrealized tail items.
+    func antigravityScrollToBottomOverlay(
+        isVisible: Bool,
+        scrollPosition: Binding<ScrollPosition>,
+        bottomPadding: CGFloat = 12,
+        systemImage: String = "arrow.down",
+        accessibilityLabel: String = "Scroll to bottom",
+        accessibilityIdentifier: String = "btn-scroll-to-bottom",
+        isAnimated: Bool = true,
+        onBeforeScrollToBottom: (() -> Void)? = nil
+    ) -> some View {
+        antigravityScrollToBottomOverlay(
+            isVisible: isVisible,
+            bottomPadding: bottomPadding,
+            systemImage: systemImage,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityIdentifier: accessibilityIdentifier,
+            isAnimated: isAnimated
+        ) {
+            onBeforeScrollToBottom?()
+            if isAnimated {
+                withAnimation(.easeOut(duration: 0.25)) {
+                    scrollPosition.wrappedValue.scrollTo(edge: .bottom)
+                }
+            } else {
+                scrollPosition.wrappedValue.scrollTo(edge: .bottom)
+            }
+        }
+    }
 }

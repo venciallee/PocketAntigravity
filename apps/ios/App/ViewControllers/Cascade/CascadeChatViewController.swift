@@ -14,6 +14,7 @@ public struct CascadeChatViewController: View {
     @State private var hasSettledInitialScroll: Bool = false
     @State private var olderMessagesLoadTask: Task<Void, Never>?
     @State private var isContentOccludedBelowComposer: Bool = false
+    @State private var scrollPosition: ScrollPosition = ScrollPosition()
 
     public init(
         store: AntigravitySessionStore,
@@ -308,6 +309,7 @@ public struct CascadeChatViewController: View {
                         .padding(.vertical, 8)
                     }
                     .defaultScrollAnchor((isStaticESDDFixtureView || allDisplayItems.isEmpty) ? nil : .bottom)
+                    .scrollPosition($scrollPosition)
                     .scrollDismissesKeyboard(.interactively)
                     .antigravityTrackBottomOcclusion(
                         isOccluded: $isContentOccludedBelowComposer
@@ -336,7 +338,7 @@ public struct CascadeChatViewController: View {
                     .onChange(of: streamingFollowSignature) { _, _ in
                         guard !isStaticESDDFixtureView, store.isAutoScrollPinnedToBottom else { return }
                         withAnimation(.easeOut(duration: 0.2)) {
-                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                            scrollPosition.scrollTo(edge: .bottom)
                         }
                     }
                     .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
@@ -359,13 +361,11 @@ public struct CascadeChatViewController: View {
                 .animation(.easeOut(duration: 0.2), value: floatingPill?.title)
                 .antigravityScrollToBottomOverlay(
                     isVisible: isContentOccludedBelowComposer && (isStaticESDDFixtureView || !allDisplayItems.isEmpty),
+                    scrollPosition: $scrollPosition,
                     accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
                     isAnimated: shouldAnimateLive
                 ) {
                     store.isAutoScrollPinnedToBottom = true
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                    }
                 }
 
                 if !allDisplayItems.isEmpty, let errText = store.stepLoadErrorText {
@@ -454,6 +454,7 @@ public struct CascadeChatViewController: View {
             hasSettledInitialScroll = false
             visibleTailLimit = 60
             isContentOccludedBelowComposer = false
+            scrollPosition = ScrollPosition()
             store.isAutoScrollPinnedToBottom = true
             if (store.hasPairedBackend || store.isLiveBackendConnected)
                 && !store.activeCascadeId.isEmpty
