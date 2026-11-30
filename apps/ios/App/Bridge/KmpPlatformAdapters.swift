@@ -78,7 +78,10 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
 
     func saveCredentialsSync(credentials: AntigravityShared.SavedBackendCredentials) {
         let swiftCreds = KmpModelConverters.toSwiftCredentials(credentials)
-            .sanitizedForCloudRelayStorage(stripSessionCookie: true)
+            .sanitizedForCloudRelayStorage(stripSessionCookie: false)
+        if swiftCreds.channel == .cloudRelay, let cookie = swiftCreds.sessionCookie, !cookie.isEmpty {
+            CloudRelayLiveCookieCache.shared.update(cookie)
+        }
         guard let encoded = try? JSONEncoder().encode(swiftCreds),
               let json = String(data: encoded, encoding: .utf8) else { return }
         storeSecretSync(value: json, key: Self.activeCredentialsAccount)
@@ -90,13 +93,19 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
               var swiftCreds = try? JSONDecoder().decode(AntigravityData.SavedBackendCredentials.self, from: data) else {
             return nil
         }
-        if swiftCreds.channel == .cloudRelay && (swiftCreds.sessionCookie != nil || swiftCreds.csrfToken != nil) {
-            let scrubbed = swiftCreds.sanitizedForCloudRelayStorage(stripSessionCookie: true)
-            if let encoded = try? JSONEncoder().encode(scrubbed),
-               let scrubbedJson = String(data: encoded, encoding: .utf8) {
-                storeSecretSync(value: scrubbedJson, key: Self.activeCredentialsAccount)
+        if swiftCreds.channel == .cloudRelay {
+            let sanitized = swiftCreds.sanitizedForCloudRelayStorage(stripSessionCookie: false)
+            if sanitized != swiftCreds {
+                if let encoded = try? JSONEncoder().encode(sanitized),
+                   let sanitizedJson = String(data: encoded, encoding: .utf8) {
+                    storeSecretSync(value: sanitizedJson, key: Self.activeCredentialsAccount)
+                }
+                swiftCreds = sanitized
             }
-            swiftCreds = scrubbed
+            if CloudRelayLiveCookieCache.shared.currentHeader() == nil,
+               let cookie = swiftCreds.sessionCookie, !cookie.isEmpty {
+                CloudRelayLiveCookieCache.shared.update(cookie)
+            }
         }
         return KmpModelConverters.toKmpCredentials(swiftCreds)
     }

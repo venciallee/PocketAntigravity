@@ -54,7 +54,7 @@ private val PlatformJson: Json = Json {
 class AndroidSecretStore(
     context: Context,
     prefsName: String = DEFAULT_PREFS_NAME,
-    private val stripCloudRelayCookies: Boolean = true,
+    private val stripCloudRelayCookies: Boolean = false,
 ) : SecretStore {
     private val appContext: Context = context.applicationContext
     private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -116,13 +116,12 @@ class AndroidSecretStore(
         val raw = readSecret(KEY_SAVED_CREDENTIALS) ?: return null
         val decoded = runCatching { PlatformJson.decodeFromString<SavedBackendCredentials>(raw) }.getOrNull()
             ?: return null
-        if (stripCloudRelayCookies &&
-            decoded.channel == RemoteConnectionChannel.CLOUD_RELAY &&
-            (decoded.sessionCookie != null || decoded.csrfToken != null)
-        ) {
-            val scrubbed = decoded.sanitizedForCloudRelayStorage(stripSessionCookie = true)
-            saveCredentials(scrubbed)
-            return scrubbed
+        if (decoded.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            val sanitized = decoded.sanitizedForCloudRelayStorage(stripSessionCookie = stripCloudRelayCookies)
+            if (sanitized != decoded) {
+                saveCredentials(sanitized)
+            }
+            return sanitized
         }
         return decoded
     }
