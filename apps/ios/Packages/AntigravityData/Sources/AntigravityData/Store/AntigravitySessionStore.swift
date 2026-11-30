@@ -119,7 +119,11 @@ public final class AntigravitySessionStore {
     public var selectedWorkspaceUri: String
 
     // MARK: - Conversations, Automations & Context State (`UE01`, `UE06`, `UE06B`, `UE06C`, `UE08`)
-    public var summaries: [CascadeSummary]
+    public var summaries: [CascadeSummary] {
+        didSet {
+            recordKnownCloudIds(from: summaries)
+        }
+    }
     public var automations: [AutomationItem]
     public var selectedAutomationId: String = "auto-nightly-audit"
     public var automationPromptDraft: String = ""
@@ -167,10 +171,20 @@ public final class AntigravitySessionStore {
     internal var hasModifiedLanguageInSession: Bool = false
     internal var hasModifiedDisplayOptionsInSession: Bool = false
 
+    internal func recordKnownCloudIds(from items: [CascadeSummary]) {
+        for s in items where s.isCloud && !s.cascadeId.isEmpty {
+            knownCloudCascadeIds.insert(s.cascadeId)
+            knownCloudCascadeIds.insert(AntigravityCloudDetector.bareCascadeIdentifier(s.cascadeId))
+        }
+    }
+
     /// Determines accurately whether a conversation summary targets Antigravity Cloud vs a paired local Mac/PC,
     /// without letting a same-name Cloud project or stale Home selection hijack a local workspace.
     public func isSummaryCloudRuntime(_ summary: CascadeSummary) -> Bool {
-        if summary.isCloud || knownCloudCascadeIds.contains(summary.cascadeId) { return true }
+        let bareId = AntigravityCloudDetector.bareCascadeIdentifier(summary.cascadeId)
+        if summary.isCloud || knownCloudCascadeIds.contains(summary.cascadeId) || knownCloudCascadeIds.contains(bareId) {
+            return true
+        }
         if AntigravityCloudDetector.isCloudWorkspaceURI(summary.workspaceUri, cascadeId: summary.cascadeId) {
             return true
         }
@@ -198,6 +212,24 @@ public final class AntigravitySessionStore {
         return false
     }
 
+    /// Resolves Cloud vs Local runtime for `cascadeId` even when `summary` has not arrived yet or was evicted.
+    public func resolveEffectiveCloudRuntime(for cascadeId: String, summary: CascadeSummary? = nil) -> Bool {
+        let effectiveSummary = summary ?? summaries.first(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        })
+        if let effectiveSummary {
+            return isSummaryCloudRuntime(effectiveSummary)
+        }
+        let bareId = AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
+        if knownCloudCascadeIds.contains(cascadeId) || knownCloudCascadeIds.contains(bareId) {
+            return true
+        }
+        if AntigravityCloudDetector.isCloudWorkspaceURI(selectedWorkspaceUri, cascadeId: cascadeId) {
+            return true
+        }
+        return isHomeSelectedProjectCloud
+    }
+
     /// `true` when the currently selected Home project / host scope targets Antigravity Cloud.
     public var isHomeSelectedProjectCloud: Bool {
         if let proj = selectedProject, !proj.isNoProject {
@@ -217,13 +249,7 @@ public final class AntigravitySessionStore {
         if let draft = pendingDraftConversation, activeCascadeId.isEmpty {
             return draft.isCloud
         }
-        if let summary = activeSummary {
-            return isSummaryCloudRuntime(summary)
-        }
-        if activeCascadeId.hasPrefix("v1/") {
-            return true
-        }
-        return isHomeSelectedProjectCloud
+        return resolveEffectiveCloudRuntime(for: activeCascadeId, summary: activeSummary)
     }
 
     /// Returns the concrete permission preset for the specified runtime (`Auto` is supported on local projects).
@@ -575,7 +601,10 @@ public final class AntigravitySessionStore {
         if let expiry = recentlyCreatedCascadeExpiryById[cid], expiry > now { return true }
         if let optimisticUntil = optimisticActiveUntilByCascadeId[cid], optimisticUntil > now { return true }
         if lastFailedSendByCascadeId[cid] != nil { return true }
-        if cid == activeCascadeId && activeRoute == .cascadeChat(cid) && !(stepsByCascadeId[cid] ?? []).isEmpty {
+        if !activeCascadeId.isEmpty,
+           AntigravityCloudDetector.matchesCascadeIdentifier(cid, activeCascadeId),
+           case .cascadeChat(let routeCid) = activeRoute,
+           AntigravityCloudDetector.matchesCascadeIdentifier(routeCid, activeCascadeId) {
             return true
         }
         return false
@@ -660,8 +689,17 @@ public final class AntigravitySessionStore {
     }
 
     internal func applyKmpLiveChatUpdate(_ update: KmpLiveChatUpdate) {
-        let cid = update.cascadeId
-        guard !cid.isEmpty else { return }
+        let rawCid = update.cascadeId
+        guard !rawCid.isEmpty else { return }
+        let cid: String = {
+            if !activeCascadeId.isEmpty && AntigravityCloudDetector.matchesCascadeIdentifier(rawCid, activeCascadeId) {
+                return activeCascadeId
+            }
+            if let matched = summaries.first(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, rawCid) }) {
+                return matched.cascadeId
+            }
+            return rawCid
+        }()
         self.lastBackendActivityAt = Date()
 
         let incomingSteps = update.steps
@@ -691,9 +729,21 @@ public final class AntigravitySessionStore {
                 self.harvestEmbedResources(from: mergedSteps)
                 scheduleDebouncedStepsPersist(mergedSteps, for: cid, immediate: update.isSnapshotComplete)
             }
+            if !self.syncedConfigCascadeIds.contains(cid),
+               let latestCfgStep = mergedSteps.last(where: {
+                   $0.type == .userInput && ($0.recordedExecutionMode != nil || $0.recordedModelId != nil)
+               }) {
+                self.syncedConfigCascadeIds.insert(cid)
+                if self.activeCascadeId == cid {
+                    self.applyRecordedConversationConfig(from: latestCfgStep)
+                }
+            }
             if self.activeCascadeId == cid {
+                let hasUserTurnOrOrigin = (mergedSteps.first?.stepIndex ?? 0) == 0
+                    || mergedSteps.contains(where: { $0.type == .userInput })
+                let hasRenderable = mergedSteps.contains(where: \.hasRenderableChatContent)
                 let isTailFirstPartialSlice = !update.isSnapshotComplete
-                    && (mergedSteps.first?.stepIndex ?? 0) > 0
+                    && (!hasRenderable || !hasUserTurnOrOrigin)
                 if !isTailFirstPartialSlice {
                     self.isLoadingSteps = false
                 }
@@ -712,7 +762,19 @@ public final class AntigravitySessionStore {
             || currentSteps.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
             self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
         }
-        if let sumIdx = self.summaries.firstIndex(where: { $0.cascadeId == cid }) {
+        let parsedRunStatus: CortexStepStatus? = {
+            guard let raw = update.runStatus?.uppercased(), !raw.isEmpty else { return nil }
+            if raw.contains("WAITING") || raw.contains("BLOCKED") { return .waiting }
+            if raw.contains("RUNNING") || raw.contains("IN_PROGRESS") || raw.contains("PENDING") { return .inProgress }
+            if raw.contains("ERROR") || raw.contains("FAIL") { return .error }
+            if raw.contains("CANCEL") { return .cancelled }
+            if raw.contains("IDLE") || raw.contains("DONE") || raw.contains("COMPLETED") { return .done }
+            return nil
+        }()
+
+        if let sumIdx = self.summaries.firstIndex(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        }) {
             let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cid].map { $0 > Date() } ?? false)
             var summaryDidMutate = false
             let nextStepCount = max(self.summaries[sumIdx].stepCount, max(update.totalLength ?? 0, currentSteps.count))
@@ -730,16 +792,6 @@ public final class AntigravitySessionStore {
                 self.settledEmptyTitleCascadeIds.remove(cid)
                 summaryDidMutate = true
             }
-
-            let parsedRunStatus: CortexStepStatus? = {
-                guard let raw = update.runStatus?.uppercased(), !raw.isEmpty else { return nil }
-                if raw.contains("WAITING") || raw.contains("BLOCKED") { return .waiting }
-                if raw.contains("RUNNING") || raw.contains("IN_PROGRESS") || raw.contains("PENDING") { return .inProgress }
-                if raw.contains("ERROR") || raw.contains("FAIL") { return .error }
-                if raw.contains("CANCEL") { return .cancelled }
-                if raw.contains("IDLE") || raw.contains("DONE") || raw.contains("COMPLETED") { return .done }
-                return nil
-            }()
 
             let reconciled = Self.reconcileSummaryStreamingStatus(
                 currentStatus: parsedRunStatus ?? self.summaries[sumIdx].status,
@@ -779,6 +831,42 @@ public final class AntigravitySessionStore {
             if summaryDidMutate {
                 self.scheduleDebouncedHostProjectionPersist(for: self.summaries[sumIdx])
             }
+        } else if !currentSteps.isEmpty || parsedRunStatus != nil {
+            let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cid].map { $0 > Date() } ?? false)
+            let reconciled = Self.reconcileSummaryStreamingStatus(
+                currentStatus: parsedRunStatus ?? .done,
+                remoteSteps: currentSteps,
+                withinOptimisticSendWindow: withinOptimistic
+            )
+            let synthCloud = self.resolveEffectiveCloudRuntime(for: cid)
+            let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: currentSteps)
+            let stepCount = max(update.totalLength ?? 0, currentSteps.count)
+            let fallbackProj = self.selectedProject
+            let synth = CascadeSummary(
+                cascadeId: cid,
+                title: derivedTitle ?? CascadeSummaryTitleResolver.placeholderTitle,
+                projectSlug: fallbackProj?.id ?? AntigravityCloudDetector.noProjectDisplayName,
+                workspaceUri: fallbackProj?.workspaceUri ?? self.selectedWorkspaceUri,
+                branchName: fallbackProj?.activeBranch ?? "main",
+                status: reconciled.status,
+                stepCount: stepCount,
+                currentStepIndex: max(1, stepCount),
+                totalSteps: max(1, stepCount),
+                updatedAt: currentSteps.last?.createdAt ?? Date(),
+                relativeTimeLabel: "now",
+                statusSubtitle: AntigravityRPCClient.buildLiveStatusSubtitle(
+                    status: reconciled.status,
+                    stepCount: stepCount,
+                    isUnread: false
+                ),
+                isCloud: synthCloud,
+                cloudProjectId: synthCloud ? fallbackProj?.cloudProjectId : nil,
+                originInstanceUuid: synthCloud ? nil : self.activeHost.instanceId,
+                originHostName: synthCloud ? "Antigravity" : self.activeHost.hostname,
+                hasResolvedTitle: derivedTitle != nil
+            )
+            self.summaries.insert(synth, at: 0)
+            self.scheduleDebouncedHostProjectionPersist(for: synth)
         }
     }
 
@@ -819,15 +907,26 @@ public final class AntigravitySessionStore {
 
                 for incoming in updatedSummaries {
                     let cid = incoming.cascadeId
-                    if let existing = byId[cid] {
+                    let matchedKey = byId[cid] != nil
+                        ? cid
+                        : byId.keys.first(where: { AntigravityCloudDetector.matchesCascadeIdentifier($0, cid) })
+                    if let matchedKey, let existing = byId[matchedKey] {
+                        let preferredCid = AntigravityCloudDetector.preferCanonicalCascadeId(
+                            existingId: matchedKey,
+                            incomingId: cid
+                        )
+                        if matchedKey != preferredCid {
+                            byId.removeValue(forKey: matchedKey)
+                        }
                         let rawIncomingStatus = incoming.status
                         var merged = incoming
+                        merged.cascadeId = preferredCid
                         if existing.hasResolvedTitle && !merged.hasResolvedTitle {
                             merged.title = existing.title
                             merged.hasResolvedTitle = true
                         } else if merged.hasResolvedTitle {
-                            self.hydratingCascadeIds.remove(cid)
-                            self.settledEmptyTitleCascadeIds.remove(cid)
+                            self.hydratingCascadeIds.remove(preferredCid)
+                            self.settledEmptyTitleCascadeIds.remove(preferredCid)
                         }
                         if existing.isCloud && !merged.isCloud {
                             merged.isCloud = true
@@ -840,7 +939,8 @@ public final class AntigravitySessionStore {
                         merged.totalSteps = max(1, merged.stepCount)
                         merged.cloudProjectId = incoming.cloudProjectId ?? existing.cloudProjectId
 
-                        if let optimisticExpiry = self.optimisticActiveUntilByCascadeId[cid],
+                        if let optimisticExpiry = self.optimisticActiveUntilByCascadeId[preferredCid]
+                            ?? self.optimisticActiveUntilByCascadeId[matchedKey],
                            optimisticExpiry > now,
                            merged.status != .waiting && merged.status != .blocked && merged.status != .error && merged.status != .cancelled {
                             merged.status = .inProgress
@@ -868,18 +968,20 @@ public final class AntigravitySessionStore {
                             || isTerminalFailureStatus
                             || rawLeftActiveRun
                         let hasNewActivity = stepCountAdvanced || timestampAdvanced
+                        let isViewingThisChat = self.activeCascadeId == preferredCid
+                            || AntigravityCloudDetector.matchesCascadeIdentifier(preferredCid, self.activeCascadeId)
 
                         if hasNewActivity {
-                            if self.activeRoute != .cascadeChat(cid) {
+                            if !isViewingThisChat || self.activeRoute != .cascadeChat(self.activeCascadeId) {
                                 merged.isUnread = (merged.status != .inProgress && merged.status != .pending)
-                                self.locallyViewedAtByCascadeId.removeValue(forKey: cid)
+                                self.locallyViewedAtByCascadeId.removeValue(forKey: preferredCid)
                             } else {
                                 merged.isUnread = false
-                                self.locallyViewedAtByCascadeId[cid] = max(now, merged.updatedAt)
+                                self.locallyViewedAtByCascadeId[preferredCid] = max(now, merged.updatedAt)
                             }
                         } else if merged.status == .inProgress || merged.status == .pending {
                             merged.isUnread = false
-                        } else if let localViewed = self.locallyViewedAtByCascadeId[cid], merged.updatedAt <= localViewed {
+                        } else if let localViewed = self.locallyViewedAtByCascadeId[preferredCid] ?? self.locallyViewedAtByCascadeId[matchedKey], merged.updatedAt <= localViewed {
                             merged.isUnread = false
                         } else if let latestViewed, merged.updatedAt <= latestViewed {
                             merged.isUnread = false
@@ -887,7 +989,7 @@ public final class AntigravitySessionStore {
                             merged.isUnread = incoming.isUnread
                         }
 
-                        if let localViewed = self.locallyViewedAtByCascadeId[cid], merged.updatedAt <= localViewed {
+                        if let localViewed = self.locallyViewedAtByCascadeId[preferredCid] ?? self.locallyViewedAtByCascadeId[matchedKey], merged.updatedAt <= localViewed {
                             merged.isUnread = false
                         }
 
@@ -896,11 +998,11 @@ public final class AntigravitySessionStore {
                             stepCount: merged.stepCount,
                             isUnread: merged.isUnread
                         )
-                        byId[cid] = merged
+                        byId[preferredCid] = merged
 
-                        let existingLoadedStepsCount = self.stepsByCascadeId[cid]?.count ?? 0
+                        let existingLoadedStepsCount = (self.stepsByCascadeId[preferredCid] ?? self.stepsByCascadeId[matchedKey])?.count ?? 0
                         let hasUnfetchedSteps = merged.stepCount > existingLoadedStepsCount
-                        if cid == self.activeCascadeId && (hasUnfetchedSteps || meaningfulStatusChanged || (timestampAdvanced && isActivelyRunningOrWaiting)) {
+                        if isViewingThisChat && (hasUnfetchedSteps || meaningfulStatusChanged || (timestampAdvanced && isActivelyRunningOrWaiting)) {
                             shouldSyncActiveChat = true
                         }
                     } else {
@@ -914,8 +1016,8 @@ public final class AntigravitySessionStore {
                             )
                         }
                         byId[cid] = fresh
-                        if cid == self.activeCascadeId {
-                            let loadedCount = self.stepsByCascadeId[cid]?.count ?? 0
+                        if cid == self.activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(cid, self.activeCascadeId) {
+                            let loadedCount = (self.stepsByCascadeId[cid] ?? self.stepsByCascadeId[self.activeCascadeId])?.count ?? 0
                             let freshIsActive = fresh.status == .inProgress
                                 || fresh.status == .pending
                                 || fresh.status == .waiting
@@ -1045,6 +1147,7 @@ public final class AntigravitySessionStore {
         for (_, stepList) in mergedSteps {
             self.harvestEmbedResources(from: stepList)
         }
+        self.recordKnownCloudIds(from: summaries)
     }
 
 

@@ -1234,10 +1234,10 @@ extension AntigravitySessionStore {
             return
         }
 
-        let initialSummary = summaries.first(where: { $0.cascadeId == cascadeId })
-        let initialSummaryIsCloud = initialSummary.map { isSummaryCloudRuntime($0) }
-            ?? (knownCloudCascadeIds.contains(cascadeId)
-                || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
+        let initialSummary = summaries.first(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        })
+        let initialSummaryIsCloud = resolveEffectiveCloudRuntime(for: cascadeId, summary: initialSummary)
         let withinInitialOptimisticSend = (optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
         let isBrandNewEmptySession = locallyCreatedEmptyCascadeIds.contains(cascadeId)
             && !withinInitialOptimisticSend
@@ -1396,7 +1396,9 @@ extension AntigravitySessionStore {
             // with no active/pending/waiting/queued steps, render immediately with zero network RTTs.
             if let self, !forceRefresh {
                 let cachedNow = self.stepsByCascadeId[cascadeId] ?? []
-                let currentSummary = self.summaries.first(where: { $0.cascadeId == cascadeId })
+                let currentSummary = self.summaries.first(where: {
+                    $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+                })
                 let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                 if !withinOptimistic,
                    self.isIdleCachedTrajectoryFresh(
@@ -1419,9 +1421,7 @@ extension AntigravitySessionStore {
                     if self.activeStepSyncPollsUntilIdle,
                        let engine = self.kmpEngine,
                        engine.supportsNativeLiveChatStream {
-                        let isCloudChat = currentSummary.map { self.isSummaryCloudRuntime($0) }
-                            ?? (self.knownCloudCascadeIds.contains(cascadeId)
-                                || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
+                        let isCloudChat = self.resolveEffectiveCloudRuntime(for: cascadeId, summary: currentSummary)
                         engine.startLiveChatStream(
                             cascadeId: cascadeId,
                             isCloud: isCloudChat,
@@ -1452,7 +1452,9 @@ extension AntigravitySessionStore {
                             self.stepLoadErrorText = nil
                         }
                     }
-                    let refreshedSummary = self.summaries.first(where: { $0.cascadeId == cascadeId })
+                    let refreshedSummary = self.summaries.first(where: {
+                        $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+                    })
                     let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
                     if !withinOptimistic,
                        self.isIdleCachedTrajectoryFresh(
@@ -1472,9 +1474,7 @@ extension AntigravitySessionStore {
                         if self.activeStepSyncPollsUntilIdle,
                            let engine = self.kmpEngine,
                            engine.supportsNativeLiveChatStream {
-                            let isCloudChat = refreshedSummary.map { self.isSummaryCloudRuntime($0) }
-                                ?? (self.knownCloudCascadeIds.contains(cascadeId)
-                                    || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
+                            let isCloudChat = self.resolveEffectiveCloudRuntime(for: cascadeId, summary: refreshedSummary)
                             engine.startLiveChatStream(
                                 cascadeId: cascadeId,
                                 isCloud: isCloudChat,
@@ -1490,10 +1490,10 @@ extension AntigravitySessionStore {
             while !Task.isCancelled && attempts < 10_000 {
                 guard let self, !self.isNetworkingSuspended, self.isDeviceNetworkReachable else { break }
                 attempts += 1
-                let summaryMeta = self.summaries.first(where: { $0.cascadeId == cascadeId })
-                let summaryIsCloud = summaryMeta.map { self.isSummaryCloudRuntime($0) }
-                    ?? (self.knownCloudCascadeIds.contains(cascadeId)
-                        || AntigravityCloudDetector.isCloudWorkspaceURI("", cascadeId: cascadeId))
+                let summaryMeta = self.summaries.first(where: {
+                    $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+                })
+                let summaryIsCloud = self.resolveEffectiveCloudRuntime(for: cascadeId, summary: summaryMeta)
                 if let summaryMeta,
                    !summaryIsCloud,
                    self.hasPairedBackend,
@@ -1555,6 +1555,20 @@ extension AntigravitySessionStore {
                                         )
                                     )
                                 }
+                            },
+                            onPartialStatus: { [weak self] runStatus, totalLength in
+                                await MainActor.run {
+                                    guard let self, self.stepSyncGeneration == generation else { return }
+                                    self.applyKmpLiveChatUpdate(
+                                        KmpLiveChatUpdate(
+                                            cascadeId: cascadeId,
+                                            steps: self.stepsByCascadeId[cascadeId] ?? [],
+                                            totalLength: totalLength ?? max(knownCount, (self.stepsByCascadeId[cascadeId] ?? []).count),
+                                            runStatus: runStatus?.jsonName,
+                                            isSnapshotComplete: false
+                                        )
+                                    )
+                                }
                             }
                         )
                     } else {
@@ -1573,7 +1587,9 @@ extension AntigravitySessionStore {
                             self.syncRelayInstancesToHosts(liveRelaySnapshot.instances)
                         }
                         if !summaryIsCloud,
-                           let sumIdx = self.summaries.firstIndex(where: { $0.cascadeId == cascadeId }),
+                           let sumIdx = self.summaries.firstIndex(where: {
+                               $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+                           }),
                            let existingUuid = self.summaries[sumIdx].originInstanceUuid,
                            let matchedPeer = liveRelaySnapshot.instances.first(where: { $0.uuid == existingUuid }) {
                             self.summaries[sumIdx].originHostName = matchedPeer.name
@@ -1621,7 +1637,9 @@ extension AntigravitySessionStore {
                                 self.applyRecordedConversationConfig(from: latestCfgStep)
                             }
                         }
-                        if let sumIdx = self.summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
+                        if let sumIdx = self.summaries.firstIndex(where: {
+                            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+                        }) {
                             var summaryDidMutate = false
                             let prevStepCount = self.summaries[sumIdx].stepCount
                             let nextStepCount = max(prevStepCount, remoteSteps.count)
@@ -1662,8 +1680,39 @@ extension AntigravitySessionStore {
                                 self.scheduleDebouncedHostProjectionPersist(for: self.summaries[sumIdx])
                             }
                         } else {
-                            stillActive = remoteSteps.contains { $0.status == .inProgress || $0.status == .pending }
-                                || withinOptimisticWindow
+                            let reconciled = Self.reconcileSummaryStreamingStatus(
+                                currentStatus: .done,
+                                remoteSteps: remoteSteps,
+                                withinOptimisticSendWindow: withinOptimisticWindow
+                            )
+                            stillActive = reconciled.stillActive
+                            let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: remoteSteps)
+                            let fallbackProj = self.selectedProject
+                            let synth = CascadeSummary(
+                                cascadeId: cascadeId,
+                                title: derivedTitle ?? CascadeSummaryTitleResolver.placeholderTitle,
+                                projectSlug: fallbackProj?.id ?? AntigravityCloudDetector.noProjectDisplayName,
+                                workspaceUri: fallbackProj?.workspaceUri ?? self.selectedWorkspaceUri,
+                                branchName: fallbackProj?.activeBranch ?? "main",
+                                status: reconciled.status,
+                                stepCount: remoteSteps.count,
+                                currentStepIndex: max(1, remoteSteps.count),
+                                totalSteps: max(1, remoteSteps.count),
+                                updatedAt: remoteSteps.last?.createdAt ?? Date(),
+                                relativeTimeLabel: "now",
+                                statusSubtitle: AntigravityRPCClient.buildLiveStatusSubtitle(
+                                    status: reconciled.status,
+                                    stepCount: remoteSteps.count,
+                                    isUnread: false
+                                ),
+                                isCloud: summaryIsCloud,
+                                cloudProjectId: summaryIsCloud ? fallbackProj?.cloudProjectId : nil,
+                                originInstanceUuid: summaryIsCloud ? nil : self.activeHost.instanceId,
+                                originHostName: summaryIsCloud ? "Antigravity" : self.activeHost.hostname,
+                                hasResolvedTitle: derivedTitle != nil
+                            )
+                            self.summaries.insert(synth, at: 0)
+                            self.scheduleDebouncedHostProjectionPersist(for: synth)
                         }
                     } else {
                         stillActive = withinOptimisticWindow

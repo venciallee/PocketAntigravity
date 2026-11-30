@@ -583,23 +583,44 @@ extension AntigravityRPCClient {
             && !lower.contains("interaction")
     }
 
-    internal func recordQualifiedCloudConversationId(_ fullId: String) {
+    internal func recordKnownCloudHint(_ id: String) {
+        guard !id.isEmpty else { return }
+        if !knownCloudHintIds.contains(id) {
+            if knownCloudHintIds.count >= 1024, let some = knownCloudHintIds.first {
+                knownCloudHintIds.remove(some)
+            }
+            knownCloudHintIds.insert(id)
+        }
+    }
+
+    internal func recordQualifiedCloudConversationId(
+        _ fullId: String,
+        fromDirectCloud: Bool = true
+    ) {
         let trimmed = fullId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        recordAuthoritativeCloudId(trimmed)
         guard trimmed.contains("/"), let lastSlash = trimmed.lastIndex(of: "/") else {
-            // Official Google `boq-jetski` (`_.BI` / `_.rI`): slash-less IDs returned directly by
-            // `ListConversations` (e.g. `5b6ff006d7c7b62eed25f8029806...`) are already authoritative
-            // server IDs and MUST be sent verbatim without `v1/default/jetski_remote_agents_3p*` prefixes.
-            qualifiedCloudIdByBareId[trimmed] = trimmed
-            if qualifiedCloudIdByBareId.count > 512, let oldestKey = qualifiedCloudIdByBareId.keys.first, oldestKey != trimmed {
-                qualifiedCloudIdByBareId.removeValue(forKey: oldestKey)
+            recordKnownCloudHint(trimmed)
+            // Only treat slash-less IDs as verbatim authoritative when they are non-UUID server IDs
+            // (e.g. `5b6ff006d7c7b62eed25f8029806...`) OR returned directly by `ListConversations` / `StartCascade`.
+            // Bare 36-char UUIDs coming from Mac Relay `GetAllCascadeTrajectories` or disk cache MUST still
+            // probe `v1/default/jetski_remote_agents_3p_devbox/<uuid>` on `aicode.clients6.google.com`.
+            if fromDirectCloud || !Self.isStandardHyphenatedUuid(trimmed) {
+                recordAuthoritativeCloudId(trimmed)
+                directCloudMissingCascadeIds.remove(trimmed)
+                qualifiedCloudIdByBareId[trimmed] = trimmed
+                if qualifiedCloudIdByBareId.count > 512, let oldestKey = qualifiedCloudIdByBareId.keys.first, oldestKey != trimmed {
+                    qualifiedCloudIdByBareId.removeValue(forKey: oldestKey)
+                }
             }
             return
         }
+        recordAuthoritativeCloudId(trimmed)
+        recordKnownCloudHint(trimmed)
         let bare = String(trimmed[trimmed.index(after: lastSlash)...]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !bare.isEmpty, bare != trimmed else { return }
         directCloudMissingCascadeIds.remove(bare)
+        recordKnownCloudHint(bare)
         qualifiedCloudIdByBareId[bare] = trimmed
         if qualifiedCloudIdByBareId.count > 512, let oldestKey = qualifiedCloudIdByBareId.keys.first, oldestKey != bare {
             qualifiedCloudIdByBareId.removeValue(forKey: oldestKey)
@@ -612,23 +633,11 @@ extension AntigravityRPCClient {
     internal func buildDirectCloudConversationCandidates(for cascadeId: String) -> [String] {
         let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        // 1. Already slash-qualified (`v1/...`) OR recorded directly from `ListConversations`:
-        //    send verbatim in 1 single RPC (zero speculative 404 prefix probes).
-        if trimmed.contains("/") || authoritativeCloudIds.contains(trimmed) {
+        if trimmed.contains("/") {
             return [trimmed]
         }
-        // 2. Known bare-UUID -> qualified mapping from `ListConversations` (`_.BI` / `_.rI`).
-        if let cached = qualifiedCloudIdByBareId[trimmed] {
-            return cached == trimmed ? [trimmed] : [cached, trimmed]
-        }
-        // 2b. Negative-cached Mac Relay bare UUID (already confirmed 404 on OnePlatform): skip in 0ms.
-        if isDirectCloudCascadeMarkedMissing(trimmed) {
-            return []
-        }
-        // 3. Non-UUID slash-less Cloud IDs (e.g. hex `5b6ff006d7c7b62eed25f8029806...`) are never wrapped
-        //    under `jetski_remote_agents_3p*`; only unmapped 36-char hyphenated UUIDs (from legacy Mac Relay
-        //    caches) require `v1/default/jetski_remote_agents_3p_devbox/<uuid>` prefix recovery.
-        guard Self.isStandardHyphenatedUuid(trimmed) else {
+        let isUuid = Self.isStandardHyphenatedUuid(trimmed)
+        guard isUuid else {
             return [trimmed]
         }
         var ordered: [String] = []
@@ -637,6 +646,22 @@ extension AntigravityRPCClient {
             if !value.isEmpty && seen.insert(value).inserted {
                 ordered.append(value)
             }
+        }
+        let cached = qualifiedCloudIdByBareId[trimmed]
+        if authoritativeCloudIds.contains(trimmed) || cached == trimmed {
+            appendUnique(trimmed)
+            for prefix in Self.directCloudConversationPrefixes {
+                appendUnique("\(prefix)\(trimmed)")
+            }
+            return ordered
+        }
+        if let cached {
+            appendUnique(cached)
+            appendUnique(trimmed)
+            return ordered
+        }
+        if isDirectCloudCascadeMarkedMissing(trimmed) {
+            return []
         }
         if let preferredPrefix = preferredCloudConversationPrefix {
             appendUnique(preferredPrefix.isEmpty ? trimmed : "\(preferredPrefix)\(trimmed)")
@@ -654,6 +679,8 @@ extension AntigravityRPCClient {
         guard !trimmedRaw.isEmpty, !trimmedMatched.isEmpty else { return }
         recordAuthoritativeCloudId(trimmedMatched)
         directCloudMissingCascadeIds.remove(trimmedRaw)
+        recordKnownCloudHint(trimmedMatched)
+        recordKnownCloudHint(trimmedRaw)
         if !trimmedRaw.contains("/") {
             qualifiedCloudIdByBareId[trimmedRaw] = trimmedMatched
             if qualifiedCloudIdByBareId.count > 512, let oldestKey = qualifiedCloudIdByBareId.keys.first, oldestKey != trimmedRaw {
@@ -667,7 +694,7 @@ extension AntigravityRPCClient {
                 preferredCloudConversationPrefix = matchedPrefix
             }
         } else {
-            recordQualifiedCloudConversationId(trimmedMatched)
+            recordQualifiedCloudConversationId(trimmedMatched, fromDirectCloud: true)
         }
     }
 
@@ -959,6 +986,7 @@ extension AntigravityRPCClient {
         guard !trimmed.isEmpty else { return isCloudHint }
         return Self.isRemoteCloudCascade(cascadeId: trimmed, isCloud: isCloudHint)
             || authoritativeCloudIds.contains(trimmed)
+            || knownCloudHintIds.contains(trimmed)
             || qualifiedCloudIdByBareId[trimmed] != nil
     }
 
@@ -1633,7 +1661,8 @@ extension AntigravityRPCClient {
         knownStepCount: Int,
         existingSteps: [CascadeStep] = [],
         isBackgroundPreload: Bool,
-        onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)?
+        onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)?,
+        onPartialStatus: (@Sendable (CortexStepStatus?, Int?) async -> Void)? = nil
     ) async throws -> DirectCloudStepsOutcome {
         guard channel == .cloudRelay,
               !directOnePlatformCloudUnsupported else {
@@ -1861,16 +1890,25 @@ extension AntigravityRPCClient {
 
         var pagesFetched = 1
         var nextToken = canMergeExistingPrefix ? "" : page0.nextPageToken
+        if !isBackgroundPreload,
+           let onPartialStatus,
+           (page0.runStatus != nil || page0.totalLength != nil) {
+            await onPartialStatus(page0.runStatus, page0.totalLength)
+        }
         if !nextToken.isEmpty, let onPartialSteps {
             let page0Sorted = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
             await onPartialSteps(page0Sorted)
         }
 
         if !nextToken.isEmpty && !isBackgroundPreload {
-            let maxExtraPages = 2
             var extraFetched = 0
-            while !nextToken.isEmpty && extraFetched < maxExtraPages {
+            while !nextToken.isEmpty {
                 if Task.isCancelled { throw CancellationError() }
+                let hasUserTurnOrOrigin = stepsByIndex[0] != nil
+                    || stepsByIndex.values.contains(where: { $0.type == .userInput })
+                let hasAnyRenderable = stepsByIndex.values.contains(where: \.hasRenderableChatContent)
+                let dynamicMaxExtraPages = (!hasUserTurnOrOrigin || !hasAnyRenderable) ? 6 : 2
+                if extraFetched >= dynamicMaxExtraPages { break }
                 extraFetched += 1
                 do {
                     let nextBody = ProtobufStepCodec.encodeGetConversationRequest(
@@ -1882,7 +1920,7 @@ extension AntigravityRPCClient {
                     let nextRes = try await callDirectOnePlatformUnary(
                         rpcMethod: "GetConversation",
                         requestBody: nextBody,
-                        timeoutInterval: 15.0,
+                        timeoutInterval: 25.0,
                         allowNotFoundOn400: false
                     )
                     guard case let .ok(olderPayload) = nextRes else { break }
@@ -1935,7 +1973,8 @@ extension AntigravityRPCClient {
         instanceUuidOverride: String? = nil,
         existingSteps: [CascadeStep] = [],
         isBackgroundPreload: Bool = false,
-        onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)? = nil
+        onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)? = nil,
+        onPartialStatus: (@Sendable (CortexStepStatus?, Int?) async -> Void)? = nil
     ) async throws -> [CascadeStep] {
         let allowNonCriticalRepair = !isBackgroundPreload
         let isRemoteCloud = isKnownCloudCascade(cascadeId, isCloudHint: isCloud)
@@ -1949,7 +1988,8 @@ extension AntigravityRPCClient {
                 knownStepCount: knownStepCount,
                 existingSteps: existingSteps,
                 isBackgroundPreload: isBackgroundPreload,
-                onPartialSteps: onPartialSteps
+                onPartialSteps: onPartialSteps,
+                onPartialStatus: onPartialStatus
             )
             switch directOutcome {
             case .loaded(let outcome):

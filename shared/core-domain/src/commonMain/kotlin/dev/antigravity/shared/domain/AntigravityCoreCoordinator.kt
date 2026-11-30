@@ -137,6 +137,7 @@ public class AntigravityCoreCoordinator(
     private var lastStreamErrorProbeAtMs: Long = 0L
 
     private val _liveChatUpdates = MutableSharedFlow<AgentStateLiveUpdate>(
+        replay = 1,
         extraBufferCapacity = 32,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
@@ -177,6 +178,9 @@ public class AntigravityCoreCoordinator(
     public val chatStore: CascadeChatDomainStore = CascadeChatDomainStore(
         projectionStorage = projectionStorage,
         onCapabilityError = ::reportCapabilityError,
+        onActiveCascadeChanged = { cid ->
+            conversationSyncStore.setActiveViewedCascadeId(cid)
+        },
     )
 
     public val workspaceStore: WorkspaceAndAutomationStore = WorkspaceAndAutomationStore(
@@ -416,19 +420,43 @@ public class AntigravityCoreCoordinator(
      * preventing same-name Cloud projects from hijacking concrete local `file://` workspaces.
      */
     public fun isSummaryCloudRuntime(cascadeId: String, summary: CascadeSummary?): Boolean {
-        if (summary?.isCloud == true) return true
-        if (cascadeId.isNotBlank() && cascadeId in knownCloudCascadeIds.value) return true
-        val uri = summary?.workspaceUri.orEmpty()
+        val effectiveSummary = summary ?: if (cascadeId.isNotBlank()) {
+            conversationSyncStore.state.value.summaries.firstOrNull {
+                it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+            }
+        } else {
+            null
+        }
+        if (effectiveSummary?.isCloud == true) return true
+        if (cascadeId.isNotBlank()) {
+            val bareId = AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
+            val knownIds = knownCloudCascadeIds.value
+            if (cascadeId in knownIds || bareId in knownIds || conversationSyncStore.isKnownCloudCascadeId(cascadeId)) {
+                return true
+            }
+        }
+        val uri = effectiveSummary?.workspaceUri.orEmpty()
         if (AntigravityCloudDetector.isCloudWorkspaceUri(uri, cascadeId = cascadeId)) {
             return true
         }
         if (uri.startsWith("file://") && !AntigravityCloudDetector.isPlaygroundScratchUri(uri)) {
             return false
         }
-        if (summary == null) return false
         val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
             .distinctBy { it.id }
-        val cpid = summary.cloudProjectId
+        if (effectiveSummary == null) {
+            if (connectionStore.state.value.selectedHostScope is AgentsHostFilterScope.AntigravityCloud) {
+                return true
+            }
+            val selectedProjId = workspaceStore.state.value.selectedProjectId
+            if (selectedProjId.isNotBlank()) {
+                allProjects.firstOrNull { it.id == selectedProjId || it.name == selectedProjId }?.let {
+                    if (it.runtime == ProjectRuntimeTarget.CLOUD) return true
+                }
+            }
+            return false
+        }
+        val cpid = effectiveSummary.cloudProjectId
         if (!cpid.isNullOrBlank()) {
             allProjects.firstOrNull { it.cloudProjectId == cpid || it.id == cpid }?.let {
                 return it.runtime == ProjectRuntimeTarget.CLOUD
@@ -439,9 +467,9 @@ public class AntigravityCoreCoordinator(
                 return it.runtime == ProjectRuntimeTarget.CLOUD
             }
         }
-        if (summary.projectSlug.isNotBlank()) {
+        if (effectiveSummary.projectSlug.isNotBlank()) {
             val slugMatches = allProjects.filter {
-                it.id == summary.projectSlug || it.name.equals(summary.projectSlug, ignoreCase = true)
+                it.id == effectiveSummary.projectSlug || it.name.equals(effectiveSummary.projectSlug, ignoreCase = true)
             }
             if (slugMatches.size == 1) {
                 return slugMatches[0].runtime == ProjectRuntimeTarget.CLOUD
@@ -1260,11 +1288,19 @@ public class AntigravityCoreCoordinator(
         cascadeId: String,
         steps: List<CascadeStep>,
         runStatus: String? = null,
+        totalLengthHint: Int? = null,
+        isCloudHint: Boolean = false,
+        defaultProjectSlug: String = "",
+        defaultWorkspaceUri: String = "",
     ): Boolean {
         val isRunning = conversationSyncStore.reconcileLiveRunStatus(
             cascadeId = cascadeId,
             steps = steps,
             runStatus = runStatus,
+            totalLengthHint = totalLengthHint,
+            isCloudHint = isCloudHint,
+            defaultProjectSlug = defaultProjectSlug,
+            defaultWorkspaceUri = defaultWorkspaceUri,
         )
         val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
         val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
@@ -1380,54 +1416,117 @@ public class AntigravityCoreCoordinator(
             chatStore.setLoadingSteps(cascadeId, false)
             return emptyList()
         }
-        val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
-        if (isCloud &&
-            client.channel == RemoteConnectionChannel.CLOUD_RELAY &&
-            !connectionStore.state.value.isConnected &&
-            summary?.isCloud == true
-        ) {
-            client.seedRelayState(cloudConversationIds = listOf(cascadeId))
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
+        val resolvedCloud = isCloud || isSummaryCloudRuntime(cascadeId, summary)
+        if (resolvedCloud) {
+            knownCloudCascadeIds.update {
+                it + cascadeId + AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
+            }
+            if (client.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                client.seedRelayState(cloudConversationIds = listOf(cascadeId))
+            }
+        }
+        val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
+            .distinctBy { it.id }
+        val selectedProjId = workspaceStore.state.value.selectedProjectId
+        val fallbackProj = allProjects.firstOrNull { it.id == selectedProjId || it.name == selectedProjId }
+            ?: allProjects.firstOrNull { !it.isNoProject && (it.runtime == ProjectRuntimeTarget.CLOUD) == resolvedCloud }
+        val fallbackProjectSlug = summary?.projectSlug ?: fallbackProj?.id.orEmpty()
+        val fallbackWorkspaceUri = summary?.workspaceUri ?: fallbackProj?.workspaceUri.orEmpty()
+
         val effectiveKnownCount = maxOf(knownStepCount, summary?.stepCount ?: 0)
-        val shouldPreemptTargetPreload = isCloud || effectiveKnownCount >= 50
+        val shouldPreemptTargetPreload = resolvedCloud || effectiveKnownCount >= 50
         activeForegroundSyncCount.update { it + 1 }
         return try {
             val preemptedTarget = preemptNonTargetPreloads(
                 keepCascadeId = if (shouldPreemptTargetPreload) null else cascadeId,
                 targetCascadeId = cascadeId,
             )
+            var latestPageRunStatus: String? = null
+            var latestPageTotalLength: Int? = null
             val steps = chatStore.syncSteps(
                 client = client,
                 cascadeId = cascadeId,
                 knownStepCount = effectiveKnownCount,
-                isCloud = isCloud,
+                isCloud = resolvedCloud,
                 instanceUuidOverride = instanceUuidOverride,
                 summaryStatus = summary?.status,
                 summaryUpdatedAtEpochMs = summary?.updatedAtEpochMs ?: 0L,
                 forceRefresh = forceRefresh || preemptedTarget,
                 onPartialSteps = { partial ->
                     if (partial.isNotEmpty()) {
+                        val effectiveRun = derivedTerminalRunStatus(partial) ?: latestPageRunStatus
+                        val effectiveTotal = maxOf(effectiveKnownCount, maxOf(partial.size, latestPageTotalLength ?: 0))
                         reconcileLiveRunStatusAndOptimisticWindow(
                             cascadeId = cascadeId,
                             steps = partial,
+                            runStatus = effectiveRun,
+                            totalLengthHint = effectiveTotal,
+                            isCloudHint = resolvedCloud,
+                            defaultProjectSlug = fallbackProjectSlug,
+                            defaultWorkspaceUri = fallbackWorkspaceUri,
                         )
                         _liveChatUpdates.tryEmit(
                             AgentStateLiveUpdate(
                                 cascadeId = cascadeId,
                                 steps = partial,
-                                totalLength = maxOf(effectiveKnownCount, partial.size),
-                                runStatus = derivedTerminalRunStatus(partial),
+                                totalLength = effectiveTotal,
+                                runStatus = effectiveRun,
                                 isSnapshotComplete = false,
                             )
                         )
                     }
                 },
+                onPartialStatus = { pageStatus, pageTotal ->
+                    latestPageTotalLength = pageTotal ?: latestPageTotalLength
+                    val mappedRun = when (pageStatus) {
+                        CortexStepStatus.IN_PROGRESS, CortexStepStatus.PENDING -> "CASCADE_RUN_STATUS_RUNNING"
+                        CortexStepStatus.WAITING, CortexStepStatus.BLOCKED -> "CASCADE_RUN_STATUS_WAITING"
+                        CortexStepStatus.CANCELLED -> "CASCADE_RUN_STATUS_CANCELLED"
+                        CortexStepStatus.ERROR -> "CASCADE_RUN_STATUS_ERROR"
+                        CortexStepStatus.DONE -> "CASCADE_RUN_STATUS_IDLE"
+                        else -> null
+                    }
+                    if (mappedRun != null) {
+                        latestPageRunStatus = mappedRun
+                    }
+                    if (mappedRun != null || pageTotal != null) {
+                        val existingPartial = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                        reconcileLiveRunStatusAndOptimisticWindow(
+                            cascadeId = cascadeId,
+                            steps = existingPartial,
+                            runStatus = mappedRun,
+                            totalLengthHint = pageTotal,
+                            isCloudHint = resolvedCloud,
+                            defaultProjectSlug = fallbackProjectSlug,
+                            defaultWorkspaceUri = fallbackWorkspaceUri,
+                        )
+                        if (mappedRun != null) {
+                            _liveChatUpdates.tryEmit(
+                                AgentStateLiveUpdate(
+                                    cascadeId = cascadeId,
+                                    steps = existingPartial,
+                                    totalLength = maxOf(effectiveKnownCount, maxOf(existingPartial.size, pageTotal ?: 0)),
+                                    runStatus = mappedRun,
+                                    isSnapshotComplete = false,
+                                )
+                            )
+                        }
+                    }
+                },
             )
             lastBackendActivityAtMs = currentTimeMillis()
-            if (steps.isNotEmpty()) {
+            if (steps.isNotEmpty() || latestPageRunStatus != null) {
                 reconcileLiveRunStatusAndOptimisticWindow(
                     cascadeId = cascadeId,
                     steps = steps,
+                    runStatus = derivedTerminalRunStatus(steps) ?: latestPageRunStatus,
+                    totalLengthHint = latestPageTotalLength,
+                    isCloudHint = resolvedCloud,
+                    defaultProjectSlug = fallbackProjectSlug,
+                    defaultWorkspaceUri = fallbackWorkspaceUri,
                 )
             }
             conversationSyncStore.applyHydratedStepsMetadata(
@@ -1435,6 +1534,9 @@ public class AntigravityCoreCoordinator(
                 cascadeId = cascadeId,
                 steps = steps,
                 persist = true,
+                isCloudHint = resolvedCloud,
+                defaultProjectSlug = fallbackProjectSlug,
+                defaultWorkspaceUri = fallbackWorkspaceUri,
             )
             steps
         } catch (e: CancellationException) {

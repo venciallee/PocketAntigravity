@@ -1659,7 +1659,7 @@ class AndroidInteractiveE2eTest {
 
         // Floating top-center pill appears during historical conversation entry (never the old bulky card)
         composeRule.onNodeWithTag("chat-loading-steps").assertIsDisplayed()
-        composeRule.onNodeWithText("Loading older messages...", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Loading conversation...", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(
             0,
             composeRule.onAllNodesWithTag("chat-step-load-error-card").fetchSemanticsNodes().size,
