@@ -610,6 +610,10 @@ public enum SAPISIDHashGenerator: Sendable {
             request.setValue(effectiveApiKey, forHTTPHeaderField: "X-Goog-Api-Key")
         }
         request.setValue(authUser.isEmpty ? "0" : authUser, forHTTPHeaderField: "X-Goog-AuthUser")
+        // Mandatory for binary `application/x-protobuf` + SAPISIDHASH on trusted `*.clients6.google.com`
+        // domains (matches Google's own `OPClientBase.maybeRequestResponseSafetyEncoding`). Without it,
+        // Google ESF rejects every call with HTTP 400 `Request unsafe for trusted domain: aicode.clients6.google.com`.
+        request.setValue("base64", forHTTPHeaderField: "X-Goog-Encode-Response-If-Executable")
         request.setValue(normalizedOrigin, forHTTPHeaderField: "Origin")
         request.setValue("\(normalizedOrigin)/", forHTTPHeaderField: "Referer")
 

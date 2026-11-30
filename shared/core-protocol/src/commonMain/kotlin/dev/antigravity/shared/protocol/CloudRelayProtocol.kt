@@ -423,6 +423,10 @@ public object SapisidHashGenerator {
             "User-Agent" to MOBILE_REMOTE_USER_AGENT,
             "X-User-Agent" to "grpc-web-javascript/0.1",
             "X-Goog-AuthUser" to authUser.ifEmpty { "0" },
+            // Mandatory for binary `application/x-protobuf` + SAPISIDHASH on trusted `*.clients6.google.com`
+            // domains (matches Google's own `OPClientBase.maybeRequestResponseSafetyEncoding`). Without it,
+            // Google ESF rejects every call with HTTP 400 `Request unsafe for trusted domain: aicode.clients6.google.com`.
+            "X-Goog-Encode-Response-If-Executable" to "base64",
             "Origin" to normalizedOrigin,
             "Referer" to "$normalizedOrigin/",
         )

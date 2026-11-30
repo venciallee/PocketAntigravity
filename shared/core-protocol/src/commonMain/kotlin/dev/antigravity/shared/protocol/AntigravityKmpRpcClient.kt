@@ -3723,11 +3723,13 @@ public class AntigravityKmpRpcClient(
             }
         }
 
+        val flatHeaders = response.flattenHeaders()
+        val isBase64Transfer = flatHeaders["x-goog-safety-encoding"]?.contains("base64", ignoreCase = true) == true ||
+            flatHeaders["content-transfer-encoding"]?.contains("base64", ignoreCase = true) == true ||
+            flatHeaders["x-content-transfer-encoding"]?.contains("base64", ignoreCase = true) == true
+
         if (statusCode in 200..299) {
             var payload = data
-            val flatHeaders = response.flattenHeaders()
-            val isBase64Transfer = flatHeaders["content-transfer-encoding"]?.contains("base64", ignoreCase = true) == true ||
-                flatHeaders["x-content-transfer-encoding"]?.contains("base64", ignoreCase = true) == true
             if (isBase64Transfer) {
                 CloudRelayJspbCodec.decodeBase64Flexible(payload.decodeToString())?.let {
                     payload = it
@@ -3737,7 +3739,12 @@ public class AntigravityKmpRpcClient(
             return DirectOnePlatformUnaryResult.Ok(payload)
         }
 
-        val statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(data)
+        val decodedErrorData = if (isBase64Transfer) {
+            CloudRelayJspbCodec.decodeBase64Flexible(data.decodeToString()) ?: data
+        } else {
+            data
+        }
+        val statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(decodedErrorData)
         val errLower = statusMsg.lowercase()
         val msgTag = if (statusMsg.isEmpty()) "" else ":${statusMsg.take(96)}"
         if (statusCode == 501 || errLower.contains("unimplemented")) {

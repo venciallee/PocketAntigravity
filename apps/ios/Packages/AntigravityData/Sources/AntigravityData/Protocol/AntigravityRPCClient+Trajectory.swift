@@ -657,9 +657,10 @@ extension AntigravityRPCClient {
             }
         }
 
+        let isBase64SafetyEncoded = Self.hasBase64TransferHeader(http.allHeaderFields)
         if (200..<300).contains(http.statusCode) {
             var payload = data
-            if Self.hasBase64TransferHeader(http.allHeaderFields),
+            if isBase64SafetyEncoded,
                let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: payload, as: UTF8.self)) {
                 payload = decoded
             }
@@ -667,7 +668,14 @@ extension AntigravityRPCClient {
             return .ok(payload)
         }
 
-        let statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(from: data)
+        let decodedErrorData: Data = {
+            if isBase64SafetyEncoded,
+               let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: data, as: UTF8.self)) {
+                return decoded
+            }
+            return data
+        }()
+        let statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(from: decodedErrorData)
         let errLower = statusMsg.lowercased()
         let msgTag = statusMsg.isEmpty ? "" : ":\(String(statusMsg.prefix(96)))"
         if http.statusCode == 501 || errLower.contains("unimplemented") {

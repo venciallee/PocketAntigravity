@@ -3312,6 +3312,7 @@ class AdaptiveTrajectorySyncTest {
             val wsMsg = pbLen(1, "cloud://venciallee/PocketAntigravity".encodeToByteArray()) +
                 pbLen(4, "main".encodeToByteArray())
             val convMsg = pbLen(1, "App Bug Report and Feedback".encodeToByteArray()) +
+                pbVarint(2, 42L) +
                 pbLen(3, tsMsg) +
                 pbLen(4, qualifiedCid.encodeToByteArray()) +
                 pbVarint(5, 1L) +
@@ -3327,6 +3328,11 @@ class AdaptiveTrajectorySyncTest {
             val listTriggersResp = pbLen(1, trigMsg)
             val startResp = pbLen(1, qualifiedCid.encodeToByteArray())
             val sendResp = pbLen(1, qualifiedCid.encodeToByteArray())
+            val listProjectsSafetyBase64 = listProjectsResp.toByteString().base64().encodeToByteArray()
+            val unsafeTrustedDomainStatus = pbVarint(1, 3L) +
+                pbLen(2, "Request unsafe for trusted domain: aicode.clients6.google.com".encodeToByteArray())
+            val badOriginStatus = pbVarint(1, 3L) +
+                pbLen(2, "Bad request: Origin doesn't match Host for XD3.".encodeToByteArray())
 
             val seenMethods = mutableListOf<String>()
             var sendBodySize = 0
@@ -3336,11 +3342,39 @@ class AdaptiveTrajectorySyncTest {
                 val path = request.url.encodedPath
                 val bodyBytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
                 if (request.url.host == "aicode.clients6.google.com") {
+                    // Simulate real Google ESF trusted-domain security rules:
+                    // 1) Binary `application/x-protobuf` + SAPISIDHASH MUST send `X-Goog-Encode-Response-If-Executable: base64`
+                    // 2) Sending `X-Origin` to `aicode.clients6.google.com` fails XD3 origin check.
+                    if (!request.headers["X-Goog-Encode-Response-If-Executable"].equals("base64", ignoreCase = true)) {
+                        return@MockEngine respond(
+                            content = unsafeTrustedDomainStatus,
+                            status = HttpStatusCode.BadRequest,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    if (request.headers["X-Origin"] != null) {
+                        return@MockEngine respond(
+                            content = badOriginStatus,
+                            status = HttpStatusCode.BadRequest,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
                     val rpc = path.substringAfterLast('/')
                     seenMethods.add(rpc)
                     if (rpc == "SendUserCascadeMessage") sendBodySize = bodyBytes.size
+                    if (rpc == "ListProjects") {
+                        // Return safety-encoded base64 to verify ESF `X-Goog-Safety-Encoding: base64` unwrapping.
+                        return@MockEngine respond(
+                            content = listProjectsSafetyBase64,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(
+                                HttpHeaders.ContentType to listOf("text/plain"),
+                                "X-Goog-Safety-Encoding" to listOf("base64"),
+                                "X-Goog-Safety-Content-Type" to listOf("application/x-protobuf"),
+                            ),
+                        )
+                    }
                     val respBytes = when (rpc) {
-                        "ListProjects" -> listProjectsResp
                         "ListConversations" -> listConvsResp
                         "ListTriggers" -> listTriggersResp
                         "RunTrigger", "DeleteTrigger", "CancelCascade" -> ByteArray(0)
@@ -3383,6 +3417,7 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(listOf(cloudProjId), federated.cloudProjects.map { it.id })
             assertEquals(listOf(qualifiedCid), federated.summaries.map { it.cascadeId })
             assertEquals("App Bug Report and Feedback", federated.summaries.first().title)
+            assertEquals(42, federated.summaries.first().stepCount)
 
             val automations = client.listAutomations()
             assertEquals(1, automations.size)
