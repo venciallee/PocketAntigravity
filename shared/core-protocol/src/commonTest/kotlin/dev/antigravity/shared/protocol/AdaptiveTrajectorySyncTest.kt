@@ -3562,4 +3562,275 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(1, directCloudCalls)
         }
     }
+
+    @Test
+    fun testDirectOnePlatformExtendedCloudOpsStreamingAnnotationsAndTriggers() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+
+            val cloudProjId = "proj-ext-1"
+            val bareCid = "cc33dd44-ee55-44ff-9988-776655443322"
+            val cloudConvId = "v1/default/jetski_remote_agents_3p_devbox/$bareCid"
+            val createdConvId = "v1/default/jetski_remote_agents_3p_devbox/new-atomic-99"
+            val trigId = "trig-nightly-ext-1"
+            val createdTrigId = "trig-created-ext-2"
+
+            // Project with field 5 GitHub resource + default branch
+            val repoResMsg = pbStr(1, "github") + pbStr(2, "venciallee/PocketAntigravity") + pbStr(3, "venciallee/PocketAntigravity") + pbStr(6, "develop")
+            val projectProto = pbStr(1, cloudProjId) + pbStr(2, "PocketAntigravity") + pbLen(5, repoResMsg)
+            val listProjectsResp = pbLen(1, projectProto)
+            val createProjectResp = pbLen(1, projectProto)
+            val listResourcesResp = pbLen(1, repoResMsg)
+
+            // Conversation with annotations (field 15: title, pinned, archived, markedAsUnread, projectId) + stepCount (field 2)
+            val annotationsProto = pbStr(1, "Pinned Cloud Spec Review") +
+                pbVarint(2, 0L) +
+                pbVarint(5, 1L) +
+                pbVarint(6, 1L) +
+                pbStr(8, cloudProjId)
+            val convProto = pbStr(1, "Raw summary") +
+                pbVarint(2, 12L) +
+                pbLen(3, pbVarint(1, 1_740_000_500L)) +
+                pbStr(4, cloudConvId) +
+                pbVarint(5, 1L) +
+                pbLen(15, annotationsProto)
+            val listConvsResp = pbLen(1, convProto)
+
+            // Trigger with cron fields (field 12 map) + config (field 8) + projectId (field 15)
+            val cronEntry = pbStr(1, "expression") + pbStr(2, "0 9 * * 1-5")
+            val trigProto = pbStr(1, trigId) +
+                pbVarint(3, 1L) +
+                pbStr(4, "Weekday Security Audit") +
+                pbStr(5, "Audit dependencies") +
+                pbStr(11, "cron") +
+                pbLen(12, cronEntry) +
+                pbStr(13, "Weekdays at 09:00") +
+                pbStr(15, cloudProjId)
+            val createdTrigProto = pbStr(1, createdTrigId) +
+                pbVarint(3, 1L) +
+                pbStr(4, "Created Cloud Trigger") +
+                pbStr(5, "Run nightly checks") +
+                pbStr(11, "cron") +
+                pbStr(15, cloudProjId)
+
+            val ensureEnvResp = pbLen(1, pbLen(3, pbStr(1, "vm-3p-ext-01")) + pbVarint(4, 2L))
+
+            // PbStream frame for StreamAgentStateUpdates (outer field 1 = StreamAgentStateUpdatesResponse)
+            val stepBytes = pbVarint(1, 15L) + pbVarint(4, 3L) + pbLen(20, pbStr(1, "Streamed 1-hop directly from OnePlatform"))
+            val stepsUpdate = pbLen(1, ProtobufStepCodec.encodeVarint(0UL)) + pbLen(2, stepBytes) + pbVarint(3, 1L)
+            val agentUpdate = pbStr(1, cloudConvId) + pbVarint(3, 1L) + pbLen(7, pbLen(1, stepsUpdate))
+            val streamRespMsg = pbLen(1, agentUpdate) + pbStr(2, "resume-tok-1")
+            val pbStreamBytes = pbLen(1, streamRespMsg) + pbLen(2, pbVarint(1, 0L))
+
+            val directMethodsHit = mutableListOf<String>()
+            var lastStartCascadeBytes = ByteArray(0)
+            var lastSendBytes = ByteArray(0)
+            var relayHits = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        val rpc = path.substringAfterLast('/')
+                        directMethodsHit.add(rpc)
+                        when (rpc) {
+                            "ListProjects" -> respond(listProjectsResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "CreateProject" -> respond(createProjectResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "ListAvailableResources" -> respond(listResourcesResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "ListConversations" -> respond(listConvsResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "ListTriggers" -> respond(pbLen(1, trigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "CreateTrigger" -> respond(pbLen(1, createdTrigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "UpdateTrigger", "RunTrigger", "DeleteTrigger", "HandleCascadeUserInteraction", "CancelCascade", "UpsertConversationConfig", "DeleteConversation" ->
+                                respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "EnsureEnvironment" -> respond(ensureEnvResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "StartCascade" -> {
+                                lastStartCascadeBytes = bytes
+                                respond(pbStr(1, createdConvId), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "SendUserCascadeMessage" -> {
+                                lastSendBytes = bytes
+                                respond(pbStr(1, cloudConvId), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "StreamAgentStateUpdates" ->
+                                respond(pbStreamBytes, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            else -> respond("", HttpStatusCode.NotFound)
+                        }
+                    }
+                    path.endsWith("/ListInstances") ->
+                        respond("""[[],5]""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
+                        relayHits += 1
+                        respond("Mac mini offline", HttpStatusCode.ServiceUnavailable)
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-mini",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-mini",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. Rich Cloud Projects + Conversations + Repos + CreateProject
+            val federated = client.fetchFederatedWorkspacesAndSummaries(includeLocal = false, includeCloud = true)
+            assertTrue(federated.cloudSucceeded)
+            assertEquals("develop", federated.cloudProjects.first().activeBranch)
+            assertEquals("cloud://venciallee/PocketAntigravity", federated.cloudProjects.first().workspaceUri)
+            val summary = federated.summaries.first()
+            assertEquals("Pinned Cloud Spec Review", summary.title)
+            assertEquals(12, summary.stepCount)
+            assertTrue(summary.isPinned)
+            assertTrue(summary.isUnread)
+            assertEquals("PocketAntigravity", summary.projectSlug)
+
+            val repos = client.listAvailableResources()
+            assertEquals(listOf("venciallee/PocketAntigravity"), repos.map { it.fullName })
+            val createdProj = client.createProjectWorkspace(
+                dev.antigravity.shared.model.NewProjectDraft(
+                    projectName = "PocketAntigravity",
+                    runsOn = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+                    selectedRepo = repos.first(),
+                )
+            )
+            assertEquals(cloudProjId, createdProj.id)
+
+            // 2. Cloud Automations CRUD (ListTriggers, CreateTrigger, UpdateTrigger edit + pause/resume)
+            val automations = client.listAutomations()
+            assertEquals(1, automations.size)
+            assertEquals(trigId, automations.first().id)
+            assertEquals("cloud:aicode", automations.first().originInstanceUuid)
+            assertEquals("0 9 * * 1-5", automations.first().cronExpression)
+            assertEquals("PocketAntigravity", automations.first().projectSlug)
+
+            val createdAuto = client.createAutomation(prompt = "Every weekday at 9, run nightly checks", projectSlug = "PocketAntigravity")
+            assertEquals(createdTrigId, createdAuto.id)
+            assertEquals("cloud:aicode", createdAuto.originInstanceUuid)
+            client.updateAutomation(
+                automationId = trigId,
+                displayName = "Renamed",
+                prompt = "New prompt",
+                paused = true,
+                instanceUuidOverride = "cloud:aicode",
+            )
+            client.setAutomationPaused(automationId = trigId, paused = false, instanceUuidOverride = "cloud:aicode")
+
+            // 3. Atomic EnsureEnvironment + StartCascade, @file attachment SendUserCascadeMessage, interaction, config, delete
+            val fileChip = dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "file-1",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION,
+                label = "DirectOnePlatformCodec.kt",
+                targetUri = "file:///workspace/DirectOnePlatformCodec.kt",
+            )
+            val atomicId = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                message = "Fix latency",
+                attachments = listOf(fileChip),
+                cloudProjectId = cloudProjId,
+            )
+            assertEquals(createdConvId, atomicId)
+            assertTrue(lastStartCascadeBytes.decodeToString().contains("vm-3p-ext-01"))
+            assertTrue(lastStartCascadeBytes.decodeToString().contains("DirectOnePlatformCodec.kt"))
+
+            client.sendUserCascadeMessage(
+                cascadeId = bareCid,
+                message = "Check attached file",
+                attachments = listOf(fileChip),
+                isCloud = true,
+            )
+            assertTrue(lastSendBytes.decodeToString().contains("DirectOnePlatformCodec.kt"))
+
+            client.handleCascadeUserInteraction(
+                dev.antigravity.shared.model.CascadeUserInteractionPayload(
+                    cascadeId = cloudConvId,
+                    stepIndex = 2,
+                    kind = dev.antigravity.shared.model.RequestedInteraction.MemberKind.RUN_COMMAND,
+                    runCommand = dev.antigravity.shared.model.CascadeUserInteractionPayload.RunCommandAnswer(
+                        confirm = true,
+                        proposedCommandLine = "git status",
+                        submittedCommandLine = "git status",
+                    ),
+                )
+            )
+            client.pinCascade(cloudConvId, isPinned = true)
+            client.renameCascade(cloudConvId, newTitle = "Updated Title")
+            client.archiveCascade(cloudConvId, isArchived = true)
+            client.deleteCascade(cloudConvId)
+
+            // 4. Direct 1-hop streaming (`StreamAgentStateUpdates`)
+            val streamedUpdates = mutableListOf<AgentStateLiveUpdate>()
+            client.streamAgentStateUpdates(cascadeId = cloudConvId, isCloud = true).collect { upd ->
+                streamedUpdates.add(upd)
+            }
+            assertTrue(streamedUpdates.isNotEmpty(), "Direct 1-hop StreamAgentStateUpdates must emit live updates")
+            assertEquals("Streamed 1-hop directly from OnePlatform", streamedUpdates.last().steps.first().plannerResponse?.response)
+
+            assertEquals(0, relayHits, "All extended Cloud ops must bypass Mac mini Relay completely")
+            assertTrue(
+                directMethodsHit.containsAll(
+                    listOf(
+                        "ListProjects",
+                        "CreateProject",
+                        "ListAvailableResources",
+                        "ListConversations",
+                        "ListTriggers",
+                        "CreateTrigger",
+                        "UpdateTrigger",
+                        "EnsureEnvironment",
+                        "StartCascade",
+                        "SendUserCascadeMessage",
+                        "HandleCascadeUserInteraction",
+                        "UpsertConversationConfig",
+                        "DeleteConversation",
+                        "StreamAgentStateUpdates",
+                    )
+                )
+            )
+        }
+    }
+
+    @Test
+    fun testDirectOnePlatformPbStreamFrameParserAndModelEnumRoundTrip() {
+        assertEquals(1, ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M0"))
+        assertEquals("MODEL_PLACEHOLDER_M0", ProtobufStepCodec.modelEnumName(1))
+        assertEquals(2, ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M1000"))
+        assertEquals("MODEL_PLACEHOLDER_M1000", ProtobufStepCodec.modelEnumName(2))
+        assertEquals(1037, ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M37"))
+        assertEquals("MODEL_PLACEHOLDER_M37", ProtobufStepCodec.modelEnumName(1037))
+
+        val payload1 = "hello-oneplatform".encodeToByteArray()
+        val statusPayload = byteArrayOf(0x08, 0x05, 0x12, 0x03) + "404".encodeToByteArray()
+        val combined = byteArrayOf(0x7A, 0x01, 0x20) +
+            byteArrayOf(0x0A, payload1.size.toByte()) + payload1 +
+            byteArrayOf(0x12, statusPayload.size.toByte()) + statusPayload
+        val parser = DirectOnePlatformCodec.PbStreamFrameParser()
+        val frames = mutableListOf<DirectOnePlatformCodec.PbStreamFrameParser.Frame>()
+        for (b in combined) {
+            frames.addAll(parser.feed(byteArrayOf(b)))
+        }
+        assertFalse(parser.isInvalid)
+        assertEquals(2, frames.size)
+        val msg = frames[0] as DirectOnePlatformCodec.PbStreamFrameParser.Frame.Message
+        assertEquals("hello-oneplatform", msg.payload.decodeToString())
+        val status = frames[1] as DirectOnePlatformCodec.PbStreamFrameParser.Frame.Status
+        assertEquals(5, status.status.code)
+        assertEquals("404", status.status.message)
+    }
 }

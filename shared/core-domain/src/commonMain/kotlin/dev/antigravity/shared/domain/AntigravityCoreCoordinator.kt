@@ -833,15 +833,21 @@ public class AntigravityCoreCoordinator(
                 while (isActive) {
                     val conn = connectionStore.state.value
                     val client = connectionStore.activeClient()
-                    if (client == null || !conn.isConnected || conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable) {
-                        delay(1_000L)
-                        continue
-                    }
-
                     val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
                     val resolvedIsCloud = effectiveCloudHint ||
                         cascadeId in knownCloudCascadeIds.value ||
                         (summary != null && isSummaryCloud(summary))
+                    val canRunDirectCloudStream = resolvedIsCloud &&
+                        client?.canUseDirectOnePlatformCloud() == true
+                    if (client == null ||
+                        (!conn.isConnected && !canRunDirectCloudStream) ||
+                        conn.isNetworkingSuspended ||
+                        !conn.isDeviceNetworkReachable
+                    ) {
+                        delay(1_000L)
+                        continue
+                    }
+
                     val targetUuid = instanceUuidOverride ?: summary?.originInstanceUuid
                     if (!resolvedIsCloud && summary != null && !isSummaryHostReachable(summary, conn)) {
                         delay(2_000L)
@@ -2914,8 +2920,10 @@ public class AntigravityCoreCoordinator(
 
     private fun handleNetworkRecovered() {
         if (isVerificationMode || !enableForegroundHeartbeatLoop) return
+        if (connectionStore.state.value.isConnecting) return
         scope.launch {
             try {
+                if (connectionStore.state.value.isConnecting) return@launch
                 reconnectNow()
             } catch (e: CancellationException) {
                 throw e

@@ -145,6 +145,7 @@ public actor AntigravityRPCClient {
 
     internal var preferredCloudBackendFieldByHostAndMethod: [String: CloudTrajectoryBackendField] = [:]
     internal var directOnePlatformCloudUnsupported: Bool = false
+    internal var unsupportedDirectOnePlatformMethods: Set<String> = []
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
     internal var cachedDirectCloudTriggerIds: Set<String> = []
