@@ -3019,7 +3019,7 @@ class CoreDomainStoreTest {
     }
 
     @Test
-    fun testLiveCookieProviderStripsPersistedCloudRelayCookiesScrubsLegacyAndClearsOnDisconnect() = runTest {
+    fun testLiveCookieProviderMergesRotatesSurvivesColdWebKitAndTriggersReauthWhenMissing() = runTest {
         withContext(Dispatchers.Default) {
             val secretStore = dev.antigravity.shared.platform.InMemorySecretStore()
             val validKey = "AI" + "zaSyLIVECOOKIEKEY00000000000000000000"
@@ -3094,8 +3094,8 @@ class CoreDomainStoreTest {
                 },
             )
 
-            // 1. Pairing with empty explicit cookie reads from LiveCookieProvider, strips analytics,
-            //    rotates Set-Cookie back into LiveCookieProvider, and persists NULL sessionCookie on disk!
+            // 1. Pairing reads from LiveCookieProvider, strips _ga analytics & csrfToken, and persists
+            //    the Set-Cookie rotated allowlisted continuity cookie (`jar_sidcc_v2`) in SecretStore!
             store.connectCloudRelay(
                 relayUrlString = "https://antigravity.google.com/r/$instanceUuid",
                 sessionCookie = "",
@@ -3104,31 +3104,57 @@ class CoreDomainStoreTest {
             )
             val savedAfterPair = secretStore.loadCredentials()
             assertNotNull(savedAfterPair)
-            assertEquals(null, savedAfterPair.sessionCookie, "Google sessionCookie MUST NOT be persisted to SecretStore when LiveCookieProvider is active")
+            assertEquals("SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2", savedAfterPair.sessionCookie)
             assertEquals(null, savedAfterPair.csrfToken)
             assertEquals(validKey, savedAfterPair.relayApiKey)
             assertEquals("SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2", currentJarCookie)
+            assertFalse(store.state.value.requiresCloudSignIn)
 
-            // 2. Simulate a legacy upgrade with a frozen cookie on disk: restoreSavedSession MUST use the fresh
-            //    LiveCookieProvider cookie (jar_sidcc_v2) AND scrub the legacy cookie off SecretStore!
+            // 2. Live Cookie Jar ALWAYS overrides older fallback cookies per cookie name, while stripping junk
             secretStore.saveCredentials(
-                savedAfterPair.copy(sessionCookie = "SAPISID=legacy_stale; SID=legacy_sid; SIDCC=stale_frozen"),
+                savedAfterPair.copy(
+                    csrfToken = "stale-csrf",
+                    sessionCookie = "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=older_sidcc; _gid=drop_me",
+                ),
             )
             store.restoreSavedSession()
             assertEquals(
                 "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2",
                 observedCookieHeaders.last(),
-                "Session restore must use live Cookie Jar instead of replaying frozen legacy cookie",
+                "Live Cookie Jar must override older fallback cookie values on restore",
             )
-            val savedAfterRestore = secretStore.loadCredentials()
-            assertNotNull(savedAfterRestore)
-            assertEquals(null, savedAfterRestore.sessionCookie, "Legacy persisted sessionCookie must be scrubbed off disk on restore")
 
-            // 3. Disconnect clears both SecretStore credentials and LiveCookieProvider browser cookies
+            // 3. Cold-launch WebKit XPC race (`currentJarCookie == null`): fallback encrypted cookie keeps session alive!
+            currentJarCookie = null
+            store.restoreSavedSession()
+            assertEquals(
+                "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2",
+                observedCookieHeaders.last(),
+                "Cold WebKit launch with empty live jar must seamlessly fall back to encrypted allowlisted cookies",
+            )
+            assertTrue(store.state.value.isConnected)
+            assertFalse(store.state.value.requiresCloudSignIn)
+
+            // 4. Missing both live Cookie Jar and Keychain cookie sets requiresCloudSignIn = true (never stuck Connecting)
+            secretStore.saveCredentials(savedAfterPair.copy(sessionCookie = null))
+            currentJarCookie = null
+            var threwUnauthorized = false
+            try {
+                store.restoreSavedSession()
+            } catch (_: dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized) {
+                threwUnauthorized = true
+            }
+            assertTrue(threwUnauthorized)
+            assertTrue(store.state.value.requiresCloudSignIn)
+            assertFalse(store.state.value.isConnecting)
+
+            // 5. Disconnect clears both SecretStore credentials and LiveCookieProvider browser cookies
+            currentJarCookie = "SAPISID=to_clear; SID=to_clear"
             store.disconnectAndClearCredentials()
             assertEquals(null, secretStore.loadCredentials())
             assertEquals(1, clearCookiesCallCount)
             assertEquals(null, currentJarCookie)
+            assertFalse(store.state.value.requiresCloudSignIn)
         }
     }
 }

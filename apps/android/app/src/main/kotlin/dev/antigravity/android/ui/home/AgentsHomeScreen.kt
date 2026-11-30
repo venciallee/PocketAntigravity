@@ -476,6 +476,9 @@ fun AgentsHomeScreen(
                                             } catch (_: Throwable) {
                                                 // Error state is reflected in connectionState.
                                             }
+                                            if (coordinator.connectionState.value.requiresCloudSignIn) {
+                                                onOpenReSignIn()
+                                            }
                                         }
                                     },
                                     modifier = Modifier.testTag("host-option-sync-now"),
@@ -586,6 +589,48 @@ fun AgentsHomeScreen(
                     }
                 } else {
                     Spacer(modifier = Modifier.size(AntigravityDesignTokens.MinTouchTarget))
+                }
+            }
+
+            if (!coordinator.isVerificationMode &&
+                connectionState.hasPairedBackend &&
+                connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY &&
+                connectionState.requiresCloudSignIn
+            ) {
+                Surface(
+                    onClick = onOpenReSignIn,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("home-google-reauth-banner"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surfaceAmberTint,
+                    border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        StatusDot(color = colors.statusWaiting, size = 8.dp, glow = false)
+                        Text(
+                            text = tr(
+                                "Google sign-in session required. Tap to sign in.",
+                                "需要登录 Google 会话，点击立即登录。",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                            color = colors.inkReading,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.accentPeriwinkle,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 

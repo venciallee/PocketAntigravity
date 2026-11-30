@@ -53,6 +53,7 @@ public data class ConnectionState(
     public val isNetworkingSuspended: Boolean = false,
     public val selectedHostScope: AgentsHostFilterScope = AgentsHostFilterScope.AllHosts,
     public val isRefreshingRelayHosts: Boolean = false,
+    public val requiresCloudSignIn: Boolean = false,
 ) {
     /**
      * Authoritative per-host online evaluation aligned with iOS (`isLocalHostOnline`):
@@ -168,6 +169,24 @@ public class ConnectionDomainStore(
             tlsConfig = tlsConfig,
             onSetCookieReceived = { originUrl, setCookies ->
                 liveCookieProvider?.applySetCookieHeaders(originUrl, setCookies)
+                try {
+                    val saved = secretStore.loadCredentials()
+                    if (saved != null && saved.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                        val rotated = SapisidHashGenerator.applySetCookieHeaders(
+                            currentCookieHeader = saved.sessionCookie.orEmpty(),
+                            setCookieHeaders = setCookies,
+                        )
+                        if (rotated.isNotEmpty() && rotated != saved.sessionCookie) {
+                            secretStore.saveCredentials(
+                                saved.copy(sessionCookie = rotated).sanitizedForCloudRelayStorage(stripSessionCookie = false),
+                            )
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Best-effort continuity cookie sync.
+                }
             },
         )
     },
@@ -392,6 +411,7 @@ public class ConnectionDomainStore(
                     hasPairedBackend = true,
                     isConnected = handshake.isSelectedHostOnline,
                     isConnecting = false,
+                    requiresCloudSignIn = false,
                     lifecyclePhase = ConnectionLifecyclePhase.OnlineIdle,
                     statusText = "Connected · ${verifiedHost.hostname} · ${handshake.latencyMs}ms",
                     errorText = null,
@@ -431,18 +451,35 @@ public class ConnectionDomainStore(
             throw AntigravityRpcError.InvalidEndpoint(relayUrlString)
         }
         val originPrefix = parsed?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
-        val rawCookie = sessionCookie.trim().ifEmpty {
-            liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
+        val liveCookie = liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
+        val trimmedCookie = if (isRestoringSavedSession) {
+            SapisidHashGenerator.mergeRelayCookieHeaders(
+                fallbackCookieHeader = sessionCookie,
+                liveCookieHeader = liveCookie,
+            )
+        } else {
+            SapisidHashGenerator.mergeRelayCookieHeaders(
+                fallbackCookieHeader = liveCookie,
+                liveCookieHeader = sessionCookie,
+            )
         }
-        val trimmedCookie = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(rawCookie)
         if (trimmedCookie.isEmpty()) {
+            val backoffDelay = ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(
+                0,
+                powerStateProvider.isLowPowerModeEnabled,
+            )
             _state.update {
                 it.copy(
                     isConnected = false,
                     isConnecting = false,
-                    lifecyclePhase = if (it.hasPairedBackend) it.lifecyclePhase else ConnectionLifecyclePhase.Disconnected,
+                    requiresCloudSignIn = true,
+                    lifecyclePhase = if (it.hasPairedBackend) {
+                        ConnectionLifecyclePhase.OfflineBackoff(attempt = 0, nextRetrySeconds = backoffDelay)
+                    } else {
+                        ConnectionLifecyclePhase.Disconnected
+                    },
                     errorText = "Google Sign-In required to pair via Cloud Relay.",
-                    statusText = "Sign in with Google to pair Remote Control",
+                    statusText = "Google Sign-In Expired",
                 )
             }
             throw AntigravityRpcError.Unauthorized("Missing Google session cookie")
@@ -535,7 +572,7 @@ public class ConnectionDomainStore(
                     resolvedInstanceUuid = finalUuid,
                     relayApiKey = finalApiKey,
                     pairedAtEpochMs = currentTimeMillis(),
-                ).sanitizedForCloudRelayStorage(stripSessionCookie = liveCookieProvider != null)
+                ).sanitizedForCloudRelayStorage(stripSessionCookie = false)
             )
 
             val phase = if (handshake.isSelectedHostOnline) {
@@ -549,6 +586,7 @@ public class ConnectionDomainStore(
                     hasPairedBackend = true,
                     isConnected = handshake.isSelectedHostOnline,
                     isConnecting = false,
+                    requiresCloudSignIn = false,
                     lifecyclePhase = phase,
                     statusText = if (handshake.isSelectedHostOnline) {
                         "Connected · $finalHostName · ${handshake.latencyMs}ms"
@@ -596,9 +634,12 @@ public class ConnectionDomainStore(
         val parsed = RemoteHostInstance.parseRemoteControlTarget(trimmed)
         if (parsed != null) {
             val savedCreds = secretStore.loadCredentials()
-            val cookie = fallbackCookie.trim()
-                .ifEmpty { liveCookieProvider?.readCookieHeader(parsed.relayOrigin)?.trim().orEmpty() }
-                .ifEmpty { savedCreds?.sessionCookie.orEmpty() }
+            val liveCookie = liveCookieProvider?.readCookieHeader(parsed.relayOrigin)?.trim().orEmpty()
+            val mergedSavedOrLive = SapisidHashGenerator.mergeRelayCookieHeaders(
+                fallbackCookieHeader = savedCreds?.sessionCookie.orEmpty(),
+                liveCookieHeader = liveCookie,
+            )
+            val cookie = fallbackCookie.trim().ifEmpty { mergedSavedOrLive }
             val authUser = parsed.authUser ?: savedCreds?.authUser
             return connectCloudRelay(
                 relayUrlString = trimmed,
@@ -638,21 +679,24 @@ public class ConnectionDomainStore(
                 isRestoringSavedSession = true,
             )
             RemoteConnectionChannel.CLOUD_RELAY -> {
-                val originPrefix = RemoteHostInstance.parseRemoteControlTarget(saved.endpointUrlString)?.relayOrigin
+                val sanitizedSaved = saved.sanitizedForCloudRelayStorage(stripSessionCookie = false)
+                if (sanitizedSaved != saved) {
+                    secretStore.saveCredentials(sanitizedSaved)
+                }
+                val originPrefix = RemoteHostInstance.parseRemoteControlTarget(sanitizedSaved.endpointUrlString)?.relayOrigin
                     ?: SapisidHashGenerator.DEFAULT_ORIGIN
                 val liveCookie = liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
-                if (liveCookieProvider != null && (saved.sessionCookie != null || saved.csrfToken != null)) {
-                    // Scrub any legacy raw Google session cookies off disk immediately upon restore.
-                    secretStore.saveCredentials(saved.sanitizedForCloudRelayStorage(stripSessionCookie = true))
-                }
-                val effectiveCookie = liveCookie.ifEmpty { saved.sessionCookie.orEmpty() }
+                val effectiveCookie = SapisidHashGenerator.mergeRelayCookieHeaders(
+                    fallbackCookieHeader = sanitizedSaved.sessionCookie.orEmpty(),
+                    liveCookieHeader = liveCookie,
+                )
                 connectCloudRelay(
-                    relayUrlString = saved.endpointUrlString,
+                    relayUrlString = sanitizedSaved.endpointUrlString,
                     sessionCookie = effectiveCookie,
-                    authUser = saved.authUser,
-                    resolvedInstanceUuid = saved.resolvedInstanceUuid,
-                    relayApiKey = saved.relayApiKey,
-                    hostName = saved.hostname,
+                    authUser = sanitizedSaved.authUser,
+                    resolvedInstanceUuid = sanitizedSaved.resolvedInstanceUuid,
+                    relayApiKey = sanitizedSaved.relayApiKey,
+                    hostName = sanitizedSaved.hostname,
                     isRestoringSavedSession = true,
                 )
             }
@@ -1351,6 +1395,7 @@ public class ConnectionDomainStore(
                 hasPairedBackend = keepPaired,
                 isConnected = false,
                 isConnecting = false,
+                requiresCloudSignIn = isAuthError && host.channel == RemoteConnectionChannel.CLOUD_RELAY,
                 lastPingLatencyMs = null,
                 activeHost = resolvedHost,
                 knownHosts = nextKnownHosts,

@@ -366,6 +366,34 @@ public object SapisidHashGenerator {
     }
 
     /**
+     * Merges a hardware-encrypted fallback cookie header with the live browser Cookie Jar header
+     * (`WKWebsiteDataStore` / `CookieManager`), strictly enforcing `GOOGLE_AUTH_COOKIE_ALLOWLIST`
+     * and giving precedence to `liveCookieHeader` so rotated `SIDCC` / `__Secure-1PSIDTS` values win
+     * while preserving allowlisted session cookies across OS / WebKit process restarts.
+     */
+    public fun mergeRelayCookieHeaders(
+        fallbackCookieHeader: String,
+        liveCookieHeader: String,
+    ): String {
+        val sanitizedFallback = sanitizeGoogleRelayCookieHeader(fallbackCookieHeader)
+        val sanitizedLive = sanitizeGoogleRelayCookieHeader(liveCookieHeader)
+        if (sanitizedFallback.isEmpty()) return sanitizedLive
+        if (sanitizedLive.isEmpty()) return sanitizedFallback
+        val merged = linkedMapOf<String, String>()
+        for ((k, v) in parseCookies(sanitizedFallback)) {
+            if (k in GOOGLE_AUTH_COOKIE_ALLOWLIST && v.isNotEmpty()) {
+                merged[k] = v
+            }
+        }
+        for ((k, v) in parseCookies(sanitizedLive)) {
+            if (k in GOOGLE_AUTH_COOKIE_ALLOWLIST && v.isNotEmpty()) {
+                merged[k] = v
+            }
+        }
+        return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+    }
+
+    /**
      * Applies `Set-Cookie` rotation headers returned by `antigravity.google.com` or `aicode.clients6.google.com`
      * (such as rolling `SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, `__Secure-3PSIDTS`),
      * preventing stale continuity-cookie replay across long-lived sessions.

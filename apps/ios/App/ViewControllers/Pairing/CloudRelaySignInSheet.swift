@@ -57,26 +57,66 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
 public enum CloudRelayCookieExtractor {
     public static func readGoogleCookieHeader(forHost targetHost: String = "antigravity.google.com") async -> String? {
         #if canImport(WebKit) && canImport(UIKit)
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        let allCookies = await store.allCookies()
-        let descriptors = allCookies.map { cookie in
-            SAPISIDHashGenerator.RelayCookieDescriptor(
-                name: cookie.name,
-                value: cookie.value,
-                domain: cookie.domain,
-                path: cookie.path,
-                expiresDate: cookie.expiresDate
-            )
-        }
+        let dataStore = WKWebsiteDataStore.default()
+        let store = dataStore.httpCookieStore
         let normalizedTargetHost = RemoteHostInstance.canonicalRelayHost(targetHost)
-        let header = SAPISIDHashGenerator.buildCookieHeader(
-            from: descriptors,
-            forHost: normalizedTargetHost.isEmpty ? "antigravity.google.com" : normalizedTargetHost
-        )
-        CloudRelayLiveCookieCache.shared.update(header)
-        return header
+        let effectiveHost = normalizedTargetHost.isEmpty ? "antigravity.google.com" : normalizedTargetHost
+
+        func buildHeader(from cookies: [HTTPCookie]) -> String? {
+            let descriptors = cookies.map { cookie in
+                SAPISIDHashGenerator.RelayCookieDescriptor(
+                    name: cookie.name,
+                    value: cookie.value,
+                    domain: cookie.domain,
+                    path: cookie.path,
+                    expiresDate: cookie.expiresDate
+                )
+            }
+            return SAPISIDHashGenerator.buildCookieHeader(from: descriptors, forHost: effectiveHost)
+        }
+
+        var allCookies = await store.allCookies()
+        var header = buildHeader(from: allCookies)
+        if header == nil {
+            // Cold-launch WebKit XPC warmup: `httpCookieStore.allCookies()` can return `[]` before
+            // `com.apple.WebKit.Networking` mounts its persistent SQLite cookie store on disk.
+            _ = await dataStore.dataRecords(ofTypes: [WKWebsiteDataTypeCookies])
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            allCookies = await store.allCookies()
+            header = buildHeader(from: allCookies)
+        }
+        if let header {
+            CloudRelayLiveCookieCache.shared.update(header)
+            return header
+        }
+        return CloudRelayLiveCookieCache.shared.currentHeader()
         #else
         return CloudRelayLiveCookieCache.shared.currentHeader()
+        #endif
+    }
+
+    public static func seedCookieHeader(originURLString: String, cookieHeader: String) async {
+        let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(cookieHeader)
+        guard !sanitized.isEmpty else { return }
+        CloudRelayLiveCookieCache.shared.update(sanitized)
+        #if canImport(WebKit) && canImport(UIKit)
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let persistentExpiry = Date().addingTimeInterval(180 * 24 * 3600)
+        for (name, value) in SAPISIDHashGenerator.parseCookies(sanitized)
+            where SAPISIDHashGenerator.googleAuthCookieAllowlist.contains(name) && !value.isEmpty {
+            let domain = name.hasPrefix("__Host-") ? "antigravity.google.com" : ".google.com"
+            let props: [HTTPCookiePropertyKey: Any] = [
+                .name: name,
+                .value: value,
+                .domain: domain,
+                .path: "/",
+                .secure: "TRUE",
+                .expires: persistentExpiry
+            ]
+            if let cookie = HTTPCookie(properties: props) {
+                await store.setCookie(cookie)
+            }
+        }
         #endif
     }
 

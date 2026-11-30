@@ -5120,7 +5120,8 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(activeCookieAfterSetCookie, "SAPISID=sap_swift; SID=sid_swift; SIDCC=sidcc_rotated_swift")
         XCTAssertTrue(rotatedCallbackLog.get().contains("SIDCC=sidcc_rotated_swift"))
 
-        // 4. AntigravitySessionStore with liveCookieReader strips sessionCookie on Keychain save, scrubs legacy cookie, & clears on disconnect
+        // 4. AntigravitySessionStore merges live WebKit Cookie Jar over Keychain fallback, survives cold WebKit launch,
+        //    automatically presents CloudRelaySignInSheet when cookies are missing, and clears everything on disconnect
         let memSecrets = InMemorySecretStore()
         await memSecrets.saveCredentials(
             SavedBackendCredentials(
@@ -5128,7 +5129,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 channel: .cloudRelay,
                 hostname: "dark-ray",
                 csrfToken: "legacy-csrf",
-                sessionCookie: "SAPISID=legacy_persisted_cookie; SID=legacy_sid",
+                sessionCookie: "SAPISID=fallback_sapisid; SID=fallback_sid; SIDCC=older_sidcc; _ga=drop_me",
                 authUser: "0",
                 resolvedInstanceUuid: offlineUuid,
                 relayApiKey: validKey
@@ -5136,8 +5137,14 @@ final class AntigravityProtocolTests: XCTestCase {
         )
         let store = AntigravitySessionStore.makeLiveStore(secretStore: memSecrets)
         let cleanerCalls = AtomicTestInt(0)
+        let seededCookies = AtomicTestString("")
+        let liveWebKitState = AtomicTestString("SAPISID=live_webkit_sapisid; SIDCC=fresh_sidcc; _ga=ignored")
         store.liveCookieReader = { _ in
-            "SAPISID=live_webkit_sapisid; SID=live_webkit_sid; _ga=ignored"
+            let v = liveWebKitState.get()
+            return v.isEmpty ? nil : v
+        }
+        store.liveCookieSeeder = { _, cookie in
+            seededCookies.set(cookie)
         }
         store.liveCookieCleaner = {
             cleanerCalls.increment()
@@ -5145,17 +5152,50 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let hydrated = await store.hydrateSavedSessionFromDisk()
         XCTAssertNotNil(hydrated)
-        XCTAssertNil(hydrated?.sessionCookie, "hydrateSavedSessionFromDisk must scrub legacy persisted sessionCookie when liveCookieReader is active")
-        let scrubbedInStore = await memSecrets.loadCredentials()
-        XCTAssertNil(scrubbedInStore?.sessionCookie)
+        XCTAssertNil(hydrated?.csrfToken, "csrfToken must always be stripped on Cloud Relay credentials")
+        XCTAssertEqual(hydrated?.sessionCookie, "SAPISID=fallback_sapisid; SID=fallback_sid; SIDCC=older_sidcc")
 
+        // Live WebKit cookies override Keychain fallback per cookie name while preserving non-evicted fallback SID
         let liveLoaded = await store.loadSavedSessionCookie()
-        XCTAssertEqual(liveLoaded?.cookie, "SAPISID=live_webkit_sapisid; SID=live_webkit_sid")
+        XCTAssertEqual(liveLoaded?.cookie, "SAPISID=live_webkit_sapisid; SID=fallback_sid; SIDCC=fresh_sidcc")
+
+        // Cold WebKit launch (`liveCookieReader` returns nil) falls back to Keychain and re-seeds WebKit
+        liveWebKitState.set("")
+        if let savedForCold = await store.hydrateSavedSessionFromDisk() {
+            _ = await store.connectSavedCredentials(savedForCold)
+        }
+        XCTAssertEqual(seededCookies.get(), "SAPISID=fallback_sapisid; SID=fallback_sid; SIDCC=older_sidcc")
+
+        // Missing cookies in BOTH WebKit and Keychain immediately sets isCloudReauthRequired & isPresentingCloudReauthSheet
+        await memSecrets.saveCredentials(
+            SavedBackendCredentials(
+                endpointURLString: "https://antigravity.google.com/r/\(offlineUuid)",
+                channel: .cloudRelay,
+                hostname: "dark-ray",
+                sessionCookie: nil,
+                authUser: "0",
+                resolvedInstanceUuid: offlineUuid,
+                relayApiKey: validKey
+            )
+        )
+        store.hasPairedBackend = true
+        let okMissing = await store.restoreSavedBackendSession()
+        XCTAssertFalse(okMissing)
+        XCTAssertTrue(store.isCloudReauthRequired)
+        XCTAssertTrue(store.isPresentingCloudReauthSheet, "Missing Google cookies on paired launch must automatically present CloudRelaySignInSheet")
+        XCTAssertFalse(store.shouldClearCookiesOnNextCloudReauth, "Missing-cookie reauth must preserve WebKit SSO cookies")
+
+        // Dismissing sheet and tapping Reconnect All Hosts (`reconnectNow(userInitiated: true)`) re-opens sheet immediately
+        store.isPresentingCloudReauthSheet = false
+        await store.reconnectNow(userInitiated: true)
+        XCTAssertTrue(store.isPresentingCloudReauthSheet)
 
         await store.disconnectBackendAndClearKeychain()
         let postDisconnect = await memSecrets.loadCredentials()
         XCTAssertNil(postDisconnect)
         XCTAssertEqual(cleanerCalls.get(), 1)
+        XCTAssertFalse(store.isCloudReauthRequired)
+        XCTAssertFalse(store.isPresentingCloudReauthSheet)
     }
 }
 

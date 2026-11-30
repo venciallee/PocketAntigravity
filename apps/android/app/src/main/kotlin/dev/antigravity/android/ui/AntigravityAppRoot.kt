@@ -182,7 +182,30 @@ fun AntigravityAppRoot(
     var dragDrawerProgress by remember(initialVerifyScene) { mutableStateOf<Float?>(null) }
     var showRemoteLinkDialog by remember { mutableStateOf(false) }
     var userExplicitlyOpenedPairing by remember { mutableStateOf(false) }
+    var hasAutoOpenedCloudReauth by remember { mutableStateOf(false) }
     var stepSyncRetryNonce by remember { mutableStateOf(0) }
+
+    LaunchedEffect(
+        initialVerifyScene,
+        connectionState.hasPairedBackend,
+        connectionState.requiresCloudSignIn,
+    ) {
+        if (!connectionState.requiresCloudSignIn) {
+            hasAutoOpenedCloudReauth = false
+        } else if (initialVerifyScene == null &&
+            !coordinator.isVerificationMode &&
+            connectionState.hasPairedBackend &&
+            !hasAutoOpenedCloudReauth &&
+            currentRoute !is AppRoute.CloudRelaySignIn
+        ) {
+            hasAutoOpenedCloudReauth = true
+            val relayUrl = connectionState.activeHost?.endpointUrl
+                ?.takeIf { it.startsWith("https://") }
+                ?: SapisidHashGenerator.DEFAULT_ORIGIN
+            previousRoute = currentRoute
+            currentRoute = AppRoute.CloudRelaySignIn(relayUrl)
+        }
+    }
 
     fun dismissKeyboard() {
         keyboardController?.hide()
