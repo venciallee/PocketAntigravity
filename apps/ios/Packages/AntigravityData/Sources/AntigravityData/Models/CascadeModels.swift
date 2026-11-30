@@ -633,10 +633,29 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             || (type == .unspecified && (rawTypeName ?? "").uppercased().contains("ERROR_MESSAGE"))
     }
 
+    /// `true` when this step is an internal Desktop housekeeping / LLM system notice step
+    /// (`CHECKPOINT`, `EPHEMERAL_MESSAGE`, `CORTEX_STEP_TYPE_SYSTEM_MESSAGE`, etc.) that Desktop
+    /// hides from the user-facing transcript.
+    public var isInternalHousekeepingStep: Bool {
+        if isWaitingForUser || requestedInteraction != nil || isErrorMessageStep {
+            return false
+        }
+        switch type {
+        case .checkpoint, .ephemeralMessage, .conversationHistory, .codeAcknowledgement, .knowledgeArtifacts:
+            return true
+        case .unspecified:
+            if Self.isInternalHousekeepingRawTypeName(rawTypeName) { return true }
+            if Self.isInternalSystemMessageEnvelope(fallbackSummary) { return true }
+            return false
+        default:
+            return false
+        }
+    }
+
     /// `true` when this step represents a newer Desktop `CortexStepType` unknown to this app build
     /// that carries user-visible metadata (`rawTypeName` or `fallbackSummary`) and should render a fallback card.
     public var isUnrecognizedForwardStep: Bool {
-        guard type == .unspecified, !isErrorMessageStep else { return false }
+        guard type == .unspecified, !isErrorMessageStep, !isInternalHousekeepingStep else { return false }
         let hasProse = !(plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if hasProse { return false }
         let hasRawType = !(rawTypeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -645,11 +664,14 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Returns true if this step carries user-visible chat, tool evidence, task progress, or approval UI.
-    /// Filters out internal Desktop housekeeping steps (`CHECKPOINT`, `EPHEMERAL_MESSAGE`, empty tool-call wrappers),
+    /// Filters out internal Desktop housekeeping steps (`CHECKPOINT`, `EPHEMERAL_MESSAGE`, `SYSTEM_MESSAGE`, empty tool-call wrappers),
     /// while keeping unrecognized future Desktop step types visible via a fallback card instead of silently vanishing.
     public var hasRenderableChatContent: Bool {
         if isWaitingForUser || requestedInteraction != nil || isErrorMessageStep {
             return true
+        }
+        if isInternalHousekeepingStep {
+            return false
         }
         if voiceSummary != nil || subagent != nil || dynamicWorkflow != nil || swarmBoard != nil || mcpToolCall != nil {
             return true
@@ -693,6 +715,137 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             let hasResponse = !(plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             return hasResponse
         }
+    }
+
+    public func formatErrorDebugInfo() -> String {
+        var lines: [String] = []
+        if !cascadeId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Trajectory ID: \(cascadeId)")
+            lines.append("Error ID: \(cascadeId)-\(stepIndex)")
+        }
+        if let code = errorMessage?.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+            lines.append("Error Code: \(code)")
+        }
+        let primaryCandidates: [String?] = [errorMessage?.message, fallbackSummary, plannerResponse?.response]
+        var primary: String? = nil
+        for candidate in primaryCandidates {
+            guard var cleaned = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty else { continue }
+            if cleaned.hasPrefix("⚠️") {
+                cleaned = String(cleaned.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !cleaned.isEmpty {
+                primary = cleaned
+                break
+            }
+        }
+        if let primary {
+            lines.append("Message: \(primary)")
+        }
+        if let detail = errorMessage?.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !detail.isEmpty,
+           detail != primary {
+            lines.append("")
+            lines.append(detail)
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func isInternalHousekeepingRawTypeName(_ rawTypeName: String?) -> Bool {
+        let upper = (rawTypeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !upper.isEmpty else { return false }
+        return upper.contains("CHECKPOINT")
+            || upper.contains("EPHEMERAL_MESSAGE")
+            || upper.contains("SYSTEM_MESSAGE")
+            || upper.contains("SYSTEM_PROMPT")
+            || upper.contains("INTERNAL_MESSAGE")
+            || upper.contains("CONVERSATION_HISTORY")
+            || upper.contains("CODE_ACKNOWLEDGEMENT")
+            || upper.contains("COMMAND_STATUS")
+            || upper.contains("KNOWLEDGE_ARTIFACTS")
+            || upper.contains("METADATA")
+    }
+
+    public static func isInternalSystemMessageEnvelope(_ summary: String?) -> Bool {
+        let trimmed = (summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        return lower.hasPrefix("[message]")
+            && (lower.contains("sender=system") || lower.contains("priority=message_priority_"))
+    }
+
+    /// Returns the terminal status (`.error`, `.cancelled`, or `.done`) of the latest turn
+    /// (steps after the last `.userInput`), ignoring trailing internal housekeeping steps.
+    /// A trailing `ERROR_MESSAGE` or `CANCELLED` step terminates execution even if an earlier
+    /// step (such as a `TASK_BOUNDARY` or pre-restart subagent step) still carries `.inProgress`.
+    public static func latestTurnTerminalStatus(in steps: [CascadeStep]) -> CortexStepStatus? {
+        guard !steps.isEmpty else { return nil }
+        let turnTail: ArraySlice<CascadeStep> = {
+            if let lastUserIdx = steps.lastIndex(where: { $0.type == .userInput }) {
+                return steps[(lastUserIdx + 1)...]
+            }
+            return steps[...]
+        }()
+        let meaningfulTail = turnTail.filter { !$0.isInternalHousekeepingStep }
+        guard let lastMeaningful = meaningfulTail.last else { return nil }
+        if lastMeaningful.isErrorMessageStep || lastMeaningful.status == .error {
+            return .error
+        }
+        if lastMeaningful.status == .cancelled {
+            return .cancelled
+        }
+        if meaningfulTail.contains(where: {
+            $0.status == .inProgress
+                || ($0.status == .pending && !$0.isQueuedInOutbox)
+                || $0.status == .waiting
+                || $0.status == .blocked
+        }) {
+            return nil
+        }
+        if (lastMeaningful.type == .plannerResponse || lastMeaningful.type == .notifyUser),
+           lastMeaningful.status == .done,
+           !(lastMeaningful.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .done
+        }
+        return nil
+    }
+
+    public static func hasTerminalTurnOutcome(in steps: [CascadeStep]) -> Bool {
+        latestTurnTerminalStatus(in: steps) != nil
+    }
+
+    /// Returns `true` only when `errorStepIndex` is the latest renderable non-housekeeping step
+    /// in `steps` and represents an error step.
+    public static func canRetryErrorStep(in steps: [CascadeStep], errorStepIndex: Int) -> Bool {
+        guard let lastRenderable = steps.last(where: { $0.hasRenderableChatContent }) else { return false }
+        return lastRenderable.stepIndex == errorStepIndex
+            && (lastRenderable.isErrorMessageStep || lastRenderable.status == .error)
+    }
+
+    /// Resolves the retry prompt for a terminated error turn: re-sends the last user prompt when the
+    /// agent failed immediately before producing substantive progress, or sends `"Continue"` otherwise.
+    public static func resolveErrorTurnRetryPrompt(in steps: [CascadeStep], errorStepIndex: Int) -> String {
+        let searchEnd = steps.lastIndex(where: { $0.stepIndex == errorStepIndex }) ?? steps.count
+        let prefix = steps[0..<searchEnd]
+        guard let lastUserIdx = prefix.lastIndex(where: { $0.type == .userInput }) else {
+            return "Continue"
+        }
+        let userText = (prefix[lastUserIdx].userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !userText.isEmpty else { return "Continue" }
+        let between = prefix[(lastUserIdx + 1)...]
+        let hasSubstantiveProgress = between.contains { step in
+            if step.isInternalHousekeepingStep || step.isErrorMessageStep { return false }
+            switch step.type {
+            case .plannerResponse, .notifyUser:
+                return !(step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .codeAction, .runCommand, .viewFile, .viewContentChunk, .search, .listDirectory,
+                 .subagentInvocation, .dynamicWorkflow, .swarmBoard, .mcpToolCall,
+                 .browserSubagent, .readUrlContent, .generateImage:
+                return true
+            default:
+                return false
+            }
+        }
+        return hasSubstantiveProgress ? "Continue" : userText
     }
 }
 

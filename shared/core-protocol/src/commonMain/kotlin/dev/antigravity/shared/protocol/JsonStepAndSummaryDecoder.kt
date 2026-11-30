@@ -989,14 +989,17 @@ public object JsonStepAndSummaryDecoder {
                 rawInt != null && rawInt != 0 -> "STEP_TYPE_$rawInt"
                 rawStr != null &&
                     !rawStr.equals("CORTEX_STEP_TYPE_UNSPECIFIED", ignoreCase = true) &&
-                    !rawStr.equals("UNSPECIFIED", ignoreCase = true) -> rawStr
+                    !rawStr.equals("UNSPECIFIED", ignoreCase = true) &&
+                    !CascadeStep.isInternalHousekeepingRawTypeName(rawStr) -> rawStr
                 else -> null
             }
         } else {
             null
         }
 
-        val resolvedFallbackSummary: String? = if (stepType == CortexStepType.UNSPECIFIED) {
+        val resolvedFallbackSummary: String? = if (stepType == CortexStepType.UNSPECIFIED &&
+            !CascadeStep.isInternalHousekeepingRawTypeName(nonEmpty(rawTypePrim?.contentOrNull))
+        ) {
             extractFallbackSummaryFromUnknownStep(obj)
         } else {
             null
@@ -1402,6 +1405,14 @@ public object JsonStepAndSummaryDecoder {
             raw.contains("SWARM") -> CortexStepType.SWARM_BOARD
             raw.contains("MCP") -> CortexStepType.MCP_TOOL_CALL
             raw.contains("ERROR_MESSAGE") -> CortexStepType.ERROR_MESSAGE
+            raw.contains("CHECKPOINT") -> CortexStepType.CHECKPOINT
+            raw.contains("EPHEMERAL_MESSAGE") ||
+                raw.contains("SYSTEM_MESSAGE") ||
+                raw.contains("SYSTEM_PROMPT") ||
+                raw.contains("INTERNAL_MESSAGE") -> CortexStepType.EPHEMERAL_MESSAGE
+            raw.contains("CONVERSATION_HISTORY") -> CortexStepType.CONVERSATION_HISTORY
+            raw.contains("CODE_ACKNOWLEDGEMENT") -> CortexStepType.CODE_ACKNOWLEDGEMENT
+            raw.contains("KNOWLEDGE_ARTIFACTS") -> CortexStepType.KNOWLEDGE_ARTIFACTS
             raw.contains("ASK_QUESTION") || raw.contains("COMMAND_STATUS") -> CortexStepType.COMMAND_STATUS
             else -> CortexStepType.UNSPECIFIED
         }

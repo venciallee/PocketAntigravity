@@ -139,6 +139,9 @@ public class AntigravityCoreCoordinator(
     private var liveChatStreamJob: Job? = null
     private var liveChatStreamCascadeId: String? = null
     private var liveChatStreamIsCloud: Boolean = false
+    private var liveChatStreamInstanceUuidOverride: String? = null
+    internal var liveStreamActiveStallPollMsOverride: Long? = null
+    internal var liveStreamInitialFrameTimeoutMsOverride: Long? = null
     private val optimisticSendActiveUntilMsByCascadeId = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val knownCloudCascadeIds = MutableStateFlow<Set<String>>(emptySet())
 
@@ -750,17 +753,57 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    private class StaleStreamReconnectCancel : CancellationException("Stale StreamAgentStateUpdates reconnect")
+
+    private class LiveStreamAttemptMonitor(
+        val attemptStartedMs: Long,
+    ) {
+        @kotlin.concurrent.Volatile
+        var receivedAnyFrame: Boolean = false
+
+        @kotlin.concurrent.Volatile
+        var lastMeaningfulUpdateMs: Long = attemptStartedMs
+
+        @kotlin.concurrent.Volatile
+        var lastGapCatchUpMs: Long = 0L
+
+        @kotlin.concurrent.Volatile
+        var watchdogTriggeredReconnect: Boolean = false
+
+        @kotlin.concurrent.Volatile
+        var watchdogRecoveredSteps: Boolean = false
+
+        @kotlin.concurrent.Volatile
+        var unauthorizedError: AntigravityRpcError.Unauthorized? = null
+    }
+
     /**
      * Starts real-time frame-by-frame synchronization for the active conversation [cascadeId].
      *
      * Uses `StreamAgentStateUpdates` server-streaming when supported by the host to deliver
-     * instant token/step/status updates with zero polling delay, and automatically falls back
-     * to incremental binary delta polling while a turn is active on legacy hosts.
+     * instant token/step/status updates with zero polling delay, pairs it with an active-turn
+     * stall watchdog + fast binary tail-delta catch-up so Desktop errors / server restarts are
+     * never masked by a silent or half-open stream, and automatically falls back to incremental
+     * delta polling while a turn is active on legacy hosts.
      */
     public fun startLiveChatStream(
         cascadeId: String,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
+    ) {
+        startLiveChatStreamInternal(
+            cascadeId = cascadeId,
+            isCloud = isCloud,
+            instanceUuidOverride = instanceUuidOverride,
+            forceRestart = false,
+        )
+    }
+
+    internal fun startLiveChatStreamInternal(
+        cascadeId: String,
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+        forceRestart: Boolean = false,
     ) {
         if (isVerificationMode ||
             cascadeId.isBlank() ||
@@ -770,7 +813,8 @@ public class AntigravityCoreCoordinator(
         if (effectiveCloudHint) {
             knownCloudCascadeIds.update { it + cascadeId }
         }
-        if (liveChatStreamCascadeId == cascadeId &&
+        if (!forceRestart &&
+            liveChatStreamCascadeId == cascadeId &&
             liveChatStreamJob?.isActive == true &&
             (liveChatStreamIsCloud || !effectiveCloudHint)
         ) return
@@ -778,6 +822,7 @@ public class AntigravityCoreCoordinator(
 
         liveChatStreamCascadeId = cascadeId
         liveChatStreamIsCloud = effectiveCloudHint
+        liveChatStreamInstanceUuidOverride = instanceUuidOverride
         liveChatStreamJob = scope.launch {
             try {
                 preemptNonTargetPreloads(keepCascadeId = cascadeId)
@@ -803,54 +848,203 @@ public class AntigravityCoreCoordinator(
                         continue
                     }
 
+                    val channel = conn.activeHost?.channel ?: RemoteConnectionChannel.DIRECT_HOST
+                    val isRelay = channel == RemoteConnectionChannel.CLOUD_RELAY
+                    val isLowPower = powerStateProvider.isLowPowerModeEnabled
                     val profile = client.capabilityProfile(targetUuid)
                     val canUseAgentStateStream = !profile.isMethodKnownUnsupported("StreamAgentStateUpdates") &&
                         consecutiveStreamFailures < 3
 
                     if (canUseAgentStateStream) {
-                        var receivedAnyFrame = false
                         var streamUnsupported = false
+                        val monitor = LiveStreamAttemptMonitor(attemptStartedMs = currentTimeMillis())
+                        val activeStallPollMs = liveStreamActiveStallPollMsOverride ?: run {
+                            val base = if (isRelay) 3_500L else 2_500L
+                            if (isLowPower) (base * 3L) / 2L else base
+                        }
+                        val initialFrameTimeoutMs = liveStreamInitialFrameTimeoutMsOverride ?: run {
+                            val base = if (isRelay) 12_000L else 8_000L
+                            if (isLowPower) (base * 3L) / 2L else base
+                        }
                         try {
                             val seedSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
-                            client.streamAgentStateUpdates(
-                                cascadeId = cascadeId,
-                                isCloud = resolvedIsCloud,
-                                instanceUuidOverride = targetUuid,
-                                initialSteps = seedSteps,
-                            ).collect { update ->
-                                receivedAnyFrame = true
-                                consecutiveStreamFailures = 0
-                                lastBackendActivityAtMs = currentTimeMillis()
-                                if (update.steps.isNotEmpty()) {
-                                    chatStore.applyLiveSteps(cascadeId, update.steps)
-                                }
-                                conversationSyncStore.reconcileLiveRunStatus(
-                                    cascadeId = cascadeId,
-                                    steps = update.steps,
-                                    runStatus = update.runStatus,
-                                )
-                                _liveChatUpdates.tryEmit(update)
-
-                                val nowMs = currentTimeMillis()
-                                if (update.steps.isNotEmpty() &&
-                                    (update.isSnapshotComplete ||
-                                        update.steps.size != lastPersistedCount ||
-                                        (nowMs - lastPersistMs) >= 2_500L)
-                                ) {
-                                    lastPersistedCount = update.steps.size
-                                    lastPersistMs = nowMs
-                                    val updatedSummary = conversationSyncStore.state.value.summaries
-                                        .firstOrNull { it.cascadeId == cascadeId }
-                                    runCatching {
-                                        chatStore.persistLiveStepsSnapshot(
+                            coroutineScope {
+                                val streamCollectorJob = launch {
+                                    client.streamAgentStateUpdates(
+                                        cascadeId = cascadeId,
+                                        isCloud = resolvedIsCloud,
+                                        instanceUuidOverride = targetUuid,
+                                        initialSteps = seedSteps,
+                                    ).collect { update ->
+                                        val nowMs = currentTimeMillis()
+                                        monitor.receivedAnyFrame = true
+                                        consecutiveStreamFailures = 0
+                                        lastBackendActivityAtMs = nowMs
+                                        val prevSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                                        val stepsChanged = update.steps.isNotEmpty() && update.steps != prevSteps
+                                        if (update.steps.isNotEmpty()) {
+                                            chatStore.applyLiveSteps(cascadeId, update.steps)
+                                        }
+                                        val effectiveSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                                            .ifEmpty { update.steps }
+                                        val stillRunningAfterFrame = reconcileLiveRunStatusAndOptimisticWindow(
                                             cascadeId = cascadeId,
-                                            steps = update.steps,
-                                            summaryUpdatedAtEpochMs = updatedSummary?.updatedAtEpochMs ?: nowMs,
+                                            steps = effectiveSteps,
+                                            runStatus = update.runStatus,
                                         )
+                                        if (stepsChanged || !stillRunningAfterFrame) {
+                                            monitor.lastMeaningfulUpdateMs = nowMs
+                                        }
+                                        _liveChatUpdates.tryEmit(update)
+
+                                        if (update.steps.isNotEmpty() &&
+                                            (update.isSnapshotComplete ||
+                                                update.steps.size != lastPersistedCount ||
+                                                (nowMs - lastPersistMs) >= 2_500L)
+                                        ) {
+                                            lastPersistedCount = update.steps.size
+                                            lastPersistMs = nowMs
+                                            val updatedSummary = conversationSyncStore.state.value.summaries
+                                                .firstOrNull { it.cascadeId == cascadeId }
+                                            runCatching {
+                                                chatStore.persistLiveStepsSnapshot(
+                                                    cascadeId = cascadeId,
+                                                    steps = update.steps,
+                                                    summaryUpdatedAtEpochMs = updatedSummary?.updatedAtEpochMs ?: nowMs,
+                                                )
+                                            }
+                                        }
+
+                                        // Reactive gap catch-up: if the stream reports a higher totalLength than delivered
+                                        // OR flips runStatus to terminal (IDLE/ERROR/CANCELLED) while the latest turn still
+                                        // has no reply or error step, immediately pull the missing tail steps.
+                                        val reportedTotalLength = update.totalLength
+                                        val hasStepGap = reportedTotalLength != null && reportedTotalLength > effectiveSteps.size
+                                        val terminalRunWithoutOutcome = isTerminalRunStatusString(update.runStatus) &&
+                                            !CascadeStep.hasTerminalTurnOutcome(effectiveSteps) &&
+                                            effectiveSteps.any { it.type == CortexStepType.USER_INPUT }
+                                        if ((hasStepGap || terminalRunWithoutOutcome) &&
+                                            (nowMs - monitor.lastGapCatchUpMs) >= 1_000L
+                                        ) {
+                                            monitor.lastGapCatchUpMs = nowMs
+                                            val caughtUp = runCatching {
+                                                performLiveTailCatchUp(
+                                                    client = client,
+                                                    cascadeId = cascadeId,
+                                                    isCloud = resolvedIsCloud,
+                                                    targetUuid = targetUuid,
+                                                    knownStepCount = maxOf(
+                                                        reportedTotalLength ?: 0,
+                                                        conversationSyncStore.state.value.summaries
+                                                            .firstOrNull { it.cascadeId == cascadeId }?.stepCount ?: 0,
+                                                    ),
+                                                )
+                                            }.getOrElse { err ->
+                                                if (err is CancellationException) throw err
+                                                if (err is AntigravityRpcError.Unauthorized) throw err
+                                                null
+                                            }
+                                            if (!caughtUp.isNullOrEmpty() && caughtUp != effectiveSteps) {
+                                                chatStore.applyLiveSteps(cascadeId, caughtUp)
+                                                reconcileLiveRunStatusAndOptimisticWindow(
+                                                    cascadeId = cascadeId,
+                                                    steps = caughtUp,
+                                                    runStatus = derivedTerminalRunStatus(caughtUp) ?: update.runStatus,
+                                                )
+                                                monitor.lastMeaningfulUpdateMs = currentTimeMillis()
+                                                lastPersistedCount = caughtUp.size
+                                                lastPersistMs = monitor.lastMeaningfulUpdateMs
+                                                _liveChatUpdates.tryEmit(
+                                                    AgentStateLiveUpdate(
+                                                        cascadeId = cascadeId,
+                                                        steps = caughtUp,
+                                                        totalLength = caughtUp.size,
+                                                        runStatus = derivedTerminalRunStatus(caughtUp) ?: update.runStatus,
+                                                        isSnapshotComplete = true,
+                                                    )
+                                                )
+                                                runCatching { chatStore.persistLiveStepsSnapshot(cascadeId, caughtUp) }
+                                            }
+                                        }
                                     }
                                 }
+
+                                val watchdogJob = launch {
+                                    while (isActive && streamCollectorJob.isActive) {
+                                        delay(activeStallPollMs)
+                                        if (!isActive || !streamCollectorJob.isActive) break
+                                        if (!isConversationActivelyRunning(cascadeId)) continue
+                                        val nowMs = currentTimeMillis()
+                                        if ((nowMs - monitor.lastMeaningfulUpdateMs) >= activeStallPollMs) {
+                                            val beforeSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+                                            val latestKnownCount = conversationSyncStore.state.value.summaries
+                                                .firstOrNull { it.cascadeId == cascadeId }?.stepCount ?: 0
+                                            val caughtUp = try {
+                                                performLiveTailCatchUp(
+                                                    client = client,
+                                                    cascadeId = cascadeId,
+                                                    isCloud = resolvedIsCloud,
+                                                    targetUuid = targetUuid,
+                                                    knownStepCount = latestKnownCount,
+                                                )
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: AntigravityRpcError.Unauthorized) {
+                                                monitor.unauthorizedError = e
+                                                streamCollectorJob.cancel(StaleStreamReconnectCancel())
+                                                break
+                                            } catch (_: Throwable) {
+                                                null
+                                            }
+                                            val changed = !caughtUp.isNullOrEmpty() && caughtUp != beforeSteps
+                                            val reachedTerminal = !caughtUp.isNullOrEmpty() &&
+                                                CascadeStep.hasTerminalTurnOutcome(caughtUp)
+                                            if (changed || reachedTerminal) {
+                                                val resolvedSteps = caughtUp!!
+                                                val derivedRun = derivedTerminalRunStatus(resolvedSteps)
+                                                chatStore.applyLiveSteps(cascadeId, resolvedSteps)
+                                                reconcileLiveRunStatusAndOptimisticWindow(
+                                                    cascadeId = cascadeId,
+                                                    steps = resolvedSteps,
+                                                    runStatus = derivedRun,
+                                                )
+                                                lastPersistedCount = resolvedSteps.size
+                                                lastPersistMs = currentTimeMillis()
+                                                _liveChatUpdates.tryEmit(
+                                                    AgentStateLiveUpdate(
+                                                        cascadeId = cascadeId,
+                                                        steps = resolvedSteps,
+                                                        totalLength = resolvedSteps.size,
+                                                        runStatus = derivedRun,
+                                                        isSnapshotComplete = true,
+                                                    )
+                                                )
+                                                runCatching { chatStore.persistLiveStepsSnapshot(cascadeId, resolvedSteps) }
+                                                monitor.watchdogTriggeredReconnect = true
+                                                monitor.watchdogRecoveredSteps = true
+                                                streamCollectorJob.cancel(StaleStreamReconnectCancel())
+                                                break
+                                            }
+                                            monitor.lastMeaningfulUpdateMs = currentTimeMillis()
+                                        }
+                                        if (!monitor.receivedAnyFrame &&
+                                            (currentTimeMillis() - monitor.attemptStartedMs) >= initialFrameTimeoutMs
+                                        ) {
+                                            monitor.watchdogTriggeredReconnect = true
+                                            monitor.watchdogRecoveredSteps = false
+                                            streamCollectorJob.cancel(StaleStreamReconnectCancel())
+                                            break
+                                        }
+                                    }
+                                }
+
+                                streamCollectorJob.join()
+                                watchdogJob.cancel()
                             }
-                            // Clean EOF from server stream: persist latest snapshot and wait briefly before reconnect if still active
+
+                            monitor.unauthorizedError?.let { throw it }
+
+                            // Clean EOF or watchdog reconnect: persist latest snapshot and wait briefly before reconnect if still active
                             val latestSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
                             if (latestSteps.isNotEmpty() && latestSteps.size != lastPersistedCount) {
                                 lastPersistedCount = latestSteps.size
@@ -858,7 +1052,15 @@ public class AntigravityCoreCoordinator(
                             }
                             if (!isActive) break
                             val isStillRunning = isConversationActivelyRunning(cascadeId)
-                            if (receivedAnyFrame) {
+                            if (monitor.watchdogTriggeredReconnect) {
+                                if (monitor.watchdogRecoveredSteps) {
+                                    consecutiveStreamFailures = 0
+                                    delay(if (isStillRunning) 300L else 2_000L)
+                                } else {
+                                    consecutiveStreamFailures += 1
+                                    delay(if (isStillRunning) 500L else 2_500L)
+                                }
+                            } else if (monitor.receivedAnyFrame) {
                                 delay(if (isStillRunning) 400L else 2_500L)
                             } else {
                                 consecutiveStreamFailures += 1
@@ -886,16 +1088,15 @@ public class AntigravityCoreCoordinator(
                     // (or periodic fallback when summary stream is unhealthy).
                     val currentSummary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
                     val isRunning = isConversationActivelyRunning(cascadeId)
-                    val channel = conn.activeHost?.channel ?: RemoteConnectionChannel.DIRECT_HOST
                     val pollIntervalMs: Long? = if (isRunning) {
                         (ConnectionPowerPolicy.activeStreamingStepPollIntervalSeconds(
                             channel = channel,
-                            isLowPowerMode = powerStateProvider.isLowPowerModeEnabled,
+                            isLowPowerMode = isLowPower,
                         ) * 1000.0).toLong()
                     } else {
                         ConnectionPowerPolicy.idleChatFallbackStepPollIntervalSeconds(
                             isStreamHealthy = conversationSyncStore.state.value.isStreamHealthy,
-                            isLowPowerMode = powerStateProvider.isLowPowerModeEnabled,
+                            isLowPowerMode = isLowPower,
                         )?.let { (it * 1000.0).toLong() }
                     }
 
@@ -913,7 +1114,7 @@ public class AntigravityCoreCoordinator(
                             knownStepCount = currentSummary?.stepCount ?: 0,
                             isCloud = resolvedIsCloud,
                             instanceUuidOverride = targetUuid,
-                            forceRefresh = false,
+                            forceRefresh = isRunning,
                         )
                         if (synced.isNotEmpty()) {
                             _liveChatUpdates.tryEmit(
@@ -921,6 +1122,7 @@ public class AntigravityCoreCoordinator(
                                     cascadeId = cascadeId,
                                     steps = synced,
                                     totalLength = synced.size,
+                                    runStatus = derivedTerminalRunStatus(synced),
                                     isSnapshotComplete = true,
                                 )
                             )
@@ -942,6 +1144,125 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    private suspend fun performLiveTailCatchUp(
+        client: AntigravityKmpRpcClient,
+        cascadeId: String,
+        isCloud: Boolean,
+        targetUuid: String?,
+        knownStepCount: Int,
+    ): List<CascadeStep> {
+        val existing = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+        val hasContiguousExisting = !isCloud &&
+            existing.size >= 2 &&
+            existing.first().stepIndex == 0 &&
+            existing.last().stepIndex == existing.size - 1
+        if (hasContiguousExisting && !client.isBinaryProtobufStepsUnsupported(targetUuid)) {
+            // Anchor 2 steps back so an optimistic local USER_INPUT at the very end never breaks anchor matching.
+            val anchorIndex = maxOf(0, existing.size - 2)
+            val delta = try {
+                client.fetchTrajectoryStepsProtobuf(
+                    cascadeId = cascadeId,
+                    startIndex = anchorIndex,
+                    endIndex = maxOf(knownStepCount, existing.size + 16),
+                    instanceUuidOverride = targetUuid,
+                    allowCrossHostFailover = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AntigravityRpcError.Unauthorized) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (delta.isNotEmpty()) {
+                val firstDelta = delta.first()
+                val looksLikeFullUnfiltered = delta.size >= existing.size &&
+                    isWatchdogStepAnchorMatch(existing[0], firstDelta) &&
+                    !isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)
+                if (looksLikeFullUnfiltered) {
+                    return delta.mapIndexed { idx, step ->
+                        if (step.stepIndex == idx) step else step.copy(stepIndex = idx)
+                    }
+                }
+                if (isWatchdogStepAnchorMatch(existing[anchorIndex], firstDelta)) {
+                    return ArrayList<CascadeStep>(anchorIndex + delta.size).apply {
+                        addAll(existing.subList(0, anchorIndex))
+                        addAll(delta)
+                    }
+                }
+            }
+        }
+        return syncStepsInternal(
+            cascadeId = cascadeId,
+            knownStepCount = knownStepCount,
+            isCloud = isCloud,
+            instanceUuidOverride = targetUuid,
+            forceRefresh = true,
+        )
+    }
+
+    private fun isWatchdogStepAnchorMatch(cached: CascadeStep, remote: CascadeStep): Boolean {
+        val typeMatches = cached.type == remote.type ||
+            (cached.type == CortexStepType.UNSPECIFIED && cached.rawTypeName != null && cached.rawTypeName == remote.rawTypeName)
+        if (!typeMatches) return false
+        if (cached.createdAtEpochMs > 1_000L && remote.createdAtEpochMs > 1_000L) {
+            return kotlin.math.abs(cached.createdAtEpochMs - remote.createdAtEpochMs) <= 2_000L
+        }
+        return when (cached.type) {
+            CortexStepType.USER_INPUT -> cached.userInput == remote.userInput
+            CortexStepType.VIEW_FILE, CortexStepType.LIST_DIRECTORY, CortexStepType.VIEW_CONTENT_CHUNK ->
+                cached.viewFile?.fileUri == remote.viewFile?.fileUri
+            CortexStepType.CODE_ACTION -> cached.codeAction?.targetFileUri == remote.codeAction?.targetFileUri
+            CortexStepType.RUN_COMMAND -> cached.runCommand?.commandLine == remote.runCommand?.commandLine
+            CortexStepType.SEARCH -> cached.search?.query == remote.search?.query
+            CortexStepType.TASK_BOUNDARY -> cached.taskBoundary?.taskName == remote.taskBoundary?.taskName
+            CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER -> {
+                val cachedResp = cached.plannerResponse?.response.orEmpty()
+                val remoteResp = remote.plannerResponse?.response.orEmpty()
+                cachedResp.isEmpty() || remoteResp.startsWith(cachedResp.take(24))
+            }
+            else -> true
+        }
+    }
+
+    private fun isTerminalRunStatusString(runStatus: String?): Boolean {
+        val upper = runStatus?.uppercase().orEmpty()
+        if (upper.isEmpty()) return false
+        return upper.contains("IDLE") ||
+            upper.contains("DONE") ||
+            upper.contains("COMPLETED") ||
+            upper.contains("ERROR") ||
+            upper.contains("FAIL") ||
+            upper.contains("CANCEL")
+    }
+
+    private fun derivedTerminalRunStatus(steps: List<CascadeStep>): String? =
+        when (CascadeStep.latestTurnTerminalStatus(steps)) {
+            CortexStepStatus.ERROR -> "CASCADE_RUN_STATUS_ERROR"
+            CortexStepStatus.CANCELLED -> "CASCADE_RUN_STATUS_CANCELLED"
+            CortexStepStatus.DONE -> "CASCADE_RUN_STATUS_IDLE"
+            else -> null
+        }
+
+    private fun reconcileLiveRunStatusAndOptimisticWindow(
+        cascadeId: String,
+        steps: List<CascadeStep>,
+        runStatus: String? = null,
+    ): Boolean {
+        val isRunning = conversationSyncStore.reconcileLiveRunStatus(
+            cascadeId = cascadeId,
+            steps = steps,
+            runStatus = runStatus,
+        )
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val hasWaiting = turnTail.any { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED }
+        if (!isRunning || hasWaiting || CascadeStep.hasTerminalTurnOutcome(steps)) {
+            optimisticSendActiveUntilMsByCascadeId.update { it - cascadeId }
+        }
+        return isRunning
+    }
+
     public val activeLiveChatStreamCascadeId: String?
         get() = if (liveChatStreamJob?.isActive == true) liveChatStreamCascadeId else null
 
@@ -950,36 +1271,48 @@ public class AntigravityCoreCoordinator(
         liveChatStreamJob = null
         liveChatStreamCascadeId = null
         liveChatStreamIsCloud = false
+        liveChatStreamInstanceUuidOverride = null
     }
 
-    private fun hasCompletedAssistantReplyAfterLastUser(steps: List<CascadeStep>): Boolean {
-        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        if (lastUserIdx < 0) return false
-        val tail = steps.subList(lastUserIdx + 1, steps.size)
-        return tail.any { step ->
-            (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
-                step.status == CortexStepStatus.DONE &&
-                !step.plannerResponse?.response.isNullOrBlank()
-        }
-    }
+    private fun hasTerminalTurnOutcomeAfterLastUser(steps: List<CascadeStep>): Boolean =
+        CascadeStep.hasTerminalTurnOutcome(steps)
 
     private fun isConversationActivelyRunning(cascadeId: String): Boolean {
         val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
         val steps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
+        if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
+            return false
+        }
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val hasActiveStep = turnTail.any {
+            it.status == CortexStepStatus.IN_PROGRESS ||
+                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
+        }
+        if (hasActiveStep) {
+            return true
+        }
+        if (summary?.status == CortexStepStatus.ERROR ||
+            summary?.status == CortexStepStatus.CANCELLED ||
+            summary?.status == CortexStepStatus.WAITING ||
+            summary?.status == CortexStepStatus.BLOCKED
+        ) {
+            return false
+        }
+        if (hasTerminalTurnOutcomeAfterLastUser(steps)) {
+            return false
+        }
         if (summary?.status == CortexStepStatus.IN_PROGRESS) {
             return true
         }
         if (summary?.status == CortexStepStatus.PENDING && steps.none { it.isQueuedInOutbox }) {
             return true
         }
-        if (steps.any { it.status == CortexStepStatus.IN_PROGRESS || (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox) }) {
-            return true
-        }
         val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
         if (optimisticUntil > currentTimeMillis() &&
             steps.none { it.isQueuedInOutbox } &&
-            !chatStore.state.value.lastFailedSendByCascadeId.containsKey(cascadeId) &&
-            !hasCompletedAssistantReplyAfterLastUser(steps)
+            !chatStore.state.value.lastFailedSendByCascadeId.containsKey(cascadeId)
         ) {
             return true
         }
@@ -1055,7 +1388,7 @@ public class AntigravityCoreCoordinator(
                 forceRefresh = forceRefresh || preemptedTarget,
                 onPartialSteps = { partial ->
                     if (partial.isNotEmpty()) {
-                        conversationSyncStore.reconcileLiveRunStatus(
+                        reconcileLiveRunStatusAndOptimisticWindow(
                             cascadeId = cascadeId,
                             steps = partial,
                         )
@@ -1064,6 +1397,7 @@ public class AntigravityCoreCoordinator(
                                 cascadeId = cascadeId,
                                 steps = partial,
                                 totalLength = maxOf(effectiveKnownCount, partial.size),
+                                runStatus = derivedTerminalRunStatus(partial),
                                 isSnapshotComplete = false,
                             )
                         )
@@ -1072,7 +1406,7 @@ public class AntigravityCoreCoordinator(
             )
             lastBackendActivityAtMs = currentTimeMillis()
             if (steps.isNotEmpty()) {
-                conversationSyncStore.reconcileLiveRunStatus(
+                reconcileLiveRunStatusAndOptimisticWindow(
                     cascadeId = cascadeId,
                     steps = steps,
                 )
@@ -1542,7 +1876,27 @@ public class AntigravityCoreCoordinator(
         val steps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
         val conn = connectionStore.state.value
         val hasQueuedOutbox = steps.any { it.isQueuedInOutbox }
+        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
+        if (terminalTurnStatus == CortexStepStatus.ERROR || terminalTurnStatus == CortexStepStatus.CANCELLED) {
+            return false
+        }
+        val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+        val hasActiveStep = turnTail.any {
+            it.status == CortexStepStatus.IN_PROGRESS ||
+                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
+        }
+        if (hasActiveStep) {
+            return true
+        }
         if (summary != null) {
+            if (summary.status == CortexStepStatus.ERROR ||
+                summary.status == CortexStepStatus.CANCELLED ||
+                summary.status == CortexStepStatus.WAITING ||
+                summary.status == CortexStepStatus.BLOCKED
+            ) {
+                return false
+            }
             if (summary.status == CortexStepStatus.PENDING) {
                 if (!isHostOnlineForSummary(summary) || steps.isEmpty() || hasQueuedOutbox) {
                     return false
@@ -1556,15 +1910,12 @@ public class AntigravityCoreCoordinator(
                 return steps.isNotEmpty() && !hasQueuedOutbox
             }
         }
-        if (steps.any { it.status == CortexStepStatus.IN_PROGRESS || (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox) }) {
-            return true
-        }
         val optimisticUntil = optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L
         return optimisticUntil > currentTimeMillis() &&
             steps.isNotEmpty() &&
             !hasQueuedOutbox &&
             !chatStore.state.value.lastFailedSendByCascadeId.containsKey(cascadeId) &&
-            !hasCompletedAssistantReplyAfterLastUser(steps)
+            !hasTerminalTurnOutcomeAfterLastUser(steps)
     }
 
     private suspend fun awaitActiveClientIfConnecting(maxWaitMs: Long = 8_000L): AntigravityKmpRpcClient? {
@@ -1660,6 +2011,62 @@ public class AntigravityCoreCoordinator(
         return outcome
     }
 
+    /**
+     * Retries a turn that terminated with a Desktop `CORTEX_STEP_TYPE_ERROR_MESSAGE` step,
+     * preserving the user's current composer draft and matching Antigravity Desktop's Retry CTA.
+     */
+    @Throws(Throwable::class)
+    public suspend fun retryErrorTurn(
+        cascadeId: String,
+        errorStepIndex: Int = -1,
+        workspaceUri: String = "",
+        modelId: String = settingsStore.state.value.selectedModelId,
+        effort: ThinkingEffortLevel = settingsStore.state.value.selectedEffort,
+        mode: CascadeExecutionMode = settingsStore.state.value.selectedMode,
+        agentPersona: String = settingsStore.state.value.selectedAgentPersona,
+        isCloud: Boolean = false,
+        cloudProjectId: String? = null,
+        permissionPreset: AgentPermissionPreset? = null,
+        instanceUuidOverride: String? = null,
+    ): SendMessageOutcome {
+        val effectiveCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        val steps = chatStore.state.value.stepsByCascadeId[effectiveCid].orEmpty()
+        val resolvedErrorIdx = if (errorStepIndex >= 0) {
+            errorStepIndex
+        } else {
+            steps.lastOrNull { it.isErrorMessageStep || it.status == CortexStepStatus.ERROR }?.stepIndex
+                ?: (steps.lastOrNull()?.stepIndex ?: 0)
+        }
+        val retryPrompt = CascadeStep.resolveErrorTurnRetryPrompt(steps, resolvedErrorIdx)
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == effectiveCid }
+        val resolvedCloud = isCloud || (summary != null && isSummaryCloud(summary)) || effectiveCid in knownCloudCascadeIds.value
+        val resolvedWorkspace = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() }
+        val resolvedCloudProjectId = cloudProjectId ?: summary?.cloudProjectId
+        val resolvedInstanceUuid = instanceUuidOverride ?: summary?.originInstanceUuid
+        val preservedDraft = chatStore.state.value.draftInputText
+        return try {
+            sendMessage(
+                cascadeId = effectiveCid,
+                message = retryPrompt,
+                workspaceUri = resolvedWorkspace,
+                attachments = emptyList(),
+                modelId = modelId,
+                effort = effort,
+                mode = mode,
+                agentPersona = agentPersona,
+                isCloud = resolvedCloud,
+                cloudProjectId = resolvedCloudProjectId,
+                permissionPreset = permissionPreset,
+                instanceUuidOverride = resolvedInstanceUuid,
+                isOptimisticDraft = false,
+            )
+        } finally {
+            if (preservedDraft.isNotEmpty() && chatStore.state.value.draftInputText.isEmpty()) {
+                chatStore.setDraftInputText(preservedDraft)
+            }
+        }
+    }
+
     private fun applySendMessageOutcome(
         originalCascadeId: String,
         outcome: SendMessageOutcome,
@@ -1712,6 +2119,21 @@ public class AntigravityCoreCoordinator(
             if (updatedSummary != existingSummary) {
                 conversationSyncStore.upsertSummary(updatedSummary)
             }
+        }
+        if (outcome.dispatchedLive &&
+            effectiveCid.isNotBlank() &&
+            !isVerificationMode &&
+            (liveChatStreamCascadeId == effectiveCid || liveChatStreamCascadeId == originalCascadeId) &&
+            liveChatStreamJob?.isActive == true
+        ) {
+            // Reset any pre-send / pre-server-restart StreamAgentStateUpdates socket immediately
+            // so the active-turn stream & watchdog listen on a fresh post-send connection.
+            startLiveChatStreamInternal(
+                cascadeId = effectiveCid,
+                isCloud = isCloud || effectiveCid in knownCloudCascadeIds.value || (existingSummary != null && isSummaryCloud(existingSummary)),
+                instanceUuidOverride = instanceUuidOverride ?: existingSummary?.originInstanceUuid ?: liveChatStreamInstanceUuidOverride,
+                forceRestart = true,
+            )
         }
         if (!isCloud && outcome.hostOfflineDetected) {
             connectionStore.markInstanceOffline(

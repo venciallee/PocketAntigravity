@@ -1163,6 +1163,14 @@ class AndroidInteractiveE2eTest {
             listOf(
                 CascadeStep(
                     cascadeId = "cas-rate-limiter",
+                    stepIndex = 100,
+                    type = CortexStepType.UNSPECIFIED,
+                    status = CortexStepStatus.DONE,
+                    rawTypeName = "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+                    fallbackSummary = "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart.",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
                     stepIndex = 101,
                     type = CortexStepType.ERROR_MESSAGE,
                     status = CortexStepStatus.ERROR,
@@ -1189,6 +1197,10 @@ class AndroidInteractiveE2eTest {
             )
         }
 
+        // Internal SYSTEM_MESSAGE housekeeping step must NEVER render as an unknown fallback card
+        assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-100").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("System Message", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
         val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-101"))
@@ -1198,6 +1210,9 @@ class AndroidInteractiveE2eTest {
             .assertIsDisplayed()
         composeRule.onNodeWithText("HTTP 429", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-101").fetchSemanticsNodes().size)
+        // Non-trailing historical error card exposes Copy debug info, NOT Retry
+        composeRule.onNodeWithTag("btn-step-error-copy-101", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-101", useUnmergedTree = true).fetchSemanticsNodes().size)
 
         // Expand technical details
         composeRule.onNodeWithText("Show details", useUnmergedTree = true).performClick()
@@ -1205,6 +1220,7 @@ class AndroidInteractiveE2eTest {
             .assertIsDisplayed()
 
         // Legacy cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_ERROR_MESSAGE renders ErrorMessageStepCard too
+        // and as the trailing error step it exposes both Copy debug info AND Retry!
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
         }
@@ -1215,6 +1231,8 @@ class AndroidInteractiveE2eTest {
             useUnmergedTree = true,
         ).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-102").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("btn-step-error-copy-102", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-step-error-retry-102", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test

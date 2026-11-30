@@ -1,5 +1,6 @@
 package dev.antigravity.shared.protocol
 
+import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.RequestedInteraction
@@ -324,5 +325,164 @@ class HostCapabilityRegistryAndCompatTest {
         assertEquals(CortexStepType.UNSPECIFIED, decoded.type)
         assertTrue(decoded.isUnrecognizedForwardStep)
         assertEquals("Deep nested tool completed cleanly", decoded.fallbackSummary)
+    }
+
+    @Test
+    fun systemMessageAndCachedSystemEnvelopeAreHiddenFromChatTranscript() {
+        val sysMsgJson = buildJsonObject {
+            put("stepIndex", 525)
+            put("type", "CORTEX_STEP_TYPE_SYSTEM_MESSAGE")
+            put("status", "CORTEX_STEP_STATUS_DONE")
+            put(
+                "systemMessage",
+                buildJsonObject {
+                    put(
+                        "content",
+                        "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart."
+                    )
+                }
+            )
+        }
+        val decoded = assertNotNull(
+            JsonStepAndSummaryDecoder.decodeSingleStepJson(
+                raw = sysMsgJson,
+                cascadeId = "348ad168-272c-4af9-9691-f5b2e84832fb",
+                stepIndex = 525,
+            )
+        )
+        assertEquals(CortexStepType.EPHEMERAL_MESSAGE, decoded.type)
+        assertTrue(decoded.isInternalHousekeepingStep)
+        assertFalse(decoded.isUnrecognizedForwardStep)
+        assertFalse(decoded.hasRenderableChatContent)
+
+        // Legacy offline-cached step from older build with rawTypeName = CORTEX_STEP_TYPE_SYSTEM_MESSAGE
+        val cachedByRawType = CascadeStep(
+            cascadeId = "348ad168-272c-4af9-9691-f5b2e84832fb",
+            stepIndex = 525,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+            fallbackSummary = "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart.",
+        )
+        assertTrue(cachedByRawType.isInternalHousekeepingStep)
+        assertFalse(cachedByRawType.isUnrecognizedForwardStep)
+        assertFalse(cachedByRawType.hasRenderableChatContent)
+
+        // Legacy binary-cached step with STEP_TYPE_119 + [Message] sender=system envelope
+        val cachedByEnvelope = CascadeStep(
+            cascadeId = "348ad168-272c-4af9-9691-f5b2e84832fb",
+            stepIndex = 525,
+            type = CortexStepType.UNSPECIFIED,
+            status = CortexStepStatus.DONE,
+            rawTypeName = "STEP_TYPE_119",
+            fallbackSummary = "[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart.",
+        )
+        assertTrue(cachedByEnvelope.isInternalHousekeepingStep)
+        assertFalse(cachedByEnvelope.hasRenderableChatContent)
+
+        val userStep = CascadeStep(
+            cascadeId = "348ad168-272c-4af9-9691-f5b2e84832fb",
+            stepIndex = 524,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "消息队列机制还需要优化吗，要怎么优化",
+        )
+        val errStep = CascadeStep(
+            cascadeId = "348ad168-272c-4af9-9691-f5b2e84832fb",
+            stepIndex = 526,
+            type = CortexStepType.ERROR_MESSAGE,
+            status = CortexStepStatus.ERROR,
+            errorMessage = dev.antigravity.shared.model.ErrorMessagePayload(
+                message = "Agent execution terminated due to error.",
+                detail = "User location is not supported for the API use.",
+                errorCode = "400",
+            ),
+        )
+        val displayItems = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(
+            listOf(userStep, decoded, cachedByRawType, cachedByEnvelope, errStep)
+        )
+        assertEquals(2, displayItems.size, "Only USER_INPUT and ERROR_MESSAGE should render")
+    }
+
+    @Test
+    fun errorTurnTerminalStatusAndRetryPromptResolution() {
+        val cid = "348ad168-272c-4af9-9691-f5b2e84832fb"
+        val userStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 524,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "消息队列机制还需要优化吗，要怎么优化",
+        )
+        val sysStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 525,
+            type = CortexStepType.EPHEMERAL_MESSAGE,
+            status = CortexStepStatus.DONE,
+        )
+        val errStep = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 526,
+            type = CortexStepType.ERROR_MESSAGE,
+            status = CortexStepStatus.ERROR,
+            errorMessage = dev.antigravity.shared.model.ErrorMessagePayload(
+                message = "Agent execution terminated due to error.",
+                detail = "HTTP 400 Bad Request: User location is not supported for the API use.",
+                errorCode = "400",
+            ),
+        )
+        val trailingCheckpoint = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 527,
+            type = CortexStepType.CHECKPOINT,
+            status = CortexStepStatus.DONE,
+        )
+
+        val stepsWithTrailingCheckpoint = listOf(userStep, sysStep, errStep, trailingCheckpoint)
+        assertEquals(CortexStepStatus.ERROR, CascadeStep.latestTurnTerminalStatus(stepsWithTrailingCheckpoint))
+        assertTrue(CascadeStep.hasTerminalTurnOutcome(stepsWithTrailingCheckpoint))
+        assertTrue(CascadeStep.canRetryErrorStep(stepsWithTrailingCheckpoint, 526))
+        assertEquals(
+            "消息队列机制还需要优化吗，要怎么优化",
+            CascadeStep.resolveErrorTurnRetryPrompt(stepsWithTrailingCheckpoint, 526),
+        )
+
+        val debugInfo = errStep.formatErrorDebugInfo()
+        assertTrue(debugInfo.contains("Trajectory ID: $cid"))
+        assertTrue(debugInfo.contains("Error ID: $cid-526"))
+        assertTrue(debugInfo.contains("Error Code: 400"))
+        assertTrue(debugInfo.contains("User location is not supported for the API use."))
+
+        // Mid-turn error after tool progress -> resolves to "Continue"
+        val midTurnTool = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 525,
+            type = CortexStepType.VIEW_FILE,
+            status = CortexStepStatus.DONE,
+            viewFile = dev.antigravity.shared.model.ViewFilePayload(fileUri = "file:///repo/mq.go"),
+        )
+        assertEquals(
+            "Continue",
+            CascadeStep.resolveErrorTurnRetryPrompt(listOf(userStep, midTurnTool, errStep), 526),
+        )
+
+        // Superseded historical error is no longer retryable
+        val nextUser = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 528,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Try again",
+        )
+        val nextReply = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 529,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.DONE,
+            plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "All good now."),
+        )
+        val recoveredSteps = listOf(userStep, errStep, nextUser, nextReply)
+        assertFalse(CascadeStep.canRetryErrorStep(recoveredSteps, 526))
+        assertEquals(CortexStepStatus.DONE, CascadeStep.latestTurnTerminalStatus(recoveredSteps))
     }
 }
