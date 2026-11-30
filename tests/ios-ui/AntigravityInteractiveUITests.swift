@@ -1162,6 +1162,14 @@ final class AntigravityInteractiveUITests: XCTestCase {
         dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 2.0, subsequentTimeout: 2.0)
         XCTAssertEqual(app.state, .runningForeground, "Tapping composer mic button must never crash AGPocket")
         XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Composer mic button must stay responsive after tapping voice")
+        XCTAssertFalse(
+            app.descendants(matching: .any)["composer-voice-listening-bar"].firstMatch.exists,
+            "Tapping mic must not show Listening / Auto language switcher bar above composer"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["composer-voice-language-menu"].firstMatch.exists,
+            "Tapping mic must not display Auto language picker chip in composer"
+        )
         if micButton.label == "Stop dictation" {
             micButton.tap()
         }

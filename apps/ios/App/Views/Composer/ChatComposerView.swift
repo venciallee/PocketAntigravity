@@ -466,63 +466,6 @@ public struct ChatComposerView: View {
                     }
                 }
 
-                if voiceManager.isRecording || voiceManager.isStarting || voiceManager.isRefining {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(voiceManager.isRecording ? AntigravityTheme.statusError : AntigravityTheme.accentPeriwinkle)
-                            .frame(width: 7, height: 7)
-                        Text(
-                            voiceManager.isRecording
-                                ? lang.t("Listening", "正在聆听")
-                                : (voiceManager.isRefining
-                                    ? lang.t("Refining...", "自动校准中...")
-                                    : lang.t("Starting microphone...", "正在启动麦克风..."))
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-
-                        Spacer(minLength: 4)
-
-                        Menu {
-                            ForEach(VoiceDictationLanguage.allCases) { option in
-                                Button {
-                                    let prefix = draftMessageText
-                                    dictationDraftPrefix = prefix
-                                    voiceManager.selectLanguage(
-                                        option,
-                                        appLanguage: lang,
-                                        contextTextHint: voiceContextHint
-                                    ) { transcript in
-                                        draftMessageText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: transcript)
-                                    }
-                                } label: {
-                                    if voiceManager.preferredLanguage == option {
-                                        Label(option.localizedTitle(for: lang), systemImage: "checkmark")
-                                    } else {
-                                        Text(option.localizedTitle(for: lang))
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "globe")
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(voiceManager.activeLanguageBadgeLabel(for: lang, contextTextHint: voiceContextHint))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                            }
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(AntigravityTheme.surfaceElevated, in: Capsule())
-                        }
-                        .accessibilityIdentifier("composer-voice-language-menu")
-                    }
-                    .padding(.horizontal, 4)
-                    .accessibilityIdentifier("composer-voice-listening-bar")
-                }
-
                 if let voiceErr = voiceManager.errorMessage {
                     Text(voiceErr)
                         .font(.system(size: 11.5))
