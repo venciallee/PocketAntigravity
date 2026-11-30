@@ -2063,14 +2063,22 @@ public class AntigravityCoreCoordinator(
             }
 
         val activeId = chatStore.state.value.activeCascadeId
-        val target = waitingSummaries.firstOrNull { it.cascadeId == activeId }
-            ?: waitingSummaries.firstOrNull()
-            ?: runningSummaries.firstOrNull { it.cascadeId == activeId }
-            ?: runningSummaries.firstOrNull()
-            ?: nonArchived.firstOrNull { it.cascadeId in completedWhileAwayLiveIds }
-            ?: nonArchived.firstOrNull { it.cascadeId == activeId }
-            ?: nonArchived.firstOrNull()
-            ?: summaries.first()
+        val target = if (isVerificationMode) {
+            nonArchived.firstOrNull { it.cascadeId == activeId }
+                ?: waitingSummaries.firstOrNull()
+                ?: runningSummaries.firstOrNull()
+                ?: nonArchived.firstOrNull()
+                ?: summaries.first()
+        } else {
+            waitingSummaries.firstOrNull { it.cascadeId == activeId }
+                ?: waitingSummaries.firstOrNull()
+                ?: runningSummaries.firstOrNull { it.cascadeId == activeId }
+                ?: runningSummaries.firstOrNull()
+                ?: nonArchived.firstOrNull { it.cascadeId in completedWhileAwayLiveIds }
+                ?: nonArchived.firstOrNull { it.cascadeId == activeId }
+                ?: nonArchived.firstOrNull()
+                ?: summaries.first()
+        }
 
         val steps = chatStore.state.value.stepsByCascadeId[target.cascadeId].orEmpty()
         val waitingStep = steps.lastOrNull { it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED }
