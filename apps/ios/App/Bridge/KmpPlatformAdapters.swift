@@ -78,6 +78,7 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
 
     func saveCredentialsSync(credentials: AntigravityShared.SavedBackendCredentials) {
         let swiftCreds = KmpModelConverters.toSwiftCredentials(credentials)
+            .sanitizedForCloudRelayStorage(stripSessionCookie: true)
         guard let encoded = try? JSONEncoder().encode(swiftCreds),
               let json = String(data: encoded, encoding: .utf8) else { return }
         storeSecretSync(value: json, key: Self.activeCredentialsAccount)
@@ -86,14 +87,49 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
     func loadCredentialsSync() -> AntigravityShared.SavedBackendCredentials? {
         guard let json = readSecretSync(key: Self.activeCredentialsAccount),
               let data = json.data(using: .utf8),
-              let swiftCreds = try? JSONDecoder().decode(AntigravityData.SavedBackendCredentials.self, from: data) else {
+              var swiftCreds = try? JSONDecoder().decode(AntigravityData.SavedBackendCredentials.self, from: data) else {
             return nil
+        }
+        if swiftCreds.channel == .cloudRelay && (swiftCreds.sessionCookie != nil || swiftCreds.csrfToken != nil) {
+            let scrubbed = swiftCreds.sanitizedForCloudRelayStorage(stripSessionCookie: true)
+            if let encoded = try? JSONEncoder().encode(scrubbed),
+               let scrubbedJson = String(data: encoded, encoding: .utf8) {
+                storeSecretSync(value: scrubbedJson, key: Self.activeCredentialsAccount)
+            }
+            swiftCreds = scrubbed
         }
         return KmpModelConverters.toKmpCredentials(swiftCreds)
     }
 
     func clearCredentialsSync() {
         removeSecretSync(key: Self.activeCredentialsAccount)
+    }
+}
+
+/// Bridges `WKWebsiteDataStore.default().httpCookieStore` (`CloudRelayCookieExtractor`) to KMP's
+/// non-blocking `SyncLiveCookieProvider` so `AntigravityKmpRpcClient` propagates rolling `Set-Cookie`
+/// rotations (`SIDCC`, `__Secure-1PSIDTS`) and clears WebKit cookies on sign-out.
+final class KmpWebKitCookieProvider: NSObject, AntigravityShared.SyncLiveCookieProvider, @unchecked Sendable {
+    func readCookieHeaderSync(targetOrigin: String) -> String? {
+        CloudRelayLiveCookieCache.shared.currentHeader()
+    }
+
+    func applySetCookieHeadersSync(originUrl: String, setCookieHeaders: [String]) {
+        guard !setCookieHeaders.isEmpty else { return }
+        CloudRelayLiveCookieCache.shared.applySetCookies(setCookieHeaders)
+        Task { @MainActor in
+            await CloudRelayCookieExtractor.applySetCookieHeaders(
+                originURLString: originUrl,
+                setCookieHeaders: setCookieHeaders
+            )
+        }
+    }
+
+    func clearCookiesSync() {
+        CloudRelayLiveCookieCache.shared.clear()
+        Task { @MainActor in
+            await CloudRelayCookieExtractor.clearGoogleCookies()
+        }
     }
 }
 

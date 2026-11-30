@@ -667,7 +667,9 @@ extension AntigravityRPCClient {
             activeApiKey = await resolveRelayApiKey()
         }
 
-        func makeRequest(apiKey: String?) -> URLRequest {
+        let aicodeOriginURL = URL(string: aicodeOrigin) ?? url
+
+        func makeRequest(apiKey: String?, cookieHeader: String) -> URLRequest {
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -677,7 +679,7 @@ extension AntigravityRPCClient {
             #endif
             SAPISIDHashGenerator.applyRemoteAgentOnePlatformHeaders(
                 to: &req,
-                cookieHeader: capturedCookie,
+                cookieHeader: cookieHeader,
                 origin: relayOrigin,
                 authUser: capturedAuthUser,
                 apiKey: apiKey
@@ -686,10 +688,13 @@ extension AntigravityRPCClient {
             return req
         }
 
-        var (data, response) = try await urlSession.data(for: makeRequest(apiKey: activeApiKey))
+        var (data, response) = try await urlSession.data(
+            for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
+        )
         guard var http = response as? HTTPURLResponse else {
             return .unavailable("non-http")
         }
+        await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
 
         if http.statusCode == 400 || http.statusCode == 403 {
             let initialErrData: Data = {
@@ -704,11 +709,14 @@ extension AntigravityRPCClient {
                let refreshedKey = await resolveRelayApiKey(forceRefresh: true),
                refreshedKey != activeApiKey {
                 activeApiKey = refreshedKey
-                (data, response) = try await urlSession.data(for: makeRequest(apiKey: activeApiKey))
+                (data, response) = try await urlSession.data(
+                    for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
+                )
                 guard let retryHttp = response as? HTTPURLResponse else {
                     return .unavailable("non-http")
                 }
                 http = retryHttp
+                await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
             }
         }
 
@@ -1110,6 +1118,7 @@ extension AntigravityRPCClient {
             }
         }
 
+        let aicodeOriginURL = URL(string: aicodeOrigin) ?? url
         for candidate in candidates {
             if Task.isCancelled { throw CancellationError() }
             let reqBody = DirectOnePlatformCodec.encodeStreamAgentStateUpdatesRequest(
@@ -1124,7 +1133,7 @@ extension AntigravityRPCClient {
             req.assumesHTTP3Capable = false
             SAPISIDHashGenerator.applyRemoteAgentOnePlatformHeaders(
                 to: &req,
-                cookieHeader: capturedCookie,
+                cookieHeader: sessionCookie ?? capturedCookie,
                 origin: relayOrigin,
                 authUser: capturedAuthUser,
                 apiKey: activeApiKey
@@ -1142,6 +1151,7 @@ extension AntigravityRPCClient {
                 )
                 defer { streamHandle.cancel() }
                 let http = streamHandle.response
+                await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
                 let statusCode = http.statusCode
                 let isBase64 = Self.hasBase64TransferHeader(http.allHeaderFields)
 

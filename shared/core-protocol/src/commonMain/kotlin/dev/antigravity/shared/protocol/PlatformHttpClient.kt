@@ -47,6 +47,14 @@ public object LocalHostClassifier {
     }
 }
 
+public object PlatformRelayUserAgentRegistry {
+    @kotlin.concurrent.Volatile
+    public var overrideUserAgent: String? = null
+
+    public fun effectiveUserAgent(defaultUserAgent: String): String =
+        overrideUserAgent?.trim()?.takeIf { it.isNotEmpty() } ?: defaultUserAgent
+}
+
 public expect fun currentTimeMillis(): Long
 
 public expect fun platformTransportEngineName(): String

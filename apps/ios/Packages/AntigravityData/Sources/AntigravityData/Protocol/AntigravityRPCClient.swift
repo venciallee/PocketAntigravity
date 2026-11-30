@@ -30,7 +30,8 @@ public actor AntigravityRPCClient {
     internal let endpointURL: URL
     internal let relayOriginURL: URL
     internal let csrfToken: String?
-    internal let sessionCookie: String?
+    internal var sessionCookie: String?
+    internal let onSetCookieReceived: (@Sendable (String, [String]) async -> Void)?
     internal let explicitAuthUser: String?
     internal var authUser: String
     internal var targetInstanceIdentifier: String
@@ -67,6 +68,25 @@ public actor AntigravityRPCClient {
     internal var learnedWireStepTypeByHost: [String: CortexStepType] = [:]
     internal var learnedHousekeepingWireKeys: Set<String> = []
     internal var stepOffsetIgnoredHosts: Set<String> = []
+
+    public func currentSessionCookieHeader() -> String? {
+        sessionCookie
+    }
+
+    internal func recordResponseSetCookies(from http: HTTPURLResponse, originURL: URL) async {
+        guard channel == .cloudRelay else { return }
+        let setCookies = SAPISIDHashGenerator.extractSetCookieHeaders(from: http, for: originURL)
+        guard !setCookies.isEmpty else { return }
+        let updated = SAPISIDHashGenerator.applySetCookieHeaders(
+            currentCookieHeader: sessionCookie ?? "",
+            setCookieHeaders: setCookies
+        )
+        if !updated.isEmpty {
+            sessionCookie = updated
+            handshakeDiagBox.updateCookieSummary(updated)
+        }
+        await onSetCookieReceived?(originURL.absoluteString, setCookies)
+    }
 
     internal func markRelayInstanceDead(_ uuid: String, reasonIsUnregistered: Bool) {
         let clean = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -206,7 +226,7 @@ public actor AntigravityRPCClient {
         private var keySource: String
         private var events: [String] = []
         private let originHost: String
-        private let cookieSummary: String
+        private var cookieSummary: String
 
         init(originHost: String, cookieHeader: String, initialApiKey: String?) {
             self.originHost = originHost
@@ -231,6 +251,13 @@ public actor AntigravityRPCClient {
             lock.unlock()
         }
 
+        func updateCookieSummary(_ cookieHeader: String) {
+            let summary = SAPISIDHashGenerator.summarizeCookieNames(cookieHeader)
+            lock.lock()
+            cookieSummary = summary
+            lock.unlock()
+        }
+
         func record(_ event: String) {
             lock.lock()
             let elapsedMs = max(0, Int(Date().timeIntervalSince(startTime) * 1000.0))
@@ -245,8 +272,9 @@ public actor AntigravityRPCClient {
             lock.lock()
             let trace = events.isEmpty ? "init" : events.joined(separator: "->")
             let ks = keySource
+            let ck = cookieSummary
             lock.unlock()
-            return "engine=Swift-URLSession origin=\(originHost) key=\(ks) ck=\(cookieSummary) trace=\(trace)"
+            return "engine=Swift-URLSession origin=\(originHost) key=\(ks) ck=\(ck) trace=\(trace)"
         }
     }
 
@@ -289,7 +317,8 @@ public actor AntigravityRPCClient {
         resolvedInstanceUuid: String? = nil,
         relayApiKey: String? = nil,
         pinnedFingerprintSHA256: String? = nil,
-        urlSession: URLSession? = nil
+        urlSession: URLSession? = nil,
+        onSetCookieReceived: (@Sendable (String, [String]) async -> Void)? = nil
     ) {
         self.channel = host.channel
         self.initialHostName = host.hostname
@@ -309,10 +338,16 @@ public actor AntigravityRPCClient {
         self.explicitAuthUser = effectiveAuthUser
         self.authUser = effectiveAuthUser ?? "0"
         self.csrfToken = csrfToken
-        self.sessionCookie = sessionCookie
+        let normalizedInitialCookie: String? = {
+            guard host.channel == .cloudRelay else { return sessionCookie }
+            let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(sessionCookie ?? "")
+            return sanitized.isEmpty ? nil : sanitized
+        }()
+        self.sessionCookie = normalizedInitialCookie
+        self.onSetCookieReceived = onSetCookieReceived
         self.handshakeDiagBox = HandshakeDiagnosticBox(
             originHost: originURL.host ?? originURL.absoluteString,
-            cookieHeader: sessionCookie ?? "",
+            cookieHeader: normalizedInitialCookie ?? "",
             initialApiKey: effectiveInitialKey
         )
         if let urlSession {
@@ -601,6 +636,9 @@ public actor AntigravityRPCClient {
                   (200..<400).contains(http.statusCode) else {
                 continue
             }
+            if pageURL.host?.lowercased() == originHost {
+                await recordResponseSetCookies(from: http, originURL: relayOriginURL)
+            }
 
             if let finalHost = http.url?.host?.lowercased(),
                let expectedHost = originHost,
@@ -624,21 +662,21 @@ public actor AntigravityRPCClient {
             for scriptURL in SAPISIDHashGenerator.extractBootstrapScriptURLs(
                 fromHTML: html,
                 baseURL: effectiveBaseURL,
-                limit: 8
+                limit: 2
             ) {
                 if seenScripts.insert(scriptURL.absoluteString).inserted {
                     scriptURLsToInspect.append(scriptURL)
                 }
             }
-            if collectedKeys.count >= 4 {
+            if collectedKeys.count >= 2 {
                 break
             }
         }
 
-        if collectedKeys.count < 3 && !scriptURLsToInspect.isEmpty && Date().timeIntervalSince(discoveryStart) < 5.5 {
+        if collectedKeys.count < 2 && !scriptURLsToInspect.isEmpty && Date().timeIntervalSince(discoveryStart) < 5.5 {
             let session = urlSession
             let remainingScriptTimeout = max(1.5, min(3.0, 6.0 - Date().timeIntervalSince(discoveryStart)))
-            let indexedRequests: [(Int, URLRequest)] = scriptURLsToInspect.prefix(6).enumerated().map { idx, scriptURL in
+            let indexedRequests: [(Int, URLRequest)] = scriptURLsToInspect.prefix(2).enumerated().map { idx, scriptURL in
                 var scriptReq = makeBootstrapGetRequest(
                     for: scriptURL,
                     originStr: originStr,
@@ -670,7 +708,7 @@ public actor AntigravityRPCClient {
                 for key in keys {
                     appendKey(key)
                 }
-                if collectedKeys.count >= 6 {
+                if collectedKeys.count >= 4 {
                     break
                 }
             }
@@ -1230,7 +1268,6 @@ public actor AntigravityRPCClient {
             throw AntigravityRPCError.invalidEndpoint
         }
 
-        let currentCookie = sessionCookie ?? ""
         let currentAuthUser = authUser
         let session = urlSession
 
@@ -1251,7 +1288,7 @@ public actor AntigravityRPCClient {
             #endif
             SAPISIDHashGenerator.applyApiServiceHeaders(
                 to: &request,
-                cookieHeader: currentCookie,
+                cookieHeader: self.sessionCookie ?? "",
                 origin: originStr,
                 authUser: authUserOverride ?? currentAuthUser,
                 apiKey: activeApiKey,
@@ -1269,6 +1306,7 @@ public actor AntigravityRPCClient {
             guard let http = response as? HTTPURLResponse else {
                 throw AntigravityRPCError.invalidEndpoint
             }
+            await self.recordResponseSetCookies(from: http, originURL: self.relayOriginURL)
             if !didRetryInvalidApiKey && (http.statusCode == 400 || http.statusCode == 403) {
                 let text = String(data: data, encoding: .utf8) ?? ""
                 if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: text),
@@ -2136,7 +2174,7 @@ public actor AntigravityRPCClient {
                             isStreaming: true
                         )
 
-                        func makeStreamRequest(apiKey: String?) -> URLRequest {
+                        func makeStreamRequest(apiKey: String?, cookieHeader: String) -> URLRequest {
                             var req = URLRequest(url: relayURL)
                             req.httpMethod = "POST"
                             req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -2146,7 +2184,7 @@ public actor AntigravityRPCClient {
                             #endif
                             SAPISIDHashGenerator.applyApiServiceHeaders(
                                 to: &req,
-                                cookieHeader: capturedCookie,
+                                cookieHeader: cookieHeader,
                                 origin: originStr,
                                 authUser: capturedAuthUser,
                                 apiKey: apiKey,
@@ -2163,12 +2201,14 @@ public actor AntigravityRPCClient {
                             activeApiKey = await self.resolveRelayApiKey()
                         }
 
+                        let liveCookie = await self.currentSessionCookieHeader() ?? capturedCookie
                         var streamHandle = try await AntigravityChunkStream.open(
                             session: session,
-                            request: makeStreamRequest(apiKey: activeApiKey)
+                            request: makeStreamRequest(apiKey: activeApiKey, cookieHeader: liveCookie)
                         )
                         defer { streamHandle.cancel() }
                         var http = streamHandle.response
+                        await self.recordResponseSetCookies(from: http, originURL: self.relayOriginURL)
                         if traceStream {
                             let openMs = Int(Date().timeIntervalSince(streamStartDate) * 1000)
                             let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "?"
@@ -2189,11 +2229,13 @@ public actor AntigravityRPCClient {
                                refreshedKey != activeApiKey {
                                 activeApiKey = refreshedKey
                                 streamHandle.cancel()
+                                let retryCookie = await self.currentSessionCookieHeader() ?? capturedCookie
                                 streamHandle = try await AntigravityChunkStream.open(
                                     session: session,
-                                    request: makeStreamRequest(apiKey: activeApiKey)
+                                    request: makeStreamRequest(apiKey: activeApiKey, cookieHeader: retryCookie)
                                 )
                                 http = streamHandle.response
+                                await self.recordResponseSetCookies(from: http, originURL: self.relayOriginURL)
                             } else if http.statusCode == 403 {
                                 throw AntigravityRPCError.unauthorized(
                                     errText.isEmpty ? "StreamProxyCommand HTTP 403" : errText

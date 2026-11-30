@@ -39,6 +39,19 @@ public struct SavedBackendCredentials: Codable, Sendable, Equatable {
         self.certFingerprintSHA256 = certFingerprintSHA256
         self.pairedAt = pairedAt
     }
+
+    /// Strips raw Google session cookies and CSRF tokens when persisting `cloudRelay` routing metadata
+    /// alongside a live browser Cookie Jar (`WKWebsiteDataStore.default().httpCookieStore`), preventing
+    /// stale continuity-cookie (`SIDCC` / `PSIDTS`) replay and eliminating duplicated tokens on disk.
+    public func sanitizedForCloudRelayStorage(stripSessionCookie: Bool) -> SavedBackendCredentials {
+        guard channel == .cloudRelay else { return self }
+        var copy = self
+        copy.csrfToken = nil
+        if stripSessionCookie {
+            copy.sessionCookie = nil
+        }
+        return copy
+    }
 }
 
 /// Non-secret host display & routing metadata persisted in `UserDefaults` so cold launches can enter

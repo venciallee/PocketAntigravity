@@ -37,6 +37,7 @@ extension AntigravityRPCClient {
             guard let http = response as? HTTPURLResponse else {
                 throw AntigravityRPCError.invalidEndpoint
             }
+            await self.recordResponseSetCookies(from: http, originURL: self.relayOriginURL)
             return (data, http)
         }
 
@@ -58,9 +59,7 @@ extension AntigravityRPCClient {
                 ?? String(data: data, encoding: .utf8)
                 ?? ""
             let isExplicitKeyError = SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: text)
-            let shouldRotate = (activeApiKey?.isEmpty != false)
-                || isExplicitKeyError
-                || http.statusCode == 403
+            let shouldRotate = (activeApiKey?.isEmpty != false) || isExplicitKeyError
             if shouldRotate {
                 let originStr = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
                 var candidates = await discoverRelayWebApiKeysFromOrigin(originStr: originStr, forceRefresh: false)
@@ -209,12 +208,17 @@ extension AntigravityRPCClient {
             return trimmed
         }()
 
+        // Avoid parallel `authUser = 1..4` 403 bursts: probe primary slot first, stop immediately whenever
+        // instances are returned (even if offline) or primary auth fails, and only step sequentially through
+        // contiguous multi-login slots (`1`, `2`) when `u=0` returned an empty HTTP 200 (`[[], 5]`).
         var candidateAuthUsers: [String] = []
         if let explicitAuthUser, !explicitAuthUser.isEmpty {
             candidateAuthUsers.append(explicitAuthUser)
-        }
-        for fallbackIdx in ["0", "1", "2", "3", "4"] where !candidateAuthUsers.contains(fallbackIdx) {
-            candidateAuthUsers.append(fallbackIdx)
+            if !candidateAuthUsers.contains("0") {
+                candidateAuthUsers.append("0")
+            }
+        } else {
+            candidateAuthUsers = ["0", "1", "2"]
         }
 
         var firstNonEmptyResult: (instances: [RelayInstanceInfo], authUser: String)? = nil
@@ -286,7 +290,7 @@ extension AntigravityRPCClient {
                 handshakeDiagBox.record("resolve:ok(u=\(primaryUser),n=\(primaryInstances.count))")
                 return matched
             }
-            if !isWildcardTarget && primaryInstances.contains(where: { $0.matches(identifier: rawTarget) }) {
+            if !primaryInstances.isEmpty {
                 stopFallbacks = true
             }
         } catch is CancellationError {
@@ -294,53 +298,44 @@ extension AntigravityRPCClient {
         } catch {
             primaryError = error
             lastError = error
-            // Fail fast on network/timeout errors: probing authUser=1..4 cannot fix an unreachable relay/VPN.
-            if Self.isTransportOrTimeoutFailure(error) {
+            let isUnauthenticated401: Bool = {
+                if case let AntigravityRPCError.unauthorized(msg) = error {
+                    return msg.hasPrefix("HTTP 401")
+                }
+                return false
+            }()
+            if (explicitAuthUser?.isEmpty != false) || Self.isTransportOrTimeoutFailure(error) || isUnauthenticated401 {
                 handshakeDiagBox.record("resolve:failFast(u=\(primaryUser))")
                 stopFallbacks = true
             }
         }
 
-        // 2. Probe remaining multi-login slots IN PARALLEL with a tight 4.5s timeout instead of 4 sequential retries.
+        // 2. Sequential contiguous fallback (only when u=0 returned HTTP 200 empty `[]`, or explicit `/u/<N>/` got 403 -> u=0).
         let fallbackUsers = stopFallbacks ? [] : Array(candidateAuthUsers.dropFirst())
         if !fallbackUsers.isEmpty {
             handshakeDiagBox.record("resolve:fallback(\(fallbackUsers.joined(separator: ",")))")
-            let fallbackTimeout = min(timeoutInterval ?? 4.5, 4.5)
-            var outcomesByIndex: [(Int, String, Result<[RelayInstanceInfo], Error>)] = []
-            await withTaskGroup(of: (Int, String, Result<[RelayInstanceInfo], Error>).self) { group in
-                for (idx, candidateUser) in fallbackUsers.enumerated() {
-                    group.addTask {
-                        do {
-                            let list = try await self.listRelayInstances(
-                                authUserOverride: candidateUser,
-                                timeoutInterval: fallbackTimeout
-                            )
-                            return (idx, candidateUser, .success(list))
-                        } catch {
-                            return (idx, candidateUser, .failure(error))
-                        }
-                    }
-                }
-                for await outcome in group {
-                    outcomesByIndex.append(outcome)
-                }
-            }
-            for (_, candidateUser, result) in outcomesByIndex.sorted(by: { $0.0 < $1.0 }) {
-                switch result {
-                case .success(let instances):
+            let fallbackTimeout = min(timeoutInterval ?? 3.5, 3.5)
+            for candidateUser in fallbackUsers {
+                do {
+                    let instances = try await listRelayInstances(
+                        authUserOverride: candidateUser,
+                        timeoutInterval: fallbackTimeout
+                    )
                     if let matched = evaluateCandidate(candidateUser: candidateUser, instances: instances) {
                         handshakeDiagBox.record("resolve:ok(u=\(candidateUser),n=\(instances.count))")
                         return matched
                     }
-                    if !isWildcardTarget && instances.contains(where: { $0.matches(identifier: rawTarget) }) {
+                    if !instances.isEmpty {
                         break
                     }
-                case .failure(let error):
-                    if error is CancellationError {
-                        throw error
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if !anySucceededCall {
+                        if primaryError == nil { primaryError = error }
+                        lastError = error
                     }
-                    if primaryError == nil { primaryError = error }
-                    lastError = error
+                    break
                 }
             }
         }

@@ -26,6 +26,7 @@ import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
+import dev.antigravity.shared.platform.LiveCookieProvider
 import dev.antigravity.shared.platform.NetworkReachabilityMonitoring
 import dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor
 import dev.antigravity.shared.platform.PowerStateProviding
@@ -99,6 +100,7 @@ public class AntigravityCoreCoordinator(
     ),
     private val autoPreloadConversations: Boolean = true,
     private val enableForegroundHeartbeatLoop: Boolean = true,
+    private val liveCookieProvider: LiveCookieProvider? = null,
     clientFactory: (
         host: RemoteHostInstance,
         csrfToken: String?,
@@ -116,6 +118,9 @@ public class AntigravityCoreCoordinator(
             resolvedInstanceUuid = resolvedUuid,
             relayApiKey = relayApiKey,
             tlsConfig = tlsConfig,
+            onSetCookieReceived = { originUrl, setCookies ->
+                liveCookieProvider?.applySetCookieHeaders(originUrl, setCookies)
+            },
         )
     },
 ) {
@@ -158,6 +163,7 @@ public class AntigravityCoreCoordinator(
         powerStateProvider = powerStateProvider,
         preferencesStore = preferencesStore,
         projectionStorage = projectionStorage,
+        liveCookieProvider = liveCookieProvider,
         clientFactory = clientFactory,
     ).also { store ->
         store.onNetworkRecovered = { handleNetworkRecovered() }

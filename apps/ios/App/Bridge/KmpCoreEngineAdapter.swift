@@ -22,7 +22,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
             secretStore: KmpKeychainSecretStore(),
             networkMonitor: KmpNetworkPathMonitorAdapter(),
             powerStateProvider: KmpPowerStateAdapter(),
-            preferencesStore: KmpUserDefaultsPreferencesAdapter()
+            preferencesStore: KmpUserDefaultsPreferencesAdapter(),
+            liveCookieProvider: KmpWebKitCookieProvider()
         )
         return KmpCoreEngineAdapter(coordinator: coordinator)
     }
@@ -63,6 +64,9 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         isRestoringSavedSession: Bool,
         strictTargetMatch: Bool
     ) async throws -> AntigravityData.BackendHandshakeResult {
+        if !sessionCookie.isEmpty {
+            CloudRelayLiveCookieCache.shared.update(sessionCookie)
+        }
         do {
             let result = try await coordinator.connectCloudRelay(
                 relayUrlString: relayURLString,

@@ -533,6 +533,9 @@ public final class AntigravitySessionStore {
     internal let preferencesStore: any KeyValuePreferencesStore
     public var kmpEngine: (any AntigravityKmpEnginePort)?
     public var isUsingKmpEngine: Bool { kmpEngine != nil }
+    @ObservationIgnored public var liveCookieReader: (@Sendable (String) async -> String?)? = nil
+    @ObservationIgnored public var liveCookieSetter: (@Sendable (String, [String]) async -> Void)? = nil
+    @ObservationIgnored public var liveCookieCleaner: (@Sendable () async -> Void)? = nil
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]

@@ -5,6 +5,7 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.UserGreetingFormatter
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
+import dev.antigravity.shared.platform.LiveCookieProvider
 import dev.antigravity.shared.platform.NetworkReachabilityMonitoring
 import dev.antigravity.shared.platform.NetworkReachabilityStatus
 import dev.antigravity.shared.platform.PowerStateProviding
@@ -147,6 +148,7 @@ public class ConnectionDomainStore(
     private val powerStateProvider: PowerStateProviding,
     private val preferencesStore: KeyValuePreferencesStore,
     private val projectionStorage: ProjectionStoragePort,
+    private val liveCookieProvider: LiveCookieProvider? = null,
     private val clientFactory: (
         host: RemoteHostInstance,
         csrfToken: String?,
@@ -164,6 +166,9 @@ public class ConnectionDomainStore(
             resolvedInstanceUuid = resolvedUuid,
             relayApiKey = relayApiKey,
             tlsConfig = tlsConfig,
+            onSetCookieReceived = { originUrl, setCookies ->
+                liveCookieProvider?.applySetCookieHeaders(originUrl, setCookies)
+            },
         )
     },
 ) {
@@ -425,7 +430,11 @@ public class ConnectionDomainStore(
             _state.update { it.copy(errorText = "Invalid Remote Control link: $relayUrlString", isConnecting = false) }
             throw AntigravityRpcError.InvalidEndpoint(relayUrlString)
         }
-        val trimmedCookie = sessionCookie.trim()
+        val originPrefix = parsed?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        val rawCookie = sessionCookie.trim().ifEmpty {
+            liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
+        }
+        val trimmedCookie = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(rawCookie)
         if (trimmedCookie.isEmpty()) {
             _state.update {
                 it.copy(
@@ -482,7 +491,6 @@ public class ConnectionDomainStore(
             val finalUuid = handshake.resolvedInstanceUuid?.takeIf { it.isNotBlank() } ?: hostInstance.instanceId
             val finalAuthUser = handshake.resolvedAuthUser ?: effectiveAuth ?: "0"
             val finalApiKey = candidate.currentRelayApiKey() ?: handshake.resolvedRelayApiKey ?: effectiveApiKey
-            val originPrefix = parsed?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
             val finalRelayUrl = "${originPrefix.trimEnd('/')}/r/$finalUuid"
 
             val verifiedHost = RemoteHostInstance(
@@ -516,17 +524,18 @@ public class ConnectionDomainStore(
                 markAbsentCloudRelayOffline = handshake.availableRelayInstances.isNotEmpty(),
             )
             projectionStorage.saveKnownHosts(updatedHosts)
+            val persistedCookie = candidate.currentSessionCookieHeader() ?: trimmedCookie
             secretStore.saveCredentials(
                 SavedBackendCredentials(
                     endpointUrlString = finalRelayUrl,
                     channel = RemoteConnectionChannel.CLOUD_RELAY,
                     hostname = finalHostName,
-                    sessionCookie = trimmedCookie,
+                    sessionCookie = persistedCookie,
                     authUser = finalAuthUser,
                     resolvedInstanceUuid = finalUuid,
                     relayApiKey = finalApiKey,
                     pairedAtEpochMs = currentTimeMillis(),
-                )
+                ).sanitizedForCloudRelayStorage(stripSessionCookie = liveCookieProvider != null)
             )
 
             val phase = if (handshake.isSelectedHostOnline) {
@@ -587,7 +596,9 @@ public class ConnectionDomainStore(
         val parsed = RemoteHostInstance.parseRemoteControlTarget(trimmed)
         if (parsed != null) {
             val savedCreds = secretStore.loadCredentials()
-            val cookie = fallbackCookie.trim().ifEmpty { savedCreds?.sessionCookie.orEmpty() }
+            val cookie = fallbackCookie.trim()
+                .ifEmpty { liveCookieProvider?.readCookieHeader(parsed.relayOrigin)?.trim().orEmpty() }
+                .ifEmpty { savedCreds?.sessionCookie.orEmpty() }
             val authUser = parsed.authUser ?: savedCreds?.authUser
             return connectCloudRelay(
                 relayUrlString = trimmed,
@@ -626,15 +637,25 @@ public class ConnectionDomainStore(
                 hostName = saved.hostname,
                 isRestoringSavedSession = true,
             )
-            RemoteConnectionChannel.CLOUD_RELAY -> connectCloudRelay(
-                relayUrlString = saved.endpointUrlString,
-                sessionCookie = saved.sessionCookie.orEmpty(),
-                authUser = saved.authUser,
-                resolvedInstanceUuid = saved.resolvedInstanceUuid,
-                relayApiKey = saved.relayApiKey,
-                hostName = saved.hostname,
-                isRestoringSavedSession = true,
-            )
+            RemoteConnectionChannel.CLOUD_RELAY -> {
+                val originPrefix = RemoteHostInstance.parseRemoteControlTarget(saved.endpointUrlString)?.relayOrigin
+                    ?: SapisidHashGenerator.DEFAULT_ORIGIN
+                val liveCookie = liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
+                if (liveCookieProvider != null && (saved.sessionCookie != null || saved.csrfToken != null)) {
+                    // Scrub any legacy raw Google session cookies off disk immediately upon restore.
+                    secretStore.saveCredentials(saved.sanitizedForCloudRelayStorage(stripSessionCookie = true))
+                }
+                val effectiveCookie = liveCookie.ifEmpty { saved.sessionCookie.orEmpty() }
+                connectCloudRelay(
+                    relayUrlString = saved.endpointUrlString,
+                    sessionCookie = effectiveCookie,
+                    authUser = saved.authUser,
+                    resolvedInstanceUuid = saved.resolvedInstanceUuid,
+                    relayApiKey = saved.relayApiKey,
+                    hostName = saved.hostname,
+                    isRestoringSavedSession = true,
+                )
+            }
         }
     }
 
@@ -1222,6 +1243,13 @@ public class ConnectionDomainStore(
         preferencesStore.putString(KEY_SELECTED_HOST_SCOPE, null)
         preferencesStore.putString(KEY_USER_DISPLAY_NAME, null)
         secretStore.clearCredentials()
+        try {
+            liveCookieProvider?.clearCookies()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort browser cookie cleanup.
+        }
         projectionStorage.clearAll()
         _state.value = ConnectionState()
     }
