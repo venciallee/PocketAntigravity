@@ -974,17 +974,21 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-voice-mode").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-voice-listening-bar").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-voice-language-menu").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("home-voice-error").assertIsDisplayed()
         composeRule.onNodeWithTag("home-voice-error").performClick()
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("home-voice-error").fetchSemanticsNodes().size)
 
-        // 3. Navigate into Chat and verify composer mic button never crashes and shows dismissible status when recognizer is absent
+        // 3. Navigate into Chat and verify composer mic button never crashes and shows no Listening/Auto bar
         composeRule.onNodeWithTag("btn-sidebar").performClick()
         composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
         composeRule.onNodeWithTag("composer-btn-voice").assertIsDisplayed()
         composeRule.onNodeWithTag("composer-btn-voice").performClick()
         composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-voice-listening-bar").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-voice-language-menu").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("composer-voice-error").assertIsDisplayed()
         composeRule.onNodeWithTag("composer-voice-error").performClick()
         composeRule.waitForIdle()

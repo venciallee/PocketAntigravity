@@ -121,38 +121,6 @@ public struct VoiceModeSheetView: View {
                         .padding(.vertical, 6)
                         .background(AntigravityTheme.surfaceElevated, in: Capsule())
                 }
-
-                Menu {
-                    ForEach(VoiceDictationLanguage.allCases) { option in
-                        Button {
-                            let prefix = manualPromptText
-                            voiceManager.selectLanguage(
-                                option,
-                                appLanguage: lang,
-                                contextTextHint: voiceContextHint
-                            ) { spoken in
-                                manualPromptText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: spoken)
-                            }
-                        } label: {
-                            if voiceManager.preferredLanguage == option {
-                                Label(option.localizedTitle(for: lang), systemImage: "checkmark")
-                            } else {
-                                Text(option.localizedTitle(for: lang))
-                            }
-                        }
-                    }
-                } label: {
-                    Label(
-                        voiceManager.activeLanguageBadgeLabel(for: lang, contextTextHint: voiceContextHint),
-                        systemImage: "globe"
-                    )
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(AntigravityTheme.surfaceElevated, in: Capsule())
-                }
-                .accessibilityIdentifier("menu_voice_language")
             }
         }
         .frame(maxWidth: .infinity)
