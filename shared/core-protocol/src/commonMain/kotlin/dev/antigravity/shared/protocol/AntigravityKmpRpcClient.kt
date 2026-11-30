@@ -499,6 +499,7 @@ public class AntigravityKmpRpcClient(
     private var preferredCloudConversationPrefix: String? = null
     private val qualifiedCloudIdByBareId: LinkedHashMap<String, String> = linkedMapOf()
     private val authoritativeCloudIds: LinkedHashSet<String> = linkedSetOf()
+    private val directCloudMissingCascadeIds: LinkedHashSet<String> = linkedSetOf()
     private val knownCloudHintIds: LinkedHashSet<String> = linkedSetOf()
     private var pendingCloudNextPageToken: String? = null
     private val cachedDirectCloudTriggerIds: MutableSet<String> = linkedSetOf()
@@ -506,6 +507,7 @@ public class AntigravityKmpRpcClient(
     private val cachedLocalProjectIdByName: LinkedHashMap<String, String> = linkedMapOf()
     private var lastLocalProjectFetchMs: Long = 0L
 
+    private val hasCustomHttpClientOverride: Boolean = httpClientOverride != null
     private val httpClient: HttpClient = httpClientOverride ?: createPlatformHttpClient(
         endpointHost = endpointHost,
         config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
@@ -1540,13 +1542,16 @@ public class AntigravityKmpRpcClient(
                         preferredIdentifier = preferred,
                         allowCrossHostFallback = allowCrossHostFallback,
                     )
-                    if (resolution.matchedAuthUser != initialAuthUser) {
+                    val normalizedInitialAuth = initialAuthUser.trim().ifEmpty { "0" }
+                    val normalizedMatchedAuth = resolution.matchedAuthUser.trim().ifEmpty { "0" }
+                    if (normalizedMatchedAuth != normalizedInitialAuth) {
                         prewarmProjectsDeferred?.cancel()
                         prewarmSummariesDeferred?.cancel()
                         prewarmProjectsDeferred = null
                         prewarmSummariesDeferred = null
                         stateMutex.withLock {
                             cachedCloudProjectsById.clear()
+                            directCloudMissingCascadeIds.clear()
                             pendingCloudNextPageToken = null
                         }
                     }
@@ -1615,6 +1620,9 @@ public class AntigravityKmpRpcClient(
                         }
                         synced
                     } else {
+                        var prewarmProjects = emptyList<ProjectWorkspace>()
+                        var prewarmSummaries = emptyList<CascadeSummary>()
+                        var prewarmSucceeded = false
                         if (syncUnregisteredError && selectedUuid != null) {
                             val downgraded = markRelayInstancesDisconnected(setOf(selectedUuid!!))
                             if (downgraded.isNotEmpty()) {
@@ -1627,12 +1635,24 @@ public class AntigravityKmpRpcClient(
                             isSelectedOnline = false
                             recordHandshakeTrace("sync:unregistered")
                         } else {
-                            recordHandshakeTrace("sync:deferred")
+                            prewarmProjects = prewarmProjectsDeferred?.let { def ->
+                                runCatching { withSafeTimeoutOrNull(150L) { def.await() } }.getOrNull()
+                            }.orEmpty()
+                            val prewarmSumRes = prewarmSummariesDeferred?.let { def ->
+                                runCatching { withSafeTimeoutOrNull(150L) { def.await() } }.getOrNull()
+                            }
+                            if (prewarmSumRes != null) {
+                                prewarmSummaries = prewarmSumRes.first
+                                prewarmSucceeded = prewarmSumRes.second
+                            }
+                            recordHandshakeTrace("sync:deferred(cloudSum=${prewarmSummaries.size},cloudProj=${prewarmProjects.size})")
                         }
                         FederatedWorkspaceSyncResult(
                             workspaces = emptyList(),
-                            summaries = emptyList(),
+                            summaries = prewarmSummaries,
+                            cloudProjects = prewarmProjects,
                             availableRelayInstances = allRelayInstances,
+                            cloudSucceeded = prewarmSucceeded,
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
                         )
                     }
@@ -3893,12 +3913,46 @@ public class AntigravityKmpRpcClient(
 
     private fun recordAuthoritativeCloudIdLocked(id: String) {
         if (id.isEmpty()) return
+        directCloudMissingCascadeIds.remove(id)
         if (id !in authoritativeCloudIds) {
             if (authoritativeCloudIds.size >= 1024) {
                 authoritativeCloudIds.firstOrNull()?.let { authoritativeCloudIds.remove(it) }
             }
             authoritativeCloudIds.add(id)
         }
+    }
+
+    private suspend fun markDirectCloudCascadeMissing(cascadeId: String) {
+        val trimmed = cascadeId.trim()
+        if (trimmed.isEmpty() || '/' in trimmed) return
+        stateMutex.withLock {
+            if (trimmed in authoritativeCloudIds || qualifiedCloudIdByBareId.containsKey(trimmed)) {
+                return@withLock
+            }
+            if (trimmed !in directCloudMissingCascadeIds) {
+                if (directCloudMissingCascadeIds.size >= 512) {
+                    directCloudMissingCascadeIds.firstOrNull()?.let { directCloudMissingCascadeIds.remove(it) }
+                }
+                directCloudMissingCascadeIds.add(trimmed)
+            }
+        }
+    }
+
+    private fun isDirectCloudCascadeMarkedMissingLocked(trimmedId: String): Boolean {
+        if (trimmedId.isEmpty() || '/' in trimmedId) return false
+        if (trimmedId !in directCloudMissingCascadeIds) return false
+        val allKnownDesktopsOffline = cachedRelayInstances.isNotEmpty() &&
+            cachedRelayInstances.none { it.status.isReachable }
+        return !allKnownDesktopsOffline
+    }
+
+    private fun isDirectOnePlatformInvalidArgumentReason(reason: String): Boolean {
+        if (!reason.startsWith("http-400")) return false
+        val lower = reason.lowercase()
+        return !lower.contains("not_found") &&
+            !lower.contains("not found") &&
+            !lower.contains("conversation") &&
+            !lower.contains("interaction")
     }
 
     private fun recordKnownCloudHintLocked(id: String) {
@@ -3927,6 +3981,7 @@ public class AntigravityKmpRpcClient(
                 // probe `v1/default/jetski_remote_agents_3p_devbox/<uuid>` on `aicode.clients6.google.com`.
                 if (fromDirectCloud || !isStandardHyphenatedUuid(trimmed)) {
                     recordAuthoritativeCloudIdLocked(trimmed)
+                    directCloudMissingCascadeIds.remove(trimmed)
                     qualifiedCloudIdByBareId[trimmed] = trimmed
                     if (qualifiedCloudIdByBareId.size > 512) {
                         val oldestKey = qualifiedCloudIdByBareId.keys.firstOrNull { it != trimmed }
@@ -3941,6 +3996,7 @@ public class AntigravityKmpRpcClient(
             recordAuthoritativeCloudIdLocked(trimmed)
             recordKnownCloudHintLocked(trimmed)
             if (bare.isNotEmpty() && bare != trimmed) {
+                directCloudMissingCascadeIds.remove(bare)
                 recordKnownCloudHintLocked(bare)
                 qualifiedCloudIdByBareId[bare] = trimmed
                 if (qualifiedCloudIdByBareId.size > 512) {
@@ -3958,9 +4014,17 @@ public class AntigravityKmpRpcClient(
         val trimmed = cascadeId.trim()
         if (trimmed.isEmpty()) return emptyList()
         if ('/' in trimmed) return listOf(trimmed)
-        val (isAuthoritative, cached, preferredPrefix) = stateMutex.withLock {
-            Triple(trimmed in authoritativeCloudIds, qualifiedCloudIdByBareId[trimmed], preferredCloudConversationPrefix)
+        val state = stateMutex.withLock {
+            val isAuth = trimmed in authoritativeCloudIds
+            val cached = qualifiedCloudIdByBareId[trimmed]
+            val markedMissing = isDirectCloudCascadeMarkedMissingLocked(trimmed)
+            val prefix = preferredCloudConversationPrefix
+            listOf(isAuth, cached, markedMissing, prefix)
         }
+        val isAuthoritative = state[0] as Boolean
+        val cached = state[1] as String?
+        val markedMissing = state[2] as Boolean
+        val preferredPrefix = state[3] as String?
         val isUuid = isStandardHyphenatedUuid(trimmed)
         if (!isUuid) {
             return listOf(trimmed)
@@ -3983,6 +4047,7 @@ public class AntigravityKmpRpcClient(
             appendUnique(trimmed)
             return ordered
         }
+        if (markedMissing) return emptyList()
         if (preferredPrefix != null) {
             appendUnique(if (preferredPrefix.isEmpty()) trimmed else "$preferredPrefix$trimmed")
         }
@@ -4000,6 +4065,7 @@ public class AntigravityKmpRpcClient(
         if ('/' !in trimmedRaw) {
             stateMutex.withLock {
                 recordAuthoritativeCloudIdLocked(trimmedMatched)
+                directCloudMissingCascadeIds.remove(trimmedRaw)
                 recordKnownCloudHintLocked(trimmedMatched)
                 recordKnownCloudHintLocked(trimmedRaw)
                 qualifiedCloudIdByBareId[trimmedRaw] = trimmedMatched
@@ -4020,6 +4086,117 @@ public class AntigravityKmpRpcClient(
         } else {
             recordQualifiedCloudConversationId(trimmedMatched, fromDirectCloud = true)
         }
+    }
+
+    private sealed interface CandidateProbeResult {
+        data class Matched(val candidate: String) : CandidateProbeResult
+        data class NotFound(val detail: String) : CandidateProbeResult
+        data class Failed(val reason: String) : CandidateProbeResult
+    }
+
+    /**
+     * Probes multi-candidate unmapped bare UUIDs in parallel (~1 RTT instead of 3 sequential 404s)
+     * using a tiny 55-byte `GetConversation(pageSize = 1)` request before uploading large media payloads.
+     */
+    private suspend fun resolveMultiCandidateDirectCloudId(
+        cascadeId: String,
+        candidates: List<String>,
+        timeoutMs: Long = 5_000L,
+    ): Pair<String?, String> {
+        if (candidates.size <= 1) return candidates.firstOrNull() to "not-found"
+        suspend fun probeOne(candidate: String): CandidateProbeResult {
+            val reqBytes = ProtobufStepCodec.encodeGetConversationRequest(
+                conversationId = candidate,
+                pageToken = null,
+                pageSize = 1,
+                trajectoryVerbosity = 1,
+            )
+            return try {
+                when (
+                    val res = callDirectOnePlatformUnary(
+                        rpcMethod = "GetConversation",
+                        requestBody = reqBytes,
+                        perCallTimeoutMs = timeoutMs,
+                        allowNotFoundOn400 = true,
+                    )
+                ) {
+                    is DirectOnePlatformUnaryResult.Ok -> CandidateProbeResult.Matched(candidate)
+                    is DirectOnePlatformUnaryResult.NotFound -> CandidateProbeResult.NotFound(res.detail)
+                    is DirectOnePlatformUnaryResult.Unavailable -> CandidateProbeResult.Failed(res.reason)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                CandidateProbeResult.Failed((e.message ?: e::class.simpleName ?: "error").take(80))
+            }
+        }
+
+        val firstRes = probeOne(candidates.first())
+        if (firstRes is CandidateProbeResult.Matched) {
+            recordDirectCloudConversationMatch(cascadeId, firstRes.candidate)
+            return firstRes.candidate to "ok"
+        }
+        val remaining = candidates.drop(1)
+        val restResults: List<CandidateProbeResult> = if (remaining.isEmpty() || firstRes is CandidateProbeResult.Failed) {
+            emptyList()
+        } else if (hasCustomHttpClientOverride || !(firstRes as? CandidateProbeResult.NotFound)?.detail.orEmpty().startsWith("http-404")) {
+            val seq = ArrayList<CandidateProbeResult>(remaining.size)
+            for (cand in remaining) {
+                val r = probeOne(cand)
+                seq.add(r)
+                if (r is CandidateProbeResult.Matched || r is CandidateProbeResult.Failed) break
+            }
+            seq
+        } else {
+            coroutineScope {
+                val winnerSignal = CompletableDeferred<String>()
+                val jobs = remaining.map { candidate ->
+                    async {
+                        val r = probeOne(candidate)
+                        if (r is CandidateProbeResult.Matched) winnerSignal.complete(r.candidate)
+                        r
+                    }
+                }
+                val watcher = launch {
+                    val winner = winnerSignal.await()
+                    if (winner.isNotEmpty()) {
+                        jobs.forEach { job -> if (!job.isCompleted) job.cancel() }
+                    }
+                }
+                val collected = jobs.mapNotNull { job ->
+                    try {
+                        job.await()
+                    } catch (e: CancellationException) {
+                        if (!currentCoroutineContext().isActive) throw e
+                        null
+                    }
+                }
+                watcher.cancel()
+                collected
+            }
+        }
+        val results = listOf(firstRes) + restResults
+        val matched = results.filterIsInstance<CandidateProbeResult.Matched>().firstOrNull()?.candidate
+        if (matched != null) {
+            recordDirectCloudConversationMatch(cascadeId, matched)
+            return matched to "ok"
+        }
+        var allNotFound = results.isNotEmpty()
+        var lastReason = "not-found"
+        for (res in results) {
+            when (res) {
+                is CandidateProbeResult.Matched -> return res.candidate to "ok"
+                is CandidateProbeResult.NotFound -> lastReason = res.detail
+                is CandidateProbeResult.Failed -> {
+                    allNotFound = false
+                    lastReason = res.reason
+                }
+            }
+        }
+        if (allNotFound && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+            markDirectCloudCascadeMissing(cascadeId)
+        }
+        return null to lastReason
     }
 
     /**
@@ -4255,19 +4432,16 @@ public class AntigravityKmpRpcClient(
         var lastFallbackReason = "not-found"
         var sawTimeout = false
 
-        for (candidate in candidates) {
+        suspend fun probeSinglePage0(candidate: String, maxAttempts: Int, timeoutMs: Long): Triple<String?, ProtobufStepCodec.DirectCloudConversationPage?, String> {
             val reqBytes = ProtobufStepCodec.encodeGetConversationRequest(
                 conversationId = candidate,
                 pageToken = null,
                 pageSize = page0Size,
                 trajectoryVerbosity = 2,
             )
-            val maxAttempts = if (!isBackgroundPreload && candidates.size == 1) 2 else 1
-            var candidateDone = false
-
+            var detail = "not-found"
             for (attempt in 0 until maxAttempts) {
-                if (candidateDone) break
-                val attemptTimeoutMs = if (attempt == 0) page0TimeoutMs else 45_000L
+                val attemptTimeoutMs = if (attempt == 0) timeoutMs else 45_000L
                 try {
                     when (
                         val res = callDirectOnePlatformUnary(
@@ -4279,46 +4453,129 @@ public class AntigravityKmpRpcClient(
                     ) {
                         is DirectOnePlatformUnaryResult.Ok -> {
                             val page = ProtobufStepCodec.decodeGetConversationResponse(res.payload, cascadeId)
-                            matchedConversationId = candidate
-                            firstPage = page
-                            if (page.steps.isNotEmpty() || page.sawMainTrajectory) {
-                                recordDirectCloudConversationMatch(cascadeId, candidate)
-                            }
-                            candidateDone = true
+                            return Triple(candidate, page, "")
                         }
                         is DirectOnePlatformUnaryResult.NotFound -> {
-                            lastFallbackReason = res.detail
-                            candidateDone = true
+                            return Triple(null, null, res.detail)
                         }
                         is DirectOnePlatformUnaryResult.Unavailable -> {
-                            lastFallbackReason = res.reason
-                            if (res.reason == "timeout") {
-                                sawTimeout = true
-                                if (attempt + 1 < maxAttempts) continue
-                            }
-                            candidateDone = true
+                            detail = "unavail:${res.reason}"
+                            if (res.reason == "timeout" && attempt + 1 < maxAttempts) continue
+                            return Triple(null, null, detail)
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
                     if (isTransportTimeoutError(e)) {
-                        sawTimeout = true
-                        lastFallbackReason = "timeout"
+                        detail = "unavail:timeout"
                         if (attempt + 1 < maxAttempts) continue
                     } else {
-                        lastFallbackReason = (e.message ?: e::class.simpleName ?: "error").take(80)
+                        detail = "unavail:${(e.message ?: e::class.simpleName ?: "error").take(80)}"
                     }
-                    candidateDone = true
+                    return Triple(null, null, detail)
                 }
             }
-            if (firstPage != null || stateMutex.withLock { directOnePlatformCloudUnsupported }) break
-            if (!lastFallbackReason.startsWith("http-404") &&
-                !lastFallbackReason.startsWith("http-400") &&
-                lastFallbackReason != "not-found"
-            ) {
-                break
+            return Triple(null, null, detail)
+        }
+
+        val firstCandidate = candidates.first()
+        val firstAttempts = if (!isBackgroundPreload && candidates.size == 1) 2 else 1
+        val firstTimeoutMs = page0TimeoutMs
+        val (firstWin, firstDecoded, firstDetail) = probeSinglePage0(firstCandidate, firstAttempts, firstTimeoutMs)
+        var allNotFound = false
+        if (firstWin != null && firstDecoded != null) {
+            matchedConversationId = firstWin
+            firstPage = firstDecoded
+            if (firstDecoded.steps.isNotEmpty() || firstDecoded.sawMainTrajectory) {
+                recordDirectCloudConversationMatch(cascadeId, firstWin)
             }
+        } else if (firstDetail.startsWith("unavail:")) {
+            val raw = firstDetail.removePrefix("unavail:")
+            lastFallbackReason = raw
+            if (raw == "timeout") sawTimeout = true
+        } else {
+            lastFallbackReason = firstDetail
+            allNotFound = firstDetail.startsWith("http-404") || firstDetail == "not-found"
+            val remaining = candidates.drop(1)
+            if (remaining.isNotEmpty() && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+                if (firstDetail.startsWith("http-404") && !hasCustomHttpClientOverride) {
+                    // Candidate #1 (`3p_devbox`) returned 404: race remaining fallback prefixes concurrently (~1 extra RTT).
+                    val multiTimeoutMs = if (isBackgroundPreload) 6_000L else 10_000L
+                    val restOutcomes = coroutineScope {
+                        val winnerSignal = CompletableDeferred<String>()
+                        val jobs = remaining.map { cand ->
+                            async {
+                                val r = probeSinglePage0(cand, maxAttempts = 1, timeoutMs = multiTimeoutMs)
+                                if (r.first != null) winnerSignal.complete(r.first!!)
+                                r
+                            }
+                        }
+                        val watcher = launch {
+                            val winner = winnerSignal.await()
+                            if (winner.isNotEmpty()) {
+                                jobs.forEach { job -> if (!job.isCompleted) job.cancel() }
+                            }
+                        }
+                        val collected = jobs.mapNotNull { job ->
+                            try {
+                                job.await()
+                            } catch (e: CancellationException) {
+                                if (!currentCoroutineContext().isActive) throw e
+                                null
+                            }
+                        }
+                        watcher.cancel()
+                        collected
+                    }
+                    for ((win, pg, det) in restOutcomes) {
+                        if (win != null && pg != null) {
+                            matchedConversationId = win
+                            firstPage = pg
+                            if (pg.steps.isNotEmpty() || pg.sawMainTrajectory) {
+                                recordDirectCloudConversationMatch(cascadeId, win)
+                            }
+                            allNotFound = false
+                            break
+                        } else if (det.startsWith("unavail:")) {
+                            allNotFound = false
+                            val raw = det.removePrefix("unavail:")
+                            lastFallbackReason = raw
+                            if (raw == "timeout") sawTimeout = true
+                        } else if (det.isNotEmpty()) {
+                            lastFallbackReason = det
+                            if (!det.startsWith("http-404") && det != "not-found") allNotFound = false
+                        }
+                    }
+                } else if (firstDetail.startsWith("http-404") || firstDetail.startsWith("http-400") || firstDetail == "not-found") {
+                    for (cand in remaining) {
+                        val (win, pg, det) = probeSinglePage0(cand, maxAttempts = 1, timeoutMs = firstTimeoutMs)
+                        if (win != null && pg != null) {
+                            matchedConversationId = win
+                            firstPage = pg
+                            if (pg.steps.isNotEmpty() || pg.sawMainTrajectory) {
+                                recordDirectCloudConversationMatch(cascadeId, win)
+                            }
+                            allNotFound = false
+                            break
+                        } else if (det.startsWith("unavail:")) {
+                            allNotFound = false
+                            val raw = det.removePrefix("unavail:")
+                            lastFallbackReason = raw
+                            if (raw == "timeout") sawTimeout = true
+                            break
+                        } else {
+                            lastFallbackReason = det
+                            if (!det.startsWith("http-404") && det != "not-found") allNotFound = false
+                            if (!det.startsWith("http-404") && !det.startsWith("http-400") && det != "not-found") break
+                        }
+                        if (stateMutex.withLock { directOnePlatformCloudUnsupported }) break
+                    }
+                }
+            }
+        }
+        if (matchedConversationId == null && allNotFound && !sawTimeout && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+            markDirectCloudCascadeMissing(cascadeId)
         }
 
         val matchedId = matchedConversationId
@@ -4401,7 +4658,7 @@ public class AntigravityKmpRpcClient(
         }
 
         if (stepsByIndex.isEmpty()) {
-            if (page0.sawMainTrajectory && page0.totalLength == 0 && page0.nextPageToken.isEmpty() && knownStepCount == 0) {
+            if (page0.sawMainTrajectory && (page0.totalLength == 0 || page0.totalLength == null) && page0.nextPageToken.isEmpty() && knownStepCount == 0) {
                 if (!isBackgroundPreload) {
                     logStepSyncDiag(
                         "StepSync Path0(directCloud) OK cid=$cidTag pages=1 steps=0 authEmpty=true t=${currentTimeMillis() - startMs}ms"
@@ -4500,42 +4757,34 @@ public class AntigravityKmpRpcClient(
     private suspend fun ensureThreePVmDirect(
         projectId: String? = null,
         cascadeId: String? = null,
-        maxWaitMs: Long = 16_000L,
+        maxWaitMs: Long = 4_500L,
     ): String? {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
+        val trimmedProj = projectId?.trim()
+        if (trimmedProj.isNullOrEmpty() && cascadeId.isNullOrBlank()) return null
         val disabled = stateMutex.withLock {
             directOnePlatformCloudUnsupported || "EnsureEnvironment" in unsupportedDirectOnePlatformMethods
         }
         if (disabled) return null
-        val deadlineMs = currentTimeMillis() + maxWaitMs
-        var vmId: String? = null
-        for (attempt in 0 until 8) {
-            val reqBytes = DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(
-                projectId = projectId,
-                vmId = vmId,
-                cascadeId = cascadeId,
+        val reqBytes = DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(
+            projectId = trimmedProj,
+            vmId = null,
+            cascadeId = cascadeId,
+        )
+        return when (
+            val res = callDirectOnePlatformUnary(
+                rpcMethod = "EnsureEnvironment",
+                requestBody = reqBytes,
+                perCallTimeoutMs = maxWaitMs.coerceIn(1_500L, 6_000L),
+                allowNotFoundOn400 = true,
             )
-            when (
-                val res = callDirectOnePlatformUnary(
-                    rpcMethod = "EnsureEnvironment",
-                    requestBody = reqBytes,
-                    perCallTimeoutMs = 6_000L,
-                    allowNotFoundOn400 = true,
-                )
-            ) {
-                is DirectOnePlatformUnaryResult.Ok -> {
-                    val outcome = DirectOnePlatformCodec.decodeEnsureEnvironmentResponse(res.payload)
-                    if (outcome.vmId.isNotEmpty()) vmId = outcome.vmId
-                    if (outcome.isConnected || outcome.vmId.isNotEmpty() && attempt >= 2) {
-                        return vmId
-                    }
-                    if (currentTimeMillis() >= deadlineMs) return vmId
-                    delay(1_200L)
-                }
-                else -> return vmId
+        ) {
+            is DirectOnePlatformUnaryResult.Ok -> {
+                val outcome = DirectOnePlatformCodec.decodeEnsureEnvironmentResponse(res.payload)
+                outcome.vmId.takeIf { it.isNotEmpty() }
             }
+            else -> null
         }
-        return vmId
     }
 
     /**
@@ -4555,13 +4804,14 @@ public class AntigravityKmpRpcClient(
         isModelAlias: Boolean = false,
     ): String? {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
+        if (message.isBlank() && attachments.isEmpty()) return null
         val disabled = stateMutex.withLock {
             directOnePlatformCloudUnsupported || "StartCascade" in unsupportedDirectOnePlatformMethods
         }
         if (disabled) return null
         val startMs = currentTimeMillis()
         val aceVmId = try {
-            ensureThreePVmDirect(projectId = cloudProjectId, maxWaitMs = 10_000L)
+            ensureThreePVmDirect(projectId = cloudProjectId, maxWaitMs = 4_500L)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -4572,24 +4822,52 @@ public class AntigravityKmpRpcClient(
         } else {
             emptyList()
         }
-        val reqBytes = DirectOnePlatformCodec.encodeStartCascadeRequest(
+        val effectivePermission = (permissionPreset ?: AgentPermissionPreset.INHERIT_GLOBAL)
+            .resolveForRuntime(isRemote = true)
+        val reqWithConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
             initialPrompt = message,
             attachments = attachments,
             modelId = modelId,
             isModelAlias = isModelAlias,
-            permissionPreset = permissionPreset,
+            permissionPreset = effectivePermission,
             projectId = cloudProjectId,
             aceVmId = aceVmId,
             workspaceUris = wsUris,
+            includeConfigOverrides = true,
+        )
+        val reqWithoutConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
+            initialPrompt = message,
+            attachments = attachments,
+            modelId = null,
+            isModelAlias = false,
+            permissionPreset = null,
+            projectId = cloudProjectId,
+            aceVmId = aceVmId,
+            workspaceUris = wsUris,
+            includeConfigOverrides = false,
         )
         return try {
-            when (
-                val res = callDirectOnePlatformUnary(
+            var res = callDirectOnePlatformUnary(
+                rpcMethod = "StartCascade",
+                requestBody = reqWithConfig,
+                perCallTimeoutMs = 25_000L,
+            )
+            val initialReason = when (val first = res) {
+                is DirectOnePlatformUnaryResult.Ok -> null
+                is DirectOnePlatformUnaryResult.NotFound -> first.detail
+                is DirectOnePlatformUnaryResult.Unavailable -> first.reason
+            }
+            if (initialReason != null &&
+                isDirectOnePlatformInvalidArgumentReason(initialReason) &&
+                !reqWithConfig.contentEquals(reqWithoutConfig)
+            ) {
+                res = callDirectOnePlatformUnary(
                     rpcMethod = "StartCascade",
-                    requestBody = reqBytes,
+                    requestBody = reqWithoutConfig,
                     perCallTimeoutMs = 25_000L,
                 )
-            ) {
+            }
+            when (res) {
                 is DirectOnePlatformUnaryResult.Ok -> {
                     val returnedId = DirectOnePlatformCodec.decodeStartCascadeResponse(res.payload)
                     if (!returnedId.isNullOrEmpty()) {
@@ -4627,8 +4905,10 @@ public class AntigravityKmpRpcClient(
         }
         if (disabled) return false
         val candidates = buildDirectCloudConversationCandidates(payload.cascadeId)
+        if (candidates.isEmpty()) return false
         val startMs = currentTimeMillis()
         var lastReason = "not-found"
+        var allNotFound = true
         for (candidate in candidates) {
             val reqBytes = DirectOnePlatformCodec.encodeHandleCascadeUserInteractionRequest(
                 conversationId = candidate,
@@ -4650,6 +4930,7 @@ public class AntigravityKmpRpcClient(
                     }
                     is DirectOnePlatformUnaryResult.NotFound -> lastReason = res.detail
                     is DirectOnePlatformUnaryResult.Unavailable -> {
+                        allNotFound = false
                         lastReason = res.reason
                         break
                     }
@@ -4657,9 +4938,13 @@ public class AntigravityKmpRpcClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                allNotFound = false
                 lastReason = (e.message ?: e::class.simpleName ?: "error").take(80)
                 break
             }
+        }
+        if (allNotFound && lastReason.startsWith("http-404") && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+            markDirectCloudCascadeMissing(payload.cascadeId)
         }
         logStepSyncDiag("CloudInteraction(directCloud) fallback cid=${payload.cascadeId.take(28)} reason=$lastReason t=${currentTimeMillis() - startMs}ms")
         return false
@@ -4945,7 +5230,7 @@ public class AntigravityKmpRpcClient(
                                         }
                                         val sorted = stepsByIndex.values.sortedBy { it.stepIndex }
                                         val complete = (totalLen != null && sorted.size >= totalLen) ||
-                                            (upd.sawMainTrajectory && totalLen == 0)
+                                            (upd.sawMainTrajectory && (totalLen == 0 || (totalLen == null && sorted.isEmpty())))
                                         onUpdate(
                                             AgentStateLiveUpdate(
                                                 cascadeId = cascadeId,
@@ -4995,7 +5280,8 @@ public class AntigravityKmpRpcClient(
                                                 steps = sorted,
                                                 totalLength = reportedTotalLength,
                                                 runStatus = wireRunStatus(upd.runStatus, upd.fullyIdle),
-                                                isSnapshotComplete = reportedTotalLength != null && sorted.size >= (reportedTotalLength ?: 0),
+                                                isSnapshotComplete = (reportedTotalLength != null && sorted.size >= (reportedTotalLength ?: 0)) ||
+                                                    (upd.sawMainTrajectory && (reportedTotalLength == 0 || (reportedTotalLength == null && sorted.isEmpty()))),
                                             )
                                         )
                                     }
@@ -5022,6 +5308,12 @@ public class AntigravityKmpRpcClient(
             if (emittedAnyFrame) return true
             if (abortDirect) return false
             if (!tryNextCandidate) return false
+        }
+        val shouldMarkMissing = stateMutex.withLock {
+            !directOnePlatformCloudUnsupported && "StreamAgentStateUpdates" !in unsupportedDirectOnePlatformMethods
+        }
+        if (shouldMarkMissing) {
+            markDirectCloudCascadeMissing(cascadeId)
         }
         return false
     }
@@ -6274,7 +6566,11 @@ public class AntigravityKmpRpcClient(
         }
         val backfillSettleWindowMs = minOf(4_000L, maxOf(1_500L, timeoutMs / 2))
         val emptyZeroGraceWindowMs = if (isRemoteCloud) {
-            minOf(4_000L, maxOf(400L, timeoutMs / 2))
+            if (knownStepCount == 0) {
+                minOf(650L, maxOf(300L, timeoutMs / 6))
+            } else {
+                minOf(4_000L, maxOf(400L, timeoutMs / 2))
+            }
         } else {
             minOf(600L, maxOf(150L, timeoutMs / 4))
         }
@@ -6484,18 +6780,25 @@ public class AntigravityKmpRpcClient(
                                                 throw TailOvershootRetrySignal()
                                             }
                                         }
-                                    } else if (sawMainTrajectory && totalLen == 0) {
-                                        if (!isRemoteCloud && knownStepCount == 0) {
-                                            settleJob?.cancel()
-                                            throw SnapshotCompleteSignal()
-                                        }
-                                        // On Cloud sessions with known steps (`knownStepCount > 0`), Desktop frequently
-                                        // emits an immediate `totalLength: 0` stub while hydrating remote steps from
-                                        // Google RemoteAgentProxy (~1.5-4s). NEVER cancel an open stream prematurely at
-                                        // 1.5s — wait for Frame 2, explicit server EndStream EOF, or outer `timeoutMs`.
-                                        if (!(isRemoteCloud && knownStepCount > 0)) {
-                                            if (settleJob == null || settleJob?.isActive != true) {
-                                                armSettle(emptyZeroGraceWindowMs, isEmptyGrace = true)
+                                    } else {
+                                        // Proto3 JSON (`application/json+protobuf`) omits default scalar `uint32 totalLength = 0`,
+                                        // so `totalLen == null` with `sawMainTrajectory && stepsByIndex.isEmpty()` on a brand-new
+                                        // conversation (`knownStepCount == 0`) represents an authoritative 0-step snapshot.
+                                        val isReportedEmpty = totalLen == 0 ||
+                                            (totalLen == null && stepsByIndex.isEmpty() && knownStepCount == 0 && !isMetadataProbe && activeTailStartIndex == null)
+                                        if (sawMainTrajectory && isReportedEmpty) {
+                                            if (!isRemoteCloud && knownStepCount == 0) {
+                                                settleJob?.cancel()
+                                                throw SnapshotCompleteSignal()
+                                            }
+                                            // On Cloud sessions with known steps (`knownStepCount > 0`), Desktop frequently
+                                            // emits an immediate `totalLength: 0` stub while hydrating remote steps from
+                                            // Google RemoteAgentProxy (~1.5-4s). NEVER cancel an open stream prematurely at
+                                            // 1.5s — wait for Frame 2, explicit server EndStream EOF, or outer `timeoutMs`.
+                                            if (!(isRemoteCloud && knownStepCount > 0)) {
+                                                if (settleJob == null || settleJob?.isActive != true) {
+                                                    armSettle(emptyZeroGraceWindowMs, isEmptyGrace = true)
+                                                }
                                             }
                                         }
                                     }
@@ -6526,11 +6829,15 @@ public class AntigravityKmpRpcClient(
                         }
                         break
                     }
-                    if (settledByEmptyGrace && sawMainTrajectory && reportedTotalLength == 0 && knownStepCount == 0) {
+                    val isSnapshotReportedEmpty = stepsByIndex.isEmpty() && (
+                        reportedTotalLength == 0 ||
+                            (reportedTotalLength == null && knownStepCount == 0 && !isMetadataProbe && activeTailStartIndex == null)
+                        )
+                    if (settledByEmptyGrace && sawMainTrajectory && isSnapshotReportedEmpty && knownStepCount == 0) {
                         mutateCapabilityProfile(targetUuid) { it.recordMethodSupported("StreamAgentStateUpdates") }
                         return AgentStateStreamOutcome.Snapshot(steps = emptyList(), authoritativeEmpty = true)
                     }
-                    if (sawMainTrajectory && reportedTotalLength == 0) {
+                    if (sawMainTrajectory && isSnapshotReportedEmpty) {
                         if (!isRemoteCloud || isLastVariant) {
                             mutateCapabilityProfile(targetUuid) { it.recordMethodSupported("StreamAgentStateUpdates") }
                             return AgentStateStreamOutcome.Snapshot(
@@ -6549,10 +6856,14 @@ public class AntigravityKmpRpcClient(
                 } catch (_: SnapshotCompleteSignal) {
                     mutateCapabilityProfile(targetUuid) { it.recordMethodSupported("StreamAgentStateUpdates") }
                     val sorted = stepsByIndex.values.sortedBy { it.stepIndex }
+                    val isEmptyZero = sorted.isEmpty() && sawMainTrajectory && knownStepCount == 0 && (
+                        reportedTotalLength == 0 ||
+                            (reportedTotalLength == null && !isMetadataProbe && activeTailStartIndex == null)
+                        )
                     if (sorted.isNotEmpty() || !isRemoteCloud || isLastVariant) {
                         return AgentStateStreamOutcome.Snapshot(
                             steps = sorted,
-                            authoritativeEmpty = sorted.isEmpty() && sawMainTrajectory && reportedTotalLength == 0 && knownStepCount == 0,
+                            authoritativeEmpty = isEmptyZero,
                         )
                     }
                     break
@@ -7141,26 +7452,53 @@ public class AntigravityKmpRpcClient(
 
         // Direct OnePlatform 1-hop `StartCascade` for Antigravity Cloud:
         // completely bypasses the Mac mini Relay tunnel and works even when Mac mini is offline.
-        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isCloudRequest && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+        // Skip Direct OnePlatform when `initialPrompt` is blank (OnePlatform requires a non-empty prompt).
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            isCloudRequest &&
+            initialPrompt.isNotBlank() &&
+            !stateMutex.withLock { directOnePlatformCloudUnsupported }
+        ) {
             val wsUris = if (workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)) {
                 listOf(workspaceUri)
             } else {
                 emptyList()
             }
-            val reqBytes = ProtobufStepCodec.encodeStartCascadeRequest(
-                initialPrompt = initialPrompt.ifEmpty { null },
+            val reqWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
+                initialPrompt = initialPrompt,
                 workspaceUris = wsUris,
                 projectId = cloudProjectId,
                 modelProtoName = protoModel,
+                includeConfigOverrides = true,
+            )
+            val reqWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
+                initialPrompt = initialPrompt,
+                workspaceUris = wsUris,
+                projectId = cloudProjectId,
+                modelProtoName = null,
+                includeConfigOverrides = false,
             )
             try {
-                when (
-                    val res = callDirectOnePlatformUnary(
+                var res = callDirectOnePlatformUnary(
+                    rpcMethod = "StartCascade",
+                    requestBody = reqWithConfig,
+                    perCallTimeoutMs = 15_000L,
+                )
+                val initialReason = when (val first = res) {
+                    is DirectOnePlatformUnaryResult.Ok -> null
+                    is DirectOnePlatformUnaryResult.NotFound -> first.detail
+                    is DirectOnePlatformUnaryResult.Unavailable -> first.reason
+                }
+                if (initialReason != null &&
+                    isDirectOnePlatformInvalidArgumentReason(initialReason) &&
+                    !reqWithConfig.contentEquals(reqWithoutConfig)
+                ) {
+                    res = callDirectOnePlatformUnary(
                         rpcMethod = "StartCascade",
-                        requestBody = reqBytes,
+                        requestBody = reqWithoutConfig,
                         perCallTimeoutMs = 15_000L,
                     )
-                ) {
+                }
+                when (res) {
                     is DirectOnePlatformUnaryResult.Ok -> {
                         val returnedId = ProtobufStepCodec.decodeStartCascadeResponse(res.payload)
                         if (!returnedId.isNullOrEmpty()) {
@@ -7274,6 +7612,12 @@ public class AntigravityKmpRpcClient(
         val responseObj = res ?: throw (lastError ?: AntigravityRpcError.HttpError(502, "StartCascade failed"))
         val returnedId = extractServerCascadeId(responseObj)
         if (!returnedId.isNullOrEmpty()) {
+            if (channel == RemoteConnectionChannel.CLOUD_RELAY && isCloudRequest && '/' !in returnedId) {
+                // Bare UUID allocated by Desktop `language_server` Relay fallback does not exist in
+                // OnePlatform's `JetskiRemoteAgentProxyService` table; mark missing so subsequent
+                // `SendUserCascadeMessage` and `fetchAllTrajectorySteps` skip 3x 404 probes in 0ms.
+                markDirectCloudCascadeMissing(returnedId)
+            }
             logProtocolDiagnostic("ChatSend StartCascade ok cid=${returnedId.take(8)} isCloud=$isCloudRequest hasCloudProj=${!cloudProjectId.isNullOrEmpty()} t=${currentTimeMillis() - startMs}ms")
             return returnedId
         }
@@ -7309,28 +7653,72 @@ public class AntigravityKmpRpcClient(
             isRemoteCloud &&
             !stateMutex.withLock { directOnePlatformCloudUnsupported || "SendUserCascadeMessage" in unsupportedDirectOnePlatformMethods }
         ) {
-            val candidates = buildDirectCloudConversationCandidates(cascadeId)
+            var candidates = buildDirectCloudConversationCandidates(cascadeId)
             if (candidates.isNotEmpty()) {
                 val sendStartMs = currentTimeMillis()
                 val cidTag = cascadeId.take(28)
                 var lastReason = "not-found"
+                val trimmedCascadeId = cascadeId.trim()
+                val hasMappedCloudId = '/' in trimmedCascadeId || stateMutex.withLock {
+                    trimmedCascadeId in authoritativeCloudIds || qualifiedCloudIdByBareId.containsKey(trimmedCascadeId)
+                }
+                val hasInlineMedia = attachments.any { !it.inlinePayload.isNullOrEmpty() }
+                if (!hasMappedCloudId && candidates.size > 1 && hasInlineMedia) {
+                    // Resolve unmapped bare UUIDs via 55-byte `GetConversation(pageSize = 1)` probes
+                    // BEFORE uploading multi-MB photo payloads 3 times sequentially to 404 endpoints.
+                    val (matched, reason) = resolveMultiCandidateDirectCloudId(
+                        cascadeId = cascadeId,
+                        candidates = candidates,
+                    )
+                    if (matched != null) {
+                        candidates = listOf(matched)
+                    } else {
+                        candidates = emptyList()
+                        lastReason = reason
+                    }
+                }
+                var allNotFound = candidates.isNotEmpty()
                 for (candidate in candidates) {
-                    val reqBytes = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+                    val reqWithConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
                         cascadeId = candidate,
                         messageText = message,
                         attachments = attachments,
-                        modelId = protoModel,
+                        modelId = if (isModelAlias) modelId else protoModel,
                         isModelAlias = isModelAlias,
+                        includeConfigOverrides = true,
+                    )
+                    val reqWithoutConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+                        cascadeId = candidate,
+                        messageText = message,
+                        attachments = attachments,
+                        modelId = null,
+                        isModelAlias = false,
+                        includeConfigOverrides = false,
                     )
                     try {
-                        when (
-                            val res = callDirectOnePlatformUnary(
+                        var res = callDirectOnePlatformUnary(
+                            rpcMethod = "SendUserCascadeMessage",
+                            requestBody = reqWithConfig,
+                            perCallTimeoutMs = 30_000L,
+                            allowNotFoundOn400 = true,
+                        )
+                        val initialReason = when (val first = res) {
+                            is DirectOnePlatformUnaryResult.Ok -> null
+                            is DirectOnePlatformUnaryResult.NotFound -> first.detail
+                            is DirectOnePlatformUnaryResult.Unavailable -> first.reason
+                        }
+                        if (initialReason != null &&
+                            isDirectOnePlatformInvalidArgumentReason(initialReason) &&
+                            !reqWithConfig.contentEquals(reqWithoutConfig)
+                        ) {
+                            res = callDirectOnePlatformUnary(
                                 rpcMethod = "SendUserCascadeMessage",
-                                requestBody = reqBytes,
+                                requestBody = reqWithoutConfig,
                                 perCallTimeoutMs = 30_000L,
                                 allowNotFoundOn400 = true,
                             )
-                        ) {
+                        }
+                        when (res) {
                             is DirectOnePlatformUnaryResult.Ok -> {
                                 val returnedId = DirectOnePlatformCodec.decodeSendUserCascadeMessageResponse(res.payload) ?: candidate
                                 recordDirectCloudConversationMatch(cascadeId, returnedId)
@@ -7339,8 +7727,13 @@ public class AntigravityKmpRpcClient(
                             }
                             is DirectOnePlatformUnaryResult.NotFound -> {
                                 lastReason = res.detail
+                                if (isDirectOnePlatformInvalidArgumentReason(res.detail)) {
+                                    allNotFound = false
+                                    break
+                                }
                             }
                             is DirectOnePlatformUnaryResult.Unavailable -> {
+                                allNotFound = false
                                 lastReason = res.reason
                                 break
                             }
@@ -7348,10 +7741,17 @@ public class AntigravityKmpRpcClient(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
+                        allNotFound = false
                         lastReason = (e.message ?: e::class.simpleName ?: "error").take(80)
                         break
                     }
-                    if (stateMutex.withLock { directOnePlatformCloudUnsupported }) break
+                    if (stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+                        allNotFound = false
+                        break
+                    }
+                }
+                if (allNotFound && lastReason.startsWith("http-404") && !stateMutex.withLock { directOnePlatformCloudUnsupported }) {
+                    markDirectCloudCascadeMissing(cascadeId)
                 }
                 logStepSyncDiag("CloudSend(directCloud) fallback cid=$cidTag reason=$lastReason t=${currentTimeMillis() - sendStartMs}ms")
                 val (allKnownDesktopsOffline, directDisabled) = stateMutex.withLock {

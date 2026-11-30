@@ -482,10 +482,20 @@ extension AntigravitySessionStore {
                     if let self, !targetCascadeId.isEmpty {
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
                         self.optimisticActiveUntilByCascadeId[targetCascadeId] = Date().addingTimeInterval(45)
-                        self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
                     }
 
                     if !directCloudAtomicSent {
+                        let readyCascadeId = targetCascadeId
+                        let delayedInFlightSyncTask: Task<Void, Never>? = (!readyCascadeId.isEmpty && !readyCascadeId.hasPrefix("cas-"))
+                            ? Task { @MainActor [weak self] in
+                                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                                guard !Task.isCancelled, let self else { return }
+                                self.syncStepsForCascade(readyCascadeId, pollUntilIdle: true, forceRefresh: true)
+                            }
+                            : nil
+                        defer {
+                            delayedInFlightSyncTask?.cancel()
+                        }
                         do {
                             try await clientRef.sendUserCascadeMessage(
                                 cascadeId: targetCascadeId,
