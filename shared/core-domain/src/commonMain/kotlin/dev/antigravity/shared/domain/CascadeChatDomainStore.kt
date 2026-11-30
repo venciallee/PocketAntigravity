@@ -890,17 +890,36 @@ public class CascadeChatDomainStore(
         refreshOutboxCount()
 
         var didCallStartCascade = false
+        var directCloudAtomicSent = false
         return try {
             if (targetCascadeId.isEmpty() || isOptimisticDraft) {
                 didCallStartCascade = true
-                val createdId = client.startCascade(
-                    workspaceUri = workspaceUri,
-                    initialPrompt = "",
-                    modelId = modelId,
-                    cloudProjectId = cloudProjectId,
-                    isCloud = isCloud,
-                    instanceUuidOverride = instanceUuidOverride,
-                )
+                val atomicCreatedId = if (isCloud) {
+                    client.tryStartAndSendDirectCloudCascade(
+                        workspaceUri = workspaceUri,
+                        message = effectiveMessage,
+                        attachments = attachments,
+                        modelId = modelId,
+                        permissionPreset = permissionPreset,
+                        cloudProjectId = cloudProjectId,
+                        isModelAlias = isModelAlias,
+                    )
+                } else {
+                    null
+                }
+                val createdId = if (!atomicCreatedId.isNullOrEmpty()) {
+                    directCloudAtomicSent = true
+                    atomicCreatedId
+                } else {
+                    client.startCascade(
+                        workspaceUri = workspaceUri,
+                        initialPrompt = "",
+                        modelId = modelId,
+                        cloudProjectId = cloudProjectId,
+                        isCloud = isCloud,
+                        instanceUuidOverride = instanceUuidOverride,
+                    )
+                }
                 if (createdId.isNotEmpty() && createdId != targetCascadeId) {
                     migrateLocalSteps(targetCascadeId, createdId)
                     targetCascadeId = createdId
@@ -929,43 +948,65 @@ public class CascadeChatDomainStore(
                 )
             }
 
-            try {
-                dispatchSend(targetCascadeId)
-            } catch (sendErr: CancellationException) {
-                throw sendErr
-            } catch (sendErr: Throwable) {
-                if (!ProtocolCompatibilityEngine.isTrajectoryNotFoundError(sendErr)) {
-                    throw sendErr
-                }
-                if (didCallStartCascade) {
-                    // Brief settle delay in case the newly allocated cascade executor is still registering
-                    delay(350L)
+            if (!directCloudAtomicSent) {
+                try {
                     dispatchSend(targetCascadeId)
-                } else if (hasNoPriorServerTurns) {
-                    // Conversation had 0 server-persisted assistant/tool turns (evicted empty draft or prior first-send
-                    // failure): allocate a fresh server cascade transparently and deliver the user's message.
-                    didCallStartCascade = true
-                    val freshId = client.startCascade(
-                        workspaceUri = workspaceUri,
-                        initialPrompt = "",
-                        modelId = modelId,
-                        cloudProjectId = cloudProjectId,
-                        isCloud = isCloud,
-                        instanceUuidOverride = instanceUuidOverride,
-                    )
-                    if (freshId.isNotEmpty() && freshId != targetCascadeId) {
-                        migrateLocalSteps(targetCascadeId, freshId)
-                        targetCascadeId = freshId
-                        projectionStorage.removeOutbox(currentOutboxEntry.id)
-                        currentOutboxEntry = currentOutboxEntry.copy(
-                            cascadeId = freshId,
-                            isOptimisticDraft = false,
-                        )
-                        projectionStorage.enqueueOutbox(currentOutboxEntry)
+                } catch (sendErr: CancellationException) {
+                    throw sendErr
+                } catch (sendErr: Throwable) {
+                    if (!ProtocolCompatibilityEngine.isTrajectoryNotFoundError(sendErr)) {
+                        throw sendErr
                     }
-                    dispatchSend(targetCascadeId)
-                } else {
-                    throw sendErr
+                    if (didCallStartCascade) {
+                        // Brief settle delay in case the newly allocated cascade executor is still registering
+                        delay(350L)
+                        dispatchSend(targetCascadeId)
+                    } else if (hasNoPriorServerTurns) {
+                        // Conversation had 0 server-persisted assistant/tool turns (evicted empty draft or prior first-send
+                        // failure): allocate a fresh server cascade transparently and deliver the user's message.
+                        didCallStartCascade = true
+                        val atomicFreshId = if (isCloud) {
+                            client.tryStartAndSendDirectCloudCascade(
+                                workspaceUri = workspaceUri,
+                                message = effectiveMessage,
+                                attachments = attachments,
+                                modelId = modelId,
+                                permissionPreset = permissionPreset,
+                                cloudProjectId = cloudProjectId,
+                                isModelAlias = isModelAlias,
+                            )
+                        } else {
+                            null
+                        }
+                        val freshId = if (!atomicFreshId.isNullOrEmpty()) {
+                            directCloudAtomicSent = true
+                            atomicFreshId
+                        } else {
+                            client.startCascade(
+                                workspaceUri = workspaceUri,
+                                initialPrompt = "",
+                                modelId = modelId,
+                                cloudProjectId = cloudProjectId,
+                                isCloud = isCloud,
+                                instanceUuidOverride = instanceUuidOverride,
+                            )
+                        }
+                        if (freshId.isNotEmpty() && freshId != targetCascadeId) {
+                            migrateLocalSteps(targetCascadeId, freshId)
+                            targetCascadeId = freshId
+                            projectionStorage.removeOutbox(currentOutboxEntry.id)
+                            currentOutboxEntry = currentOutboxEntry.copy(
+                                cascadeId = freshId,
+                                isOptimisticDraft = false,
+                            )
+                            projectionStorage.enqueueOutbox(currentOutboxEntry)
+                        }
+                        if (!directCloudAtomicSent) {
+                            dispatchSend(targetCascadeId)
+                        }
+                    } else {
+                        throw sendErr
+                    }
                 }
             }
 
@@ -1195,17 +1236,36 @@ public class CascadeChatDomainStore(
                 isOptimisticLocalDraftId(targetCascadeId) ||
                 (entry.isOptimisticDraft && entry.cascadeId !in migratedIdMap)
             var didStart = false
+            var directCloudAtomicSent = false
             try {
                 if (needsStartCascade) {
                     didStart = true
-                    val createdId = client.startCascade(
-                        workspaceUri = entry.workspaceUri,
-                        initialPrompt = "",
-                        modelId = modelId,
-                        cloudProjectId = entry.cloudProjectId,
-                        isCloud = entry.isCloud,
-                        instanceUuidOverride = entry.instanceUuidOverride,
-                    )
+                    val atomicCreatedId = if (entry.isCloud) {
+                        client.tryStartAndSendDirectCloudCascade(
+                            workspaceUri = entry.workspaceUri,
+                            message = entry.messageText,
+                            attachments = entry.attachments,
+                            modelId = modelId,
+                            permissionPreset = entry.permissionPreset,
+                            cloudProjectId = entry.cloudProjectId,
+                            isModelAlias = isModelAlias,
+                        )
+                    } else {
+                        null
+                    }
+                    val createdId = if (!atomicCreatedId.isNullOrEmpty()) {
+                        directCloudAtomicSent = true
+                        atomicCreatedId
+                    } else {
+                        client.startCascade(
+                            workspaceUri = entry.workspaceUri,
+                            initialPrompt = "",
+                            modelId = modelId,
+                            cloudProjectId = entry.cloudProjectId,
+                            isCloud = entry.isCloud,
+                            instanceUuidOverride = entry.instanceUuidOverride,
+                        )
+                    }
                     if (createdId.isNotEmpty() && createdId != targetCascadeId) {
                         val oldId = targetCascadeId
                         migrateLocalSteps(oldId, createdId)
@@ -1214,19 +1274,21 @@ public class CascadeChatDomainStore(
                         onCascadeMigrated?.invoke(oldId, createdId, entry.isCloud)
                     }
                 }
-                client.sendUserCascadeMessage(
-                    cascadeId = targetCascadeId,
-                    message = entry.messageText,
-                    attachments = entry.attachments,
-                    modelId = modelId,
-                    effort = effort,
-                    mode = mode,
-                    agentPersona = entry.agentPersona,
-                    isCloud = entry.isCloud,
-                    permissionPreset = entry.permissionPreset,
-                    instanceUuidOverride = entry.instanceUuidOverride,
-                    isModelAlias = isModelAlias,
-                )
+                if (!directCloudAtomicSent) {
+                    client.sendUserCascadeMessage(
+                        cascadeId = targetCascadeId,
+                        message = entry.messageText,
+                        attachments = entry.attachments,
+                        modelId = modelId,
+                        effort = effort,
+                        mode = mode,
+                        agentPersona = entry.agentPersona,
+                        isCloud = entry.isCloud,
+                        permissionPreset = entry.permissionPreset,
+                        instanceUuidOverride = entry.instanceUuidOverride,
+                        isModelAlias = isModelAlias,
+                    )
+                }
                 projectionStorage.removeOutbox(entry.id)
                 entry.stepIndex?.let { markStepQueued(targetCascadeId, it, queued = false) }
                 onEntryReplayed?.invoke(targetCascadeId, entry.isCloud)

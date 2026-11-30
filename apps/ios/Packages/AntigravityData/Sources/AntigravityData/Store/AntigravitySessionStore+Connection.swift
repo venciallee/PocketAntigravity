@@ -1404,6 +1404,10 @@ extension AntigravitySessionStore {
         }
         guard hasPairedBackend else { return }
 
+        if !userInitiated && isConnectingToBackend {
+            return
+        }
+
         if !userInitiated && !isDeviceNetworkReachable {
             connectionLifecyclePhase = .noNetwork
             connectionStatusText = "No Internet Connection"

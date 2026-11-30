@@ -2,6 +2,7 @@ package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AgentsQuickFilter
+import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
@@ -22,6 +23,7 @@ import dev.antigravity.shared.protocol.BackendHandshakeResult
 import dev.antigravity.shared.protocol.ConnectEnvelope
 import dev.antigravity.shared.protocol.ConnectionLifecyclePhase
 import dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder
+import dev.antigravity.shared.protocol.ProtobufStepCodec
 import dev.antigravity.shared.protocol.RelayInstanceInfo
 import dev.antigravity.shared.protocol.RelayInstanceStatus
 import dev.antigravity.shared.protocol.platformTransportEngineName
@@ -2762,6 +2764,107 @@ class CoreDomainStoreTest {
 
             coordinator.stopLiveChatStream()
             coordinator.close()
+        }
+    }
+
+    @Test
+    fun testWorkspaceAutomationUpdateAndAtomicDirectCloudSendOfflineMacMini() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+
+            val trigId = "trg-domain-cloud-1"
+            val trigProto = pbStr(1, trigId) +
+                pbVarint(3, 1L) +
+                pbStr(4, "Cloud Triage") +
+                pbStr(5, "Check PRs") +
+                pbStr(11, "cron") +
+                pbStr(13, "Daily at 09:00")
+            val createdCid = "v1/default/jetski_remote_agents_3p_devbox/atomic-domain-01"
+            val directMethods = mutableListOf<String>()
+            var relayCalls = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        val rpc = path.substringAfterLast('/')
+                        directMethods.add(rpc)
+                        when (rpc) {
+                            "ListTriggers" -> respond(pbLen(1, trigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "UpdateTrigger" -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "EnsureEnvironment" -> respond(pbLen(1, pbLen(3, pbStr(1, "vm-domain-1"))), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "StartCascade" -> respond(pbStr(1, createdCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
+                        relayCalls += 1
+                        respond("Mac mini offline", HttpStatusCode.ServiceUnavailable)
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-mini",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-mini",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. WorkspaceAndAutomationStore refreshAutomations + updateAutomation hit ListTriggers & UpdateTrigger directly
+            val workspaceStore = WorkspaceAndAutomationStore()
+            val refreshed = workspaceStore.refreshAutomations(client = client, silent = false)
+            assertEquals(1, refreshed.size)
+            assertEquals(trigId, refreshed.first().id)
+            assertEquals("cloud:aicode", refreshed.first().originInstanceUuid)
+
+            workspaceStore.updateAutomation(
+                client = client,
+                automationId = trigId,
+                title = "Updated Cloud Triage",
+                prompt = "Inspect critical PRs",
+                projectSlug = "Antigravity Cloud",
+                section = AutomationSectionKind.PAUSED,
+                repeatsLabel = "Daily",
+                timeLabel = "09:00",
+                modelLabel = "Flash",
+            )
+            assertTrue("ListTriggers" in directMethods)
+            assertTrue("UpdateTrigger" in directMethods)
+
+            // 2. CascadeChatDomainStore sends new Cloud chat atomically in 1 RTT (EnsureEnvironment + StartCascade, 0 SendUserCascadeMessage)
+            val chatStore = CascadeChatDomainStore(projectionStorage = InMemoryProjectionStorage())
+            val outcome = chatStore.sendMessage(
+                client = client,
+                cascadeId = "cas-draft-atomic-1",
+                message = "Audit cloud latency",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                isCloud = true,
+                cloudProjectId = "proj-cloud-1",
+                isOptimisticDraft = true,
+            )
+            assertTrue(outcome.dispatchedLive)
+            assertEquals(createdCid, outcome.resolvedCascadeId)
+            assertTrue("EnsureEnvironment" in directMethods)
+            assertTrue("StartCascade" in directMethods)
+            assertFalse("SendUserCascadeMessage" in directMethods, "Atomic StartCascade must deliver initial prompt without a second SendUserCascadeMessage RTT")
+            assertEquals(0, relayCalls)
         }
     }
 }

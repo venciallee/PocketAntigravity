@@ -59,6 +59,43 @@ extension AntigravityRPCClient {
         let repoName = draft.selectedRepo?.fullName ?? draft.projectName
         if channel == .cloudRelay && draft.runsOn == .cloud {
             let newProjectId = UUID().uuidString.lowercased()
+            if !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("CreateProject") {
+                let startTs = Date()
+                let reqBytes = DirectOnePlatformCodec.encodeCreateProjectRequest(
+                    projectId: newProjectId,
+                    title: draft.projectName,
+                    setupScript: draft.envSetupScript,
+                    githubRepoFullName: draft.selectedRepo?.fullName,
+                    driveLinks: draft.driveResourceLinks
+                )
+                let res = try await callDirectOnePlatformUnary(
+                    rpcMethod: "CreateProject",
+                    requestBody: reqBytes,
+                    timeoutInterval: 15.0
+                )
+                if case .ok(let payload) = res {
+                    let decoded = DirectOnePlatformCodec.decodeCreateProjectResponse(payload)
+                    let finalId = decoded?.id ?? newProjectId
+                    let finalName = decoded?.name ?? draft.projectName
+                    let cloudUri = decoded?.workspaceUri ?? "cloud://\(repoName)"
+                    let created = ProjectWorkspace(
+                        id: finalId,
+                        name: finalName,
+                        pathDisplay: cloudUri,
+                        workspaceUri: cloudUri,
+                        runtime: .cloud,
+                        hostName: "Antigravity",
+                        activeBranch: decoded?.activeBranch ?? draft.selectedRepo?.defaultBranch ?? "main",
+                        cloudProjectId: finalId,
+                        originInstanceUuid: nil
+                    )
+                    cachedCloudProjectsById[finalId] = created
+                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                    Self.logStepSyncDiagnostic("CloudProject(directCloud) create OK id=\(String(finalId.prefix(24))) t=\(ms)ms")
+                    return created
+                }
+            }
+
             var projectObj: [String: JSONValue] = [
                 "id": .string(newProjectId),
                 "name": .string(draft.projectName),
@@ -206,7 +243,7 @@ extension AntigravityRPCClient {
         return "UNSPECIFIED"
     }
 
-    /// Refreshes local Antigravity Desktop `Project.id <-> Project.name` mapping via `ListProjects({})` + `ReadProject`.
+    /// Refreshes local Antigravity Desktop `Project.id <-> Project.name` mapping via `ListProjects({})` + bounded-parallel `ReadProject`.
     internal func ensureLocalProjectIndex(forceRefresh: Bool = false) async {
         if !forceRefresh,
            let last = lastLocalProjectFetchAt,
@@ -220,15 +257,38 @@ extension AntigravityRPCClient {
               !ids.isEmpty else {
             return
         }
-        for pid in ids.prefix(32) {
-            guard let readResp = try? await callUnaryJSON(method: "ReadProject", body: ["id": .string(pid)], timeoutInterval: 5.0),
-                  let projObj = readResp["project"]?.objectValue else {
-                continue
+        let targetIds = Array(ids.prefix(32))
+        let batchSize = 4
+        var idx = 0
+        while idx < targetIds.count {
+            let batch = Array(targetIds[idx..<min(idx + batchSize, targetIds.count)])
+            idx += batchSize
+            let resolvedBatch: [(String, String)] = await withTaskGroup(of: (String, String)?.self) { group in
+                for pid in batch {
+                    group.addTask {
+                        guard let readResp = try? await self.callUnaryJSON(
+                            method: "ReadProject",
+                            body: ["id": .string(pid)],
+                            timeoutInterval: 5.0
+                        ),
+                        let projObj = readResp["project"]?.objectValue else {
+                            return nil
+                        }
+                        let resolvedId = Self.nonEmptyString(projObj["id"]?.stringValue) ?? pid
+                        let name = Self.nonEmptyString(projObj["name"]?.stringValue) ?? resolvedId
+                        return (resolvedId, name)
+                    }
+                }
+                var out: [(String, String)] = []
+                for await pair in group {
+                    if let pair { out.append(pair) }
+                }
+                return out
             }
-            let resolvedId = Self.nonEmptyString(projObj["id"]?.stringValue) ?? pid
-            let name = Self.nonEmptyString(projObj["name"]?.stringValue) ?? resolvedId
-            cachedLocalProjectNameById[resolvedId] = name
-            cachedLocalProjectIdByName[name.lowercased()] = resolvedId
+            for (resolvedId, name) in resolvedBatch {
+                cachedLocalProjectNameById[resolvedId] = name
+                cachedLocalProjectIdByName[name.lowercased()] = resolvedId
+            }
         }
     }
 
@@ -471,49 +531,90 @@ extension AntigravityRPCClient {
         .sorted { $0.timestampMs > $1.timestampMs }
     }
 
+    internal func resolveCloudProjectIdForAutomation(
+        projectSlug: String,
+        explicitProjectId: String? = nil
+    ) -> String? {
+        if let explicit = Self.nonEmptyString(explicitProjectId),
+           cachedCloudProjectsById[explicit] != nil {
+            return explicit
+        }
+        let normalized = projectSlug
+            .replacingOccurrences(of: "cloud:", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !normalized.isEmpty else { return nil }
+        for (pid, proj) in cachedCloudProjectsById {
+            if pid.lowercased() == normalized || proj.name.lowercased() == normalized {
+                return pid
+            }
+        }
+        return nil
+    }
+
     internal func fetchDirectCloudTriggers(
         projectNameById: [String: String],
         timeoutInterval: TimeInterval
     ) async -> (items: [AutomationItem], succeeded: Bool) {
-        guard channel == .cloudRelay && !directOnePlatformCloudUnsupported else {
+        guard channel == .cloudRelay,
+              !directOnePlatformCloudUnsupported,
+              !unsupportedDirectOnePlatformMethods.contains("ListTriggers") else {
             return ([], false)
         }
         let startTs = Date()
-        let reqBody = ProtobufStepCodec.encodeListTriggersRequest(pageSize: 50)
-        do {
-            let res = try await callDirectOnePlatformUnary(
-                rpcMethod: "ListTriggers",
-                requestBody: reqBody,
-                timeoutInterval: min(timeoutInterval, 8.0)
-            )
-            switch res {
-            case .ok(let payload):
-                let triggers = ProtobufStepCodec.decodeListTriggersResponse(
-                    payload,
-                    projectNameById: projectNameById
+        let callTimeout = min(timeoutInterval, 8.0)
+        var combined: [AutomationItem] = []
+        var seenIds = Set<String>()
+        var pageToken: String? = nil
+        var succeeded = false
+        var lastReason = ""
+
+        for _ in 0..<2 {
+            let reqBody = ProtobufStepCodec.encodeListTriggersRequest(pageSize: 50, pageToken: pageToken)
+            do {
+                let res = try await callDirectOnePlatformUnary(
+                    rpcMethod: "ListTriggers",
+                    requestBody: reqBody,
+                    timeoutInterval: callTimeout
                 )
-                for trigger in triggers {
-                    cachedDirectCloudTriggerIds.insert(trigger.id)
+                switch res {
+                case .ok(let payload):
+                    let decoded = DirectOnePlatformCodec.decodeListTriggersResponse(
+                        payload,
+                        cloudProjectsById: cachedCloudProjectsById,
+                        projectNameById: projectNameById
+                    )
+                    succeeded = true
+                    for trigger in decoded.automations where seenIds.insert(trigger.id).inserted {
+                        cachedDirectCloudTriggerIds.insert(trigger.id)
+                        combined.append(trigger)
+                    }
+                    pageToken = decoded.nextPageToken.isEmpty ? nil : decoded.nextPageToken
+                case .notFound(let detail):
+                    lastReason = detail
+                    pageToken = nil
+                case .unavailable(let reason):
+                    lastReason = reason
+                    pageToken = nil
                 }
-                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudTriggers(directCloud) OK count=\(triggers.count) t=\(ms)ms")
-                return (triggers, true)
-            case .notFound(let detail):
-                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudTriggers(directCloud) fallback reason=\(detail) t=\(ms)ms")
-                return ([], false)
-            case .unavailable(let reason):
-                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudTriggers(directCloud) fallback reason=\(reason) t=\(ms)ms")
-                return ([], false)
+            } catch is CancellationError {
+                return (combined, succeeded)
+            } catch {
+                lastReason = String(error.localizedDescription.prefix(80))
+                pageToken = nil
             }
-        } catch is CancellationError {
-            return ([], false)
-        } catch {
-            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-            Self.logStepSyncDiagnostic("CloudTriggers(directCloud) fallback err=\(String(error.localizedDescription.prefix(80))) t=\(ms)ms")
-            return ([], false)
+            if pageToken == nil {
+                break
+            }
         }
+
+        let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+        if succeeded {
+            Self.logStepSyncDiagnostic("CloudTriggers(directCloud) OK count=\(combined.count) t=\(ms)ms")
+            return (combined, true)
+        }
+        Self.logStepSyncDiagnostic("CloudTriggers(directCloud) fallback reason=\(lastReason) t=\(ms)ms")
+        return ([], false)
     }
 
     public func listAutomations(timeoutInterval: TimeInterval? = nil) async throws -> [AutomationItem] {
@@ -688,6 +789,68 @@ extension AntigravityRPCClient {
         description: String = "",
         enableImmediately: Bool = true
     ) async throws -> AutomationItem {
+        if channel == .cloudRelay && !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("CreateTrigger") {
+            let matchedCloudProjId = resolveCloudProjectIdForAutomation(projectSlug: projectSlug, explicitProjectId: projectId)
+            let hasReachableLocal = selectReachableRelayUuid(
+                preferred: resolvedInstanceUuid,
+                allowCrossHostFailover: true
+            ) != nil
+            let targetsCloud = projectSlug.lowercased().hasPrefix("cloud:")
+                || projectSlug.caseInsensitiveCompare("Antigravity Cloud") == .orderedSame
+                || matchedCloudProjId != nil
+                || !hasReachableLocal
+            if targetsCloud {
+                let startTs = Date()
+                let reqBytes = DirectOnePlatformCodec.encodeCreateTriggerRequest(
+                    displayName: displayName,
+                    prompt: prompt,
+                    cronExpression: cronExpression,
+                    projectId: matchedCloudProjId,
+                    timeZone: TimeZone.current.identifier,
+                    enabled: enableImmediately
+                )
+                let res = try await callDirectOnePlatformUnary(
+                    rpcMethod: "CreateTrigger",
+                    requestBody: reqBytes,
+                    timeoutInterval: 15.0
+                )
+                if case .ok(let payload) = res {
+                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                    if let decoded = DirectOnePlatformCodec.decodeSingleTriggerResponse(
+                        payload,
+                        cloudProjectsById: cachedCloudProjectsById
+                    ) {
+                        cachedDirectCloudTriggerIds.insert(decoded.id)
+                        Self.logStepSyncDiagnostic("CloudTrigger(directCloud) create OK id=\(String(decoded.id.prefix(24))) t=\(ms)ms")
+                        return decoded
+                    }
+                    let fallbackId = UUID().uuidString.lowercased()
+                    cachedDirectCloudTriggerIds.insert(fallbackId)
+                    let humanSched = AutomationScheduleCodec.humanReadableSchedule(from: cronExpression)
+                    let slugLabel = matchedCloudProjId.flatMap { cachedCloudProjectsById[$0]?.name } ?? "Antigravity Cloud"
+                    Self.logStepSyncDiagnostic("CloudTrigger(directCloud) create OK id=\(String(fallbackId.prefix(24))) t=\(ms)ms")
+                    return AutomationItem(
+                        id: fallbackId,
+                        title: displayName,
+                        projectSlug: slugLabel,
+                        scheduleSummary: "\(slugLabel) · \(humanSched) · Flash",
+                        section: enableImmediately ? .scheduled : .paused,
+                        nextRunText: enableImmediately ? AutomationScheduleCodec.nextFireDescription(from: cronExpression) : "Paused",
+                        lastRunText: enableImmediately ? "Created just now" : "Paused · New",
+                        descriptionText: description,
+                        prompt: prompt,
+                        cronExpression: cronExpression,
+                        projectId: matchedCloudProjId,
+                        allProjects: matchedCloudProjId == nil,
+                        modelLabel: "Flash",
+                        isEnabled: enableImmediately,
+                        isScheduleBuiltin: true,
+                        originInstanceUuid: DirectOnePlatformCodec.cloudTriggerOriginUuid
+                    )
+                }
+            }
+        }
+
         await ensureLocalProjectIndex()
         let resolvedLocalProjectId: String? = {
             if let explicit = Self.nonEmptyString(projectId),
@@ -823,6 +986,41 @@ extension AntigravityRPCClient {
         description: String = "",
         instanceUuidOverride: String? = nil
     ) async throws {
+        let isCloudTrigger = DirectOnePlatformCodec.isCloudTriggerAutomationId(
+            automationId,
+            originInstanceUuid: instanceUuidOverride
+        ) || cachedDirectCloudTriggerIds.contains(automationId)
+        if channel == .cloudRelay && isCloudTrigger && !directOnePlatformCloudUnsupported {
+            let startTs = Date()
+            let cloudProjId = resolveCloudProjectIdForAutomation(projectSlug: projectSlug, explicitProjectId: projectId)
+            let reqBytes = DirectOnePlatformCodec.encodeUpdateTriggerRequest(
+                triggerId: automationId,
+                displayName: displayName,
+                prompt: prompt,
+                cronExpression: cronExpression.isEmpty ? nil : cronExpression,
+                timeZone: TimeZone.current.identifier,
+                projectId: cloudProjId
+            )
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "UpdateTrigger",
+                requestBody: reqBytes,
+                timeoutInterval: 15.0
+            )
+            switch res {
+            case .ok:
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudTrigger(directCloud) update OK id=\(String(automationId.prefix(24))) t=\(ms)ms")
+                return
+            case .notFound(let detail):
+                if instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid {
+                    throw AntigravityRPCError.httpError(statusCode: 404, body: detail)
+                }
+            case .unavailable:
+                break
+            }
+        }
+
+        let relayUuid = instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid ? nil : instanceUuidOverride
         await ensureLocalProjectIndex()
         let resolvedLocalProjectId: String? = {
             if let explicit = Self.nonEmptyString(projectId) { return explicit }
@@ -844,7 +1042,7 @@ extension AntigravityRPCClient {
         _ = try await callUnaryJSON(
             method: "ManageSidecar",
             body: body,
-            instanceUuidOverride: instanceUuidOverride,
+            instanceUuidOverride: relayUuid,
             timeoutInterval: 15.0
         )
         if let pid = resolvedLocalProjectId, !pid.isEmpty {
@@ -855,7 +1053,7 @@ extension AntigravityRPCClient {
                     "action": .string(SidecarManageAction.setProject.rawValue),
                     "projectId": .string(pid)
                 ],
-                instanceUuidOverride: instanceUuidOverride,
+                instanceUuidOverride: relayUuid,
                 timeoutInterval: 10.0
             )
         } else if allProjects {
@@ -866,7 +1064,7 @@ extension AntigravityRPCClient {
                     "action": .string(SidecarManageAction.setAllProjects.rawValue),
                     "allProjects": .bool(true)
                 ],
-                instanceUuidOverride: instanceUuidOverride,
+                instanceUuidOverride: relayUuid,
                 timeoutInterval: 10.0
             )
         }
@@ -876,8 +1074,10 @@ extension AntigravityRPCClient {
         automationId: String,
         instanceUuidOverride: String? = nil
     ) async throws {
-        let isCloudTrigger = instanceUuidOverride == "cloud:aicode"
-            || cachedDirectCloudTriggerIds.contains(automationId)
+        let isCloudTrigger = DirectOnePlatformCodec.isCloudTriggerAutomationId(
+            automationId,
+            originInstanceUuid: instanceUuidOverride
+        ) || cachedDirectCloudTriggerIds.contains(automationId)
         if channel == .cloudRelay && isCloudTrigger && !directOnePlatformCloudUnsupported {
             let startTs = Date()
             let reqBody = ProtobufStepCodec.encodeRunTriggerRequest(triggerId: automationId)
@@ -892,7 +1092,7 @@ extension AntigravityRPCClient {
                 Self.logStepSyncDiagnostic("CloudTrigger(directCloud) run OK id=\(String(automationId.prefix(24))) t=\(ms)ms")
                 return
             case .notFound(let detail):
-                if instanceUuidOverride == "cloud:aicode" {
+                if instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid {
                     throw AntigravityRPCError.httpError(statusCode: 404, body: detail)
                 }
             case .unavailable:
@@ -907,7 +1107,7 @@ extension AntigravityRPCClient {
                     "sidecarId": .string(automationId),
                     "action": .string(SidecarManageAction.runNow.rawValue)
                 ],
-                instanceUuidOverride: instanceUuidOverride == "cloud:aicode" ? nil : instanceUuidOverride,
+                instanceUuidOverride: instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid ? nil : instanceUuidOverride,
                 timeoutInterval: 15.0
             )
         } catch {
@@ -927,6 +1127,35 @@ extension AntigravityRPCClient {
         isPaused: Bool,
         instanceUuidOverride: String? = nil
     ) async throws {
+        let isCloudTrigger = DirectOnePlatformCodec.isCloudTriggerAutomationId(
+            automationId,
+            originInstanceUuid: instanceUuidOverride
+        ) || cachedDirectCloudTriggerIds.contains(automationId)
+        if channel == .cloudRelay && isCloudTrigger && !directOnePlatformCloudUnsupported {
+            let startTs = Date()
+            let reqBytes = DirectOnePlatformCodec.encodeUpdateTriggerStateRequest(
+                triggerId: automationId,
+                paused: isPaused
+            )
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "UpdateTrigger",
+                requestBody: reqBytes,
+                timeoutInterval: 12.0
+            )
+            switch res {
+            case .ok:
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudTrigger(directCloud) state=\(isPaused ? "paused" : "active") OK id=\(String(automationId.prefix(24))) t=\(ms)ms")
+                return
+            case .notFound(let detail):
+                if instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid {
+                    throw AntigravityRPCError.httpError(statusCode: 404, body: detail)
+                }
+            case .unavailable:
+                break
+            }
+        }
+
         let action: SidecarManageAction = isPaused ? .disable : .enable
         do {
             _ = try await callUnaryJSON(
@@ -935,7 +1164,7 @@ extension AntigravityRPCClient {
                     "sidecarId": .string(automationId),
                     "action": .string(action.rawValue)
                 ],
-                instanceUuidOverride: instanceUuidOverride == "cloud:aicode" ? nil : instanceUuidOverride,
+                instanceUuidOverride: instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid ? nil : instanceUuidOverride,
                 timeoutInterval: 12.0
             )
         } catch {
@@ -957,8 +1186,10 @@ extension AntigravityRPCClient {
         automationId: String,
         instanceUuidOverride: String? = nil
     ) async throws {
-        let isCloudTrigger = instanceUuidOverride == "cloud:aicode"
-            || cachedDirectCloudTriggerIds.contains(automationId)
+        let isCloudTrigger = DirectOnePlatformCodec.isCloudTriggerAutomationId(
+            automationId,
+            originInstanceUuid: instanceUuidOverride
+        ) || cachedDirectCloudTriggerIds.contains(automationId)
         if channel == .cloudRelay && isCloudTrigger && !directOnePlatformCloudUnsupported {
             let startTs = Date()
             let reqBody = ProtobufStepCodec.encodeDeleteTriggerRequest(triggerId: automationId)
@@ -974,7 +1205,7 @@ extension AntigravityRPCClient {
                 Self.logStepSyncDiagnostic("CloudTrigger(directCloud) delete OK id=\(String(automationId.prefix(24))) t=\(ms)ms")
                 return
             case .notFound(let detail):
-                if instanceUuidOverride == "cloud:aicode" {
+                if instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid {
                     throw AntigravityRPCError.httpError(statusCode: 404, body: detail)
                 }
             case .unavailable:
@@ -988,7 +1219,7 @@ extension AntigravityRPCClient {
                 "sidecarId": .string(automationId),
                 "action": .string(SidecarManageAction.delete.rawValue)
             ],
-            instanceUuidOverride: instanceUuidOverride == "cloud:aicode" ? nil : instanceUuidOverride,
+            instanceUuidOverride: instanceUuidOverride == DirectOnePlatformCodec.cloudTriggerOriginUuid ? nil : instanceUuidOverride,
             timeoutInterval: 12.0
         )
     }

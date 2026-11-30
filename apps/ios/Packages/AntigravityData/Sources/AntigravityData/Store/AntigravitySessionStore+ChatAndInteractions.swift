@@ -445,16 +445,34 @@ extension AntigravitySessionStore {
                     }
                 } else if let clientRef {
                     var didStartCascade = false
+                    var directCloudAtomicSent = false
                     if targetCascadeId.isEmpty || targetCascadeId.hasPrefix("cas-") {
                         didStartCascade = true
-                        let createdId = try await clientRef.startCascade(
-                            workspaceUri: workspaceUri,
-                            initialPrompt: "",
-                            modelId: cfg.modelId,
-                            cloudProjectId: summaryCloudProjId,
-                            isCloud: summaryIsCloud,
-                            instanceUuidOverride: summaryOriginUuid
-                        )
+                        let atomicCreatedId: String? = summaryIsCloud
+                            ? try await clientRef.tryStartAndSendDirectCloudCascade(
+                                workspaceUri: workspaceUri,
+                                message: messageBody,
+                                attachments: attachmentsSnapshot,
+                                modelId: cfg.modelId,
+                                permissionPreset: effectivePreset,
+                                cloudProjectId: summaryCloudProjId,
+                                isModelAlias: cfg.isModelAlias
+                            )
+                            : nil
+                        let createdId: String
+                        if let atomicCreatedId, !atomicCreatedId.isEmpty {
+                            directCloudAtomicSent = true
+                            createdId = atomicCreatedId
+                        } else {
+                            createdId = try await clientRef.startCascade(
+                                workspaceUri: workspaceUri,
+                                initialPrompt: "",
+                                modelId: cfg.modelId,
+                                cloudProjectId: summaryCloudProjId,
+                                isCloud: summaryIsCloud,
+                                instanceUuidOverride: summaryOriginUuid
+                            )
+                        }
                         if let self, !createdId.isEmpty && createdId != targetCascadeId {
                             self.migrateCascadeSession(from: targetCascadeId, to: createdId, fallbackSteps: currentSteps)
                             targetCascadeId = createdId
@@ -467,27 +485,8 @@ extension AntigravitySessionStore {
                         self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
                     }
 
-                    do {
-                        try await clientRef.sendUserCascadeMessage(
-                            cascadeId: targetCascadeId,
-                            message: messageBody,
-                            attachments: attachmentsSnapshot,
-                            modelId: cfg.modelId,
-                            effort: cfg.effort,
-                            mode: cfg.mode,
-                            agentPersona: cfg.agentPersona,
-                            isModelAlias: cfg.isModelAlias,
-                            isCloud: summaryIsCloud,
-                            permissionPreset: effectivePreset,
-                            instanceUuidOverride: summaryOriginUuid
-                        )
-                    } catch {
-                        guard ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error) else {
-                            throw error
-                        }
-                        if didStartCascade {
-                            // Brief settle delay in case the newly allocated cascade executor is still registering
-                            try await Task.sleep(nanoseconds: 350_000_000)
+                    if !directCloudAtomicSent {
+                        do {
                             try await clientRef.sendUserCascadeMessage(
                                 cascadeId: targetCascadeId,
                                 message: messageBody,
@@ -501,36 +500,76 @@ extension AntigravitySessionStore {
                                 permissionPreset: effectivePreset,
                                 instanceUuidOverride: summaryOriginUuid
                             )
-                        } else if hasNoPriorServerTurns {
-                            // Conversation had 0 prior server-persisted assistant/tool turns (evicted empty draft or prior
-                            // first-send failure): transparently allocate a fresh server cascade and send the message.
-                            let freshId = try await clientRef.startCascade(
-                                workspaceUri: workspaceUri,
-                                initialPrompt: "",
-                                modelId: cfg.modelId,
-                                cloudProjectId: summaryCloudProjId,
-                                isCloud: summaryIsCloud,
-                                instanceUuidOverride: summaryOriginUuid
-                            )
-                            if let self, !freshId.isEmpty && freshId != targetCascadeId {
-                                self.migrateCascadeSession(from: targetCascadeId, to: freshId, fallbackSteps: currentSteps)
-                                targetCascadeId = freshId
+                        } catch {
+                            guard ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error) else {
+                                throw error
                             }
-                            try await clientRef.sendUserCascadeMessage(
-                                cascadeId: targetCascadeId,
-                                message: messageBody,
-                                attachments: attachmentsSnapshot,
-                                modelId: cfg.modelId,
-                                effort: cfg.effort,
-                                mode: cfg.mode,
-                                agentPersona: cfg.agentPersona,
-                                isModelAlias: cfg.isModelAlias,
-                                isCloud: summaryIsCloud,
-                                permissionPreset: effectivePreset,
-                                instanceUuidOverride: summaryOriginUuid
-                            )
-                        } else {
-                            throw error
+                            if didStartCascade {
+                                // Brief settle delay in case the newly allocated cascade executor is still registering
+                                try await Task.sleep(nanoseconds: 350_000_000)
+                                try await clientRef.sendUserCascadeMessage(
+                                    cascadeId: targetCascadeId,
+                                    message: messageBody,
+                                    attachments: attachmentsSnapshot,
+                                    modelId: cfg.modelId,
+                                    effort: cfg.effort,
+                                    mode: cfg.mode,
+                                    agentPersona: cfg.agentPersona,
+                                    isModelAlias: cfg.isModelAlias,
+                                    isCloud: summaryIsCloud,
+                                    permissionPreset: effectivePreset,
+                                    instanceUuidOverride: summaryOriginUuid
+                                )
+                            } else if hasNoPriorServerTurns {
+                                // Conversation had 0 prior server-persisted assistant/tool turns (evicted empty draft or prior
+                                // first-send failure): transparently allocate a fresh server cascade and send the message.
+                                let atomicFreshId: String? = summaryIsCloud
+                                    ? try await clientRef.tryStartAndSendDirectCloudCascade(
+                                        workspaceUri: workspaceUri,
+                                        message: messageBody,
+                                        attachments: attachmentsSnapshot,
+                                        modelId: cfg.modelId,
+                                        permissionPreset: effectivePreset,
+                                        cloudProjectId: summaryCloudProjId,
+                                        isModelAlias: cfg.isModelAlias
+                                    )
+                                    : nil
+                                let freshId: String
+                                if let atomicFreshId, !atomicFreshId.isEmpty {
+                                    directCloudAtomicSent = true
+                                    freshId = atomicFreshId
+                                } else {
+                                    freshId = try await clientRef.startCascade(
+                                        workspaceUri: workspaceUri,
+                                        initialPrompt: "",
+                                        modelId: cfg.modelId,
+                                        cloudProjectId: summaryCloudProjId,
+                                        isCloud: summaryIsCloud,
+                                        instanceUuidOverride: summaryOriginUuid
+                                    )
+                                }
+                                if let self, !freshId.isEmpty && freshId != targetCascadeId {
+                                    self.migrateCascadeSession(from: targetCascadeId, to: freshId, fallbackSteps: currentSteps)
+                                    targetCascadeId = freshId
+                                }
+                                if !directCloudAtomicSent {
+                                    try await clientRef.sendUserCascadeMessage(
+                                        cascadeId: targetCascadeId,
+                                        message: messageBody,
+                                        attachments: attachmentsSnapshot,
+                                        modelId: cfg.modelId,
+                                        effort: cfg.effort,
+                                        mode: cfg.mode,
+                                        agentPersona: cfg.agentPersona,
+                                        isModelAlias: cfg.isModelAlias,
+                                        isCloud: summaryIsCloud,
+                                        permissionPreset: effectivePreset,
+                                        instanceUuidOverride: summaryOriginUuid
+                                    )
+                                }
+                            } else {
+                                throw error
+                            }
                         }
                     }
                 }
@@ -855,34 +894,54 @@ extension AntigravitySessionStore {
                         continue
                     }
                 } else if let clientRef = rpcClient {
+                    var directCloudAtomicSent = false
                     if entry.isOptimisticDraft || targetCascadeId.isEmpty || targetCascadeId.hasPrefix("cas-") {
-                        let createdId = try await clientRef.startCascade(
-                            workspaceUri: workspaceUri,
-                            initialPrompt: "",
-                            modelId: cfg.modelId,
-                            cloudProjectId: summaryCloudProjId,
-                            isCloud: summaryIsCloud,
-                            instanceUuidOverride: summaryOriginUuid
-                        )
+                        let atomicCreatedId: String? = summaryIsCloud
+                            ? try await clientRef.tryStartAndSendDirectCloudCascade(
+                                workspaceUri: workspaceUri,
+                                message: messageBody,
+                                attachments: entryAttachments,
+                                modelId: cfg.modelId,
+                                permissionPreset: replayPreset,
+                                cloudProjectId: summaryCloudProjId,
+                                isModelAlias: cfg.isModelAlias
+                            )
+                            : nil
+                        let createdId: String
+                        if let atomicCreatedId, !atomicCreatedId.isEmpty {
+                            directCloudAtomicSent = true
+                            createdId = atomicCreatedId
+                        } else {
+                            createdId = try await clientRef.startCascade(
+                                workspaceUri: workspaceUri,
+                                initialPrompt: "",
+                                modelId: cfg.modelId,
+                                cloudProjectId: summaryCloudProjId,
+                                isCloud: summaryIsCloud,
+                                instanceUuidOverride: summaryOriginUuid
+                            )
+                        }
                         if !createdId.isEmpty && createdId != targetCascadeId {
                             migrateCascadeSession(from: targetCascadeId, to: createdId)
                             targetCascadeId = createdId
                         }
                     }
 
-                    try await clientRef.sendUserCascadeMessage(
-                        cascadeId: targetCascadeId,
-                        message: messageBody,
-                        attachments: entryAttachments,
-                        modelId: cfg.modelId,
-                        effort: cfg.effort,
-                        mode: cfg.mode,
-                        agentPersona: cfg.agentPersona,
-                        isModelAlias: cfg.isModelAlias,
-                        isCloud: summaryIsCloud,
-                        permissionPreset: replayPreset,
-                        instanceUuidOverride: summaryOriginUuid
-                    )
+                    if !directCloudAtomicSent {
+                        try await clientRef.sendUserCascadeMessage(
+                            cascadeId: targetCascadeId,
+                            message: messageBody,
+                            attachments: entryAttachments,
+                            modelId: cfg.modelId,
+                            effort: cfg.effort,
+                            mode: cfg.mode,
+                            agentPersona: cfg.agentPersona,
+                            isModelAlias: cfg.isModelAlias,
+                            isCloud: summaryIsCloud,
+                            permissionPreset: replayPreset,
+                            instanceUuidOverride: summaryOriginUuid
+                        )
+                    }
                 }
 
                 await projectionStore.removeOutboxEntry(id: entry.id)
