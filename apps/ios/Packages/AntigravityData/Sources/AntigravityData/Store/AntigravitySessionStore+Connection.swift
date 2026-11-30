@@ -16,6 +16,7 @@ extension AntigravitySessionStore {
         #if canImport(os)
         cloudRelayLogger.notice("\(message, privacy: .public)")
         #endif
+        print("[CloudRelay] \(message)")
     }
 
     // MARK: - Live Backend Login, Pairing & Streaming Actions
@@ -1707,6 +1708,25 @@ extension AntigravitySessionStore {
         if let savedScope = loadPersistedSelectedHostScope() {
             selectedHostScope = savedScope
             reconcileSelectedHostScopeWithHosts()
+        }
+
+        if offlineHost.channel == .cloudRelay {
+            let offlineRelayInstances: [RelayInstanceInfo] = {
+                if !availableRelayInstances.isEmpty {
+                    return availableRelayInstances.map { $0.withStatus(.disconnected) }
+                }
+                return hosts
+                    .filter { $0.channel == .cloudRelay && $0.instanceId != "unpaired" }
+                    .map { RelayInstanceInfo(uuid: $0.instanceId, name: $0.hostname, version: $0.version, status: .disconnected) }
+            }()
+            let cachedCloudIds = summaries.filter(\.isCloud).map(\.cascadeId)
+            await client.seedRelayState(
+                resolvedInstanceUuid: offlineHost.instanceId,
+                authUser: activeAuthUser,
+                relayApiKey: nil,
+                relayInstances: offlineRelayInstances,
+                cloudConversationIds: cachedCloudIds
+            )
         }
 
         startSummarySubscriptionStream()
