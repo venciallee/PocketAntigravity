@@ -1291,8 +1291,15 @@ final class KmpEnginePortTests: XCTestCase {
     @MainActor
     func testConcurrentSummaryStreamAndDuplicateCascadeIdsNeverCrashWithSIGTRAP() async throws {
         let engine = EchoingSlowStepKmpEngineDouble()
-        let store = AntigravitySessionStore(isVerificationMode: false, kmpEngine: engine)
-        store.isLiveBackendConnected = true
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-dup-sigtrap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
 
         try await store.connectDirectLan(
             endpointURLString: "http://127.0.0.1:42100",
@@ -1344,7 +1351,7 @@ final class KmpEnginePortTests: XCTestCase {
                 refreshedCloud: false
             )
         }
-        _ = await store.refreshConversationsForHostScope(.all, forceFullSync: true)
+        _ = await store.refreshConversationsForHostScope(.allHosts, forceFullSync: true)
         let afterRefresh = store.summaries.filter { $0.cascadeId == "kmp-echo-1" }
         XCTAssertEqual(afterRefresh.count, 1, "Scoped refresh merge must never crash on duplicate cascadeIds")
         XCTAssertEqual(afterRefresh.first?.stepCount, 3)
