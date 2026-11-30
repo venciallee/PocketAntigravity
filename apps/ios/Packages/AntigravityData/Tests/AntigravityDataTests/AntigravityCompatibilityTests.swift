@@ -3622,17 +3622,17 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let trigId = "trig-swift-ext-1"
         let createdTrigId = "trig-swift-created-2"
 
-        let repoRes = pbStr(1, "github") + pbStr(2, "venciallee/PocketAntigravity") + pbStr(3, "venciallee/PocketAntigravity") + pbStr(6, "develop")
+        let repoRes = pbStr(1, "github") + pbStr(2, "venciallee/PocketAntigravity") + pbStr(3, "venciallee/PocketAntigravity") + pbStr(13, "develop")
         let projectProto = pbStr(1, cloudProjId) + pbStr(2, "PocketAntigravity") + pbLen(5, repoRes)
         let listProjectsResp = pbLen(1, projectProto)
         let createProjectResp = pbLen(1, projectProto)
         let listResourcesResp = pbLen(1, repoRes)
 
         let annotationsProto = pbStr(1, "Pinned Swift Cloud Chat")
-            + pbVarint(2, 0)
-            + pbVarint(5, 1)
-            + pbVarint(6, 1)
-            + pbStr(8, cloudProjId)
+            + pbVarint(4, 0)
+            + pbVarint(8, 1)
+            + pbVarint(12, 1)
+            + pbStr(23, cloudProjId)
         let convProto = pbStr(1, "Raw summary")
             + pbVarint(2, 9)
             + pbLen(3, pbVarint(1, 1_740_000_600))
@@ -3641,7 +3641,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             + pbLen(15, annotationsProto)
         let listConvsResp = pbLen(1, convProto)
 
-        let cronEntry = pbStr(1, "expression") + pbStr(2, "0 9 * * 1-5")
+        let cronEntry = pbStr(1, "expression") + pbLen(2, pbStr(1, "0 9 * * 1-5"))
         let trigProto = pbStr(1, trigId)
             + pbVarint(3, 1)
             + pbStr(4, "Weekday Swift Audit")
@@ -3657,6 +3657,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
             + pbStr(11, "cron")
             + pbStr(15, cloudProjId)
         let ensureEnvResp = pbLen(1, pbLen(3, pbStr(1, "vm-swift-ext-01")) + pbVarint(4, 2))
+        let listTriggersResp = pbLen(1, trigProto)
+        let createTriggerResp = pbLen(1, createdTrigProto)
+        let startCascadeResp = pbStr(1, createdConvId)
+        let sendMessageResp = pbStr(1, cloudConvId)
 
         let tracker = ExtendedTracker()
         let counter = CompatRequestCounter()
@@ -3673,11 +3677,11 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 case "CreateProject": respData = createProjectResp
                 case "ListAvailableResources": respData = listResourcesResp
                 case "ListConversations": respData = listConvsResp
-                case "ListTriggers": respData = pbLen(1, trigProto)
-                case "CreateTrigger": respData = pbLen(1, createdTrigProto)
+                case "ListTriggers": respData = listTriggersResp
+                case "CreateTrigger": respData = createTriggerResp
                 case "EnsureEnvironment": respData = ensureEnvResp
-                case "StartCascade": respData = pbStr(1, createdConvId)
-                case "SendUserCascadeMessage": respData = pbStr(1, cloudConvId)
+                case "StartCascade": respData = startCascadeResp
+                case "SendUserCascadeMessage": respData = sendMessageResp
                 default: respData = Data()
                 }
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
@@ -3766,6 +3770,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             cascadeId: bareCid,
             message: "Inspect file",
             attachments: [fileChip],
+            modelId: "MODEL_PLACEHOLDER_M37",
             isCloud: true
         )
         try await client.handleCascadeUserInteraction(
@@ -3806,8 +3811,8 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 0)
 
         // Verify PbStreamFrameParser split-byte framing & model enum round-trip
-        XCTAssertEqual(ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M37"), 1037)
-        XCTAssertEqual(ProtobufStepCodec.modelEnumName(1037), "MODEL_PLACEHOLDER_M37")
+        XCTAssertEqual(ProtobufStepCodec.modelEnumNumber(for: "MODEL_PLACEHOLDER_M37"), 1037)
+        XCTAssertEqual(ProtobufStepCodec.modelEnumName(fromProtoInt: 1037), "MODEL_PLACEHOLDER_M37")
         let payload1 = Data("hello-oneplatform".utf8)
         var statusPayload = Data([0x08, 0x05, 0x12, 0x03])
         statusPayload.append(Data("404".utf8))

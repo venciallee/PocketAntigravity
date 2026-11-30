@@ -3584,19 +3584,19 @@ class AdaptiveTrajectorySyncTest {
             val trigId = "trig-nightly-ext-1"
             val createdTrigId = "trig-created-ext-2"
 
-            // Project with field 5 GitHub resource + default branch
-            val repoResMsg = pbStr(1, "github") + pbStr(2, "venciallee/PocketAntigravity") + pbStr(3, "venciallee/PocketAntigravity") + pbStr(6, "develop")
+            // Project with field 5 GitHub resource + default branch (field 13)
+            val repoResMsg = pbStr(1, "github") + pbStr(2, "venciallee/PocketAntigravity") + pbStr(3, "venciallee/PocketAntigravity") + pbStr(13, "develop")
             val projectProto = pbStr(1, cloudProjId) + pbStr(2, "PocketAntigravity") + pbLen(5, repoResMsg)
             val listProjectsResp = pbLen(1, projectProto)
             val createProjectResp = pbLen(1, projectProto)
             val listResourcesResp = pbLen(1, repoResMsg)
 
-            // Conversation with annotations (field 15: title, pinned, archived, markedAsUnread, projectId) + stepCount (field 2)
+            // Conversation with annotations (field 15: title=1, archived=4, markedAsUnread=8, pinned=12, projectId=23) + stepCount (field 2)
             val annotationsProto = pbStr(1, "Pinned Cloud Spec Review") +
-                pbVarint(2, 0L) +
-                pbVarint(5, 1L) +
-                pbVarint(6, 1L) +
-                pbStr(8, cloudProjId)
+                pbVarint(4, 0L) +
+                pbVarint(8, 1L) +
+                pbVarint(12, 1L) +
+                pbStr(23, cloudProjId)
             val convProto = pbStr(1, "Raw summary") +
                 pbVarint(2, 12L) +
                 pbLen(3, pbVarint(1, 1_740_000_500L)) +
@@ -3605,8 +3605,8 @@ class AdaptiveTrajectorySyncTest {
                 pbLen(15, annotationsProto)
             val listConvsResp = pbLen(1, convProto)
 
-            // Trigger with cron fields (field 12 map) + config (field 8) + projectId (field 15)
-            val cronEntry = pbStr(1, "expression") + pbStr(2, "0 9 * * 1-5")
+            // Trigger with cron fields (field 12 map<string, StringList>) + projectId (field 15)
+            val cronEntry = pbStr(1, "expression") + pbLen(2, pbStr(1, "0 9 * * 1-5"))
             val trigProto = pbStr(1, trigId) +
                 pbVarint(3, 1L) +
                 pbStr(4, "Weekday Security Audit") +
@@ -3808,10 +3808,10 @@ class AdaptiveTrajectorySyncTest {
 
     @Test
     fun testDirectOnePlatformPbStreamFrameParserAndModelEnumRoundTrip() {
-        assertEquals(1, ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M0"))
-        assertEquals("MODEL_PLACEHOLDER_M0", ProtobufStepCodec.modelEnumName(1))
-        assertEquals(2, ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M1000"))
-        assertEquals("MODEL_PLACEHOLDER_M1000", ProtobufStepCodec.modelEnumName(2))
+        assertEquals(1000, ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M0"))
+        assertEquals("MODEL_PLACEHOLDER_M0", ProtobufStepCodec.modelEnumName(1000))
+        assertEquals(246, ProtobufStepCodec.modelEnumNumber("MODEL_GOOGLE_GEMINI_2_5_PRO"))
+        assertEquals("MODEL_GOOGLE_GEMINI_2_5_PRO", ProtobufStepCodec.modelEnumName(246))
         assertEquals(1037, ProtobufStepCodec.modelEnumNumber("MODEL_PLACEHOLDER_M37"))
         assertEquals("MODEL_PLACEHOLDER_M37", ProtobufStepCodec.modelEnumName(1037))
 
