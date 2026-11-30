@@ -423,7 +423,7 @@ extension AntigravitySessionStore {
                 )
             } else {
                 probeResult = try? await client.probeHostReachability(
-                    timeoutInterval: min(syncTimeout, 8.0),
+                    timeoutInterval: min(syncTimeout, 10.0),
                     allowCrossHostFallback: allowCrossHostFallback,
                     verifyEndToEnd: verifyRelayEndToEnd
                 )

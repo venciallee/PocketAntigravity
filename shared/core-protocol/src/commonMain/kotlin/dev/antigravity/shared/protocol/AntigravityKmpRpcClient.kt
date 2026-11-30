@@ -165,9 +165,9 @@ public class AntigravityKmpRpcClient(
     public companion object {
         public const val SERVICE_PREFIX: String = "/exa.language_server_pb.LanguageServerService"
         internal const val END_TO_END_FRESHNESS_WINDOW_MS: Long = 120_000L
-        internal const val LIVENESS_PROBE_TIMEOUT_MS: Long = 8_000L
+        internal const val LIVENESS_PROBE_TIMEOUT_MS: Long = 10_000L
         internal const val TRANSIENT_PROBE_OFFLINE_THRESHOLD: Int = 2
-        internal const val EXPLICIT_VERIFY_RETRY_DELAY_MS: Long = 350L
+        internal const val EXPLICIT_VERIFY_RETRY_DELAY_MS: Long = 1_000L
         internal const val DEAD_INSTANCE_COOLDOWN_MS: Long = 90_000L
         internal const val TIMED_OUT_INSTANCE_COOLDOWN_MS: Long = 45_000L
         internal const val CLOUD_STREAM_TIMEOUT_DIAGNOSTIC_PREFIX: String = "Cloud conversation stream timed out"
@@ -1570,28 +1570,37 @@ public class AntigravityKmpRpcClient(
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
             val prev = currentCachedRelayInstances()
             val prevDisconnectedUuids = prev.filter { !it.status.isReachable }.map { it.uuid }.toSet()
-            val resolution = resolveCloudRelayInstance(allowCrossHostFallback = allowCrossHostFallback)
+            val currentActiveUuid = currentResolvedInstanceUuid()
+                ?.takeIf { it.isNotBlank() && !isWildcardRelayIdentifier(it) }
+            val resolution = resolveCloudRelayInstance(
+                preferredIdentifier = currentActiveUuid,
+                allowCrossHostFallback = allowCrossHostFallback,
+            )
             var updatedInstances = resolution.allInstances
             var selectedInst = resolution.selected
 
             // Prune end-to-end liveness timestamps & transient failure counters for instances no longer reported reachable.
             val reachableNowIds = updatedInstances.filter { it.status.isReachable }.map { it.uuid }.toSet()
-            stateMutex.withLock {
+            val recentlyVerifiedIds = stateMutex.withLock {
                 lastEndToEndVerifiedAtMsByUuid.keys.retainAll(reachableNowIds)
                 consecutiveTransientProbeFailuresByUuid.keys.retainAll(reachableNowIds)
+                reachableNowIds.filter { uuid ->
+                    val verifiedAt = lastEndToEndVerifiedAtMsByUuid[uuid]
+                    verifiedAt != null && startMs >= verifiedAt && (startMs - verifiedAt) < END_TO_END_FRESHNESS_WINDOW_MS
+                }.toSet()
             }
 
             // Verify end-to-end when explicitly requested (e.g. offline recovery / settings refresh / foreground resume),
             // when a previously disconnected/failed instance reappears as CONNECTED in stale ListInstances, OR
             // when a reported-CONNECTED instance has not proven real ProxyCommand liveness within END_TO_END_FRESHNESS_WINDOW_MS.
             // Crucially, only DEFINITELY_OFFLINE (INSTANCE_NOT_REGISTERED) downgrades on strike 1; transient timeouts/blips
-            // require 2 consecutive failures (or a failed retry on explicit verify) so online hosts behind VPN never flip offline spuriously.
+            // require 2 consecutive failures for freshly verified hosts and never poison all cachedRelayInstances into a fake 503.
             val candidateReachable = updatedInstances.filter { it.status.isReachable }
             val toProbe = if (verifyEndToEnd) {
                 candidateReachable
             } else {
                 candidateReachable.filter { inst ->
-                    inst.uuid in prevDisconnectedUuids || !isRelayInstanceRecentlyVerified(inst.uuid, startMs)
+                    inst.uuid in prevDisconnectedUuids || inst.uuid !in recentlyVerifiedIds
                 }
             }
             if (toProbe.isNotEmpty()) {
@@ -1599,10 +1608,7 @@ public class AntigravityKmpRpcClient(
                     toProbe.map { inst ->
                         async {
                             var outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
-                            if (outcome == RelayLivenessOutcome.TRANSIENT_FAILURE &&
-                                verifyEndToEnd &&
-                                inst.uuid !in prevDisconnectedUuids
-                            ) {
+                            if (outcome == RelayLivenessOutcome.TRANSIENT_FAILURE && verifyEndToEnd) {
                                 delay(EXPLICIT_VERIFY_RETRY_DELAY_MS)
                                 outcome = probeRelayInstanceLiveness(inst.uuid, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
                             }
@@ -1612,6 +1618,8 @@ public class AntigravityKmpRpcClient(
                 }
 
                 val failedUuids = mutableSetOf<String>()
+                val definitelyFailedUuids = mutableSetOf<String>()
+                val transientFailedOnlineCandidates = mutableSetOf<String>()
                 stateMutex.withLock {
                     for ((uuid, outcome) in probeOutcomes) {
                         when (outcome) {
@@ -1621,19 +1629,22 @@ public class AntigravityKmpRpcClient(
                             RelayLivenessOutcome.DEFINITELY_OFFLINE -> {
                                 consecutiveTransientProbeFailuresByUuid.remove(uuid)
                                 failedUuids.add(uuid)
+                                definitelyFailedUuids.add(uuid)
                             }
                             RelayLivenessOutcome.TRANSIENT_FAILURE -> {
                                 if (uuid in prevDisconnectedUuids) {
                                     failedUuids.add(uuid)
-                                } else if (verifyEndToEnd) {
-                                    // Explicit end-to-end verification already failed both initial probe and retry.
+                                } else if (verifyEndToEnd && uuid !in recentlyVerifiedIds) {
+                                    // Explicit end-to-end verification of an unverified host failed both initial probe and retry.
                                     consecutiveTransientProbeFailuresByUuid.remove(uuid)
                                     failedUuids.add(uuid)
+                                    transientFailedOnlineCandidates.add(uuid)
                                 } else {
                                     val nextCount = (consecutiveTransientProbeFailuresByUuid[uuid] ?: 0) + 1
                                     if (nextCount >= TRANSIENT_PROBE_OFFLINE_THRESHOLD) {
                                         consecutiveTransientProbeFailuresByUuid.remove(uuid)
                                         failedUuids.add(uuid)
+                                        transientFailedOnlineCandidates.add(uuid)
                                     } else {
                                         consecutiveTransientProbeFailuresByUuid[uuid] = nextCount
                                     }
@@ -1644,9 +1655,28 @@ public class AntigravityKmpRpcClient(
                 }
 
                 if (failedUuids.isNotEmpty()) {
-                    updatedInstances = updatedInstances.map { inst ->
+                    val downgradedAllFailed = updatedInstances.map { inst ->
                         if (inst.uuid in failedUuids) inst.copy(status = RelayInstanceStatus.DISCONNECTED) else inst
                     }
+                    // If zero reachable hosts remain ONLY because previously-online ListInstances candidates hit
+                    // transient ProxyCommand timeouts (not DEFINITELY_OFFLINE), persist any confirmed-dead zombies
+                    // without poisoning the transiently-failed hosts to DISCONNECTED, and surface a transient 504.
+                    if (downgradedAllFailed.none { it.status.isReachable } && transientFailedOnlineCandidates.isNotEmpty()) {
+                        if (definitelyFailedUuids.isNotEmpty()) {
+                            val prunedConfirmedDead = updatedInstances.map { inst ->
+                                if (inst.uuid in definitelyFailedUuids) inst.copy(status = RelayInstanceStatus.DISCONNECTED) else inst
+                            }
+                            val fallbackSelected = prunedConfirmedDead.firstOrNull { it.uuid == selectedInst.uuid && it.status.isReachable }
+                                ?: prunedConfirmedDead.firstOrNull { it.status.isReachable }
+                                ?: selectedInst
+                            updateRelayCache(resolution.matchedAuthUser, fallbackSelected.uuid, prunedConfirmedDead)
+                        }
+                        throw AntigravityRpcError.HttpError(
+                            504,
+                            "Cloud Relay host probe timed out transiently",
+                        )
+                    }
+                    updatedInstances = downgradedAllFailed
                     val nextSelected = updatedInstances.firstOrNull { it.uuid == selectedInst.uuid && it.status.isReachable }
                         ?: updatedInstances.firstOrNull { it.sameHostFamily(selectedInst.name) && it.status.isReachable }
                         ?: (if (allowCrossHostFallback) updatedInstances.firstOrNull { it.status.isReachable } else null)
@@ -2091,7 +2121,10 @@ public class AntigravityKmpRpcClient(
             val resolved = runCatching {
                 withSafeTimeoutOrNull(6_000L) {
                     resolveCloudRelayInstance(
-                        preferredIdentifier = instanceUuidOverride ?: stateMutex.withLock { targetInstanceIdentifier },
+                        preferredIdentifier = instanceUuidOverride ?: stateMutex.withLock {
+                            resolvedInstanceUuidState?.takeIf { it.isNotBlank() && !isWildcardRelayIdentifier(it) }
+                                ?: targetInstanceIdentifier
+                        },
                         allowCrossHostFallback = allowCrossHostFailover,
                     )
                 }

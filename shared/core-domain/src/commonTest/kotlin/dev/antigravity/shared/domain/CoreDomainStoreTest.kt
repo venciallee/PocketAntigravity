@@ -2524,6 +2524,87 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testRefreshAvailableRelayHostsPreservesOnlineHostOnTransientTimeout() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyCOORDREFRESH50300000000000000000"
+            val darkRayUuid = "33333333-coord-dark-ray-v2"
+            val offlineMiniUuid = "44444444-coord-offline-mini-v2"
+            var failProxyWith504 = false
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$offlineMiniUuid",["huangjiafandemac-mini","2.36.0-2",true],2,[1740000000,0]],["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0-2",true],1,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        if (failProxyWith504) {
+                            respond(
+                                content = "gateway timeout",
+                                status = HttpStatusCode.GatewayTimeout,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            val b64 = ByteString.of(*"""{"workspaces":[],"trajectorySummaries":{}}""".encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$offlineMiniUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+            assertTrue(coordinator.connectionState.value.isConnected)
+            assertEquals(darkRayUuid, coordinator.connectionState.value.activeHost?.instanceId)
+
+            // Transient ProxyCommand 504 on Settings refresh must NOT flip dark-ray offline or show a fake 503 banner
+            failProxyWith504 = true
+            coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
+            assertTrue(coordinator.connectionState.value.isConnected)
+            assertEquals(darkRayUuid, coordinator.connectionState.value.activeHost?.instanceId)
+            assertNull(coordinator.connectionState.value.errorText)
+
+            coordinator.refreshAvailableRelayHosts(verifyEndToEnd = true)
+            assertTrue(coordinator.connectionState.value.isConnected)
+            assertEquals(darkRayUuid, coordinator.connectionState.value.activeHost?.instanceId)
+            assertTrue(coordinator.connectionState.value.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
+            assertNull(coordinator.connectionState.value.errorText)
+            coordinator.close()
+        }
+    }
 }
 
 
