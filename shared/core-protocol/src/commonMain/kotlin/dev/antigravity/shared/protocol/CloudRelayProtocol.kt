@@ -94,10 +94,37 @@ public data class RelayInstanceInfo(
 public object SapisidHashGenerator {
     public const val DEFAULT_ORIGIN: String = "https://antigravity.google.com"
     public const val API_SERVICE_PREFIX: String = "/\$rpc/devtools_jetski_boq_api_proto.ApiService"
+    public const val REMOTE_AGENT_PROXY_SERVICE_PREFIX: String = "/\$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService"
+    public const val AICODE_PROD_FIRST_PARTY_ORIGIN: String = "https://aicode.clients6.google.com"
+    public const val AICODE_STAGING_FIRST_PARTY_ORIGIN: String = "https://staging-aicode-googleapis.sandbox.google.com"
+    public const val AICODE_AUTOPUSH_FIRST_PARTY_ORIGIN: String = "https://autopush-aicode-googleapis.sandbox.google.com"
     public const val RELAY_API_KEY_ENV_VAR_NAME: String = "ANTIGRAVITY_RELAY_API_KEY"
     public const val ANTIGRAVITY_TEST_HEADER_NAME: String = "x-antigravity-test-72e4dd1c-e8ae-4e97-873b-c3d3a01b735d"
     public const val MOBILE_REMOTE_USER_AGENT: String =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    /**
+     * Resolves the Google OnePlatform first-party `aicode` origin (`aicode.clients6.google.com`)
+     * matching Chrome Remote Control's `AICODE_ORIGINS` mapping for direct Cloud conversation RPCs.
+     * Loopback origins return themselves so local mock servers and unit tests can intercept cleanly.
+     */
+    public fun aicodeFirstPartyOrigin(relayOrigin: String): String? {
+        val normalized = normalizeOrigin(relayOrigin)
+        if (isLoopbackOrigin(normalized)) {
+            return normalized
+        }
+        val schemeEnd = normalized.indexOf("://")
+        val afterScheme = if (schemeEnd >= 0) normalized.substring(schemeEnd + 3) else normalized
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        val host = authority.substringBefore(':').lowercase()
+        if (host.isEmpty()) return null
+        if (host.contains("staging")) return AICODE_STAGING_FIRST_PARTY_ORIGIN
+        if (host.contains("autopush")) return AICODE_AUTOPUSH_FIRST_PARTY_ORIGIN
+        if (host == "antigravity.google.com" || host.endsWith(".antigravity.google.com")) {
+            return AICODE_PROD_FIRST_PARTY_ORIGIN
+        }
+        return null
+    }
 
     private val contextualApiKeyRegex = Regex(
         """(?:x-goog-api-key|WIu0Nc|QrtxK|P10xbc|apiKey|api_key|webApiKey)["']?\s*[:=]\s*["'](AIza[0-9A-Za-z_-]{35})["']""",
@@ -362,6 +389,45 @@ public object SapisidHashGenerator {
         }
         if (isStreaming != null) {
             headers["x-is-streaming"] = if (isStreaming) "true" else "false"
+        }
+        var cleanedCookie = cookieHeader.trim()
+        if (cleanedCookie.lowercase().startsWith("cookie:")) {
+            cleanedCookie = cleanedCookie.drop("cookie:".length).trim()
+        }
+        if (cleanedCookie.isNotEmpty() && !cleanedCookie.lowercase().startsWith("bearer ") && !cleanedCookie.startsWith("ya29.")) {
+            headers["Cookie"] = cleanedCookie
+        }
+        computeAuthorizationHeader(cleanedCookie, normalizedOrigin, timestampSeconds)?.let {
+            headers["Authorization"] = it
+        }
+        return headers
+    }
+
+    /**
+     * Builds Google OnePlatform first-party auth headers for direct
+     * `https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/<Method>`
+     * binary Protobuf calls (`Content-Type: application/x-protobuf`), matching Chrome Remote Control's
+     * `GrpcClientService.aicodeAuthOptions`.
+     */
+    public fun buildRemoteAgentOnePlatformHeaders(
+        cookieHeader: String,
+        origin: String = DEFAULT_ORIGIN,
+        authUser: String = "0",
+        apiKey: String? = null,
+        timestampSeconds: Long,
+    ): Map<String, String> {
+        val normalizedOrigin = normalizeOrigin(origin)
+        val headers = linkedMapOf(
+            "Content-Type" to "application/x-protobuf",
+            "Accept" to "*/*",
+            "User-Agent" to MOBILE_REMOTE_USER_AGENT,
+            "X-User-Agent" to "grpc-web-javascript/0.1",
+            "X-Goog-AuthUser" to authUser.ifEmpty { "0" },
+            "Origin" to normalizedOrigin,
+            "Referer" to "$normalizedOrigin/",
+        )
+        apiKey?.trim()?.takeIf { it.isNotEmpty() }?.let { resolvedKey ->
+            headers["X-Goog-Api-Key"] = resolvedKey
         }
         var cleanedCookie = cookieHeader.trim()
         if (cleanedCookie.lowercase().startsWith("cookie:")) {

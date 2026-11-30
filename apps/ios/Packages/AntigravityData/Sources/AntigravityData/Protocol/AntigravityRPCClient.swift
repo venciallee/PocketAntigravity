@@ -144,6 +144,9 @@ public actor AntigravityRPCClient {
     }
 
     internal var preferredCloudBackendFieldByHostAndMethod: [String: CloudTrajectoryBackendField] = [:]
+    internal var directOnePlatformCloudUnsupported: Bool = false
+    internal var preferredCloudConversationPrefix: String? = nil
+    internal var qualifiedCloudIdByBareId: [String: String] = [:]
 
     internal func recordPinnedInstance(for cascadeId: String, instanceUuid: String?) {
         let cid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -317,9 +320,9 @@ public actor AntigravityRPCClient {
                 for: host.endpointURL,
                 pinnedFingerprintSHA256: pinnedFingerprintSHA256,
                 allowLocalSelfSignedTOFU: host.channel == .directHost,
-                requestTimeout: 15,
-                resourceTimeout: 120,
-                maxConnectionsPerHost: 12
+                requestTimeout: 30,
+                resourceTimeout: 300,
+                maxConnectionsPerHost: 16
             )
             self.streamingURLSession = Self.makeDefaultURLSession(
                 for: host.endpointURL,
@@ -329,14 +332,10 @@ public actor AntigravityRPCClient {
                 resourceTimeout: 3600,
                 maxConnectionsPerHost: 12
             )
-            self.interactiveStreamURLSession = Self.makeDefaultURLSession(
-                for: host.endpointURL,
-                pinnedFingerprintSHA256: pinnedFingerprintSHA256,
-                allowLocalSelfSignedTOFU: host.channel == .directHost,
-                requestTimeout: 30,
-                resourceTimeout: 300,
-                maxConnectionsPerHost: 8
-            )
+            // Reuse the handshake-warmed HTTP/2 + TLS 1.3 connection pool for foreground
+            // StreamAgentStateUpdates instead of paying a cold ephemeral handshake on first tap,
+            // while permanent background JetboxSubscribeToSummaries streams stay on streamingURLSession.
+            self.interactiveStreamURLSession = self.urlSession
         }
     }
 
@@ -382,9 +381,9 @@ public actor AntigravityRPCClient {
                 for: baseURL,
                 pinnedFingerprintSHA256: pinnedFingerprintSHA256,
                 allowLocalSelfSignedTOFU: true,
-                requestTimeout: 15,
-                resourceTimeout: 120,
-                maxConnectionsPerHost: 12
+                requestTimeout: 30,
+                resourceTimeout: 300,
+                maxConnectionsPerHost: 16
             )
             self.streamingURLSession = Self.makeDefaultURLSession(
                 for: baseURL,
@@ -394,14 +393,7 @@ public actor AntigravityRPCClient {
                 resourceTimeout: 3600,
                 maxConnectionsPerHost: 12
             )
-            self.interactiveStreamURLSession = Self.makeDefaultURLSession(
-                for: baseURL,
-                pinnedFingerprintSHA256: pinnedFingerprintSHA256,
-                allowLocalSelfSignedTOFU: true,
-                requestTimeout: 30,
-                resourceTimeout: 300,
-                maxConnectionsPerHost: 8
-            )
+            self.interactiveStreamURLSession = self.urlSession
         }
     }
 

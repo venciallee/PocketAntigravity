@@ -404,7 +404,7 @@ extension AntigravityRPCClient {
                 body: makePageBody(boundsKey: primaryKey),
                 instanceUuidOverride: targetUuid,
                 allowCrossHostFailover: false,
-                timeoutInterval: 4.0
+                timeoutInterval: 8.0
             )
             let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
             Self.logStepSyncDiagnostic(
@@ -432,7 +432,7 @@ extension AntigravityRPCClient {
                     body: makePageBody(boundsKey: "stepsPageBounds"),
                     instanceUuidOverride: targetUuid,
                     allowCrossHostFailover: false,
-                    timeoutInterval: 4.0
+                    timeoutInterval: 8.0
                 )) != nil {
                     let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
                     Self.logStepSyncDiagnostic(
@@ -511,6 +511,336 @@ extension AntigravityRPCClient {
         return merged
     }
 
+    private static let directCloudConversationPrefixes: [String] = [
+        "v1/default/jetski_remote_agents_3p_devbox/",
+        "v1/default/jetski_remote_agents_3p/"
+    ]
+
+    private enum DirectCloudPageResult: Sendable {
+        case page(ProtobufStepCodec.DirectCloudConversationPage)
+        case notFound
+        case unavailable(String)
+    }
+
+    private func buildDirectCloudConversationCandidates(for cascadeId: String) -> [String] {
+        let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.contains("/") {
+            return [trimmed]
+        }
+        var ordered: [String] = []
+        var seen = Set<String>()
+        func appendUnique(_ value: String) {
+            if !value.isEmpty && seen.insert(value).inserted {
+                ordered.append(value)
+            }
+        }
+        if let cached = qualifiedCloudIdByBareId[trimmed] {
+            appendUnique(cached)
+        }
+        if let preferredPrefix = preferredCloudConversationPrefix {
+            appendUnique(preferredPrefix.isEmpty ? trimmed : "\(preferredPrefix)\(trimmed)")
+        }
+        appendUnique(trimmed)
+        for prefix in Self.directCloudConversationPrefixes {
+            appendUnique("\(prefix)\(trimmed)")
+        }
+        return ordered
+    }
+
+    private func recordDirectCloudConversationMatch(bareOrRawId: String, matchedId: String) {
+        let trimmedRaw = bareOrRawId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMatched = matchedId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRaw.isEmpty, !trimmedMatched.isEmpty else { return }
+        if !trimmedRaw.contains("/") {
+            qualifiedCloudIdByBareId[trimmedRaw] = trimmedMatched
+            if qualifiedCloudIdByBareId.count > 256, let oldestKey = qualifiedCloudIdByBareId.keys.first {
+                qualifiedCloudIdByBareId.removeValue(forKey: oldestKey)
+            }
+            if trimmedMatched == trimmedRaw {
+                preferredCloudConversationPrefix = ""
+            } else if let matchedPrefix = Self.directCloudConversationPrefixes.first(where: { trimmedMatched.hasPrefix($0) }) {
+                preferredCloudConversationPrefix = matchedPrefix
+            }
+        }
+    }
+
+    private func callDirectCloudGetConversation(
+        aicodeOrigin: String,
+        relayOrigin: String,
+        conversationId: String,
+        cascadeIdForSteps: String,
+        pageToken: String? = nil,
+        pageSize: Int? = nil,
+        timeoutInterval: TimeInterval = 8.0
+    ) async throws -> DirectCloudPageResult {
+        guard let url = URL(string: "\(aicodeOrigin)\(SAPISIDHashGenerator.remoteAgentProxyServicePrefix)/GetConversation") else {
+            return .unavailable("invalid-url")
+        }
+        let bodyData = ProtobufStepCodec.encodeGetConversationRequest(
+            conversationId: conversationId,
+            pageToken: pageToken,
+            pageSize: pageSize,
+            trajectoryVerbosity: 2
+        )
+        let capturedCookie = sessionCookie ?? ""
+        let capturedAuthUser = authUser
+        let isLoopback = SAPISIDHashGenerator.isLoopbackOrigin(aicodeOrigin)
+
+        var activeApiKey: String?
+        if let cachedKey = relayApiKey, !cachedKey.isEmpty {
+            activeApiKey = cachedKey
+        } else {
+            activeApiKey = await resolveRelayApiKey()
+        }
+
+        func makeRequest(apiKey: String?) -> URLRequest {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.timeoutInterval = timeoutInterval
+            #if os(iOS) || os(macOS)
+            req.assumesHTTP3Capable = false
+            #endif
+            SAPISIDHashGenerator.applyRemoteAgentOnePlatformHeaders(
+                to: &req,
+                cookieHeader: capturedCookie,
+                origin: relayOrigin,
+                authUser: capturedAuthUser,
+                apiKey: apiKey
+            )
+            req.httpBody = bodyData
+            return req
+        }
+
+        var (data, response) = try await urlSession.data(for: makeRequest(apiKey: activeApiKey))
+        guard var http = response as? HTTPURLResponse else {
+            return .unavailable("non-http")
+        }
+
+        if http.statusCode == 400 || http.statusCode == 403 {
+            let errText = String(decoding: data.prefix(2048), as: UTF8.self)
+            if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText),
+               let refreshedKey = await resolveRelayApiKey(forceRefresh: true),
+               refreshedKey != activeApiKey {
+                activeApiKey = refreshedKey
+                (data, response) = try await urlSession.data(for: makeRequest(apiKey: activeApiKey))
+                guard let retryHttp = response as? HTTPURLResponse else {
+                    return .unavailable("non-http")
+                }
+                http = retryHttp
+            }
+        }
+
+        if (200..<300).contains(http.statusCode) {
+            var payload = data
+            if Self.hasBase64TransferHeader(http.allHeaderFields),
+               let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: payload, as: UTF8.self)) {
+                payload = decoded
+            }
+            payload = CloudRelayJSPBCodec.decompressPayloadIfNeeded(payload)
+            let page = ProtobufStepCodec.decodeGetConversationResponse(payload, cascadeId: cascadeIdForSteps)
+            return .page(page)
+        }
+
+        let errPreview = String(decoding: data.prefix(512), as: UTF8.self)
+        let errLower = errPreview.lowercased()
+        if http.statusCode == 501 || errLower.contains("unimplemented") {
+            directOnePlatformCloudUnsupported = true
+            return .unavailable("http-\(http.statusCode)")
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            directOnePlatformCloudUnsupported = true
+            return .unavailable("auth-\(http.statusCode)")
+        }
+        if http.statusCode == 404 {
+            let ct = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+            let isConversationNotFound = errLower.contains("interaction")
+                || errLower.contains("conversation")
+                || errLower.contains("not_found")
+                || errLower.contains("not found")
+                || ct.contains("protobuf")
+            if !isConversationNotFound && (isLoopback || errPreview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                directOnePlatformCloudUnsupported = true
+                return .unavailable("route-404")
+            }
+            return .notFound
+        }
+        if http.statusCode == 400 && (errLower.contains("invalid") || errLower.contains("conversation") || errLower.contains("interaction")) {
+            return .notFound
+        }
+        return .unavailable("http-\(http.statusCode)")
+    }
+
+    /// Direct Google OnePlatform fast-path matching Chrome Remote Control's `RemoteAgents` client:
+    /// calls `https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/GetConversation`
+    /// directly in 1 hop (binary Protobuf + gzip), completely bypassing the Mac mini Relay tunnel.
+    /// Returns `nil` to fall back seamlessly to the Mac mini Cloud Relay path whenever unavailable.
+    private func fetchStepsViaDirectOnePlatformCloud(
+        cascadeId: String,
+        knownStepCount: Int,
+        isBackgroundPreload: Bool,
+        onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)?
+    ) async throws -> SingleInstanceFetchOutcome? {
+        guard channel == .cloudRelay,
+              !directOnePlatformCloudUnsupported else {
+            return nil
+        }
+        let relayOrigin = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
+        guard let aicodeOrigin = SAPISIDHashGenerator.aicodeFirstPartyOrigin(forRelayOrigin: relayOrigin) else {
+            return nil
+        }
+        let cookie = sessionCookie?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !cookie.isEmpty else { return nil }
+
+        let candidates = buildDirectCloudConversationCandidates(for: cascadeId)
+        guard !candidates.isEmpty else { return nil }
+
+        let start = Date()
+        let cidTag = String(cascadeId.prefix(28))
+        let page0Timeout: TimeInterval = isBackgroundPreload ? 5.0 : 8.0
+
+        var matchedConversationId: String? = nil
+        var firstPage: ProtobufStepCodec.DirectCloudConversationPage? = nil
+        var lastFallbackReason = "not-found"
+
+        for candidate in candidates {
+            if Task.isCancelled { throw CancellationError() }
+            do {
+                let res = try await callDirectCloudGetConversation(
+                    aicodeOrigin: aicodeOrigin,
+                    relayOrigin: relayOrigin,
+                    conversationId: candidate,
+                    cascadeIdForSteps: cascadeId,
+                    pageToken: nil,
+                    pageSize: nil,
+                    timeoutInterval: page0Timeout
+                )
+                switch res {
+                case .page(let page):
+                    matchedConversationId = candidate
+                    firstPage = page
+                    recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: candidate)
+                case .notFound:
+                    lastFallbackReason = "not-found"
+                    continue
+                case .unavailable(let reason):
+                    lastFallbackReason = reason
+                    break
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
+                }
+                lastFallbackReason = String(error.localizedDescription.prefix(80))
+                break
+            }
+            if firstPage != nil || directOnePlatformCloudUnsupported {
+                break
+            }
+            if lastFallbackReason != "not-found" {
+                break
+            }
+        }
+
+        guard let matchedId = matchedConversationId, let page0 = firstPage else {
+            if !isBackgroundPreload {
+                let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+                Self.logStepSyncDiagnostic(
+                    "StepSync Path0(directCloud) fallback cid=\(cidTag) reason=\(lastFallbackReason) t=\(elapsedMs)ms"
+                )
+            }
+            return nil
+        }
+
+        var stepsByIndex: [Int: CascadeStep] = [:]
+        for step in page0.steps {
+            stepsByIndex[step.stepIndex] = step
+        }
+
+        if stepsByIndex.isEmpty {
+            if page0.sawMainTrajectory && page0.totalLength == 0 && page0.nextPageToken.isEmpty && knownStepCount == 0 {
+                if !isBackgroundPreload {
+                    let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+                    Self.logStepSyncDiagnostic(
+                        "StepSync Path0(directCloud) OK cid=\(cidTag) pages=1 steps=0 authEmpty=true t=\(elapsedMs)ms"
+                    )
+                }
+                return SingleInstanceFetchOutcome(steps: [], authoritativeEmpty: true)
+            }
+            if !isBackgroundPreload {
+                let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+                Self.logStepSyncDiagnostic(
+                    "StepSync Path0(directCloud) fallback cid=\(cidTag) reason=empty-page0 t=\(elapsedMs)ms"
+                )
+            }
+            return nil
+        }
+
+        var pagesFetched = 1
+        var nextToken = page0.nextPageToken
+        if !nextToken.isEmpty, let onPartialSteps {
+            let page0Sorted = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
+            await onPartialSteps(page0Sorted)
+        }
+
+        if !nextToken.isEmpty && !isBackgroundPreload {
+            let maxExtraPages = 2
+            var extraFetched = 0
+            while !nextToken.isEmpty && extraFetched < maxExtraPages {
+                if Task.isCancelled { throw CancellationError() }
+                extraFetched += 1
+                do {
+                    let nextRes = try await callDirectCloudGetConversation(
+                        aicodeOrigin: aicodeOrigin,
+                        relayOrigin: relayOrigin,
+                        conversationId: matchedId,
+                        cascadeIdForSteps: cascadeId,
+                        pageToken: nextToken,
+                        pageSize: 1000,
+                        timeoutInterval: 6.0
+                    )
+                    guard case let .page(olderPage) = nextRes else { break }
+                    pagesFetched += 1
+                    var addedAny = false
+                    for step in olderPage.steps {
+                        if stepsByIndex[step.stepIndex] == nil {
+                            stepsByIndex[step.stepIndex] = step
+                            addedAny = true
+                        }
+                    }
+                    if olderPage.nextPageToken == nextToken {
+                        break
+                    }
+                    nextToken = olderPage.nextPageToken
+                    if addedAny, !nextToken.isEmpty, let onPartialSteps {
+                        let mergedSorted = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
+                        await onPartialSteps(mergedSorted)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                        throw CancellationError()
+                    }
+                    // Preserve already-loaded latest page steps even if older page backfill fails.
+                    break
+                }
+            }
+        }
+
+        let sortedSteps = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
+        if !isBackgroundPreload {
+            let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+            Self.logStepSyncDiagnostic(
+                "StepSync Path0(directCloud) OK cid=\(cidTag) qualified=\(matchedId.contains("/")) pages=\(pagesFetched) steps=\(sortedSteps.count) total=\(page0.totalLength ?? sortedSteps.count) more=\(!nextToken.isEmpty) t=\(elapsedMs)ms"
+            )
+        }
+        return SingleInstanceFetchOutcome(steps: sortedSteps, authoritativeEmpty: false)
+    }
+
     /// Fetches the complete trajectory for a live or historical session using upstream `GetCascadeTrajectorySteps`,
     /// waking dormant trajectories via `LoadTrajectory`, falling back to `GetCascadeTrajectory` / Binary Protobuf,
     /// and failing over across reachable Cloud Relay instances when a conversation lives in a peer window.
@@ -525,6 +855,21 @@ extension AntigravityRPCClient {
     ) async throws -> [CascadeStep] {
         let allowNonCriticalRepair = !isBackgroundPreload
         let isRemoteCloud = Self.isRemoteCloudCascade(cascadeId: cascadeId, isCloud: isCloud)
+
+        // Direct OnePlatform Cloud fast-path (`aicode.clients6.google.com` -> `GetConversation`):
+        // Matches Chrome Remote Control's 1-hop binary Protobuf fetch directly from Google Cloud,
+        // completely bypassing the Mac mini Relay tunnel (and working even if the Mac mini is offline).
+        if channel == .cloudRelay && isRemoteCloud {
+            if let directOutcome = try await fetchStepsViaDirectOnePlatformCloud(
+                cascadeId: cascadeId,
+                knownStepCount: knownStepCount,
+                isBackgroundPreload: isBackgroundPreload,
+                onPartialSteps: onPartialSteps
+            ) {
+                return directOutcome.steps
+            }
+        }
+
         let pinnedTarget = (channel == .cloudRelay) ? pinnedInstance(for: cascadeId) : nil
         let primaryTarget: String? = {
             if channel == .cloudRelay {
@@ -1348,7 +1693,7 @@ extension AntigravityRPCClient {
         var lastError: Error? = nil
         var variantIndex = 0
         var appendedBackendTypeFallback = false
-        var allowTailPagingForCanonical = (knownStepCount >= 60 || (isRemoteCloud && knownStepCount == 0))
+        var allowTailPagingForCanonical = knownStepCount >= 60
             && onPartialSteps != nil
             && !isBackgroundPreload
             && !initialProfile.isMethodKnownUnsupported("RequestAgentStatePageUpdate")
@@ -1376,14 +1721,11 @@ extension AntigravityRPCClient {
                     let start = max(0, knownStepCount - 50)
                     return start > 0 ? start : nil
                 }()
-                let activeTailEndExclusive: Int? = {
-                    guard canUsePageBounds, activeTailStartIndex == nil, isRemoteCloud, knownStepCount == 0 else {
-                        return nil
-                    }
-                    // 1-step metadata probe `[0, 1)`: learns exact `totalLength` without forcing Desktop
-                    // to serialize a multi-MB Cloud conversation before flushing Frame 1.
-                    return 1
-                }()
+                // Do not send a `[0, 1)` metadata probe when `knownStepCount == 0`: over high-RTT
+                // Cloud Relay links (~3.5s/RTT), probing adds 1-2 extra sequential round trips.
+                // Cloud conversations now take the direct OnePlatform `GetConversation` fast-path
+                // above; Relay fallback streams fetch in a single RTT.
+                let activeTailEndExclusive: Int? = nil
                 let variant = Self.buildAgentStateUpdatesRequestBody(
                     cascadeId: cascadeId,
                     subscriberId: subscriberId,
