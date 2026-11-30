@@ -1180,7 +1180,8 @@ extension AntigravityRPCClient {
             }()
 
             // Run Cloud (`BACKEND_TYPE_REMOTE_AICODE`) summary fetch concurrently when requested
-            let shouldFetchCloud = includeCloud && !orderedCloudCandidates.isEmpty
+            // (including when all Mac mini instances are offline, via 1-hop Direct OnePlatform `ListConversations`).
+            let shouldFetchCloud = includeCloud && (!orderedCloudCandidates.isEmpty || !directOnePlatformCloudUnsupported)
             async let cloudOutcomeTask: (summaries: [CascadeSummary], succeeded: Bool) = shouldFetchCloud
                 ? self.fetchCloudSummariesAcrossInstances(
                     candidates: orderedCloudCandidates,
@@ -1732,6 +1733,71 @@ extension AntigravityRPCClient {
         includeJetboxSnapshot: Bool = true
     ) async -> (summaries: [CascadeSummary], succeeded: Bool) {
         let cloudProjectsSnapshot = self.cachedCloudProjectsById
+
+        // Direct OnePlatform 1-hop `ListConversations` (`aicode.clients6.google.com`):
+        // avoids the Mac mini Relay double-hop completely and works even when Mac mini is offline.
+        if channel == .cloudRelay && !directOnePlatformCloudUnsupported {
+            let startTs = Date()
+            let callTimeout = min(timeoutInterval ?? 8.0, 8.0)
+            var combined: [String: CascadeSummary] = [:]
+            var nextToken: String? = nil
+            var pages = 0
+            var succeededDirect = false
+            var fallbackReason = ""
+
+            for _ in 0..<2 {
+                let reqBody = ProtobufStepCodec.encodeListConversationsRequest(
+                    pageSize: 50,
+                    pageToken: nextToken
+                )
+                do {
+                    let res = try await callDirectOnePlatformUnary(
+                        rpcMethod: "ListConversations",
+                        requestBody: reqBody,
+                        timeoutInterval: callTimeout
+                    )
+                    switch res {
+                    case .ok(let payload):
+                        let decoded = ProtobufStepCodec.decodeListConversationsResponse(payload)
+                        pages += 1
+                        succeededDirect = true
+                        for s in decoded.summaries {
+                            recordQualifiedCloudConversationId(s.cascadeId)
+                            Self.mergeSummaryEntry(s, into: &combined, cloudProjectsById: cloudProjectsSnapshot)
+                        }
+                        if decoded.nextPageToken.isEmpty {
+                            nextToken = nil
+                        } else {
+                            nextToken = decoded.nextPageToken
+                        }
+                    case .notFound(let detail):
+                        fallbackReason = detail
+                        nextToken = nil
+                    case .unavailable(let reason):
+                        fallbackReason = reason
+                        nextToken = nil
+                    }
+                } catch is CancellationError {
+                    break
+                } catch {
+                    fallbackReason = String(error.localizedDescription.prefix(80))
+                    nextToken = nil
+                }
+                if nextToken == nil {
+                    break
+                }
+            }
+
+            if succeededDirect {
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudList(directCloud) OK count=\(combined.count) pages=\(pages) t=\(ms)ms")
+                return (Array(combined.values), true)
+            } else if !fallbackReason.isEmpty {
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudList(directCloud) fallback reason=\(fallbackReason) t=\(ms)ms")
+            }
+        }
+
         for inst in candidates {
             async let jbTask: [CascadeSummary] = includeJetboxSnapshot
                 ? fetchJetboxSummariesSnapshot(
@@ -1749,6 +1815,7 @@ extension AntigravityRPCClient {
             let unaryCloud = await unaryTask
             var combined: [String: CascadeSummary] = [:]
             for s in unaryCloud + jbCloud {
+                recordQualifiedCloudConversationId(s.cascadeId)
                 Self.mergeSummaryEntry(s, into: &combined, cloudProjectsById: cloudProjectsSnapshot)
             }
             if !combined.isEmpty {
@@ -2077,11 +2144,49 @@ extension AntigravityRPCClient {
 
     // MARK: - Antigravity Cloud (`BACKEND_TYPE_REMOTE_AICODE`) Projects & Summaries
 
-    /// Lists and reads Antigravity Cloud ("Remote Agents") projects via `ListProjects` + `ReadProject`.
+    /// Lists and reads Antigravity Cloud ("Remote Agents") projects via 1-hop Direct OnePlatform
+    /// `ListProjects` (`aicode.clients6.google.com`) with fallback to Relay `ListProjects` + `ReadProject`.
     public func fetchCloudProjects(
         candidateInstances: [RelayInstanceInfo] = [],
         timeoutInterval: TimeInterval? = nil
     ) async -> (projects: [ProjectWorkspace], warmingUp: Bool) {
+        if channel == .cloudRelay && !directOnePlatformCloudUnsupported {
+            let startTs = Date()
+            let callTimeout = min(timeoutInterval ?? 8.0, 8.0)
+            do {
+                let res = try await callDirectOnePlatformUnary(
+                    rpcMethod: "ListProjects",
+                    requestBody: Data(),
+                    timeoutInterval: callTimeout
+                )
+                switch res {
+                case .ok(let payload):
+                    let projects = ProtobufStepCodec.decodeListProjectsResponse(payload)
+                    for proj in projects {
+                        cachedCloudProjectsById[proj.id] = proj
+                    }
+                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                    Self.logStepSyncDiagnostic("CloudProjects(directCloud) OK count=\(projects.count) t=\(ms)ms")
+                    return (projects, false)
+                case .notFound(let detail):
+                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                    Self.logStepSyncDiagnostic("CloudProjects(directCloud) fallback reason=\(detail) t=\(ms)ms")
+                case .unavailable(let reason):
+                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                    Self.logStepSyncDiagnostic("CloudProjects(directCloud) fallback reason=\(reason) t=\(ms)ms")
+                }
+            } catch is CancellationError {
+                return ([], false)
+            } catch {
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudProjects(directCloud) fallback err=\(String(error.localizedDescription.prefix(80))) t=\(ms)ms")
+            }
+        }
+
+        if channel == .cloudRelay && candidateInstances.isEmpty && resolvedInstanceUuid == nil {
+            return ([], false)
+        }
+
         let targetUuids: [String?] = {
             if channel == .cloudRelay && !candidateInstances.isEmpty {
                 if let pref = preferredCloudInstanceUuid,

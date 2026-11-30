@@ -277,13 +277,14 @@ public class WorkspaceAndAutomationStore(
                 lastCapabilityError = null,
             )
         }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
         performLiveCapabilityWrite(
             client = client,
             capability = HostCapability.SIDECAR_AUTOMATIONS,
             onUnsupported = ::recordCapabilityError,
             rollback = { _state.update { it.copy(automations = previous) } },
         ) { rpc ->
-            rpc.triggerAutomationNow(automationId)
+            rpc.triggerAutomationNow(automationId = automationId, instanceUuidOverride = targetOrigin)
         }
     }
 
@@ -428,13 +429,14 @@ public class WorkspaceAndAutomationStore(
                 lastCapabilityError = null,
             )
         }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
         performLiveCapabilityWrite(
             client = client,
             capability = HostCapability.SIDECAR_AUTOMATIONS,
             onUnsupported = ::recordCapabilityError,
             rollback = { _state.update { it.copy(automations = previous) } },
         ) { rpc ->
-            rpc.setAutomationPaused(automationId = automationId, paused = true)
+            rpc.deleteAutomation(automationId = automationId, instanceUuidOverride = targetOrigin)
         }
     }
 
@@ -470,13 +472,14 @@ public class WorkspaceAndAutomationStore(
                 lastCapabilityError = null,
             )
         }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
         performLiveCapabilityWrite(
             client = client,
             capability = HostCapability.SIDECAR_AUTOMATIONS,
             onUnsupported = ::recordCapabilityError,
             rollback = { _state.update { it.copy(automations = previous) } },
         ) { rpc ->
-            rpc.triggerAutomationNow(automationId)
+            rpc.triggerAutomationNow(automationId = automationId, instanceUuidOverride = targetOrigin)
         }
     }
 
