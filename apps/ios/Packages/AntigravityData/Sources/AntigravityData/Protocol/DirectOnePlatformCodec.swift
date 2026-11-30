@@ -240,10 +240,6 @@ public enum DirectOnePlatformCodec: Sendable {
                 r.skipField(wireType: wire)
             }
         }
-        summaries.sort { lhs, rhs in
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-            return lhs.cascadeId < rhs.cascadeId
-        }
         return DirectCloudConversationsPage(summaries: summaries, nextPageToken: nextPageToken)
     }
 

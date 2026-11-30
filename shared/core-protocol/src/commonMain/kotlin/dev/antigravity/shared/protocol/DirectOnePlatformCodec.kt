@@ -249,9 +249,7 @@ public object DirectOnePlatformCodec {
             }
         }
         return DirectCloudConversationsPage(
-            summaries = summaries.sortedWith(
-                compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId }
-            ),
+            summaries = summaries,
             nextPageToken = nextPageToken,
         )
     }
