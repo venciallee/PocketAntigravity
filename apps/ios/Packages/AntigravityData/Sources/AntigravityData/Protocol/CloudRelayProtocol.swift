@@ -126,11 +126,38 @@ public struct RelayInstanceInfo: Codable, Sendable, Equatable, Identifiable {
 public enum SAPISIDHashGenerator: Sendable {
     public static let defaultOrigin = "https://antigravity.google.com"
     public static let apiServicePrefix = "/$rpc/devtools_jetski_boq_api_proto.ApiService"
+    public static let remoteAgentProxyServicePrefix = "/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService"
+    public static let aicodeProdFirstPartyOrigin = "https://aicode.clients6.google.com"
+    public static let aicodeStagingFirstPartyOrigin = "https://staging-aicode-googleapis.sandbox.google.com"
+    public static let aicodeAutopushFirstPartyOrigin = "https://autopush-aicode-googleapis.sandbox.google.com"
     public static let relayApiKeyEnvVarName = "ANTIGRAVITY_RELAY_API_KEY"
     public static let relayApiKeyInfoPlistKey = "AntigravityRelayAPIKey"
     public static let antigravityTestHeaderName = "x-antigravity-test-72e4dd1c-e8ae-4e97-873b-c3d3a01b735d"
     public static let mobileRemoteUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    /// Resolves the Google OnePlatform first-party `aicode` origin (`aicode.clients6.google.com`)
+    /// matching Chrome Remote Control's `AICODE_ORIGINS` mapping for direct Cloud conversation RPCs.
+    /// Loopback origins return themselves so local mock servers and unit tests can intercept cleanly.
+    public static func aicodeFirstPartyOrigin(forRelayOrigin rawOrigin: String) -> String? {
+        let normalized = normalizeOrigin(rawOrigin)
+        if isLoopbackOrigin(normalized) {
+            return normalized
+        }
+        guard let host = URLComponents(string: normalized)?.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        if host.contains("staging") {
+            return aicodeStagingFirstPartyOrigin
+        }
+        if host.contains("autopush") {
+            return aicodeAutopushFirstPartyOrigin
+        }
+        if host == "antigravity.google.com" || host.hasSuffix(".antigravity.google.com") {
+            return aicodeProdFirstPartyOrigin
+        }
+        return nil
+    }
 
     /// Optional explicit override via process environment (`ANTIGRAVITY_RELAY_API_KEY`)
     /// or `Info.plist` (`AntigravityRelayAPIKey`). Never hardcodes any API key in source.
@@ -542,6 +569,49 @@ public enum SAPISIDHashGenerator: Sendable {
         if let isStreaming {
             request.setValue(isStreaming ? "true" : "false", forHTTPHeaderField: "x-is-streaming")
         }
+
+        var cleanedCookie = cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanedCookie.lowercased().hasPrefix("cookie:") {
+            cleanedCookie = String(cleanedCookie.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !cleanedCookie.isEmpty && !cleanedCookie.lowercased().hasPrefix("bearer ") && !cleanedCookie.hasPrefix("ya29.") {
+            request.setValue(cleanedCookie, forHTTPHeaderField: "Cookie")
+        }
+        if let auth = computeAuthorizationHeader(
+            cookieHeader: cleanedCookie,
+            origin: normalizedOrigin,
+            timestamp: timestamp
+        ) {
+            request.setValue(auth, forHTTPHeaderField: "Authorization")
+        }
+    }
+
+    /// Attaches Google OnePlatform first-party auth headers for direct
+    /// `https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/<Method>`
+    /// binary Protobuf calls (`Content-Type: application/x-protobuf`), matching Chrome Remote Control's
+    /// `GrpcClientService.aicodeAuthOptions` (`X-Goog-Api-Key`, `X-Goog-AuthUser`, `SAPISIDHASH`, `Cookie`).
+    public static func applyRemoteAgentOnePlatformHeaders(
+        to request: inout URLRequest,
+        cookieHeader: String,
+        origin: String = defaultOrigin,
+        authUser: String = "0",
+        apiKey: String? = nil,
+        timestamp: Int = Int(Date().timeIntervalSince1970)
+    ) {
+        let normalizedOrigin = normalizeOrigin(origin)
+        request.setValue("application/x-protobuf", forHTTPHeaderField: "Content-Type")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        request.setValue(mobileRemoteUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("grpc-web-javascript/0.1", forHTTPHeaderField: "X-User-Agent")
+        let explicitKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveApiKey = (explicitKey?.isEmpty == false ? explicitKey : nil)
+            ?? configuredRelayWebApiKeyOverride()
+        if let effectiveApiKey, !effectiveApiKey.isEmpty {
+            request.setValue(effectiveApiKey, forHTTPHeaderField: "X-Goog-Api-Key")
+        }
+        request.setValue(authUser.isEmpty ? "0" : authUser, forHTTPHeaderField: "X-Goog-AuthUser")
+        request.setValue(normalizedOrigin, forHTTPHeaderField: "Origin")
+        request.setValue("\(normalizedOrigin)/", forHTTPHeaderField: "Referer")
 
         var cleanedCookie = cookieHeader.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanedCookie.lowercased().hasPrefix("cookie:") {

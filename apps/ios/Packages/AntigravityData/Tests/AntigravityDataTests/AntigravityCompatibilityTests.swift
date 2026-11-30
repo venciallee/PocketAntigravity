@@ -2753,26 +2753,23 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(counter.count(forSuffix: "/proxy/\(deadUuid)"), 0, "Stale ListInstances must NOT resurrect dead tunnel inside cooldown window")
     }
 
-    func testSwiftChunkedStreamLargePayloadMetadataProbeFallbackAndParentCancellation() async throws {
+    func testSwiftChunkedStreamLargePayloadSingleRttFallbackAndParentCancellation() async throws {
         final class ProbeBox: @unchecked Sendable {
             private let lock = NSLock()
-            private var initialEndExclusive: Int? = nil
-            private var attemptCount: Int = 0
+            private var initialBoundsPresent: Bool = false
 
-            func recordAttempt(endExclusive: Int?) -> Int {
+            func recordAttempt(hasInitialBounds: Bool) {
                 lock.lock()
                 defer { lock.unlock() }
-                attemptCount += 1
-                if attemptCount == 1 {
-                    initialEndExclusive = endExclusive
+                if hasInitialBounds {
+                    initialBoundsPresent = true
                 }
-                return attemptCount
             }
 
-            func capturedEndExclusive() -> Int? {
+            func sawInitialBounds() -> Bool {
                 lock.lock()
                 defer { lock.unlock() }
-                return initialEndExclusive
+                return initialBoundsPresent
             }
         }
 
@@ -2782,18 +2779,11 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let probeBox = ProbeBox()
 
         // Build a ~220KB uncompressed Connect-RPC JSON frame to verify chunked URLSessionDataDelegate
-        // + contiguous bulk CloudRelayJSPBStreamParser + fast Base64 decode path.
+        // + contiguous bulk CloudRelayJSPBStreamParser + fast Base64 decode path in a SINGLE RTT.
         let largeBody = String(repeating: "AntigravityChunkStreamFastPath ", count: 7_000)
-        let probeFrame = """
-        {"update":{"conversationId":"\(cloudCid)","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0],"totalLength":180,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Initial prompt"}}]}}}}
-        """
         let fullFrame = """
         {"update":{"conversationId":"\(cloudCid)","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"Initial prompt"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"\(largeBody)"}}]}}}}
         """
-        var probeBytes = Data()
-        probeBytes.append(ConnectEnvelope.encode(payload: Data(probeFrame.utf8)))
-        let probeBoq = "[\"\(probeBytes.base64EncodedString())\",[[\"content-type\",\"application/connect+json\"]]]"
-
         var fullBytes = Data()
         fullBytes.append(ConnectEnvelope.encode(payload: Data(fullFrame.utf8)))
         fullBytes.append(ConnectEnvelope.encode(payload: Data("{}".utf8), flags: .endStream))
@@ -2808,22 +2798,20 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
                 return (resp, Data(listJson.utf8))
             }
+            if path.hasSuffix("/GetConversation") {
+                // Simulate direct OnePlatform unavailable so Relay fallback is exercised.
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, Data("permission_denied".utf8))
+            }
             if path.hasSuffix("/StreamProxyCommand") {
                 let arr = (try? JSONDecoder().decode([JSONValue].self, from: bodyData)) ?? []
                 let b64Inner = arr.count > 2 ? (arr[2].stringValue ?? "") : ""
                 let framed = CloudRelayJSPBCodec.decodeBase64Flexible(b64Inner) ?? Data()
                 let innerData = framed.count > 5 ? framed.subdata(in: 5..<framed.count) : Data("{}".utf8)
                 let innerObj = (try? JSONDecoder().decode([String: JSONValue].self, from: innerData)) ?? [:]
-                let attemptNow = probeBox.recordAttempt(
-                    endExclusive: innerObj["initialStepsPageBounds"]?.objectValue?["endIndexExclusive"]?.intValue
-                )
+                probeBox.recordAttempt(hasInitialBounds: innerObj["initialStepsPageBounds"] != nil)
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
-                // Attempt 1 sends 1-step probe response; RequestAgentStatePageUpdate returns 501 so Attempt 2 fetches full ~220KB frame.
-                return (resp, Data((attemptNow == 1 ? probeBoq : fullBoq).utf8))
-            }
-            if path.hasSuffix("/ProxyCommand") {
-                let resp = HTTPURLResponse(url: req.url!, statusCode: 501, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
-                return (resp, Data("[12,\"unimplemented\"]".utf8))
+                return (resp, Data(fullBoq.utf8))
             }
             let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
             return (resp, Data())
@@ -2849,10 +2837,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
             isCloud: true,
             onPartialSteps: { _ in }
         )
-        XCTAssertEqual(probeBox.capturedEndExclusive(), 1, "Cloud knownStepCount=0 foreground sync must send 1-step metadata probe [0, 1)")
-        XCTAssertEqual(steps.count, 2, "Must fall back cleanly after 501 RequestAgentStatePageUpdate and decode 220KB+ chunked frame")
+        XCTAssertFalse(probeBox.sawInitialBounds(), "Relay fallback for knownStepCount=0 must NOT send a 2-RTT [0, 1) metadata probe")
+        XCTAssertEqual(steps.count, 2, "Must decode 220KB+ chunked frame in a single RTT")
         XCTAssertEqual(steps[1].plannerResponse?.response.count, largeBody.count)
-        XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 2)
+        XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 1)
 
         // Verify cancelling parent Task during readAgentStateSnapshotOnce throws CancellationError immediately
         let parentTask = Task<[CascadeStep], Error> {
@@ -2870,6 +2858,184 @@ final class AntigravityCompatibilityTests: XCTestCase {
         } catch is CancellationError {
             // Expected immediate structured cancellation propagation
         }
+    }
+
+    func testDirectOnePlatformCloudGetConversationFastPathAndOfflineMacMini() async throws {
+        func pbFieldLen(_ fieldNum: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((fieldNum << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbFieldVarint(_ fieldNum: Int, _ value: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((fieldNum << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, value))))
+            return out
+        }
+        func makePlannerStep(_ text: String) -> Data {
+            var planner = Data()
+            planner.append(pbFieldLen(1, Data(text.utf8)))
+            var step = Data()
+            step.append(pbFieldVarint(1, 15)) // PLANNER_RESPONSE
+            step.append(pbFieldVarint(4, 3))  // DONE
+            step.append(pbFieldLen(20, planner))
+            return step
+        }
+        func makeGetConversationResponse(
+            conversationId: String,
+            indices: [Int],
+            stepTexts: [String],
+            totalLength: Int,
+            nextPageToken: String = ""
+        ) -> Data {
+            var packedIndices = Data()
+            for idx in indices {
+                packedIndices.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(idx)))
+            }
+            var stepsUpdate = Data()
+            stepsUpdate.append(pbFieldLen(1, packedIndices))
+            for text in stepTexts {
+                stepsUpdate.append(pbFieldLen(2, makePlannerStep(text)))
+            }
+            stepsUpdate.append(pbFieldVarint(3, totalLength))
+            let mainTraj = pbFieldLen(1, stepsUpdate)
+            let agentStateUpdate = pbFieldLen(7, mainTraj)
+            var resp = Data()
+            resp.append(pbFieldLen(1, Data(conversationId.utf8)))
+            resp.append(pbFieldLen(2, agentStateUpdate))
+            if !nextPageToken.isEmpty {
+                resp.append(pbFieldLen(3, Data(nextPageToken.utf8)))
+            }
+            resp.append(pbFieldLen(4, Data("resume-tok-1".utf8)))
+            return resp
+        }
+
+        final class DirectCloudBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var seenHosts: [String] = []
+            private var seenConvIds: [String] = []
+            private var seenPageTokens: [String] = []
+            private var partialCounts: [Int] = []
+
+            func record(host: String, convId: String, pageToken: String) {
+                lock.lock()
+                seenHosts.append(host)
+                seenConvIds.append(convId)
+                seenPageTokens.append(pageToken)
+                lock.unlock()
+            }
+            func recordPartial(_ count: Int) {
+                lock.lock()
+                partialCounts.append(count)
+                lock.unlock()
+            }
+            func snapshot() -> (hosts: [String], convIds: [String], tokens: [String], partials: [Int]) {
+                lock.lock()
+                defer { lock.unlock() }
+                return (seenHosts, seenConvIds, seenPageTokens, partialCounts)
+            }
+        }
+
+        @Sendable
+        func decodeRequestFields(_ data: Data) -> (convId: String, pageToken: String) {
+            var offset = 0
+            var cid = ""
+            var token = ""
+            while offset < data.count {
+                guard let tag = ProtobufStepCodec.readVarint(from: data, offset: &offset) else { break }
+                let field = Int(tag >> 3)
+                let wire = Int(tag & 0x07)
+                if wire == 2 {
+                    guard let len = ProtobufStepCodec.readVarint(from: data, offset: &offset) else { break }
+                    let n = Int(len)
+                    guard offset + n <= data.count else { break }
+                    let sub = data.subdata(in: offset..<(offset + n))
+                    offset += n
+                    let s = String(decoding: sub, as: UTF8.self)
+                    if field == 1 { cid = s }
+                    if field == 2 { token = s }
+                } else if wire == 0 {
+                    _ = ProtobufStepCodec.readVarint(from: data, offset: &offset)
+                } else {
+                    break
+                }
+            }
+            return (cid, token)
+        }
+
+        let bareCid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
+        let qualifiedCid = "v1/default/jetski_remote_agents_3p_devbox/\(bareCid)"
+        let counter = CompatRequestCounter()
+        let box = DirectCloudBox()
+
+        let page0Bytes = makeGetConversationResponse(
+            conversationId: qualifiedCid,
+            indices: [2, 3],
+            stepTexts: ["Latest step 2", "Latest step 3"],
+            totalLength: 4,
+            nextPageToken: "page-older-1"
+        )
+        let page1Bytes = makeGetConversationResponse(
+            conversationId: qualifiedCid,
+            indices: [0, 1],
+            stepTexts: ["Older step 0", "Older step 1"],
+            totalLength: 4,
+            nextPageToken: ""
+        )
+
+        let session = makeMockSession { req in
+            let host = req.url?.host ?? ""
+            let path = req.url?.path ?? ""
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            counter.record(path: path)
+            if path.hasSuffix("/GetConversation") {
+                let parsed = decodeRequestFields(bodyData)
+                box.record(host: host, convId: parsed.convId, pageToken: parsed.pageToken)
+                if parsed.convId == bareCid {
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, Data("Interaction not found".utf8))
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, parsed.pageToken == "page-older-1" ? page1Bytes : page0Bytes)
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data("Mac mini offline".utf8))
+        }
+
+        // Note: Do NOT resolve any Mac mini Relay instance — direct OnePlatform must work even when Mac mini is offline!
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-mac-mini",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-mini")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+
+        let steps = try await client.fetchAllTrajectorySteps(
+            cascadeId: bareCid,
+            knownStepCount: 0,
+            isCloud: true,
+            onPartialSteps: { partial in
+                box.recordPartial(partial.count)
+            }
+        )
+
+        let snap = box.snapshot()
+        XCTAssertTrue(snap.hosts.allSatisfy { $0 == "aicode.clients6.google.com" }, "Must route directly to aicode.clients6.google.com")
+        XCTAssertEqual(snap.convIds, [bareCid, qualifiedCid, qualifiedCid], "Must qualify bare UUID to jetski_remote_agents_3p_devbox and backfill older page")
+        XCTAssertEqual(snap.tokens, ["", "", "page-older-1"])
+        XCTAssertEqual(snap.partials, [2], "Page 0 latest steps must paint immediately before older page backfill completes")
+        XCTAssertEqual(steps.map(\.stepIndex), [0, 1, 2, 3])
+        XCTAssertEqual(steps.last?.plannerResponse?.response, "Latest step 3")
+        XCTAssertEqual(counter.count(forSuffix: "/StreamProxyCommand"), 0, "Must completely bypass Mac mini Relay tunnel")
+        XCTAssertEqual(counter.count(forSuffix: "/ProxyCommand"), 0)
     }
 }
 
