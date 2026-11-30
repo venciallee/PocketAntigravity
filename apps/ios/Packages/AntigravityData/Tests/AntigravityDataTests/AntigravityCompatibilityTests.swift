@@ -2938,6 +2938,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             }
         }
 
+        @Sendable
         func decodeRequestFields(_ data: Data) -> (convId: String, pageToken: String) {
             var offset = 0
             var cid = ""
