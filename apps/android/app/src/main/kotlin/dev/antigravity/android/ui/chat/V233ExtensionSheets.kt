@@ -69,10 +69,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.components.AntigravityChip
+import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.components.DiffCounterBadge
 import dev.antigravity.android.core.ui.components.SectionHeaderLabel
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.rememberIsScrollStateContentOccludedBelow
 import dev.antigravity.android.core.ui.components.statusColorFor
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
@@ -596,44 +598,61 @@ fun SideQuestionSheet(
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (thread.messages.isEmpty()) {
-                    Text(
-                        text = tr(
-                            "Ask a quick /btw question to inspect code or clarify edge cases without interrupting the active agent turn.",
-                            "快速发起 /btw 旁路提问，在不中断当前智能体执行的情况下查看代码或确认细节。",
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkSecondary,
-                    )
-                } else {
-                    thread.messages.forEach { msg ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start,
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (msg.isUser) colors.accentPeriwinkle else colors.surfaceCard,
-                                border = if (msg.isUser) null else BorderStroke(1.dp, colors.cardBorder),
-                                modifier = Modifier.widthIn(max = 310.dp),
+            val sideScrollState = rememberScrollState()
+            val isSideContentOccludedBelow by rememberIsScrollStateContentOccludedBelow(sideScrollState)
+
+            Box(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(sideScrollState)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (thread.messages.isEmpty()) {
+                        Text(
+                            text = tr(
+                                "Ask a quick /btw question to inspect code or clarify edge cases without interrupting the active agent turn.",
+                                "快速发起 /btw 旁路提问，在不中断当前智能体执行的情况下查看代码或确认细节。",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary,
+                        )
+                    } else {
+                        thread.messages.forEach { msg ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start,
                             ) {
-                                Text(
-                                    text = msg.text,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                    color = if (msg.isUser) colors.inkOnPrimaryCta else colors.inkReading,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (msg.isUser) colors.accentPeriwinkle else colors.surfaceCard,
+                                    border = if (msg.isUser) null else BorderStroke(1.dp, colors.cardBorder),
+                                    modifier = Modifier.widthIn(max = 310.dp),
+                                ) {
+                                    Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                        color = if (msg.isUser) colors.inkOnPrimaryCta else colors.inkReading,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                }
                             }
                         }
                     }
                 }
+
+                AntigravityScrollToBottomOverlay(
+                    visible = isSideContentOccludedBelow && thread.messages.isNotEmpty(),
+                    onClick = {
+                        scope.launch {
+                            sideScrollState.animateScrollTo(sideScrollState.maxValue)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    contentDescription = tr("Scroll to bottom", "滚动到底部"),
+                    testTag = "btn-side-question-scroll-to-bottom",
+                )
             }
 
             if (thread.messages.any { !it.isUser }) {

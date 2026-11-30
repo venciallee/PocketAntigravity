@@ -746,6 +746,44 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertFalse(app.buttons["composer-chip-ratelimit"].exists, "Offline @ratelimit.go mock chip must not appear in live mode")
         XCTAssertFalse(app.buttons["chat-diff-pill"].exists, "Offline +128/-14 mock diff pill must not appear when live diffs are zero")
         attachScreenshot(named: "02_Opened_Live_Conversation_Detail")
+
+        // 2d. Verify Codex-style Liquid Glass scroll-to-bottom button appears when scrolled up (content covered by composer) and hides after tapping
+        for turn in 1...4 {
+            server.injectPCMessage(
+                cascadeId: "cid-slardar-review",
+                userText: "第 \(turn) 轮补充验证：检查滚动超出输入框区域后的液态玻璃回到底部按钮表现",
+                assistantReply: "第 \(turn) 轮回复完成：已确认长对话内容足够超过一屏高度，向上滑动时下方内容会被输入框遮住并触发悬浮向下箭头。"
+            )
+        }
+        XCTAssertTrue(
+            waitForTextContaining("第 4 轮回复完成", in: app, timeout: 12),
+            "Injected long-thread replies must stream in and auto-scroll to the bottom"
+        )
+        let scrollToBottomButton = app.buttons["btn-scroll-to-bottom"]
+        XCTAssertTrue(
+            waitForNonExistence(scrollToBottomButton, timeout: 4),
+            "Liquid Glass scroll-to-bottom button must remain hidden when already at the bottom"
+        )
+
+        // Drag finger downward in the middle of the chat ScrollView to scroll UP so newer messages slide beneath the composer
+        let scrollStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+        let scrollEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        for _ in 0..<2 {
+            scrollStart.press(forDuration: 0.02, thenDragTo: scrollEnd)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            if scrollToBottomButton.exists { break }
+        }
+        XCTAssertTrue(
+            scrollToBottomButton.waitForExistence(timeout: 5),
+            "Scrolling up so content is covered by the composer MUST show btn-scroll-to-bottom"
+        )
+        attachScreenshot(named: "02b_LiquidGlass_ScrollToBottom")
+
+        scrollToBottomButton.tap()
+        XCTAssertTrue(
+            waitForNonExistence(scrollToBottomButton, timeout: 5),
+            "Tapping btn-scroll-to-bottom must scroll back to bottom and dismiss the floating button"
+        )
     }
 
     /// Domain: Sidebar Drawer Swipe Open/Close (`UE01B`) + Direct Project Collapse/Expand + Conversation Navigation & Left-Edge Swipe-Back.
