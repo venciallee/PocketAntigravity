@@ -535,6 +535,7 @@ public enum ProtobufStepCodec {
         var offset = 0
         var summaryTitle = ""
         var trajectoryId = ""
+        var protoStepCount = 0
         var runStatusRaw = 0
         var lastModified: Date? = nil
         var createdTime: Date? = nil
@@ -551,6 +552,10 @@ public enum ProtobufStepCodec {
             case (1, 2):
                 if let sub = readLengthDelimited(from: data, offset: &offset) {
                     summaryTitle = String(decoding: sub, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            case (2, 0):
+                if let v = readVarint(from: data, offset: &offset) {
+                    protoStepCount = Int(v)
                 }
             case (3, 2):
                 if let sub = readLengthDelimited(from: data, offset: &offset),
@@ -613,7 +618,7 @@ public enum ProtobufStepCodec {
             return AntigravityCloudDetector.noProjectDisplayName
         }()
         let title = summaryTitle.isEmpty ? "Untitled Conversation" : summaryTitle
-        let stepCount = lastUserInputStepIndex > 0 ? lastUserInputStepIndex + 1 : 0
+        let stepCount = max(protoStepCount, lastUserInputStepIndex > 0 ? lastUserInputStepIndex + 1 : 0)
         return CascadeSummary(
             cascadeId: trajectoryId,
             title: title,

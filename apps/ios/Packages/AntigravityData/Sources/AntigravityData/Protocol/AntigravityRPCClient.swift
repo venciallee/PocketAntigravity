@@ -1956,7 +1956,9 @@ public actor AntigravityRPCClient {
     internal static func hasBase64TransferHeader(_ headers: [AnyHashable: Any]) -> Bool {
         headers.contains { key, val in
             let lowerKey = String(describing: key).lowercased()
-            guard lowerKey == "x-goog-safety-encoding" || lowerKey == "content-transfer-encoding" else {
+            guard lowerKey == "x-goog-safety-encoding"
+                || lowerKey == "content-transfer-encoding"
+                || lowerKey == "x-content-transfer-encoding" else {
                 return false
             }
             return String(describing: val).lowercased().contains("base64")
