@@ -338,7 +338,7 @@ public struct CascadeChatViewController: View {
                     .onChange(of: streamingFollowSignature) { _, _ in
                         guard !isStaticESDDFixtureView, store.isAutoScrollPinnedToBottom else { return }
                         withAnimation(.easeOut(duration: 0.2)) {
-                            scrollPosition.scrollTo(edge: .bottom)
+                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                         }
                     }
                     .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in

@@ -369,5 +369,10 @@ public extension View {
                 scrollPosition.wrappedValue.scrollTo(edge: .bottom)
             }
         }
+        .onChange(of: isVisible) { _, visible in
+            if visible && scrollPosition.wrappedValue.edge == .bottom {
+                scrollPosition.wrappedValue = ScrollPosition()
+            }
+        }
     }
 }
