@@ -4285,4 +4285,135 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(0, relayTunnelHits, "Offline Mac Relay tunnel must NEVER be called for Cloud conversations")
         }
     }
+
+    @Test
+    fun testDirectCloudIsolatesOnlineDesktopRelayFromPoisoningUnpagedRecoveryAndReauth() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbTag(field: Int, wire: Int): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or (wire.toULong() and 0x07UL)))
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                pbTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                pbTag(field, 0) + ProtobufStepCodec.encodeVarint(value.toULong())
+
+            val cloudGitId = "v1/default/jetski_remote_agents_3p_devbox/git-simplify-cold-001"
+            val cloudUnpagedId = "v1/default/jetski_remote_agents_3p_devbox/unpaged-hydrate-002"
+            val cloudTimeoutId = "v1/default/jetski_remote_agents_3p_devbox/cold-timeout-003"
+            val cloudAuthId = "v1/default/jetski_remote_agents_3p_devbox/expired-cookie-004"
+
+            val convGit = pbStr(1, "Git命令显示简化设置") +
+                pbVarint(2, 12L) +
+                pbLen(3, pbVarint(1, 1_740_002_000L)) +
+                pbStr(4, cloudGitId) +
+                pbVarint(5, 1L)
+            val listResp = pbLen(1, convGit)
+
+            val gitStep = pbVarint(1, 15L) + pbVarint(4, 3L) + pbLen(20, pbStr(1, "Loaded directly from aicode without Desktop 504"))
+            val gitStepsUpdate = pbLen(1, ProtobufStepCodec.encodeVarint(0UL)) + pbLen(2, gitStep) + pbVarint(3, 1L)
+            val gitAgentUpdate = pbStr(1, cloudGitId) + pbVarint(3, 1L) + pbLen(7, pbLen(1, gitStepsUpdate))
+            val gitGetResp = pbStr(1, cloudGitId) + pbLen(2, gitAgentUpdate)
+
+            val emptyGetResp = pbStr(1, cloudUnpagedId)
+            val unpagedStep = pbVarint(1, 15L) + pbVarint(4, 3L) + pbLen(20, pbStr(1, "Recovered via unpaged GetConversation"))
+            val unpagedStepsUpdate = pbLen(1, ProtobufStepCodec.encodeVarint(0UL)) + pbLen(2, unpagedStep) + pbVarint(3, 1L)
+            val unpagedAgentUpdate = pbStr(1, cloudUnpagedId) + pbVarint(3, 1L) + pbLen(7, pbLen(1, unpagedStepsUpdate))
+            val unpagedGetResp = pbStr(1, cloudUnpagedId) + pbLen(2, unpagedAgentUpdate)
+
+            val mutex = kotlinx.coroutines.sync.Mutex()
+            var desktopStreamProxyHits = 0
+            var unpagedCalls = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        when (path.substringAfterLast('/')) {
+                            "ListProjects" ->
+                                respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "ListConversations" ->
+                                respond(listResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "StreamAgentStateUpdates" ->
+                                respond("permission_denied", HttpStatusCode.Forbidden, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "GetConversation" -> {
+                                val bodyStr = bytes.decodeToString()
+                                val hasPageSizeTag = (0 until bytes.size - 1).any { idx -> bytes[idx] == 0x18.toByte() }
+                                when {
+                                    bodyStr.contains(cloudGitId) ->
+                                        respond(gitGetResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                    bodyStr.contains(cloudUnpagedId) -> {
+                                        if (hasPageSizeTag) {
+                                            respond(emptyGetResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                        } else {
+                                            mutex.withLock { unpagedCalls += 1 }
+                                            respond(unpagedGetResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                        }
+                                    }
+                                    bodyStr.contains(cloudTimeoutId) ->
+                                        throw IllegalStateException("The request timed out. (-1001)")
+                                    bodyStr.contains(cloudAuthId) ->
+                                        respond("unauthenticated", HttpStatusCode.Unauthorized, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                    else -> respond("", HttpStatusCode.NotFound)
+                                }
+                            }
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        // Online Desktop Mac (`status = 1` CONNECTED) MUST NOT hijack pure Cloud conversations!
+                        val onlineJspb = """[[["online-mac-1",["huangjiafandemac-mini","2.34.0",true],1,[1740000000,0]]],5]"""
+                        respond(onlineJspb, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        respond("""["e30=",[["content-type","application/json"]],200]""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    }
+                    path.endsWith("/StreamProxyCommand") -> {
+                        mutex.withLock { desktopStreamProxyHits += 1 }
+                        throw IllegalStateException("The request timed out. (-1001)")
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "online-mac-1",
+                    hostname = "huangjiafandemac-mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/online-mac-1",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.verifyConnection()
+
+            // 1. Even if Direct StreamAgentStateUpdates returns 403, Direct GetConversation stays enabled!
+            val gitSteps = client.fetchAllTrajectorySteps(cascadeId = cloudGitId, knownStepCount = 12, isCloud = true)
+            assertEquals(1, gitSteps.size)
+            assertEquals("Loaded directly from aicode without Desktop 504", gitSteps.first().plannerResponse?.response)
+
+            // 2. Empty page0 on knownStepCount > 0 recovers via unpaged GetConversation(pageSize = null)
+            val unpagedSteps = client.fetchAllTrajectorySteps(cascadeId = cloudUnpagedId, knownStepCount = 4, isCloud = true)
+            assertEquals(1, unpagedSteps.size)
+            assertEquals("Recovered via unpaged GetConversation", unpagedSteps.first().plannerResponse?.response)
+            assertEquals(1, unpagedCalls)
+
+            // 3. Timeout on Cloud conversation even with an ONLINE Desktop Mac throws Cloud 504 directly (0 StreamProxyCommand hits, never "waiting for Antigravity Desktop")
+            val timeoutErr = kotlin.test.assertFailsWith<AntigravityRpcError.HttpError> {
+                client.fetchAllTrajectorySteps(cascadeId = cloudTimeoutId, knownStepCount = 8, isCloud = true)
+            }
+            assertEquals(504, timeoutErr.statusCode)
+            assertTrue(timeoutErr.body.contains("Antigravity Cloud timed out"))
+            assertFalse(timeoutErr.body.contains("Antigravity Desktop"))
+
+            // 4. HTTP 401 on GetConversation throws Unauthorized immediately to trigger Google Re-Sign-In
+            kotlin.test.assertFailsWith<AntigravityRpcError.Unauthorized> {
+                client.fetchAllTrajectorySteps(cascadeId = cloudAuthId, knownStepCount = 5, isCloud = true)
+            }
+            assertEquals(0, desktopStreamProxyHits, "Online Desktop Mac StreamProxyCommand must NEVER be hit for authoritative Cloud conversations")
+        }
+    }
 }

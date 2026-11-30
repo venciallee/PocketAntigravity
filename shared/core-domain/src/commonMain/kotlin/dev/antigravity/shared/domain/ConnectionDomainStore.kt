@@ -603,7 +603,37 @@ public class ConnectionDomainStore(
             }
             handshake.copy(resolvedRelayApiKey = finalApiKey)
         } catch (e: Throwable) {
-            candidate.close()
+            val keepClientForDirectCloud = e !is CancellationException &&
+                e !is AntigravityRpcError.Unauthorized &&
+                (isRestoringSavedSession || _state.value.hasPairedBackend) &&
+                connectGeneration == generation &&
+                activeClient() == null
+            if (keepClientForDirectCloud) {
+                val prevState = _state.value
+                val offlineRelayInstances = if (prevState.availableRelayInstances.isNotEmpty()) {
+                    prevState.availableRelayInstances.map { it.copy(status = RelayInstanceStatus.DISCONNECTED) }
+                } else {
+                    prevState.knownHosts
+                        .filter { it.channel == RemoteConnectionChannel.CLOUD_RELAY && it.instanceId != "unpaired" }
+                        .map {
+                            RelayInstanceInfo(
+                                uuid = it.instanceId,
+                                name = it.hostname,
+                                version = it.version,
+                                status = RelayInstanceStatus.DISCONNECTED,
+                            )
+                        }
+                }
+                candidate.seedRelayState(
+                    resolvedInstanceUuid = resolvedInstanceUuid,
+                    authUser = effectiveAuth,
+                    relayApiKey = effectiveApiKey,
+                    relayInstances = offlineRelayInstances,
+                )
+                replaceClient(candidate)
+            } else {
+                candidate.close()
+            }
             if (connectGeneration == generation) {
                 handleConnectFailure(hostInstance, e, isRestoringSavedSession)
             }
@@ -1100,6 +1130,7 @@ public class ConnectionDomainStore(
             }
             prev.copy(
                 isConnected = false,
+                requiresCloudSignIn = if (isAuthError && channel == RemoteConnectionChannel.CLOUD_RELAY) true else prev.requiresCloudSignIn,
                 lastPingLatencyMs = null,
                 activeHost = nextActive,
                 knownHosts = nextKnownHosts,

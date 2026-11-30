@@ -745,9 +745,14 @@ extension AntigravityRPCClient {
             unsupportedDirectOnePlatformMethods.insert(rpcMethod)
             return .unavailable("http-\(http.statusCode)\(msgTag)")
         }
-        if http.statusCode == 401 || http.statusCode == 403 {
-            directOnePlatformCloudUnsupported = true
-            return .unavailable("auth-\(http.statusCode)\(msgTag)")
+        if http.statusCode == 401 {
+            return .unavailable("auth-401\(msgTag)")
+        }
+        if http.statusCode == 403 {
+            if authoritativeCloudIds.isEmpty {
+                directOnePlatformCloudUnsupported = true
+            }
+            return .unavailable("auth-403\(msgTag)")
         }
         if http.statusCode == 404 {
             let ct = (http.value(forHTTPHeaderField: "X-Goog-Safety-Content-Type")
@@ -1159,7 +1164,9 @@ extension AntigravityRPCClient {
                     if statusCode == 403, let refreshed = await resolveRelayApiKey(forceRefresh: true), refreshed != activeApiKey {
                         activeApiKey = refreshed
                     } else {
-                        directOnePlatformCloudUnsupported = true
+                        if statusCode == 403 {
+                            unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
+                        }
                         return false
                     }
                 }
@@ -1234,11 +1241,10 @@ extension AntigravityRPCClient {
                             case .status(let status):
                                 if (status.code == 5 || status.code == 3) && !emittedAnyFrame {
                                     tryNextCandidate = true
-                                } else if status.code == 12 && !emittedAnyFrame {
+                                } else if (status.code == 12 || status.code == 7) && !emittedAnyFrame {
                                     unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
                                     abortDirect = true
-                                } else if (status.code == 7 || status.code == 16) && !emittedAnyFrame {
-                                    directOnePlatformCloudUnsupported = true
+                                } else if status.code == 16 && !emittedAnyFrame {
                                     abortDirect = true
                                 }
                             }
@@ -1271,10 +1277,69 @@ extension AntigravityRPCClient {
         case fallback(reason: String, timedOut: Bool)
     }
 
+    private final class DirectCloudStreamSnapshotCollector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var latest: [CascadeStep] = []
+
+        func store(_ steps: [CascadeStep]) {
+            lock.lock()
+            latest = steps
+            lock.unlock()
+        }
+
+        func snapshot() -> [CascadeStep] {
+            lock.lock()
+            defer { lock.unlock() }
+            return latest
+        }
+    }
+
+    private func tryFetchDirectCloudStreamSnapshot(
+        cascadeId: String,
+        knownStepCount: Int,
+        timeoutSeconds: TimeInterval = 25.0,
+        onPartialSteps: (@Sendable ([CascadeStep]) async -> Void)?
+    ) async -> [CascadeStep] {
+        let collector = DirectCloudStreamSnapshotCollector()
+        let (doneStream, doneCont) = AsyncStream<Void>.makeStream()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { [self] in
+                _ = try? await self.subscribeAgentStateStreamDirectCloud(
+                    cascadeId: cascadeId,
+                    initialSteps: []
+                ) { update in
+                    if !update.steps.isEmpty {
+                        collector.store(update.steps)
+                        if let onPartialSteps {
+                            await onPartialSteps(update.steps)
+                        }
+                        let satisfiedKnown = knownStepCount > 0 && update.steps.count >= knownStepCount
+                        if update.isSnapshotComplete || satisfiedKnown {
+                            doneCont.finish()
+                        }
+                    } else if update.isSnapshotComplete && knownStepCount == 0 {
+                        doneCont.finish()
+                    }
+                }
+                doneCont.finish()
+            }
+            group.addTask {
+                for await _ in doneStream {}
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                doneCont.finish()
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+        return collector.snapshot()
+    }
+
     /// Direct Google OnePlatform fast-path matching Chrome Remote Control's `RemoteAgents` client (`Vf` / `OO`):
     /// calls `https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/GetConversation`
-    /// directly in 1 hop with Tail-First `pageSize = 60` (`25s` timeout + 1x automatic timeout retry),
-    /// painting the latest messages in ~1-2s and backfilling older pages progressively via `onPartialSteps`.
+    /// directly in 1 hop with Tail-First `pageSize = 60` (`65s` cold-hydration deadline + 1x automatic retry),
+    /// painting the latest messages immediately and backfilling older pages progressively via `onPartialSteps`.
     private func fetchStepsViaDirectOnePlatformCloud(
         cascadeId: String,
         knownStepCount: Int,
@@ -1297,7 +1362,9 @@ extension AntigravityRPCClient {
             && existingSteps.first?.stepIndex == 0
             && existingSteps.last?.stepIndex == existingSteps.count - 1
         let page0Size: Int = isBackgroundPreload ? 30 : (hasContiguousExisting ? 24 : 60)
-        let page0Timeout: TimeInterval = isBackgroundPreload ? 8.0 : 25.0
+        let page0Timeout: TimeInterval = isBackgroundPreload
+            ? 8.0
+            : (candidates.count == 1 ? 65.0 : 45.0)
 
         var matchedConversationId: String? = nil
         var firstPage: ProtobufStepCodec.DirectCloudConversationPage? = nil
@@ -1317,7 +1384,7 @@ extension AntigravityRPCClient {
 
             for attempt in 0..<maxAttempts where !candidateDone {
                 if Task.isCancelled { throw CancellationError() }
-                let attemptTimeout = attempt == 0 ? page0Timeout : 20.0
+                let attemptTimeout = attempt == 0 ? page0Timeout : 45.0
                 do {
                     let res = try await callDirectOnePlatformUnary(
                         rpcMethod: "GetConversation",
@@ -1330,7 +1397,9 @@ extension AntigravityRPCClient {
                         let page = ProtobufStepCodec.decodeGetConversationResponse(payload, cascadeId: cascadeId)
                         matchedConversationId = candidate
                         firstPage = page
-                        recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: candidate)
+                        if !page.steps.isEmpty || page.sawMainTrajectory {
+                            recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: candidate)
+                        }
                         candidateDone = true
                     case .notFound(let detail):
                         lastFallbackReason = detail
@@ -1367,7 +1436,7 @@ extension AntigravityRPCClient {
             }
         }
 
-        guard let matchedId = matchedConversationId, let page0 = firstPage else {
+        guard let matchedId = matchedConversationId, var page0 = firstPage else {
             if !isBackgroundPreload {
                 let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
                 Self.logStepSyncDiagnostic(
@@ -1383,6 +1452,48 @@ extension AntigravityRPCClient {
             stepsByIndex[step.stepIndex] = step
             if step.stepIndex < minPage0Index {
                 minPage0Index = step.stepIndex
+            }
+        }
+
+        if stepsByIndex.isEmpty && !isBackgroundPreload && (knownStepCount > 0 || !page0.sawMainTrajectory) {
+            let unpagedBody = ProtobufStepCodec.encodeGetConversationRequest(
+                conversationId: matchedId,
+                pageToken: nil,
+                pageSize: nil,
+                trajectoryVerbosity: 2
+            )
+            if let unpagedRes = try? await callDirectOnePlatformUnary(
+                rpcMethod: "GetConversation",
+                requestBody: unpagedBody,
+                timeoutInterval: 45.0,
+                allowNotFoundOn400: false
+            ), case let .ok(unpagedPayload) = unpagedRes {
+                let unpagedPage = ProtobufStepCodec.decodeGetConversationResponse(unpagedPayload, cascadeId: cascadeId)
+                if !unpagedPage.steps.isEmpty || unpagedPage.sawMainTrajectory {
+                    recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: matchedId)
+                    page0 = unpagedPage
+                    for step in unpagedPage.steps {
+                        stepsByIndex[step.stepIndex] = step
+                        if step.stepIndex < minPage0Index {
+                            minPage0Index = step.stepIndex
+                        }
+                    }
+                }
+            }
+            if stepsByIndex.isEmpty && knownStepCount > 0 {
+                let streamedSteps = await tryFetchDirectCloudStreamSnapshot(
+                    cascadeId: matchedId,
+                    knownStepCount: knownStepCount,
+                    timeoutSeconds: 25.0,
+                    onPartialSteps: onPartialSteps
+                )
+                if !streamedSteps.isEmpty {
+                    let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
+                    Self.logStepSyncDiagnostic(
+                        "StepSync Path0(directCloudStream) OK cid=\(cidTag) steps=\(streamedSteps.count) t=\(elapsedMs)ms"
+                    )
+                    return .loaded(SingleInstanceFetchOutcome(steps: streamedSteps, authoritativeEmpty: false))
+                }
             }
         }
 
@@ -1514,16 +1625,36 @@ extension AntigravityRPCClient {
             case .loaded(let outcome):
                 return outcome.steps
             case .fallback(let reason, let timedOut):
-                // Chrome Remote Control parity: when all known Desktop instances are DISCONNECTED (`online=false`)
-                // and Direct OnePlatform Cloud is enabled, NEVER spin through offline Mac Relay tunnels or report
-                // a misleading "Selected Antigravity Desktop host is offline" error for a Cloud conversation.
+                if reason == "no-cookie" || reason.hasPrefix("auth-401") {
+                    throw AntigravityRPCError.unauthorized(
+                        "Google Sign-In session expired while loading this Cloud conversation. Please sign in again."
+                    )
+                }
+                if timedOut {
+                    throw AntigravityRPCError.httpError(
+                        statusCode: 504,
+                        body: "Antigravity Cloud timed out while loading this conversation. Tap Retry — cold Cloud conversations may need an extra moment to wake up."
+                    )
+                }
+                let isMockRouteUnimplemented = (reason == "route-404" || reason.hasPrefix("http-501"))
+                let relayOrigin = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
+                let isLoopbackRelay = SAPISIDHashGenerator.isLoopbackOrigin(relayOrigin)
+                let trimmedCid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
                 let allKnownDesktopsOffline = !cachedRelayInstances.isEmpty
                     && !cachedRelayInstances.contains(where: \.status.isReachable)
-                if allKnownDesktopsOffline && !directOnePlatformCloudUnsupported {
-                    if timedOut {
+                let isAuthoritativeCloud = authoritativeCloudIds.contains(trimmedCid)
+                if !directOnePlatformCloudUnsupported
+                    && !isMockRouteUnimplemented
+                    && (allKnownDesktopsOffline || (!isLoopbackRelay && isAuthoritativeCloud)) {
+                    if reason.hasPrefix("auth-403") {
+                        throw AntigravityRPCError.unauthorized(
+                            "Google Cloud permission denied (403) while loading this conversation. Please sign in to Google again."
+                        )
+                    }
+                    if reason.hasPrefix("http-404") || reason == "not-found" {
                         throw AntigravityRPCError.httpError(
-                            statusCode: 504,
-                            body: "Antigravity Cloud timed out while loading this conversation. Tap Retry to reload."
+                            statusCode: 404,
+                            body: "This Cloud conversation could not be found on Antigravity Cloud (\(reason))."
                         )
                     }
                     throw AntigravityRPCError.httpError(
