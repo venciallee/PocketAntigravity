@@ -686,55 +686,107 @@ extension AntigravityRPCClient {
             case notFound(String)
             case failed(String)
         }
-        let outcomes = try await withThrowingTaskGroup(of: CandidateProbeOutcome.self) { group in
-            for candidate in candidates {
-                group.addTask {
-                    let req = ProtobufStepCodec.encodeGetConversationRequest(
-                        conversationId: candidate,
-                        pageToken: nil,
-                        pageSize: 1,
-                        trajectoryVerbosity: 1
-                    )
-                    do {
-                        let res = try await self.callDirectOnePlatformUnary(
-                            rpcMethod: "GetConversation",
-                            requestBody: req,
-                            timeoutInterval: timeoutInterval,
-                            allowNotFoundOn400: true
-                        )
-                        switch res {
-                        case .ok:
-                            return .matched(candidate)
-                        case .notFound(let detail):
-                            return .notFound(detail)
-                        case .unavailable(let reason):
-                            return .failed(reason)
-                        }
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                            throw CancellationError()
-                        }
-                        return .failed(String(error.localizedDescription.prefix(80)))
-                    }
+        func probeCandidate(_ candidate: String) async throws -> CandidateProbeOutcome {
+            let req = ProtobufStepCodec.encodeGetConversationRequest(
+                conversationId: candidate,
+                pageToken: nil,
+                pageSize: 1,
+                trajectoryVerbosity: 1
+            )
+            do {
+                let res = try await self.callDirectOnePlatformUnary(
+                    rpcMethod: "GetConversation",
+                    requestBody: req,
+                    timeoutInterval: timeoutInterval,
+                    allowNotFoundOn400: true
+                )
+                switch res {
+                case .ok:
+                    return .matched(candidate)
+                case .notFound(let detail):
+                    return .notFound(detail)
+                case .unavailable(let reason):
+                    return .failed(reason)
                 }
-            }
-            var collected: [CandidateProbeOutcome] = []
-            while let next = try await group.next() {
-                if case .matched(let winner) = next {
-                    group.cancelAll()
-                    recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: winner)
-                    return [next]
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
                 }
-                collected.append(next)
+                return .failed(String(error.localizedDescription.prefix(80)))
             }
-            return collected
         }
+
+        let firstOutcome = try await probeCandidate(candidates[0])
+        if case .matched(let winner) = firstOutcome {
+            recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: winner)
+            return (winner, "ok")
+        }
+        let remaining = Array(candidates.dropFirst())
+        var restOutcomes: [CandidateProbeOutcome] = []
+        if !remaining.isEmpty {
+            if case .notFound(let detail) = firstOutcome, detail.hasPrefix("http-404") {
+                restOutcomes = try await withThrowingTaskGroup(of: CandidateProbeOutcome.self) { group in
+                    for candidate in remaining {
+                        group.addTask {
+                            let req = ProtobufStepCodec.encodeGetConversationRequest(
+                                conversationId: candidate,
+                                pageToken: nil,
+                                pageSize: 1,
+                                trajectoryVerbosity: 1
+                            )
+                            do {
+                                let res = try await self.callDirectOnePlatformUnary(
+                                    rpcMethod: "GetConversation",
+                                    requestBody: req,
+                                    timeoutInterval: timeoutInterval,
+                                    allowNotFoundOn400: true
+                                )
+                                switch res {
+                                case .ok:
+                                    return .matched(candidate)
+                                case .notFound(let d):
+                                    return .notFound(d)
+                                case .unavailable(let r):
+                                    return .failed(r)
+                                }
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                                    throw CancellationError()
+                                }
+                                return .failed(String(error.localizedDescription.prefix(80)))
+                            }
+                        }
+                    }
+                    var collected: [CandidateProbeOutcome] = []
+                    while let next = try await group.next() {
+                        if case .matched(let winner) = next {
+                            group.cancelAll()
+                            recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: winner)
+                            return [next]
+                        }
+                        collected.append(next)
+                    }
+                    return collected
+                }
+            } else if case .notFound = firstOutcome {
+                for cand in remaining {
+                    let r = try await probeCandidate(cand)
+                    restOutcomes.append(r)
+                    if case .matched = r { break }
+                    if case .failed = r { break }
+                }
+            }
+        }
+        let outcomes = [firstOutcome] + restOutcomes
         if let firstMatch = outcomes.compactMap({ outcome -> String? in
             if case .matched(let id) = outcome { return id }
             return nil
         }).first {
+            recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: firstMatch)
             return (firstMatch, "ok")
         }
         var allNotFound = !outcomes.isEmpty
@@ -4782,10 +4834,14 @@ extension AntigravityRPCClient {
                 let sendStart = Date()
                 let cidTag = String(cascadeId.prefix(28))
                 var lastReason = "not-found"
+                let trimmedCascadeId = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasMappedCloudId = trimmedCascadeId.contains("/")
+                    || authoritativeCloudIds.contains(trimmedCascadeId)
+                    || qualifiedCloudIdByBareId[trimmedCascadeId] != nil
                 let hasInlineMedia = attachments.contains(where: { !($0.inlineBase64Data ?? "").isEmpty })
-                if candidates.count > 1 && hasInlineMedia {
-                    // Resolve the exact OnePlatform conversation ID via parallel 55-byte `GetConversation(pageSize: 1)`
-                    // probes BEFORE uploading multi-MB photo payloads 3 times sequentially to 404 endpoints.
+                if !hasMappedCloudId && candidates.count > 1 && hasInlineMedia {
+                    // Resolve unmapped bare UUIDs via 55-byte `GetConversation(pageSize: 1)` probes
+                    // BEFORE uploading multi-MB photo payloads 3 times sequentially to 404 endpoints.
                     let resolved = try await resolveMultiCandidateDirectCloudId(
                         cascadeId: cascadeId,
                         candidates: candidates

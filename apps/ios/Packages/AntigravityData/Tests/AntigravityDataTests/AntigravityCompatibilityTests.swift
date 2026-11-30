@@ -4401,7 +4401,6 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(box.relayHits, 0)
     }
 
-    @MainActor
     func testMessageSendLatencyGuardrailsDirectCloudSelfHealNegativeCacheAndProto3EmptyStream() async throws {
         func pbLen(_ field: Int, _ payload: Data) -> Data {
             var out = Data()
@@ -4434,11 +4433,11 @@ final class AntigravityCompatibilityTests: XCTestCase {
 
         final class LatencyGuardBox: @unchecked Sendable {
             private let lock = NSLock()
-            var directStartCalls = 0
-            var directGetCalls = 0
-            var directSendCalls = 0
-            var relaySendCalls = 0
-            var relayStreamCalls = 0
+            private var directStartCalls = 0
+            private var directGetCalls = 0
+            private var directSendCalls = 0
+            private var relaySendCalls = 0
+            private var relayStreamCalls = 0
 
             func nextStart() -> Int {
                 lock.lock(); defer { lock.unlock() }
@@ -4449,6 +4448,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
             func incDirectSend() { lock.lock(); defer { lock.unlock() }; directSendCalls += 1 }
             func incRelaySend() { lock.lock(); defer { lock.unlock() }; relaySendCalls += 1 }
             func incRelayStream() { lock.lock(); defer { lock.unlock() }; relayStreamCalls += 1 }
+            func snapshot() -> (start: Int, get: Int, directSend: Int, relaySend: Int, relayStream: Int) {
+                lock.lock(); defer { lock.unlock() }
+                return (directStartCalls, directGetCalls, directSendCalls, relaySendCalls, relayStreamCalls)
+            }
         }
 
         let bareRelayUuid = "d2f5d693-52a0-48fb-8c68-9e083044fbcf"
@@ -4456,6 +4459,12 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let createdDirectId = "v1/default/jetski_remote_agents_3p_devbox/99aa88bb-77cc-44dd-88ee-001122334455"
         let invalidArgStatus = pbVarint(1, 3) + pbStr(2, "Request contains an invalid argument.")
         let notFoundStatus = pbVarint(1, 5) + pbStr(2, "Conversation not found")
+        let aceEnvResp: Data = {
+            let ace = pbStr(1, "vm-swift-fast-01") + pbVarint(2, 1)
+            let env = pbLen(3, ace) + pbVarint(4, 1)
+            return pbLen(1, env)
+        }()
+        let startCreatedResp = pbStr(1, createdDirectId)
         let box = LatencyGuardBox()
 
         let session = makeMockSession { req in
@@ -4466,10 +4475,8 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 let rpc = (path as NSString).lastPathComponent
                 switch rpc {
                 case "EnsureEnvironment":
-                    let ace = pbStr(1, "vm-swift-fast-01") + pbVarint(2, 1)
-                    let env = pbLen(3, ace) + pbVarint(4, 1)
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
-                    return (resp, pbLen(1, env))
+                    return (resp, aceEnvResp)
                 case "StartCascade":
                     let callNo = box.nextStart()
                     if callNo == 1 {
@@ -4477,7 +4484,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                         return (resp, invalidArgStatus)
                     }
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
-                    return (resp, pbStr(1, createdDirectId))
+                    return (resp, startCreatedResp)
                 case "GetConversation":
                     box.incGet()
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
@@ -4537,7 +4544,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             ),
             sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
-            urlSessionOverride: session
+            urlSession: session
         )
 
         // 2. Atomic StartCascade self-heals HTTP 400 configOverrides via 1x retry without configOverrides
@@ -4549,7 +4556,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
         )
         XCTAssertEqual(created, createdDirectId)
-        XCTAssertEqual(box.directStartCalls, 2)
+        XCTAssertEqual(box.snapshot().start, 2)
 
         // 3. Multi-photo send on unmapped bare UUID pre-probes GetConversation(pageSize: 1) without uploading media to 404s,
         //    then negative-caches the UUID for 0ms subsequent sync & proto3 omitted-totalLength stream fast settle!
@@ -4569,9 +4576,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
             modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
             isCloud: true
         )
-        XCTAssertEqual(box.directSendCalls, 0, "Inline photo payload must never be uploaded to 404 OnePlatform endpoints")
-        XCTAssertEqual(box.directGetCalls, 3)
-        XCTAssertEqual(box.relaySendCalls, 1)
+        let afterSend = box.snapshot()
+        XCTAssertEqual(afterSend.directSend, 0, "Inline photo payload must never be uploaded to 404 OnePlatform endpoints")
+        XCTAssertEqual(afterSend.get, 3)
+        XCTAssertEqual(afterSend.relaySend, 1)
 
         let syncStart = Date()
         let emptySteps = try await client.fetchAllTrajectorySteps(
@@ -4579,9 +4587,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
             knownStepCount: 0,
             isCloud: true
         )
+        let afterSync = box.snapshot()
         XCTAssertTrue(emptySteps.isEmpty)
-        XCTAssertEqual(box.directGetCalls, 3, "Negative-cached bare UUID must skip Direct OnePlatform GetConversation in 0ms")
-        XCTAssertEqual(box.relayStreamCalls, 2)
+        XCTAssertEqual(afterSync.get, 3, "Negative-cached bare UUID must skip Direct OnePlatform GetConversation in 0ms")
+        XCTAssertEqual(afterSync.relayStream, 2)
         XCTAssertLessThan(Date().timeIntervalSince(syncStart), 2.5)
 
         // 4. Empty-prompt startCascade skips Direct OnePlatform and negative-caches Desktop bare UUID,
@@ -4594,20 +4603,23 @@ final class AntigravityCompatibilityTests: XCTestCase {
             isCloud: true
         )
         XCTAssertEqual(emptyStarted, bareStartedUuid)
-        XCTAssertEqual(box.directStartCalls, 2)
+        XCTAssertEqual(box.snapshot().start, 2)
+    }
 
-        let store = AntigravitySessionStore.makeESDDVerificationStore()
+    @MainActor
+    func testEmptyCloudProjectDraftStaysLazyUntilFirstSend() async throws {
+        let store = AntigravitySessionStore.makeLiveStore()
         store.isVerificationMode = false
         store.hasPairedBackend = true
         store.isLiveBackendConnected = true
-        store.rpcClient = client
         let cloudProj = ProjectWorkspace(
             id: "venciallee/PocketAntigravity",
             name: "venciallee/PocketAntigravity",
+            pathDisplay: "cloud://venciallee/PocketAntigravity",
             workspaceUri: "cloud://venciallee/PocketAntigravity",
-            branchName: "main",
+            runtime: .cloud,
             hostName: "Antigravity Cloud",
-            isCloud: true,
+            activeBranch: "main",
             cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
         )
         store.projects = [cloudProj]
