@@ -1257,7 +1257,14 @@ extension AntigravitySessionStore {
         // `kmpEngine` may already be instantiated while its internal `activeClient()` is still `null`.
         // Treat pre-handshake cold starts as connecting/cached-only so we never clear `isLoadingSteps`
         // with a fake empty `[]` return before the network connection finishes.
-        let hasReadyRemoteClient = rpcClient != nil || (kmpEngine != nil && isLiveBackendConnected)
+        let canReachCloudViaKmp = kmpEngine != nil
+            && activeHost.channel == .cloudRelay
+            && initialSummaryIsCloud
+            && hasPairedBackend
+            && !isActivelyConnectingNow
+        let hasReadyRemoteClient = rpcClient != nil
+            || (kmpEngine != nil && isLiveBackendConnected)
+            || canReachCloudViaKmp
         let storeRef = projectionStore
 
         if isBrandNewEmptySession && isKnownOfflineTarget {
