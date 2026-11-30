@@ -838,9 +838,10 @@ extension AntigravitySessionStore {
                         merged.originHostName = existing.originHostName
                     }
 
+                    let rawDecodedStatus = decoded.status
                     if let optimisticExpiry = optimisticActiveUntilByCascadeId[cid],
                        optimisticExpiry > now,
-                       merged.status != .waiting && merged.status != .blocked && merged.status != .error {
+                       merged.status != .waiting && merged.status != .blocked && merged.status != .error && merged.status != .cancelled {
                         merged.status = .inProgress
                     }
 
@@ -848,7 +849,13 @@ extension AntigravitySessionStore {
                     merged.lastUserViewTime = latestViewed
 
                     let stepCountAdvanced = merged.stepCount > prevStepCount
+                    let rawLeftActiveRun = (existing.status == .inProgress || existing.status == .pending)
+                        && rawDecodedStatus != .inProgress
+                        && rawDecodedStatus != .pending
                     let statusChanged = merged.status != existing.status
+                        || rawDecodedStatus == .error
+                        || rawDecodedStatus == .cancelled
+                        || rawLeftActiveRun
                     let timestampAdvanced = decoded.updatedAt.timeIntervalSince(existing.updatedAt) > 0.5
                     let isActivelyRunningOrWaiting = merged.status == .inProgress
                         || merged.status == .pending
@@ -883,7 +890,9 @@ extension AntigravitySessionStore {
                         isUnread: merged.isUnread
                     )
                     summaries[idx] = merged
-                    if cid == activeCascadeId && (stepCountAdvanced || statusChanged || (timestampAdvanced && isActivelyRunningOrWaiting)) {
+                    let existingLoadedCount = stepsByCascadeId[cid]?.count ?? 0
+                    let hasUnfetchedSteps = merged.stepCount > existingLoadedCount
+                    if cid == activeCascadeId && (stepCountAdvanced || hasUnfetchedSteps || statusChanged || (timestampAdvanced && isActivelyRunningOrWaiting)) {
                         activeChatNeedsStepSync = true
                     }
                 } else {
@@ -1007,29 +1016,25 @@ extension AntigravitySessionStore {
         if remoteSteps.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
             return (.waiting, false)
         }
-        if remoteSteps.contains(where: { $0.status == .inProgress || $0.status == .pending }) {
+        if remoteSteps.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
             return (.inProgress, true)
+        }
+        let terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(in: remoteSteps)
+        if terminalTurnStatus == .error {
+            return (.error, false)
+        }
+        if terminalTurnStatus == .cancelled {
+            return (.cancelled, false)
         }
         if let lastStep = remoteSteps.last, (lastStep.status == .error || lastStep.status == .cancelled) {
             return (lastStep.status, false)
         }
 
-        let lastUserIdx = remoteSteps.lastIndex(where: { $0.type == .userInput })
-        let turnTail: ArraySlice<CascadeStep> = {
-            if let lastUserIdx {
-                return remoteSteps[(lastUserIdx + 1)...]
-            }
-            return remoteSteps[...]
-        }()
-        let hasCompletedAssistantReply = turnTail.contains { step in
-            (step.type == .plannerResponse || step.type == .notifyUser)
-                && step.status == .done
-                && !(step.plannerResponse?.response ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        let hasCompletedAssistantReply = (terminalTurnStatus == .done)
         let lastVisible = remoteSteps.last(where: { $0.hasRenderableChatContent }) ?? remoteSteps.last
         let endsMidTurn: Bool = {
             guard let lastVisible else { return remoteSteps.isEmpty }
-            if lastVisible.status == .error || lastVisible.status == .cancelled {
+            if lastVisible.isErrorMessageStep || lastVisible.status == .error || lastVisible.status == .cancelled {
                 return false
             }
             switch lastVisible.type {

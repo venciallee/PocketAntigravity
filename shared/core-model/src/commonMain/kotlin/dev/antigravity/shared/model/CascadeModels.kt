@@ -279,15 +279,42 @@ public data class CascadeStep(
             (type == CortexStepType.UNSPECIFIED &&
                 rawTypeName?.uppercase()?.contains("ERROR_MESSAGE") == true)
 
+    public val isInternalHousekeepingStep: Boolean
+        get() {
+            if (status == CortexStepStatus.WAITING ||
+                status == CortexStepStatus.BLOCKED ||
+                requestedInteraction != null ||
+                isErrorMessageStep
+            ) {
+                return false
+            }
+            if (type == CortexStepType.CHECKPOINT ||
+                type == CortexStepType.EPHEMERAL_MESSAGE ||
+                type == CortexStepType.CONVERSATION_HISTORY ||
+                type == CortexStepType.CODE_ACKNOWLEDGEMENT ||
+                type == CortexStepType.KNOWLEDGE_ARTIFACTS
+            ) {
+                return true
+            }
+            if (type == CortexStepType.UNSPECIFIED) {
+                if (isInternalHousekeepingRawTypeName(rawTypeName)) return true
+                if (isInternalSystemMessageEnvelope(fallbackSummary)) return true
+            }
+            return false
+        }
+
     public val isUnrecognizedForwardStep: Boolean
         get() = type == CortexStepType.UNSPECIFIED &&
             !isErrorMessageStep &&
+            !isInternalHousekeepingStep &&
             (!rawTypeName.isNullOrBlank() || !fallbackSummary.isNullOrBlank())
 
     public val hasRenderableChatContent: Boolean
         get() {
             if (status == CortexStepStatus.WAITING || requestedInteraction != null) return true
-            if (isErrorMessageStep || isUnrecognizedForwardStep) return true
+            if (isErrorMessageStep) return true
+            if (isInternalHousekeepingStep) return false
+            if (isUnrecognizedForwardStep) return true
             if (voiceSummary != null || subagent != null || dynamicWorkflow != null ||
                 swarmBoard != null || mcpToolCall != null
             ) {
@@ -321,6 +348,139 @@ public data class CascadeStep(
                 else -> !plannerResponse?.response.isNullOrBlank()
             }
         }
+
+    public fun formatErrorDebugInfo(): String = buildString {
+        if (cascadeId.isNotBlank()) {
+            append("Trajectory ID: ").append(cascadeId).append('\n')
+            append("Error ID: ").append(cascadeId).append('-').append(stepIndex).append('\n')
+        }
+        errorMessage?.errorCode?.trim()?.takeIf { it.isNotEmpty() }?.let { code ->
+            append("Error Code: ").append(code).append('\n')
+        }
+        val primary = listOf(errorMessage?.message, fallbackSummary, plannerResponse?.response)
+            .firstNotNullOfOrNull { it?.trim()?.removePrefix("⚠️")?.trim()?.takeIf(String::isNotEmpty) }
+        if (!primary.isNullOrEmpty()) {
+            append("Message: ").append(primary).append('\n')
+        }
+        errorMessage?.detail?.trim()?.takeIf { it.isNotEmpty() && it != primary }?.let { detail ->
+            append("\n").append(detail)
+        }
+    }.trim()
+
+    public companion object {
+        public fun isInternalHousekeepingRawTypeName(rawTypeName: String?): Boolean {
+            val upper = rawTypeName?.trim()?.uppercase().orEmpty()
+            if (upper.isEmpty()) return false
+            return upper.contains("CHECKPOINT") ||
+                upper.contains("EPHEMERAL_MESSAGE") ||
+                upper.contains("SYSTEM_MESSAGE") ||
+                upper.contains("SYSTEM_PROMPT") ||
+                upper.contains("INTERNAL_MESSAGE") ||
+                upper.contains("CONVERSATION_HISTORY") ||
+                upper.contains("CODE_ACKNOWLEDGEMENT") ||
+                upper.contains("COMMAND_STATUS") ||
+                upper.contains("KNOWLEDGE_ARTIFACTS") ||
+                upper.contains("METADATA")
+        }
+
+        public fun isInternalSystemMessageEnvelope(summary: String?): Boolean {
+            val trimmed = summary?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            val lower = trimmed.lowercase()
+            return lower.startsWith("[message]") &&
+                (lower.contains("sender=system") || lower.contains("priority=message_priority_"))
+        }
+
+        /**
+         * Returns the terminal status (`.ERROR`, `.CANCELLED`, or `.DONE`) of the latest turn
+         * (steps after the last `USER_INPUT`), ignoring trailing internal housekeeping steps.
+         * Returns `null` if the latest turn is still in progress, waiting, or has no terminal outcome.
+         */
+        public fun latestTurnTerminalStatus(steps: List<CascadeStep>): CortexStepStatus? {
+            if (steps.isEmpty()) return null
+            if (steps.any {
+                    it.status == CortexStepStatus.IN_PROGRESS ||
+                        (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox) ||
+                        it.status == CortexStepStatus.WAITING ||
+                        it.status == CortexStepStatus.BLOCKED
+                }
+            ) {
+                return null
+            }
+            val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
+            val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
+            val meaningfulTail = turnTail.filter { !it.isInternalHousekeepingStep }
+            val lastMeaningful = meaningfulTail.lastOrNull() ?: return null
+            if (lastMeaningful.isErrorMessageStep || lastMeaningful.status == CortexStepStatus.ERROR) {
+                return CortexStepStatus.ERROR
+            }
+            if (lastMeaningful.status == CortexStepStatus.CANCELLED) {
+                return CortexStepStatus.CANCELLED
+            }
+            if ((lastMeaningful.type == CortexStepType.PLANNER_RESPONSE ||
+                    lastMeaningful.type == CortexStepType.NOTIFY_USER) &&
+                lastMeaningful.status == CortexStepStatus.DONE &&
+                !lastMeaningful.plannerResponse?.response.isNullOrBlank()
+            ) {
+                return CortexStepStatus.DONE
+            }
+            return null
+        }
+
+        public fun hasTerminalTurnOutcome(steps: List<CascadeStep>): Boolean =
+            latestTurnTerminalStatus(steps) != null
+
+        /**
+         * Returns `true` only when [errorStepIndex] is the latest renderable non-housekeeping step
+         * in [steps] and represents an error step, so only the trailing error card displays a Retry CTA.
+         */
+        public fun canRetryErrorStep(steps: List<CascadeStep>, errorStepIndex: Int): Boolean {
+            val lastRenderable = steps.lastOrNull { it.hasRenderableChatContent } ?: return false
+            return lastRenderable.stepIndex == errorStepIndex &&
+                (lastRenderable.isErrorMessageStep || lastRenderable.status == CortexStepStatus.ERROR)
+        }
+
+        /**
+         * Resolves the retry prompt to send via `SendUserCascadeMessage` when retrying a terminated error turn:
+         * - If the error occurred immediately after a `USER_INPUT` with no substantive agent work in between,
+         *   re-sends the user's exact prompt so the model directly answers the failed turn.
+         * - If the agent had already executed substantive steps/prose before failing mid-turn (or no user
+         *   prompt exists), sends `"Continue"` so the agent resumes without restarting from scratch.
+         */
+        public fun resolveErrorTurnRetryPrompt(steps: List<CascadeStep>, errorStepIndex: Int): String {
+            val errorPos = steps.indexOfLast { it.stepIndex == errorStepIndex }
+            val searchLimit = if (errorPos >= 0) errorPos else steps.size
+            val prefix = steps.subList(0, searchLimit)
+            val lastUserIdx = prefix.indexOfLast { it.type == CortexStepType.USER_INPUT }
+            if (lastUserIdx < 0) return "Continue"
+            val userText = prefix[lastUserIdx].userInput?.trim().orEmpty()
+            if (userText.isEmpty()) return "Continue"
+            val between = prefix.subList(lastUserIdx + 1, prefix.size)
+            val hasSubstantiveProgress = between.any { step ->
+                if (step.isInternalHousekeepingStep || step.isErrorMessageStep) return@any false
+                when (step.type) {
+                    CortexStepType.PLANNER_RESPONSE, CortexStepType.NOTIFY_USER ->
+                        !step.plannerResponse?.response.isNullOrBlank()
+                    CortexStepType.CODE_ACTION,
+                    CortexStepType.RUN_COMMAND,
+                    CortexStepType.VIEW_FILE,
+                    CortexStepType.VIEW_CONTENT_CHUNK,
+                    CortexStepType.SEARCH,
+                    CortexStepType.LIST_DIRECTORY,
+                    CortexStepType.SUBAGENT_INVOCATION,
+                    CortexStepType.DYNAMIC_WORKFLOW,
+                    CortexStepType.SWARM_BOARD,
+                    CortexStepType.MCP_TOOL_CALL,
+                    CortexStepType.BROWSER_SUBAGENT,
+                    CortexStepType.READ_URL_CONTENT,
+                    CortexStepType.GENERATE_IMAGE,
+                    -> true
+                    else -> false
+                }
+            }
+            return if (hasSubstantiveProgress) "Continue" else userText
+        }
+    }
 }
 
 public sealed interface CascadeDisplayItem {

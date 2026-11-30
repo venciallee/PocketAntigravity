@@ -2990,16 +2990,7 @@ extension AntigravityRPCClient {
     }
 
     private static func isHousekeepingRawTypeName(_ rawTypeName: String?) -> Bool {
-        let upper = (rawTypeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !upper.isEmpty else { return false }
-        return upper.contains("CHECKPOINT")
-            || upper.contains("EPHEMERAL_MESSAGE")
-            || upper.contains("CONVERSATION_HISTORY")
-            || upper.contains("CODE_ACKNOWLEDGEMENT")
-            || upper.contains("COMMAND_STATUS")
-            || upper.contains("KNOWLEDGE_ARTIFACTS")
-            || upper.contains("SYSTEM_PROMPT")
-            || upper.contains("METADATA")
+        CascadeStep.isInternalHousekeepingRawTypeName(rawTypeName)
     }
 
     private static func mergeRepairedStep(current: CascadeStep, matched: CascadeStep) -> CascadeStep {

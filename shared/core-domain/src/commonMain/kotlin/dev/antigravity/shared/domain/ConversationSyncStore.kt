@@ -439,7 +439,10 @@ public class ConversationSyncStore(
         val waitingStep = steps.lastOrNull {
             it.status == CortexStepStatus.WAITING || it.status == CortexStepStatus.BLOCKED
         }
-        val hasInProgressStep = steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
+        val hasInProgressStep = steps.any {
+            it.status == CortexStepStatus.IN_PROGRESS ||
+                (it.status == CortexStepStatus.PENDING && !it.isQueuedInOutbox)
+        }
         val upperRun = runStatus?.uppercase().orEmpty()
         val parsedRunStatus: CortexStepStatus? = when {
             upperRun.contains("WAITING") || upperRun.contains("BLOCKED") -> CortexStepStatus.WAITING
@@ -450,23 +453,17 @@ public class ConversationSyncStore(
             else -> null
         }
 
+        val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
         val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
-        val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
-        val hasCompletedAssistantReply = turnTail.any { step ->
-            (step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER) &&
-                step.status == CortexStepStatus.DONE &&
-                !step.plannerResponse?.response.isNullOrBlank()
-        }
-        val endsWithPendingUserTurn = lastUserIdx >= 0 && !hasCompletedAssistantReply &&
-            steps.lastOrNull()?.status != CortexStepStatus.ERROR &&
-            steps.lastOrNull()?.status != CortexStepStatus.CANCELLED
+        val endsWithPendingUserTurn = lastUserIdx >= 0 && terminalTurnStatus == null
 
         val resolvedStatus = when {
             waitingStep != null -> CortexStepStatus.WAITING
             hasInProgressStep -> CortexStepStatus.IN_PROGRESS
+            terminalTurnStatus == CortexStepStatus.ERROR -> CortexStepStatus.ERROR
+            terminalTurnStatus == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
             parsedRunStatus != null -> parsedRunStatus
-            steps.lastOrNull()?.status == CortexStepStatus.ERROR -> CortexStepStatus.ERROR
-            steps.lastOrNull()?.status == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
+            terminalTurnStatus == CortexStepStatus.DONE -> CortexStepStatus.DONE
             endsWithPendingUserTurn -> null
             steps.isNotEmpty() -> CortexStepStatus.DONE
             else -> null

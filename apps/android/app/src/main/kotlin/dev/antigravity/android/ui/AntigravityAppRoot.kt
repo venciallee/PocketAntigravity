@@ -78,8 +78,10 @@ import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.domain.EsddVerificationFixtures
 import dev.antigravity.shared.model.AppAppearanceMode
 import dev.antigravity.shared.model.AppThemePreset
+import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.RemoteHostInstance
@@ -309,6 +311,7 @@ fun AntigravityAppRoot(
         activeChatRouteId,
         activeChatSummary?.stepCount,
         activeChatSummary?.status,
+        activeChatSummary?.updatedAtEpochMs,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
         if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
@@ -316,12 +319,20 @@ fun AntigravityAppRoot(
         if (!connectionState.isConnected && !hasAnyReachableRelayHost) return@LaunchedEffect
         val summary = activeChatSummary ?: return@LaunchedEffect
         if (coordinator.chatState.value.isLoadingSteps) return@LaunchedEffect
-        val loadedCount = coordinator.chatState.value.stepsByCascadeId[cid]?.size ?: 0
-        val summaryIsActiveOrWaiting = summary.status == CortexStepStatus.IN_PROGRESS ||
+        val loadedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
+        val loadedCount = loadedSteps.size
+        val summaryIsActiveOrTerminalFailure = summary.status == CortexStepStatus.IN_PROGRESS ||
             summary.status == CortexStepStatus.PENDING ||
             summary.status == CortexStepStatus.WAITING ||
-            summary.status == CortexStepStatus.BLOCKED
-        if (summary.stepCount <= loadedCount && !summaryIsActiveOrWaiting) return@LaunchedEffect
+            summary.status == CortexStepStatus.BLOCKED ||
+            summary.status == CortexStepStatus.ERROR ||
+            summary.status == CortexStepStatus.CANCELLED
+        val pendingTurnWithoutOutcome = loadedSteps.isNotEmpty() &&
+            !CascadeStep.hasTerminalTurnOutcome(loadedSteps) &&
+            loadedSteps.any { it.type == CortexStepType.USER_INPUT }
+        if (summary.stepCount <= loadedCount && !summaryIsActiveOrTerminalFailure && !pendingTurnWithoutOutcome) {
+            return@LaunchedEffect
+        }
         val resolvedIsCloud = isCloudConversation(cid, summary)
         runCatching {
             coordinator.syncSteps(

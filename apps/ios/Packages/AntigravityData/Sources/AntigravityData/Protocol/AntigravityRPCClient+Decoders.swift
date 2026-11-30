@@ -34,7 +34,15 @@ extension AntigravityRPCClient {
         if upper.contains("MCP") { return .mcpToolCall }
         if upper.contains("ERROR_MESSAGE") { return .errorMessage }
         if upper.contains("CHECKPOINT") { return .checkpoint }
-        if upper.contains("EPHEMERAL_MESSAGE") { return .ephemeralMessage }
+        if upper.contains("EPHEMERAL_MESSAGE")
+            || upper.contains("SYSTEM_MESSAGE")
+            || upper.contains("SYSTEM_PROMPT")
+            || upper.contains("INTERNAL_MESSAGE") {
+            return .ephemeralMessage
+        }
+        if upper.contains("CONVERSATION_HISTORY") { return .conversationHistory }
+        if upper.contains("CODE_ACKNOWLEDGEMENT") { return .codeAcknowledgement }
+        if upper.contains("KNOWLEDGE_ARTIFACTS") { return .knowledgeArtifacts }
         if upper.contains("CODE_ACTION")
             || upper.contains("REPLACE_FILE")
             || upper.contains("MULTI_REPLACE_FILE")
@@ -958,12 +966,11 @@ extension AntigravityRPCClient {
         if stepType == .unspecified {
             let ignoredHousekeeping: Set<String> = [
                 "CORTEX_STEP_TYPE_UNSPECIFIED",
-                "UNSPECIFIED",
-                "CORTEX_STEP_TYPE_CHECKPOINT",
-                "CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE",
-                "CORTEX_STEP_TYPE_CONVERSATION_HISTORY"
+                "UNSPECIFIED"
             ]
-            if let rawStr = rawTypeInputString, !ignoredHousekeeping.contains(rawStr.uppercased()) {
+            if let rawStr = rawTypeInputString,
+               !ignoredHousekeeping.contains(rawStr.uppercased()),
+               !CascadeStep.isInternalHousekeepingRawTypeName(rawStr) {
                 rawTypeName = rawStr
             } else if let rawInt = rawTypeInputInt, rawInt > 0 {
                 rawTypeName = "STEP_TYPE_\(rawInt)"

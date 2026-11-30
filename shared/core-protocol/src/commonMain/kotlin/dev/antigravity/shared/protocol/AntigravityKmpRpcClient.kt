@@ -3178,18 +3178,8 @@ public class AntigravityKmpRpcClient(
         else -> false
     }
 
-    private fun isHousekeepingRawTypeName(rawTypeName: String?): Boolean {
-        val upper = rawTypeName?.trim()?.uppercase().orEmpty()
-        if (upper.isEmpty()) return false
-        return upper.contains("CHECKPOINT") ||
-            upper.contains("EPHEMERAL_MESSAGE") ||
-            upper.contains("CONVERSATION_HISTORY") ||
-            upper.contains("CODE_ACKNOWLEDGEMENT") ||
-            upper.contains("COMMAND_STATUS") ||
-            upper.contains("KNOWLEDGE_ARTIFACTS") ||
-            upper.contains("SYSTEM_PROMPT") ||
-            upper.contains("METADATA")
-    }
+    private fun isHousekeepingRawTypeName(rawTypeName: String?): Boolean =
+        CascadeStep.isInternalHousekeepingRawTypeName(rawTypeName)
 
     private fun mergeRepairedStep(current: CascadeStep, matched: CascadeStep): CascadeStep {
         var updated = current

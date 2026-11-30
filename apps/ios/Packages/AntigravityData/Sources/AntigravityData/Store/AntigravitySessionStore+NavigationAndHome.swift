@@ -463,7 +463,17 @@ extension AntigravitySessionStore {
 
     public var isCascadeStreaming: Bool {
         let hasQueuedOutbox = activeSteps.contains(where: \.isQueuedInOutbox)
+        if activeSteps.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
+            return true
+        }
+        let terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(in: activeSteps)
+        if terminalTurnStatus == .error || terminalTurnStatus == .cancelled {
+            return false
+        }
         if let summary = activeSummary {
+            if summary.status == .error || summary.status == .cancelled || summary.status == .waiting || summary.status == .blocked {
+                return false
+            }
             if summary.status == .pending {
                 if !isSummaryHostOnline(summary)
                     || activeSteps.isEmpty
@@ -479,14 +489,12 @@ extension AntigravitySessionStore {
                 return !activeSteps.isEmpty && !hasQueuedOutbox
             }
         }
-        if activeSteps.contains(where: { $0.status == .inProgress || ($0.status == .pending && !$0.isQueuedInOutbox) }) {
-            return true
-        }
         if let optimisticUntil = optimisticActiveUntilByCascadeId[activeCascadeId],
            optimisticUntil > Date(),
            !activeSteps.isEmpty,
            !hasQueuedOutbox,
-           lastFailedSendByCascadeId[activeCascadeId] == nil {
+           lastFailedSendByCascadeId[activeCascadeId] == nil,
+           !CascadeStep.hasTerminalTurnOutcome(in: activeSteps) {
             return true
         }
         return false
