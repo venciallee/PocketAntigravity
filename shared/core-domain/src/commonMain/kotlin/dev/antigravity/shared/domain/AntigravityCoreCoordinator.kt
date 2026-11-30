@@ -918,7 +918,8 @@ public class AntigravityCoreCoordinator(
                                         // Reactive gap catch-up: if the stream reports a higher totalLength than delivered
                                         // OR flips runStatus to terminal (IDLE/ERROR/CANCELLED) while the latest turn still
                                         // has no reply or error step, immediately pull the missing tail steps.
-                                        val hasStepGap = update.totalLength != null && update.totalLength > effectiveSteps.size
+                                        val reportedTotalLength = update.totalLength
+                                        val hasStepGap = reportedTotalLength != null && reportedTotalLength > effectiveSteps.size
                                         val terminalRunWithoutOutcome = isTerminalRunStatusString(update.runStatus) &&
                                             !CascadeStep.hasTerminalTurnOutcome(effectiveSteps) &&
                                             effectiveSteps.any { it.type == CortexStepType.USER_INPUT }
@@ -933,7 +934,7 @@ public class AntigravityCoreCoordinator(
                                                     isCloud = resolvedIsCloud,
                                                     targetUuid = targetUuid,
                                                     knownStepCount = maxOf(
-                                                        update.totalLength ?: 0,
+                                                        reportedTotalLength ?: 0,
                                                         conversationSyncStore.state.value.summaries
                                                             .firstOrNull { it.cascadeId == cascadeId }?.stepCount ?: 0,
                                                     ),
