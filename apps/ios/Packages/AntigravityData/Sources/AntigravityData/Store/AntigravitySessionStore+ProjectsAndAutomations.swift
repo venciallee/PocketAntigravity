@@ -238,6 +238,13 @@ extension AntigravitySessionStore {
             return optimisticId
         }
 
+        // Keep empty Cloud drafts lazy (`cas-*`) until the user submits their first prompt/photo,
+        // matching Android `createLocalDraftConversation` so the first Send dispatches via atomic
+        // 1-hop `tryStartAndSendDirectCloudCascade` instead of eagerly falling back to a bare Mac Relay UUID.
+        if isCloudProj {
+            return optimisticId
+        }
+
         let clientRef = rpcClient
         let engineRef = kmpEngine
         let modelId = selectedModelConfig.modelId

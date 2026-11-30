@@ -1141,17 +1141,22 @@ public object DirectOnePlatformCodec {
         workspaceUris: List<String> = emptyList(),
         title: String? = null,
         clientMessageId: String? = null,
+        includeConfigOverrides: Boolean = true,
     ): ByteArray {
-        val configOverrides = encodeConfigOverrides(
-            modelId = modelId,
-            isModelAlias = isModelAlias,
-            permissionPreset = permissionPreset,
-        )
+        val configOverrides = if (includeConfigOverrides) {
+            encodeConfigOverrides(
+                modelId = modelId,
+                isModelAlias = isModelAlias,
+                permissionPreset = permissionPreset,
+            )
+        } else {
+            ByteArray(0)
+        }
         return ProtoWriter().apply {
             writeStringField(2, initialPrompt)
             for (uri in workspaceUris) {
-                val cleaned = uri.trim().removePrefix("file://")
-                if (cleaned.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(uri)) {
+                val cleaned = ProtobufStepCodec.sanitizeDirectCloudWorkspaceUri(uri)
+                if (cleaned != null) {
                     writeStringField(4, cleaned)
                 }
             }
@@ -1181,12 +1186,17 @@ public object DirectOnePlatformCodec {
         isModelAlias: Boolean = false,
         deliveryStrategy: Int = 0,
         clientMessageId: String? = null,
+        includeConfigOverrides: Boolean = true,
     ): ByteArray {
-        val configOverrides = encodeConfigOverrides(
-            modelId = modelId,
-            isModelAlias = isModelAlias,
-            permissionPreset = null,
-        )
+        val configOverrides = if (includeConfigOverrides) {
+            encodeConfigOverrides(
+                modelId = modelId,
+                isModelAlias = isModelAlias,
+                permissionPreset = null,
+            )
+        } else {
+            ByteArray(0)
+        }
         return ProtoWriter().apply {
             writeStringField(1, cascadeId)
             writeStringField(2, messageText)
@@ -1224,12 +1234,13 @@ public object DirectOnePlatformCodec {
     ): ByteArray {
         val modelEnum = if (!isModelAlias && !modelId.isNullOrBlank()) {
             ProtobufStepCodec.modelEnumNumber(JsonStepAndSummaryDecoder.normalizeProtoModelEnum(modelId))
+                ?.takeIf { ProtobufStepCodec.isValidDirectOnePlatformModelEnum(it) }
         } else {
             null
         }
         val presetEnum = permissionPresetEnumNumber(permissionPreset)
         return ProtoWriter().apply {
-            if (modelEnum != null && modelEnum > 0) writeInt32Field(1, modelEnum)
+            if (modelEnum != null) writeInt32Field(1, modelEnum)
             if (presetEnum > 0) writeInt32Field(4, presetEnum)
         }.toByteArray()
     }

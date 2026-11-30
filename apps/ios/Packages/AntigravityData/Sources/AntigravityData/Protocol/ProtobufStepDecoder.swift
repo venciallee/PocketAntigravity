@@ -620,6 +620,35 @@ public enum ProtobufStepCodec {
         DirectOnePlatformCodec.encodeDeleteTriggerRequest(triggerId: triggerId)
     }
 
+    /// Synthetic fallback UI model enum tags (`401..413`, e.g. `MODEL_GOOGLE_GEMINI_4_NEON`) are local
+    /// display placeholders and NOT valid Google `exa.codeium_common_pb.Model` wire numbers on
+    /// `aicode.clients6.google.com` (which expects server `MODEL_PLACEHOLDER_M*` = `1000+N` or `246..342`).
+    public static func isValidDirectOnePlatformModelEnum(_ protoInt: Int) -> Bool {
+        protoInt > 0 && !(400...499).contains(protoInt)
+    }
+
+    public static func sanitizeDirectCloudWorkspaceUri(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !AntigravityCloudDetector.isGenericContainerURI(trimmed) else {
+            return nil
+        }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("cloud://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("http://")
+            || lower.hasPrefix("antigravity-cloud://")
+            || lower.hasPrefix("antigravity-remote://")
+            || lower.hasPrefix("jetski://")
+            || lower.hasPrefix("attachment://")
+            || lower.hasPrefix("antigravity://") {
+            return nil
+        }
+        let cleaned = trimmed.hasPrefix("file://")
+            ? String(trimmed.dropFirst("file://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmed
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     /// Encodes `google.gca.aicode.v1alpha.StartCascadeRequest`:
     /// `initial_prompt = 2`, `workspace_uris = 4`, `config_overrides (model=1) = 6`, `project_id = 9`, `media = 11`.
     public static func encodeStartCascadeRequest(
@@ -627,16 +656,22 @@ public enum ProtobufStepCodec {
         workspaceUris: [String] = [],
         projectId: String? = nil,
         modelProtoName: String? = nil,
-        media: [DirectCloudMediaItem] = []
+        media: [DirectCloudMediaItem] = [],
+        includeConfigOverrides: Bool = true
     ) -> Data {
         var out = Data()
         if let initialPrompt, !initialPrompt.isEmpty {
             appendProtoString(&out, field: 2, value: initialPrompt)
         }
-        for uri in workspaceUris where !uri.isEmpty {
-            appendProtoString(&out, field: 4, value: uri)
+        for uri in workspaceUris {
+            if let cleaned = sanitizeDirectCloudWorkspaceUri(uri) {
+                appendProtoString(&out, field: 4, value: cleaned)
+            }
         }
-        if let modelName = modelProtoName, let modelInt = modelEnumInt(fromProtoName: modelName) {
+        if includeConfigOverrides,
+           let modelName = modelProtoName,
+           let modelInt = modelEnumInt(fromProtoName: modelName),
+           isValidDirectOnePlatformModelEnum(modelInt) {
             var overrides = Data()
             appendProtoVarint(&overrides, field: 1, value: UInt64(modelInt))
             appendProtoBytes(&out, field: 6, value: overrides)
@@ -674,12 +709,16 @@ public enum ProtobufStepCodec {
         cascadeId: String,
         messageText: String,
         modelProtoName: String? = nil,
-        media: [DirectCloudMediaItem] = []
+        media: [DirectCloudMediaItem] = [],
+        includeConfigOverrides: Bool = true
     ) -> Data {
         var out = Data()
         appendProtoString(&out, field: 1, value: cascadeId)
         appendProtoString(&out, field: 2, value: messageText)
-        if let modelName = modelProtoName, let modelInt = modelEnumInt(fromProtoName: modelName) {
+        if includeConfigOverrides,
+           let modelName = modelProtoName,
+           let modelInt = modelEnumInt(fromProtoName: modelName),
+           isValidDirectOnePlatformModelEnum(modelInt) {
             var overrides = Data()
             appendProtoVarint(&overrides, field: 1, value: UInt64(modelInt))
             appendProtoBytes(&out, field: 7, value: overrides)

@@ -53,11 +53,11 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// Keep raw image bytes <= 900 KB so double Base64 encoding (`media[].inlineData` inside
-// JSON + outer JSPB `ProxyCommand` payload) stays well under gRPC's 4 MB message ceiling.
-private const val MAX_IMAGE_DIMENSION_PX = 1600
-private const val MAX_PASSTHROUGH_IMAGE_BYTES = 900 * 1024
-private const val MAX_ENCODED_IMAGE_BYTES = 900 * 1024
+// Keep raw image bytes <= 560 KB (1440px max edge) so multi-photo turns stay fast over
+// mobile cellular/Wi-Fi uplinks and well under gRPC's 4 MB message ceiling after Base64 framing.
+private const val MAX_IMAGE_DIMENSION_PX = 1440
+private const val MAX_PASSTHROUGH_IMAGE_BYTES = 560 * 1024
+private const val MAX_ENCODED_IMAGE_BYTES = 560 * 1024
 private const val MAX_GENERIC_FILE_BYTES = 8 * 1024 * 1024
 
 private val MODEL_EFFORT_SUFFIXES = listOf(
@@ -200,7 +200,7 @@ private fun prepareImageBytes(rawBytes: ByteArray, preferredMime: String?): Prep
 
     try {
         var bestBytes: ByteArray? = null
-        for (quality in listOf(80, 68, 54, 42)) {
+        for (quality in listOf(76, 64, 52, 40)) {
             val out = ByteArrayOutputStream()
             if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
                 val candidate = out.toByteArray()
@@ -280,7 +280,9 @@ fun ComposerAttachmentsStrip(
                 val bitmap = remember(chip.id, chip.inlinePayload) {
                     runCatching {
                         val bytes = Base64.decode(chip.inlinePayload, Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        val thumbOpts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        (BitmapFactory.decodeByteArray(bytes, 0, bytes.size, thumbOpts)
+                            ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size))?.asImageBitmap()
                     }.getOrNull()
                 }
                 Box(

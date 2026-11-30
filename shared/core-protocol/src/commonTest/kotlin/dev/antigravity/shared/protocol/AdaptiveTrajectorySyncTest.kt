@@ -1,6 +1,8 @@
 package dev.antigravity.shared.protocol
 
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.RemoteConnectionChannel
@@ -4536,6 +4538,215 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(600, observedTotalLength)
             assertTrue(seenGetCandidates.any { it.contains(qualifiedDevboxId) })
             assertEquals(0, streamProxyHits)
+        }
+    }
+
+    @Test
+    fun testMessageSendLatencyGuardrailsDirectCloudSelfHealNegativeCacheAndProto3EmptyStream() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+
+            // 1. DirectOnePlatformCodec strips synthetic `cloud://` / `https://` URIs from field 4 and omits synthetic 401..413 model enums
+            val encodedStart = DirectOnePlatformCodec.encodeStartCascadeRequest(
+                initialPrompt = "这么多 Git 命令要显示吗",
+                modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                projectId = "a1b2c3d4-0002-4000-8000-000000000002-v2",
+                workspaceUris = listOf("cloud://venciallee/PocketAntigravity", "https://github.com/venciallee/PocketAntigravity"),
+            )
+            val encodedStartStr = encodedStart.decodeToString()
+            assertFalse(encodedStartStr.contains("cloud://"), "Synthetic cloud:// URI must never be emitted into workspace_uris")
+            assertFalse(encodedStartStr.contains("github.com"), "GitHub repo URL must never be emitted into workspace_uris")
+            assertEquals(401, ProtobufStepCodec.modelEnumInt("MODEL_GOOGLE_GEMINI_4_NEON"))
+            assertFalse(ProtobufStepCodec.isValidDirectOnePlatformModelEnum(401))
+            assertTrue(ProtobufStepCodec.isValidDirectOnePlatformModelEnum(1037))
+
+            val localPathStart = DirectOnePlatformCodec.encodeStartCascadeRequest(
+                initialPrompt = "Check local path",
+                modelId = "MODEL_PLACEHOLDER_M37",
+                workspaceUris = listOf("file:///workspace/app"),
+            )
+            assertTrue(localPathStart.decodeToString().contains("/workspace/app"))
+
+            val bareRelayUuid = "d2f5d693-52a0-48fb-8c68-9e083044fbcf"
+            val bareStartedUuid = "bb9e1273-4f12-4090-9f16-112233445566"
+            val createdDirectId = "v1/default/jetski_remote_agents_3p_devbox/99aa88bb-77cc-44dd-88ee-001122334455"
+            val invalidArgStatus = pbVarint(1, 3L) + pbStr(2, "Request contains an invalid argument.")
+
+            val mutex = kotlinx.coroutines.sync.Mutex()
+            var directStartCalls = 0
+            var directGetCalls = 0
+            var directSendCalls = 0
+            var relaySendCalls = 0
+            var relayStreamCalls = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        when (path.substringAfterLast('/')) {
+                            "EnsureEnvironment" -> {
+                                val ace = pbStr(1, "vm-fast-01") + pbVarint(2, 1L)
+                                val env = pbLen(3, ace) + pbVarint(4, 1L) // STARTING (not yet CONNECTED)
+                                respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "StartCascade" -> {
+                                val callNo = mutex.withLock {
+                                    directStartCalls += 1
+                                    directStartCalls
+                                }
+                                if (callNo == 1) {
+                                    // Simulate server rejecting configOverrides on attempt 1 -> client must self-heal without configOverrides
+                                    respond(invalidArgStatus, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                } else {
+                                    respond(pbStr(1, createdDirectId), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "GetConversation" -> {
+                                mutex.withLock { directGetCalls += 1 }
+                                respond(pbVarint(1, 5L) + pbStr(2, "Conversation not found"), HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "SendUserCascadeMessage" -> {
+                                mutex.withLock { directSendCalls += 1 }
+                                respond(pbVarint(1, 5L) + pbStr(2, "Conversation not found"), HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        val onlineJspb = """[[["mac-mini-1",["Mac Mini","2.34.0",true],1,[1740000000,0]]],1]"""
+                        respond(onlineJspb, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val reqText = bytes.decodeToString()
+                        when {
+                            reqText.contains("StartCascade") -> {
+                                val respJson = """{"cascadeId":"$bareStartedUuid"}"""
+                                val b64 = respJson.encodeToByteArray().toByteString().base64()
+                                respond("""[["$b64",[["content-type","application/json"]]],null]""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                            }
+                            reqText.contains("SendUserCascadeMessage") -> {
+                                mutex.withLock { relaySendCalls += 1 }
+                                val b64 = "{}".encodeToByteArray().toByteString().base64()
+                                respond("""[["$b64",[["content-type","application/json"]]],null]""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                            }
+                            else -> {
+                                val b64 = "{}".encodeToByteArray().toByteString().base64()
+                                respond("""[["$b64",[["content-type","application/json"]]],null]""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                            }
+                        }
+                    }
+                    path.endsWith("/StreamProxyCommand") -> {
+                        mutex.withLock { relayStreamCalls += 1 }
+                        // Proto3 JSON omits `totalLength: 0` on brand-new conversations (`{"update":{"mainTrajectoryUpdate":{}}}`)
+                        val proto3EmptyJson = """{"update":{"mainTrajectoryUpdate":{"stepsUpdate":{}}}}""".encodeToByteArray()
+                        val connectFrame = ByteArray(5 + proto3EmptyJson.size).also { buf ->
+                            buf[0] = 0
+                            val len = proto3EmptyJson.size
+                            buf[1] = ((len ushr 24) and 0xFF).toByte()
+                            buf[2] = ((len ushr 16) and 0xFF).toByte()
+                            buf[3] = ((len ushr 8) and 0xFF).toByte()
+                            buf[4] = (len and 0xFF).toByte()
+                            proto3EmptyJson.copyInto(buf, 5)
+                        }
+                        val b64 = connectFrame.toByteString().base64()
+                        respond(
+                            """[["$b64",[["content-type","application/connect+json"]]],null]""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "mac-mini-1",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/mac-mini-1",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 2. Atomic 1-hop StartCascade returns STARTING vmId immediately (<1s, no 2.4s sleep) and self-heals HTTP 400 configOverrides
+            val atomicStartMs = currentTimeMillis()
+            val created = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                message = "Fix slow send",
+                modelId = "MODEL_PLACEHOLDER_M99",
+                permissionPreset = AgentPermissionPreset.DEFAULT_POLICY,
+                cloudProjectId = "a1b2c3d4-0002-4000-8000-000000000002-v2",
+            )
+            assertEquals(createdDirectId, created)
+            assertEquals(2, directStartCalls, "HTTP 400 on configOverrides must self-heal via immediate 1x retry without configOverrides")
+            assertTrue(currentTimeMillis() - atomicStartMs < 2_000L, "EnsureEnvironment with STARTING vmId must return immediately without multi-second sleep")
+
+            // 3. Sending 2 inline photos to an unmapped Mac-Relay bare UUID probes tiny GetConversation(pageSize=1)
+            //    WITHOUT uploading multi-MB photo payloads to 404 endpoints, then negative-caches the UUID for 0ms subsequent operations!
+            val photo1 = ComposerAttachmentChip(
+                id = "p1",
+                kind = ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+                label = "photo-1.jpg",
+                targetUri = "attachment://photo/p1/photo-1.jpg",
+                mimeType = "image/jpeg",
+                inlinePayload = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=",
+            )
+            val photo2 = photo1.copy(id = "p2", label = "photo-2.jpg")
+            client.sendUserCascadeMessage(
+                cascadeId = bareRelayUuid,
+                message = "简化 Git 命令显示",
+                attachments = listOf(photo1, photo2),
+                modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                isCloud = true,
+            )
+            assertEquals(0, directSendCalls, "Multi-photo payload must NEVER be uploaded to 404 OnePlatform endpoints")
+            assertEquals(3, directGetCalls, "Lightweight GetConversation(pageSize=1) probes run once to detect missing bare UUID")
+            assertEquals(1, relaySendCalls, "Message must fall back cleanly to Desktop Relay")
+
+            // Subsequent send & step sync on the same bare UUID skip OnePlatform in 0ms (0 new directGetCalls / directSendCalls),
+            // AND StreamAgentStateUpdates with omitted proto3 `totalLength` settles immediately without a 12s timeout!
+            val syncStartMs = currentTimeMillis()
+            val emptySteps = client.fetchAllTrajectorySteps(
+                cascadeId = bareRelayUuid,
+                knownStepCount = 0,
+                isCloud = true,
+            )
+            val syncElapsedMs = currentTimeMillis() - syncStartMs
+            assertTrue(emptySteps.isEmpty())
+            assertEquals(3, directGetCalls, "Negative-cached bare UUID must make 0 additional Direct OnePlatform GetConversation calls")
+            assertEquals(2, relayStreamCalls, "Omitted proto3 totalLength=0 EOF probes canonical + legacy backend and settles authoritativeEmpty without legacy RPCs")
+            assertTrue(syncElapsedMs < 2_500L, "Proto3 omitted totalLength=0 stream must settle in <2.5s instead of 12s timeout (took ${syncElapsedMs}ms)")
+
+            // 4. Empty-prompt startCascade on Cloud skips Direct OnePlatform and negative-caches the returned Desktop bare UUID immediately
+            val emptyStartedId = client.startCascade(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                initialPrompt = "",
+                modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                cloudProjectId = "a1b2c3d4-0002-4000-8000-000000000002-v2",
+                isCloud = true,
+            )
+            assertEquals(bareStartedUuid, emptyStartedId)
+            assertEquals(2, directStartCalls, "Empty initialPrompt must skip Direct OnePlatform StartCascade")
+            client.sendUserCascadeMessage(
+                cascadeId = emptyStartedId,
+                message = "First message on Relay-started chat",
+                isCloud = true,
+            )
+            assertEquals(3, directGetCalls, "Relay-allocated bare UUID must skip OnePlatform 404 probes on very first send")
+            assertEquals(0, directSendCalls)
+            assertEquals(2, relaySendCalls)
         }
     }
 }

@@ -1171,15 +1171,16 @@ public enum DirectOnePlatformCodec: Sendable {
         aceVmId: String? = nil,
         workspaceUris: [String] = [],
         title: String? = nil,
-        clientMessageId: String? = nil
+        clientMessageId: String? = nil,
+        includeConfigOverrides: Bool = true
     ) -> Data {
-        let cfg = encodeConfigOverrides(modelId: modelId, isModelAlias: isModelAlias, permissionPreset: permissionPreset)
+        let cfg = includeConfigOverrides
+            ? encodeConfigOverrides(modelId: modelId, isModelAlias: isModelAlias, permissionPreset: permissionPreset)
+            : Data()
         var w = ProtoWriter()
         w.writeStringField(2, initialPrompt)
         for uri in workspaceUris {
-            let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleaned = trimmed.hasPrefix("file://") ? String(trimmed.dropFirst("file://".count)) : trimmed
-            if !cleaned.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(trimmed) {
+            if let cleaned = ProtobufStepCodec.sanitizeDirectCloudWorkspaceUri(uri) {
                 w.writeStringField(4, cleaned)
             }
         }
@@ -1209,9 +1210,12 @@ public enum DirectOnePlatformCodec: Sendable {
         modelId: String? = nil,
         isModelAlias: Bool = false,
         deliveryStrategy: Int = 0,
-        clientMessageId: String? = nil
+        clientMessageId: String? = nil,
+        includeConfigOverrides: Bool = true
     ) -> Data {
-        let cfg = encodeConfigOverrides(modelId: modelId, isModelAlias: isModelAlias, permissionPreset: nil)
+        let cfg = includeConfigOverrides
+            ? encodeConfigOverrides(modelId: modelId, isModelAlias: isModelAlias, permissionPreset: nil)
+            : Data()
         var w = ProtoWriter()
         w.writeStringField(1, cascadeId)
         w.writeStringField(2, messageText)
@@ -1252,7 +1256,8 @@ public enum DirectOnePlatformCodec: Sendable {
         var w = ProtoWriter()
         if !isModelAlias, let modelId, !modelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let norm = AntigravityRPCClient.normalizeProtoModelEnum(modelId)
-            if let num = ProtobufStepCodec.modelEnumNumber(for: norm), num > 0 {
+            if let num = ProtobufStepCodec.modelEnumNumber(for: norm),
+               ProtobufStepCodec.isValidDirectOnePlatformModelEnum(num) {
                 w.writeInt32Field(1, num)
             }
         }
