@@ -496,8 +496,11 @@ public struct RemotePairingViewController: View {
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .task {
-            if store.hasPairedBackend && !store.isVerificationMode && store.activeHost.channel == .cloudRelay {
-                await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
+            if store.hasPairedBackend
+                && !store.isVerificationMode
+                && !store.isConnectingToBackend
+                && store.activeHost.channel == .cloudRelay {
+                await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
             }
         }
         .onChange(of: externalScannerTrigger?.wrappedValue ?? false) { _, triggered in

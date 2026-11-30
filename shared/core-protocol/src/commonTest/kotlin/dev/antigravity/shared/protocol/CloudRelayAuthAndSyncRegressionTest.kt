@@ -1148,4 +1148,139 @@ class CloudRelayAuthAndSyncRegressionTest {
             )
         }
     }
+
+    @Test
+    fun testTransientExplicitProbeNeverPoisonsCacheOrSnapsBackToStaleOfflineHost() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSySETTINGS503FIX0000000000000000000"
+            val staleMiniUuid = "11111111-devstation-mini-v2"
+            val darkRayUuid = "22222222-fvtj-dark-ray-v2"
+            val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
+            var darkRayStatus = "ok"
+            var miniOnlineInList = false
+            var allDisconnectedInList = false
+            var darkRayProbeCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        val miniCode = if (miniOnlineInList && !allDisconnectedInList) 1 else 2
+                        val darkRayCode = if (allDisconnectedInList) 2 else 1
+                        respond(
+                            content = """[[["$staleMiniUuid",["devstation-mac-mini-local-swift-vapor","2.36.0-2",true],$miniCode,[1740000000,0]],["$darkRayUuid",["mbp01a2b3c-dark-ray","2.36.0-2",true],$darkRayCode,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val bodyText = request.body.toByteArray().decodeToString()
+                        when {
+                            bodyText.contains(staleMiniUuid) -> respond(
+                                content = boqUnregistered,
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                            bodyText.contains(darkRayUuid) -> {
+                                darkRayProbeCount += 1
+                                if (darkRayStatus == "504") {
+                                    respond(
+                                        content = "gateway timeout",
+                                        status = HttpStatusCode.GatewayTimeout,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                } else {
+                                    val payload = """{"workspaces":[],"trajectorySummaries":{}}"""
+                                    val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                                    respond(
+                                        content = """["$b64",[["content-type","application/json"]]]""",
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            else -> respond("", HttpStatusCode.NotFound)
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            // Client was originally saved pointing at the now-offline Mac mini, but cross-host handshake promotes dark-ray
+            val savedMiniHost = RemoteHostInstance(
+                instanceId = staleMiniUuid,
+                hostname = "devstation-mac-mini-local-swift-vapor",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$staleMiniUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = savedMiniHost,
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                resolvedInstanceUuid = staleMiniUuid,
+                httpClientOverride = HttpClient(engine),
+            )
+
+            // 1. Handshake cross-host promotes dark-ray and verifies it live
+            val handshake = client.verifyConnection(allowCrossHostFallback = true)
+            assertTrue(handshake.isSelectedHostOnline)
+            assertEquals(darkRayUuid, handshake.resolvedInstanceUuid)
+            val probesAfterHandshake = darkRayProbeCount
+
+            // 2. Passive Settings entry (verifyEndToEnd = false) skips redundant ProxyCommand on freshly verified dark-ray
+            darkRayStatus = "504"
+            val passiveProbe = client.probeHostReachability(allowCrossHostFallback = true, verifyEndToEnd = false)
+            assertTrue(passiveProbe.isSelectedHostOnline)
+            assertEquals(darkRayUuid, passiveProbe.activeRelayInstance?.uuid)
+            assertEquals(probesAfterHandshake, darkRayProbeCount, "Passive probe must respect 120s freshness window")
+
+            // 3. Explicit Refresh (verifyEndToEnd = true) hitting transient 504 on freshly verified dark-ray keeps it CONNECTED on strike 1
+            val explicitStrike1 = client.probeHostReachability(allowCrossHostFallback = true, verifyEndToEnd = true)
+            assertTrue(explicitStrike1.isSelectedHostOnline, "Freshly verified host must not flip offline on strike 1 transient 504")
+            assertEquals(
+                RelayInstanceStatus.CONNECTED,
+                explicitStrike1.availableRelayInstances.first { it.uuid == darkRayUuid }.status,
+            )
+
+            // 4. Unverified client hitting mixed zombie (DEFINITELY_OFFLINE) + transient 504 on sole live host throws HTTP 504
+            //    (NOT fake 503 No reachable) and prunes only the confirmed-dead zombie without poisoning dark-ray in cache.
+            miniOnlineInList = true
+            val coldClient = AntigravityKmpRpcClient(
+                host = savedMiniHost,
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                resolvedInstanceUuid = staleMiniUuid,
+                httpClientOverride = HttpClient(engine),
+            )
+            var thrownError: AntigravityRpcError.HttpError? = null
+            try {
+                coldClient.probeHostReachability(allowCrossHostFallback = true, verifyEndToEnd = true)
+            } catch (e: AntigravityRpcError.HttpError) {
+                thrownError = e
+            }
+            assertEquals(504, thrownError?.statusCode, "Transient-only probe failure must throw HTTP 504 instead of downgrading all hosts")
+            val cachedAfterTransient = coldClient.currentCachedRelayInstances()
+            assertEquals(
+                RelayInstanceStatus.DISCONNECTED,
+                cachedAfterTransient.first { it.uuid == staleMiniUuid }.status,
+                "Confirmed-dead zombie must still be downgraded in cache",
+            )
+            assertEquals(
+                RelayInstanceStatus.CONNECTED,
+                cachedAfterTransient.first { it.uuid == darkRayUuid }.status,
+                "Transiently timed-out live host must not be poisoned to DISCONNECTED in cache",
+            )
+
+            // 5. When all instances genuinely go offline in ListInstances, promoted client stays anchored on dark-ray
+            //    instead of snapping back to stale initial targetInstanceIdentifier (staleMiniUuid).
+            allDisconnectedInList = true
+            val allOfflineProbe = client.probeHostReachability(allowCrossHostFallback = true, verifyEndToEnd = false)
+            assertFalse(allOfflineProbe.isSelectedHostOnline)
+            assertEquals(
+                darkRayUuid,
+                allOfflineProbe.activeRelayInstance?.uuid,
+                "probeHostReachability must keep resolved active host instead of snapping back to stale targetInstanceIdentifier",
+            )
+        }
+    }
 }

@@ -612,7 +612,7 @@ extension AntigravitySessionStore {
                 )
             } else if let client = rpcClient {
                 probe = try await client.probeHostReachability(
-                    timeoutInterval: 8.0,
+                    timeoutInterval: 10.0,
                     allowCrossHostFallback: allowCrossHostFallback,
                     verifyEndToEnd: verifyEndToEnd
                 )
