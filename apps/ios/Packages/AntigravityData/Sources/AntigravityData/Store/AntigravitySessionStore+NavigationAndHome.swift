@@ -956,7 +956,10 @@ extension AntigravitySessionStore {
         }
         workspaces = keptWorkspaces
 
-        let existingById = Dictionary(uniqueKeysWithValues: summaries.map { ($0.cascadeId, $0) })
+        let existingById = Dictionary(
+            summaries.map { ($0.cascadeId, $0) },
+            uniquingKeysWith: { lhs, rhs in rhs.updatedAt >= lhs.updatedAt ? rhs : lhs }
+        )
         let remoteIds = Set(result.summaries.map(\.cascadeId))
         let now = Date()
         var shouldResyncActiveCascade = false
