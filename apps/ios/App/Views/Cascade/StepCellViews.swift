@@ -636,134 +636,144 @@ public struct CascadeEvidenceGroupCardView: View {
     }
 
     private var summaryTitle: String {
-        let editCount = steps.filter { $0.codeAction != nil }.count
+        let duration = steps.formatWorkedDuration()
         if isActivelyRunning {
-            if editCount == steps.count && editCount > 0 {
-                return lang.t(
-                    "Editing \(editCount) workspace file\(editCount == 1 ? "" : "s")…",
-                    "正在编辑 \(editCount) 个工作区文件…"
-                )
-            } else if editCount > 0 {
-                return lang.t(
-                    "Inspecting & editing \(steps.count) workspace items…",
-                    "正在查看并编辑 \(steps.count) 个工作区项目…"
-                )
-            } else {
-                return lang.t(
-                    "Inspecting \(steps.count) workspace file\(steps.count == 1 ? "" : "s")…",
-                    "正在查看 \(steps.count) 个工作区文件…"
-                )
-            }
+            return lang.t("Working · \(duration)…", "正在处理 · \(duration)…")
         }
-        if editCount == steps.count && editCount > 0 {
-            return lang.t(
-                "Edited \(editCount) workspace file\(editCount == 1 ? "" : "s")",
-                "已编辑 \(editCount) 个工作区文件"
-            )
-        } else if editCount > 0 {
-            return lang.t(
-                "Inspected & edited \(steps.count) workspace items",
-                "已查看并编辑 \(steps.count) 个工作区项目"
-            )
-        } else {
-            return lang.t(
-                "Inspected \(steps.count) workspace file\(steps.count == 1 ? "" : "s")",
-                "已查看 \(steps.count) 个工作区文件"
-            )
-        }
+        return "Worked for \(duration)"
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     store.toggleEvidenceGroupExpanded(groupId: groupId)
                 }
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 5) {
                     if isActivelyRunning {
                         AntigravityRunningArcIndicatorView(isAnimated: true)
-                    } else {
-                        Image(systemName: "doc.on.doc")
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            .scaleEffect(0.85)
                     }
                     Text(summaryTitle)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(isActivelyRunning ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkReading)
-                    Spacer()
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(isActivelyRunning ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Spacer()
                 }
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                .frame(minHeight: 26)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("row-worked-for-\(groupId)")
 
             if isExpanded {
-                ForEach(steps) { step in
-                    if let ca = step.codeAction {
-                        Button {
-                            store.selectedDiffFilePath = ca.fileName
-                            store.currentRoute = .turnDiffReview
-                        } label: {
-                            HStack {
-                                Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(steps) { step in
+                        if let ca = step.codeAction {
+                            Button {
+                                store.selectedDiffFilePath = ca.fileName
+                                store.currentRoute = .turnDiffReview
+                            } label: {
+                                HStack {
+                                    Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    Text(ca.fileName)
+                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.inkReading)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if ca.additions > 0 || ca.deletions > 0 {
+                                        Text("+\(ca.additions) -\(ca.deletions)")
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundStyle(AntigravityTheme.statusDone)
+                                    }
+                                }
+                                .frame(minHeight: 26)
+                            }
+                            .buttonStyle(.plain)
+                        } else if let vf = step.viewFile {
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc.text.magnifyingglass")
                                     .font(.system(size: 11.5))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                Text(ca.fileName)
-                                    .font(.system(size: 13, design: .monospaced))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                Text(vf.fileName)
+                                    .font(.system(size: 12.5, design: .monospaced))
                                     .foregroundStyle(AntigravityTheme.inkReading)
                                     .lineLimit(1)
                                 Spacer()
-                                if ca.additions > 0 || ca.deletions > 0 {
-                                    Text("+\(ca.additions) -\(ca.deletions)")
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.statusDone)
-                                }
-                            }
-                            .frame(minHeight: 34)
-                        }
-                        .buttonStyle(.plain)
-                    } else if let vf = step.viewFile {
-                        HStack(spacing: 8) {
-                            Image(systemName: "doc.text.magnifyingglass")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                            Text(vf.fileName)
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("L\(vf.startLine)–\(vf.endLine)")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                        }
-                        .frame(minHeight: 30)
-                    } else if let sc = step.search {
-                        HStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(AntigravityTheme.inkSecondary)
-                            Text(sc.query)
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .lineLimit(1)
-                            Spacer()
-                            if sc.matchCount > 0 {
-                                Text(lang.t("\(sc.matchCount) matches", "\(sc.matchCount) 处匹配"))
-                                    .font(.system(size: 11.5))
+                                Text("L\(vf.startLine)–\(vf.endLine)")
+                                    .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(AntigravityTheme.inkSecondary)
                             }
+                            .frame(minHeight: 24)
+                        } else if let sc = step.search {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                Text(sc.query)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .foregroundStyle(AntigravityTheme.inkReading)
+                                    .lineLimit(1)
+                                Spacer()
+                                if sc.matchCount > 0 {
+                                    Text(lang.t("\(sc.matchCount) matches", "\(sc.matchCount) 处匹配"))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                }
+                            }
+                            .frame(minHeight: 24)
+                        } else if let cmd = step.runCommand {
+                            let isCmdExpanded = store.expandedTerminalStepIds.contains(step.id)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        store.toggleTerminalOutputExpanded(stepId: step.id)
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "terminal")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                        Text(cmd.commandLine)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(AntigravityTheme.inkReading)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if let code = cmd.exitCode {
+                                            Text(code == 0 ? "exit 0" : "exit \(code)")
+                                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(code == 0 ? AntigravityTheme.statusDone : AntigravityTheme.statusError)
+                                        }
+                                    }
+                                    .frame(minHeight: 24)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if isCmdExpanded, let out = cmd.outputPreview, !out.isEmpty {
+                                    Text(out)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                        .padding(8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(AntigravityTheme.surfaceCodeBlock)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                            }
                         }
-                        .frame(minHeight: 30)
                     }
                 }
+                .padding(10)
+                .background(AntigravityTheme.surfaceCard.opacity(0.6))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
-        .padding(12)
-        .background(AntigravityTheme.surfaceCard)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.vertical, 2)
     }
 }
 
@@ -907,46 +917,47 @@ public struct CascadeStepCellView: View {
                    !(step.isWaitingForUser && effectiveWaitingReq?.kind == .runCommand) {
                     let isExpanded = store.expandedTerminalStepIds.contains(step.id)
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            Text(cmd.commandLine)
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                                .lineLimit(isExpanded ? nil : 2)
-                            Spacer()
-                            if let code = cmd.exitCode {
-                                Text(code == 0 ? "exit 0" : "exit \(code)")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(code == 0 ? AntigravityTheme.statusDone : AntigravityTheme.statusError)
-                            } else if (step.status == .inProgress || step.status == .pending) && shouldAnimateLive {
-                                HStack(spacing: 5) {
-                                    AntigravityRunningArcIndicatorView(isAnimated: true)
-                                        .scaleEffect(0.82)
-                                    Text(lang.t("running", "运行中"))
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                store.toggleTerminalOutputExpanded(stepId: step.id)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                Text(cmd.commandLine)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .foregroundStyle(AntigravityTheme.inkReading)
+                                    .lineLimit(isExpanded ? nil : 1)
+                                Spacer()
+                                if let code = cmd.exitCode {
+                                    Text(code == 0 ? "exit 0" : "exit \(code)")
                                         .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                        .foregroundStyle(code == 0 ? AntigravityTheme.statusDone : AntigravityTheme.statusError)
+                                } else if (step.status == .inProgress || step.status == .pending) && shouldAnimateLive {
+                                    HStack(spacing: 5) {
+                                        AntigravityRunningArcIndicatorView(isAnimated: true)
+                                            .scaleEffect(0.82)
+                                        Text(lang.t("running", "运行中"))
+                                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    }
                                 }
                             }
+                            .contentShape(Rectangle())
                         }
-                        if let out = cmd.outputPreview, !out.isEmpty {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    store.toggleTerminalOutputExpanded(stepId: step.id)
-                                }
-                            } label: {
-                                Text(out)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    .lineLimit(isExpanded ? nil : 4)
-                                    .multilineTextAlignment(.leading)
-                                    .padding(8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(AntigravityTheme.surfaceCodeBlock)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
+                        .buttonStyle(.plain)
+
+                        if isExpanded, let out = cmd.outputPreview, !out.isEmpty {
+                            Text(out)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .multilineTextAlignment(.leading)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(AntigravityTheme.surfaceCodeBlock)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
                     .padding(11)
