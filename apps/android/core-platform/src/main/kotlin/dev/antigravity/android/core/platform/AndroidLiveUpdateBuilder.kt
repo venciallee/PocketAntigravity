@@ -121,12 +121,35 @@ object AndroidLiveUpdateBuilder {
         return runCatching { manager.canPostPromotedNotifications() }.getOrDefault(false)
     }
 
+    private const val MAX_PROGRESS_SEGMENTS: Int = 12
+    private const val INDETERMINATE_SEGMENTS: Int = 7
+
     fun buildRenderSpec(snapshot: LiveProgressSnapshot): LiveUpdateRenderSpec {
-        val totalSegments = snapshot.totalSteps.coerceAtLeast(1)
-        val completedSegments = when (snapshot.phase) {
-            LiveProgressPhase.COMPLETED -> totalSegments
-            LiveProgressPhase.RUNNING, LiveProgressPhase.WAITING_APPROVAL ->
-                snapshot.currentStepIndex.coerceIn(0, totalSegments)
+        val hasDeterminateTotal = snapshot.totalSteps > 0 &&
+            !(snapshot.phase == LiveProgressPhase.RUNNING &&
+                snapshot.currentStepIndex >= snapshot.totalSteps &&
+                snapshot.totalSteps > MAX_PROGRESS_SEGMENTS)
+
+        val totalSegments = if (hasDeterminateTotal) {
+            snapshot.totalSteps.coerceIn(1, MAX_PROGRESS_SEGMENTS)
+        } else {
+            INDETERMINATE_SEGMENTS
+        }
+        val completedSegments = when {
+            snapshot.phase == LiveProgressPhase.COMPLETED -> totalSegments
+            hasDeterminateTotal -> {
+                if (snapshot.totalSteps <= MAX_PROGRESS_SEGMENTS) {
+                    snapshot.currentStepIndex.coerceIn(0, totalSegments)
+                } else {
+                    val ratio = snapshot.currentStepIndex.toDouble() / snapshot.totalSteps.toDouble()
+                    (ratio * totalSegments).toInt().coerceIn(1, totalSegments)
+                }
+            }
+            else -> {
+                // Open-ended run: advance across 1..(totalSegments-1) without looking falsely 100% done.
+                val cycle = (totalSegments - 1).coerceAtLeast(1)
+                ((snapshot.currentStepIndex.coerceAtLeast(1) - 1) % cycle) + 1
+            }
         }
 
         val title = snapshot.cascadeTitle.ifBlank {
@@ -142,13 +165,27 @@ object AndroidLiveUpdateBuilder {
                     ?: snapshot.activeToolAction.ifBlank { "Approval required · ${snapshot.workspaceName}" }
 
             LiveProgressPhase.COMPLETED ->
-                "Completed on ${snapshot.hostName} · +${snapshot.additions} -${snapshot.deletions}"
+                if (snapshot.additions == 0 && snapshot.deletions == 0) {
+                    "Completed on ${snapshot.hostName}"
+                } else {
+                    "Completed on ${snapshot.hostName} · +${snapshot.additions} -${snapshot.deletions}"
+                }
         }
 
         val shortCriticalText = when (snapshot.phase) {
-            LiveProgressPhase.RUNNING -> "${snapshot.currentStepIndex}/$totalSegments"
+            LiveProgressPhase.RUNNING ->
+                if (hasDeterminateTotal) {
+                    "${snapshot.currentStepIndex}/${snapshot.totalSteps}"
+                } else {
+                    "Step ${snapshot.currentStepIndex.coerceAtLeast(1)}"
+                }
             LiveProgressPhase.WAITING_APPROVAL -> "Approve"
-            LiveProgressPhase.COMPLETED -> "+${snapshot.additions} -${snapshot.deletions}"
+            LiveProgressPhase.COMPLETED ->
+                if (snapshot.additions == 0 && snapshot.deletions == 0) {
+                    "Done"
+                } else {
+                    "+${snapshot.additions} -${snapshot.deletions}"
+                }
         }
 
         return LiveUpdateRenderSpec(
@@ -229,7 +266,12 @@ object AndroidLiveUpdateBuilder {
                 .setProgress(spec.completedSegments * SEGMENT_UNIT)
             builder.setStyle(progressStyle)
         } else {
-            builder.setProgress(spec.totalSegments, spec.completedSegments, false)
+            val isIndeterminate = snapshot.phase == LiveProgressPhase.RUNNING && snapshot.totalSteps <= 0
+            if (isIndeterminate) {
+                builder.setProgress(0, 0, true)
+            } else {
+                builder.setProgress(spec.totalSegments, spec.completedSegments, false)
+            }
             builder.setStyle(
                 NotificationCompat.BigTextStyle()
                     .setBigContentTitle(spec.title)
