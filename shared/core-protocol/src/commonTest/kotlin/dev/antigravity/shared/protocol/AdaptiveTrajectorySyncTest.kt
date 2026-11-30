@@ -3562,4 +3562,206 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(1, directCloudCalls)
         }
     }
+
+    @Test
+    fun testDirectOnePlatformCloud403FallbackAndNonInlineAttachmentRelayPreservation() = runTest {
+        withContext(Dispatchers.Default) {
+            val instUuid = "inst-relay-fallback-1"
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/11223344-5566-7788-99aa-bbccddeeff00"
+
+            // Part 1: 403 from aicode.clients6.google.com falls back to Mac mini Relay and caches unsupported
+            val aicodeCalls1 = mutableListOf<String>()
+            val relayMethods1 = mutableListOf<String>()
+            val engine1 = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = (request.body as? ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        aicodeCalls1.add(path.substringAfterLast('/'))
+                        respond(
+                            content = "permission_denied",
+                            status = HttpStatusCode.Forbidden,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instUuid",["MacMini-local","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val jspbArr = Json.parseToJsonElement(bodyText) as JsonArray
+                        val method = (jspbArr[1] as JsonPrimitive).content.substringAfterLast('/')
+                        relayMethods1.add(method)
+                        val okJson = if (method == "GetAllCascadeTrajectories") {
+                            """{"trajectorySummaries":{"$cloudCid":{"summary":"Relay Fallback Cloud Chat","status":"CASCADE_RUN_STATUS_IDLE","stepCount":2}}}"""
+                        } else {
+                            "{}"
+                        }
+                        respond(
+                            content = encodeJspbProxyResponse(okJson),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val client1 = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instUuid,
+                    hostname = "MacMini-local",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine1),
+            )
+            client1.resolveCloudRelayInstance()
+            val fed = client1.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = false,
+                includeCloud = true,
+                includeJetboxSnapshot = false,
+            )
+            assertTrue(fed.cloudSucceeded)
+            assertEquals(listOf(cloudCid), fed.summaries.map { it.cascadeId })
+
+            client1.sendUserCascadeMessage(
+                cascadeId = cloudCid,
+                message = "Follow-up after 403",
+                modelId = "MODEL_PLACEHOLDER_M37",
+                isCloud = true,
+            )
+            assertFalse("SendUserCascadeMessage" in aicodeCalls1, "Must cache directOnePlatformCloudUnsupported after 403")
+            assertTrue("SendUserCascadeMessage" in relayMethods1)
+
+            // Part 2: Non-inline `@file` attachment skips Direct OnePlatform to preserve structured file mention
+            val aicodeCalls2 = mutableListOf<String>()
+            var lastSendPayload = ""
+            val engine2 = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = (request.body as? ByteArrayContent)?.bytes()?.decodeToString().orEmpty()
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        aicodeCalls2.add(path.substringAfterLast('/'))
+                        respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                    }
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instUuid",["MacMini-local","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val jspbArr = Json.parseToJsonElement(bodyText) as JsonArray
+                        val method = (jspbArr[1] as JsonPrimitive).content.substringAfterLast('/')
+                        val innerB64 = (jspbArr[2] as JsonPrimitive).content
+                        if (method == "SendUserCascadeMessage") {
+                            lastSendPayload = CloudRelayJspbCodec.decodeBase64Flexible(innerB64)?.decodeToString().orEmpty()
+                        }
+                        respond(
+                            content = encodeJspbProxyResponse("{}"),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val client2 = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = instUuid,
+                    hostname = "MacMini-local",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$instUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine2),
+            )
+            client2.resolveCloudRelayInstance()
+            val fileChip = dev.antigravity.shared.model.ComposerAttachmentChip(
+                id = "file-1",
+                kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.FILE_MENTION,
+                label = "ProtobufStepCodec.kt",
+                targetUri = "file:///workspace/ProtobufStepCodec.kt",
+            )
+            client2.sendUserCascadeMessage(
+                cascadeId = cloudCid,
+                message = "Review this file",
+                attachments = listOf(fileChip),
+                modelId = "MODEL_PLACEHOLDER_M37",
+                isCloud = true,
+            )
+            assertEquals(emptyList(), aicodeCalls2, "Non-inline @file attachment must bypass Direct OnePlatform")
+            assertTrue(lastSendPayload.contains("ProtobufStepCodec.kt"))
+        }
+    }
+
+    @Test
+    fun testDirectOnePlatformProtobufCodecEdgeCases() {
+        fun pbLen(field: Int, payload: ByteArray): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                payload
+
+        fun pbVarint(field: Int, value: Long): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                ProtobufStepCodec.encodeVarint(value.toULong())
+
+        // 1. google.rpc.Status extraction (binary, JSON/JSPB, empty)
+        val binStatus = pbVarint(1, 3L) + pbLen(2, "conversation_id must start with v1/".encodeToByteArray())
+        assertEquals("conversation_id must start with v1/", ProtobufStepCodec.extractGoogleRpcStatusMessage(binStatus))
+        assertEquals(
+            """[3,"invalid argument"]""",
+            ProtobufStepCodec.extractGoogleRpcStatusMessage("""[3,"invalid argument"]""".encodeToByteArray()),
+        )
+        assertEquals("", ProtobufStepCodec.extractGoogleRpcStatusMessage(ByteArray(0)))
+
+        // 2. ListProjects filters archived=true
+        val activeProj = pbLen(1, "proj-active".encodeToByteArray()) + pbLen(2, "Active Project".encodeToByteArray())
+        val archivedProj = pbLen(1, "proj-old".encodeToByteArray()) + pbLen(2, "Archived".encodeToByteArray()) + pbVarint(4, 1L)
+        val decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(pbLen(1, activeProj) + pbLen(1, archivedProj))
+        assertEquals(listOf("proj-active"), decodedProjects.map { it.id })
+        assertEquals("Active Project", decodedProjects.first().name)
+
+        // 3. ListConversations handles No Project, RUNNING, WAITING, and nextPageToken
+        val waitingConv = pbLen(1, "Needs Approval".encodeToByteArray()) +
+            pbLen(4, "v1/default/jetski_remote_agents_3p_devbox/wait-1".encodeToByteArray()) +
+            pbVarint(5, 2L) +
+            pbLen(8, pbVarint(1, 0L))
+        val runningConv = pbLen(1, "Running Turn".encodeToByteArray()) +
+            pbLen(4, "v1/default/jetski_remote_agents_3p_devbox/run-1".encodeToByteArray()) +
+            pbVarint(5, 2L)
+        val (decodedConvs, nextToken) = ProtobufStepCodec.decodeListConversationsResponse(
+            pbLen(1, waitingConv) + pbLen(1, runningConv) + pbLen(2, "next-tok-2".encodeToByteArray()),
+        )
+        assertEquals("next-tok-2", nextToken)
+        assertEquals(2, decodedConvs.size)
+        assertEquals(CortexStepStatus.WAITING, decodedConvs[0].status)
+        assertEquals(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, decodedConvs[0].projectSlug)
+        assertEquals(CortexStepStatus.IN_PROGRESS, decodedConvs[1].status)
+
+        // 4. ListTriggers maps PAUSED and ERROR states and resolves projectId via projectNameById
+        val pausedTrig = pbLen(1, "trg-paused".encodeToByteArray()) +
+            pbVarint(3, 2L) +
+            pbLen(4, "Paused Job".encodeToByteArray()) +
+            pbLen(15, "proj-active".encodeToByteArray())
+        val erroredTrig = pbLen(1, "trg-err".encodeToByteArray()) +
+            pbVarint(3, 5L) +
+            pbLen(4, "Broken Job".encodeToByteArray()) +
+            pbVarint(23, 13L)
+        val triggers = ProtobufStepCodec.decodeListTriggersResponse(
+            pbLen(1, pausedTrig) + pbLen(1, erroredTrig),
+            projectNameById = mapOf("proj-active" to "Active Project"),
+        )
+        assertEquals(2, triggers.size)
+        assertEquals(dev.antigravity.shared.model.AutomationSectionKind.PAUSED, triggers[0].section)
+        assertEquals("Active Project", triggers[0].projectSlug)
+        assertTrue(triggers[1].needsReview)
+        assertEquals("cloud:aicode", triggers[1].originInstanceUuid)
+    }
 }
