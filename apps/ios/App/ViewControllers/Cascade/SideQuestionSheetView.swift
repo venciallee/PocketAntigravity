@@ -6,6 +6,8 @@ import AntigravityData
 public struct SideQuestionSheetView: View {
     @Bindable private var store: AntigravitySessionStore
     @State private var draftText: String = ""
+    @State private var isContentOccludedBelowComposer: Bool = false
+    @State private var scrollPosition: ScrollPosition = ScrollPosition()
     @Environment(\.dismiss) private var dismiss
 
     public init(store: AntigravitySessionStore) {
@@ -75,6 +77,15 @@ public struct SideQuestionSheetView: View {
                     }
                     .padding(16)
                 }
+                .defaultScrollAnchor(store.sideQuestionThread.messages.isEmpty ? nil : .bottom)
+                .scrollPosition($scrollPosition)
+                .antigravityTrackBottomOcclusion(isOccluded: $isContentOccludedBelowComposer)
+                .antigravityScrollToBottomOverlay(
+                    isVisible: isContentOccludedBelowComposer && !store.sideQuestionThread.messages.isEmpty,
+                    scrollPosition: $scrollPosition,
+                    accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
+                    accessibilityIdentifier: "btn-side-question-scroll-to-bottom"
+                )
 
                 if store.sideQuestionThread.latestAssistantAnswer != nil {
                     Button {

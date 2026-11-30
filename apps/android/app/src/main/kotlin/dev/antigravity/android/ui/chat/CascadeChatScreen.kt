@@ -95,12 +95,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.scrollBy
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
+import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
+import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.components.DiffCounterBadge
 import dev.antigravity.android.core.ui.components.MarkdownContentView
 import dev.antigravity.android.core.ui.components.SevenSegmentProgressBar
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.components.animateScrollToBottom
+import dev.antigravity.android.core.ui.components.rememberIsLazyListContentOccludedBelow
 import dev.antigravity.android.core.ui.components.statusColorFor
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
@@ -947,15 +952,34 @@ fun CascadeChatScreen(
             } else {
                 val listState = rememberLazyListState()
                 var anchoredCascadeId by remember { mutableStateOf<String?>(null) }
+                val isContentOccludedBelowComposer by rememberIsLazyListContentOccludedBelow(listState)
+                var isAutoScrollPinnedToBottom by remember(activeCascadeId) { mutableStateOf(true) }
+
+                LaunchedEffect(activeCascadeId, listState) {
+                    snapshotFlow { isContentOccludedBelowComposer to listState.isScrollInProgress }
+                        .distinctUntilChanged()
+                        .collect { (occluded, scrolling) ->
+                            if (!occluded) {
+                                isAutoScrollPinnedToBottom = true
+                            } else if (scrolling) {
+                                isAutoScrollPinnedToBottom = false
+                            }
+                        }
+                }
 
                 LaunchedEffect(activeCascadeId, renderedItems.size) {
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val hasSentinel = hiddenPrefixCount > 0
                         val lastIdx = renderedItems.lastIndex + if (hasSentinel) 1 else 0
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
-                        val nearBottom = listState.firstVisibleItemIndex >= (lastIdx - 4).coerceAtLeast(0)
-                        if (isInitialAnchor || (nearBottom && !isLoadingOlderMessages)) {
+                        if (isInitialAnchor || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
                             listState.scrollToItem(lastIdx)
+                            val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                                listState.layoutInfo,
+                            )
+                            if (remainingPx in 1 until Int.MAX_VALUE) {
+                                listState.scrollBy(remainingPx.toFloat())
+                            }
                             anchoredCascadeId = activeCascadeId
                         }
                         if (!hasSettledInitialScroll) {
@@ -1123,6 +1147,20 @@ fun CascadeChatScreen(
                         }
                     }
                 }
+
+                AntigravityScrollToBottomOverlay(
+                    visible = isContentOccludedBelowComposer && renderedItems.isNotEmpty(),
+                    onClick = {
+                        isAutoScrollPinnedToBottom = true
+                        scope.launch {
+                            listState.animateScrollToBottom()
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    animated = !coordinator.isVerificationMode,
+                    contentDescription = tr("Scroll to bottom", "滚动到底部"),
+                    testTag = "btn-scroll-to-bottom",
+                )
             }
 
             AnimatedVisibility(

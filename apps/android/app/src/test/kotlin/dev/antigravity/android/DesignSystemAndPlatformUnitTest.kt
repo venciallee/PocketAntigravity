@@ -289,4 +289,111 @@ class DesignSystemAndPlatformUnitTest {
         storage.clearAll()
         assertTrue(storage.loadSteps(cid).isEmpty())
     }
+
+    @Test
+    fun scrollOcclusionMetricsDetectsContentCoveredByComposer() {
+        val thresholdPx = 48
+
+        // Empty list is never occluded
+        assertFalse(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isLazyListContentOccludedBelow(
+                totalItemsCount = 0,
+                lastVisibleItemIndex = -1,
+                lastVisibleItemBottomPx = 0,
+                viewportEndOffsetPx = 1000,
+                afterContentPaddingPx = 18,
+                thresholdPx = thresholdPx,
+            ),
+        )
+
+        // Short list fitting well above composer is not occluded
+        assertFalse(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isLazyListContentOccludedBelow(
+                totalItemsCount = 3,
+                lastVisibleItemIndex = 2,
+                lastVisibleItemBottomPx = 420,
+                viewportEndOffsetPx = 1000,
+                afterContentPaddingPx = 18,
+                thresholdPx = thresholdPx,
+            ),
+        )
+
+        // Long list resting at the exact bottom (0px past viewportEnd - afterContentPadding) is not occluded
+        assertFalse(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isLazyListContentOccludedBelow(
+                totalItemsCount = 20,
+                lastVisibleItemIndex = 19,
+                lastVisibleItemBottomPx = 982,
+                viewportEndOffsetPx = 1000,
+                afterContentPaddingPx = 18,
+                thresholdPx = thresholdPx,
+            ),
+        )
+
+        // Small jitter within threshold (30px <= 48px) does not trigger spuriously
+        assertFalse(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isLazyListContentOccludedBelow(
+                totalItemsCount = 20,
+                lastVisibleItemIndex = 19,
+                lastVisibleItemBottomPx = 1012,
+                viewportEndOffsetPx = 1000,
+                afterContentPaddingPx = 18,
+                thresholdPx = thresholdPx,
+            ),
+        )
+
+        // Scrolling up so the last item extends > threshold below the unobscured bottom edge IS occluded
+        assertTrue(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isLazyListContentOccludedBelow(
+                totalItemsCount = 20,
+                lastVisibleItemIndex = 19,
+                lastVisibleItemBottomPx = 1040,
+                viewportEndOffsetPx = 1000,
+                afterContentPaddingPx = 18,
+                thresholdPx = thresholdPx,
+            ),
+        )
+
+        // When newer items are completely off-screen below the composer, it is always occluded
+        assertTrue(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isLazyListContentOccludedBelow(
+                totalItemsCount = 20,
+                lastVisibleItemIndex = 17,
+                lastVisibleItemBottomPx = 960,
+                viewportEndOffsetPx = 1000,
+                afterContentPaddingPx = 18,
+                thresholdPx = thresholdPx,
+            ),
+        )
+
+        // ScrollState: unmeasured (Int.MAX_VALUE), non-scrollable (0), at bottom, and scrolled up
+        assertFalse(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isScrollStateContentOccludedBelow(
+                scrollValuePx = 0,
+                maxValuePx = Int.MAX_VALUE,
+                thresholdPx = thresholdPx,
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isScrollStateContentOccludedBelow(
+                scrollValuePx = 0,
+                maxValuePx = 0,
+                thresholdPx = thresholdPx,
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isScrollStateContentOccludedBelow(
+                scrollValuePx = 800,
+                maxValuePx = 800,
+                thresholdPx = thresholdPx,
+            ),
+        )
+        assertTrue(
+            dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics.isScrollStateContentOccludedBelow(
+                scrollValuePx = 700,
+                maxValuePx = 800,
+                thresholdPx = thresholdPx,
+            ),
+        )
+    }
 }
