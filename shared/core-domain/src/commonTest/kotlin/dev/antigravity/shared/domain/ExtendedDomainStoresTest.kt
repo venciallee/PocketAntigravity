@@ -17,6 +17,7 @@ import dev.antigravity.shared.model.ProjectSourceKind
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.UserGreetingFormatter
 import dev.antigravity.shared.model.localizedTitle
+import io.ktor.client.engine.mock.respond
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -520,5 +521,65 @@ class ExtendedDomainStoresTest {
         val afterAckSnapshot = assertNotNull(coordinator.liveProgressSnapshot())
         assertEquals(1, afterAckSnapshot.runningTaskCount)
         assertEquals(0, afterAckSnapshot.completedTaskCount)
+    }
+
+    @Test
+    fun workspaceStoreCloudAutomationRunAndDeleteRouteDirectlyToOnePlatform() = runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val triggerId = "trg-cloud-nightly-99"
+            val aicodeMethods = mutableListOf<String>()
+            var relayCalls = 0
+            val engine = io.ktor.client.engine.mock.MockEngine { request ->
+                val path = request.url.encodedPath
+                if (request.url.host == "aicode.clients6.google.com") {
+                    aicodeMethods.add(path.substringAfterLast('/'))
+                    respond(
+                        content = ByteArray(0),
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                } else {
+                    relayCalls += 1
+                    respond("Mac mini offline", io.ktor.http.HttpStatusCode.ServiceUnavailable)
+                }
+            }
+            val client = dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                host = dev.antigravity.shared.model.RemoteHostInstance(
+                    instanceId = "offline-mac-mini",
+                    hostname = "Mac Mini",
+                    channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-mini",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = io.ktor.client.HttpClient(engine),
+            )
+            val ws = WorkspaceAndAutomationStore()
+            ws.seedFixture(
+                projects = emptyList(),
+                automations = listOf(
+                    dev.antigravity.shared.model.AutomationItem(
+                        id = triggerId,
+                        title = "Cloud Nightly Triage",
+                        projectSlug = "PocketAntigravity",
+                        scheduleSummary = "Daily at 09:00",
+                        section = AutomationSectionKind.SCHEDULED,
+                        nextRunText = "Active (Cloud)",
+                        lastRunText = "Never run",
+                        originInstanceUuid = "cloud:aicode",
+                    ),
+                ),
+                availableRepos = emptyList(),
+                contextCandidates = emptyList(),
+            )
+
+            ws.runAutomationNow(client = client, automationId = triggerId)
+            ws.deleteAutomation(client = client, automationId = triggerId)
+
+            assertEquals(listOf("RunTrigger", "DeleteTrigger"), aicodeMethods)
+            assertEquals(0, relayCalls, "Cloud Automation run/delete must bypass offline Mac mini Relay completely")
+            assertTrue(ws.state.value.automations.none { it.id == triggerId }, "Deleted Cloud trigger must stay removed without rollback")
+        }
     }
 }
