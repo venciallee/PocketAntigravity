@@ -662,21 +662,45 @@ extension AntigravitySessionStore {
                 summaries.map { ($0.cascadeId, $0) },
                 uniquingKeysWith: { lhs, rhs in rhs.updatedAt >= lhs.updatedAt ? rhs : lhs }
             )
-            let remoteIds = Set(remoteSummaries.map(\.cascadeId))
             var shouldResyncActiveCascade = false
             let now = Date()
+            var matchedExistingIds = Set<String>()
 
             var mergedList: [CascadeSummary] = remoteSummaries.map { remote in
                 var copy = remote
-                if let existing = existingById[remote.cascadeId] {
+                let matchedExisting = existingById[remote.cascadeId]
+                    ?? (remote.isCloud
+                        ? summaries.first(where: {
+                            $0.isCloud && AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, remote.cascadeId)
+                        })
+                        : nil)
+                if let existing = matchedExisting {
+                    matchedExistingIds.insert(existing.cascadeId)
+                    if remote.isCloud {
+                        let canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(
+                            existingId: existing.cascadeId,
+                            incomingId: remote.cascadeId
+                        )
+                        copy.cascadeId = canonicalId
+                        if existing.cascadeId != canonicalId && activeCascadeId == existing.cascadeId {
+                            activeCascadeId = canonicalId
+                            if case .cascadeChat = activeRoute {
+                                activeRoute = .cascadeChat(canonicalId)
+                            }
+                            if let cachedSteps = stepsByCascadeId.removeValue(forKey: existing.cascadeId),
+                               stepsByCascadeId[canonicalId] == nil {
+                                stepsByCascadeId[canonicalId] = cachedSteps
+                            }
+                        }
+                    }
                     let hasNewActivity = remote.stepCount > existing.stepCount
                         || remote.updatedAt.timeIntervalSince(existing.updatedAt) > 0.5
                     if existing.hasResolvedTitle && !copy.hasResolvedTitle {
                         copy.title = existing.title
                         copy.hasResolvedTitle = true
                     } else if copy.hasResolvedTitle {
-                        hydratingCascadeIds.remove(remote.cascadeId)
-                        settledEmptyTitleCascadeIds.remove(remote.cascadeId)
+                        hydratingCascadeIds.remove(copy.cascadeId)
+                        settledEmptyTitleCascadeIds.remove(copy.cascadeId)
                     }
                     if existing.isCloud && !copy.isCloud {
                         copy.isCloud = true
@@ -693,25 +717,25 @@ extension AntigravitySessionStore {
                         copy.originInstanceUuid = existing.originInstanceUuid
                         copy.originHostName = copy.originHostName ?? existing.originHostName
                     }
-                    if let optimisticExpiry = optimisticActiveUntilByCascadeId[remote.cascadeId],
+                    if let optimisticExpiry = optimisticActiveUntilByCascadeId[copy.cascadeId],
                        optimisticExpiry > now,
                        copy.status != .waiting && copy.status != .blocked && copy.status != .error {
                         copy.status = .inProgress
                     }
                     if hasNewActivity {
-                        if activeRoute != .cascadeChat(remote.cascadeId) {
+                        if activeRoute != .cascadeChat(copy.cascadeId) {
                             copy.isUnread = (copy.status != .inProgress && copy.status != .pending)
-                            locallyViewedAtByCascadeId.removeValue(forKey: remote.cascadeId)
+                            locallyViewedAtByCascadeId.removeValue(forKey: copy.cascadeId)
                         } else {
                             copy.isUnread = false
-                            locallyViewedAtByCascadeId[remote.cascadeId] = now
+                            locallyViewedAtByCascadeId[copy.cascadeId] = now
                         }
                     } else if copy.status == .inProgress || copy.status == .pending {
                         copy.isUnread = false
                     } else if remote.lastUserViewTime == nil && existing.isUnread {
                         copy.isUnread = true
                     }
-                    if remote.cascadeId == activeCascadeId && (
+                    if copy.cascadeId == activeCascadeId && (
                         hasNewActivity
                             || remote.status != existing.status
                             || copy.status == .inProgress
@@ -719,10 +743,10 @@ extension AntigravitySessionStore {
                     ) {
                         shouldResyncActiveCascade = true
                     }
-                } else if remote.cascadeId == activeCascadeId {
+                } else if copy.cascadeId == activeCascadeId {
                     shouldResyncActiveCascade = true
                 }
-                if let viewedAt = locallyViewedAtByCascadeId[remote.cascadeId],
+                if let viewedAt = locallyViewedAtByCascadeId[copy.cascadeId],
                    copy.updatedAt <= viewedAt {
                     copy.isUnread = false
                 }
@@ -738,17 +762,24 @@ extension AntigravitySessionStore {
                 return copy
             }
 
+            let remoteIds = Set(mergedList.map(\.cascadeId))
+            let returnedCloudCount = mergedList.filter(\.isCloud).count
+            let oldestReturnedCloudDate = returnedCloudCount >= 20
+                ? mergedList.filter(\.isCloud).map(\.updatedAt).min()
+                : nil
+
             // Preserve in-flight optimistic iOS sessions (`cas-*`) AND recently created/migrated/active
             // conversations not yet indexed by `GetAllCascadeTrajectories` (e.g. brand-new Cloud chats).
             let refreshNow = Date()
             var preservedIds = Set<String>()
             for local in summaries where !remoteIds.contains(local.cascadeId)
+                && !matchedExistingIds.contains(local.cascadeId)
                 && (hasPairedBackend || isLiveBackendConnected)
                 && shouldPreserveLocalSummaryDuringRefresh(local, now: refreshNow) {
                 preservedIds.insert(local.cascadeId)
                 mergedList.insert(local, at: 0)
             }
-            for cid in remoteIds {
+            for cid in remoteIds.union(matchedExistingIds) {
                 recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
             }
 
@@ -756,11 +787,14 @@ extension AntigravitySessionStore {
             // cached conversations from other hosts or Cloud stay intact so switching back is instantaneous.
             if isRelay {
                 for existing in summaries where !remoteIds.contains(existing.cascadeId)
+                    && !matchedExistingIds.contains(existing.cascadeId)
                     && !preservedIds.contains(existing.cascadeId)
                     && !existing.cascadeId.hasPrefix("cas-")
                     && !Self.esddFixtureCascadeIds.contains(existing.cascadeId) {
                     if existing.isCloud {
                         if !federated.cloudSucceeded {
+                            mergedList.append(existing)
+                        } else if let oldestReturnedCloudDate, existing.updatedAt <= oldestReturnedCloudDate {
                             mergedList.append(existing)
                         }
                     } else if !isReplacedLocal(

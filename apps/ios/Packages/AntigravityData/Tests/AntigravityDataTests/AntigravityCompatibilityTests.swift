@@ -4543,6 +4543,166 @@ final class AntigravityCompatibilityTests: XCTestCase {
         }
         XCTAssertEqual(probe.desktopStreamProxyHits, 0)
     }
+
+    func testCloudPartialListTimeoutPreservesActiveSummaryAndBareUuidSeedsProbeDevboxPrefix() async throws {
+        func pbTag(_ field: Int, _ wire: Int) -> Data {
+            Data(ProtobufStepCodec.encodeVarint(UInt64((field << 3) | (wire & 0x07))))
+        }
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var d = pbTag(field, 2)
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            d.append(payload)
+            return d
+        }
+        func pbStr(_ field: Int, _ value: String) -> Data {
+            pbLen(field, Data(value.utf8))
+        }
+        func pbVarint(_ field: Int, _ value: UInt64) -> Data {
+            var d = pbTag(field, 0)
+            d.append(contentsOf: ProtobufStepCodec.encodeVarint(value))
+            return d
+        }
+
+        let bareUuid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
+        let qualifiedDevboxId = "v1/default/jetski_remote_agents_3p_devbox/\(bareUuid)"
+        XCTAssertTrue(AntigravityCloudDetector.matchesCascadeIdentifier(bareUuid, qualifiedDevboxId))
+        XCTAssertEqual(
+            AntigravityCloudDetector.preferCanonicalCascadeId(existingId: bareUuid, incomingId: qualifiedDevboxId),
+            qualifiedDevboxId
+        )
+
+        let listProjectsResp = pbLen(
+            1,
+            pbStr(1, "proj-pocket-ag") + pbStr(2, "venciallee/PocketAntigravity")
+        )
+        let tailStep = pbVarint(1, 15) + pbVarint(4, 2) + pbLen(20, pbStr(1, "Viewing KMP authoritativeCloudId"))
+        let stepsUpdate = pbLen(1, Data(ProtobufStepCodec.encodeVarint(599))) + pbLen(2, tailStep) + pbVarint(3, 600)
+        let agentUpdate = pbStr(1, qualifiedDevboxId) + pbVarint(3, 2) + pbLen(7, pbLen(1, stepsUpdate))
+        let page0Resp = pbStr(1, qualifiedDevboxId) + pbLen(2, agentUpdate)
+
+        final class BareProbeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var seenCandidates: [String] = []
+            var observedStatus: CortexStepStatus?
+            var observedTotal: Int?
+            func recordCandidate(_ s: String) { lock.lock(); seenCandidates.append(s); lock.unlock() }
+            func recordStatus(_ st: CortexStepStatus?, _ tot: Int?) {
+                lock.lock()
+                observedStatus = st
+                observedTotal = tot
+                lock.unlock()
+            }
+        }
+        let probe = BareProbeBox()
+
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            let body = CompatMockURLProtocol.readBody(from: req)
+            let bodyStr = String(decoding: body, as: UTF8.self)
+            if req.url?.host == "aicode.clients6.google.com" {
+                let rpc = (path as NSString).lastPathComponent
+                switch rpc {
+                case "ListProjects":
+                    return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, listProjectsResp)
+                case "ListConversations":
+                    throw URLError(.timedOut)
+                case "GetConversation":
+                    probe.recordCandidate(bodyStr)
+                    if bodyStr.contains(qualifiedDevboxId) {
+                        return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, page0Resp)
+                    }
+                    return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, Data())
+                default:
+                    return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!, Data())
+                }
+            }
+            if path.hasSuffix("/ListInstances") {
+                let offlineJspb = """
+                [[["offline-mac-1",["MacBook Pro","2.34.0",false],2,[1740000000,0]]],5]
+                """
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!, Data(offlineJspb.utf8))
+            }
+            throw URLError(.timedOut)
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-mac-1",
+                hostname: "MacBook Pro",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-1")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        await client.seedRelayState(
+            resolvedInstanceUuid: nil,
+            authUser: nil,
+            relayApiKey: nil,
+            relayInstances: [],
+            cloudConversationIds: [bareUuid]
+        )
+
+        let refresh = try await client.fetchFederatedWorkspacesAndSummaries(
+            includeLocal: false,
+            includeCloud: true
+        )
+        XCTAssertEqual(refresh.cloudProjects.count, 1)
+        XCTAssertFalse(refresh.cloudSucceeded)
+
+        let steps = try await client.fetchAllTrajectorySteps(
+            cascadeId: bareUuid,
+            knownStepCount: 24,
+            isCloud: false,
+            onPartialStatus: { st, tot in
+                probe.recordStatus(st, tot)
+            }
+        )
+        XCTAssertEqual(steps.count, 1)
+        XCTAssertEqual(steps.first?.plannerResponse?.response, "Viewing KMP authoritativeCloudId")
+        XCTAssertEqual(probe.observedStatus, .inProgress)
+        XCTAssertEqual(probe.observedTotal, 600)
+        XCTAssertTrue(probe.seenCandidates.contains { $0.contains(qualifiedDevboxId) })
+
+        await MainActor.run {
+            let store = AntigravitySessionStore()
+            store.isNetworkingSuspended = true
+            let cloudProj = ProjectWorkspace(
+                id: "venciallee/PocketAntigravity",
+                name: "venciallee/PocketAntigravity",
+                pathDisplay: "github.com/venciallee/PocketAntigravity",
+                workspaceUri: "cloud://venciallee/PocketAntigravity",
+                runtime: .cloud,
+                hostName: "Antigravity",
+                activeBranch: "main",
+                cloudProjectId: "proj-pocket-ag"
+            )
+            store.projects = [cloudProj]
+            store.selectedProjectId = cloudProj.id
+            let activeSum = CascadeSummary(
+                cascadeId: qualifiedDevboxId,
+                title: "WebView Log Errors",
+                projectSlug: cloudProj.id,
+                workspaceUri: cloudProj.workspaceUri,
+                branchName: "main",
+                status: .inProgress,
+                stepCount: 600,
+                isCloud: true,
+                cloudProjectId: "proj-pocket-ag",
+                originHostName: "Antigravity",
+                hasResolvedTitle: true
+            )
+            store.summaries = [activeSum]
+            store.activeCascadeId = qualifiedDevboxId
+            store.activeRoute = .cascadeChat(qualifiedDevboxId)
+            // Even while stepsByCascadeId[qualifiedDevboxId] is still empty (`GetConversation` in flight),
+            // activeSummary must be preserved and bare UUID must resolve as Cloud runtime!
+            XCTAssertTrue(store.shouldPreserveLocalSummaryDuringRefresh(activeSum))
+            XCTAssertTrue(store.resolveEffectiveCloudRuntime(for: bareUuid, summary: nil))
+        }
+    }
 }
 
 // MARK: - Swift 6 Strict-Concurrency Mock URLProtocol Helpers

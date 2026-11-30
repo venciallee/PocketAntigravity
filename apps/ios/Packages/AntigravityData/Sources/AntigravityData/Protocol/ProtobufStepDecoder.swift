@@ -212,6 +212,8 @@ public enum ProtobufStepCodec {
         public let nextPageToken: String
         public let resumeToken: String
         public let sawMainTrajectory: Bool
+        public let runStatus: CortexStepStatus?
+        public let fullyIdle: Bool
 
         public init(
             conversationId: String,
@@ -219,7 +221,9 @@ public enum ProtobufStepCodec {
             totalLength: Int?,
             nextPageToken: String,
             resumeToken: String,
-            sawMainTrajectory: Bool
+            sawMainTrajectory: Bool,
+            runStatus: CortexStepStatus? = nil,
+            fullyIdle: Bool = false
         ) {
             self.conversationId = conversationId
             self.steps = steps
@@ -227,6 +231,8 @@ public enum ProtobufStepCodec {
             self.nextPageToken = nextPageToken
             self.resumeToken = resumeToken
             self.sawMainTrajectory = sawMainTrajectory
+            self.runStatus = runStatus
+            self.fullyIdle = fullyIdle
         }
     }
 
@@ -302,6 +308,8 @@ public enum ProtobufStepCodec {
         var steps: [CascadeStep] = []
         var totalLength: Int? = nil
         var sawMainTrajectory = false
+        var runStatus: CortexStepStatus? = nil
+        var fullyIdle = false
 
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
@@ -326,6 +334,12 @@ public enum ProtobufStepCodec {
                     if !parsed.steps.isEmpty {
                         steps = parsed.steps
                     }
+                    if let parsedStatus = parsed.runStatus {
+                        runStatus = parsedStatus
+                    }
+                    if parsed.fullyIdle {
+                        fullyIdle = true
+                    }
                 }
             case (3, 2):
                 if let sub = readLengthDelimited(from: data, offset: &offset),
@@ -348,7 +362,9 @@ public enum ProtobufStepCodec {
             totalLength: totalLength,
             nextPageToken: nextPageToken,
             resumeToken: resumeToken,
-            sawMainTrajectory: sawMainTrajectory
+            sawMainTrajectory: sawMainTrajectory,
+            runStatus: runStatus,
+            fullyIdle: fullyIdle
         )
     }
 

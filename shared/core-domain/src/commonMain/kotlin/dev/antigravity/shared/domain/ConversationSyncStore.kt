@@ -59,6 +59,34 @@ public class ConversationSyncStore(
 
     private var summaryStreamJob: Job? = null
     private val protectedSummaryExpiryMs = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val activeViewedCascadeId = MutableStateFlow("")
+    private val observedCloudCascadeIds = MutableStateFlow<Set<String>>(emptySet())
+
+    internal fun recordObservedCloudIds(summaries: Iterable<CascadeSummary>) {
+        val discovered = HashSet<String>()
+        for (s in summaries) {
+            if (s.isCloud && s.cascadeId.isNotBlank()) {
+                discovered.add(s.cascadeId)
+                discovered.add(AntigravityCloudDetector.bareCascadeIdentifier(s.cascadeId))
+            }
+        }
+        if (discovered.isNotEmpty()) {
+            observedCloudCascadeIds.update { prev ->
+                if (prev.containsAll(discovered)) prev else prev + discovered
+            }
+        }
+    }
+
+    public fun isKnownCloudCascadeId(cascadeId: String): Boolean {
+        if (cascadeId.isBlank()) return false
+        val bare = AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
+        val known = observedCloudCascadeIds.value
+        return cascadeId in known || bare in known
+    }
+
+    public fun setActiveViewedCascadeId(cascadeId: String) {
+        activeViewedCascadeId.value = cascadeId.trim()
+    }
 
     public fun protectSummaryTemporarily(cascadeId: String, ttlMs: Long = 120_000L) {
         if (cascadeId.isBlank()) return
@@ -76,6 +104,7 @@ public class ConversationSyncStore(
         val allSummaries = shards.flatMap { it.summaries }
             .distinctBy { it.cascadeId }
             .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
+        recordObservedCloudIds(allSummaries)
         val allProjects = shards.flatMap { it.projects }.distinctBy { it.id }
         _state.update { prev ->
             if (prev.summaries.isNotEmpty()) prev
@@ -91,7 +120,7 @@ public class ConversationSyncStore(
         val refreshedKeys = computeRefreshedHostKeys(
             host = host,
             availableInstances = handshake.availableRelayInstances.map { it.uuid to it.status.isReachable },
-            hasCloudData = handshake.cloudProjects.isNotEmpty() || handshake.summaries.any { it.isCloud },
+            hasCloudData = handshake.summaries.any { it.isCloud },
             hostOnline = handshake.isSelectedHostOnline,
             succeededInstanceUuids = handshake.succeededInstanceUuids.toSet(),
             initialSyncCompleted = handshake.initialSyncCompleted,
@@ -130,7 +159,7 @@ public class ConversationSyncStore(
             val refreshedKeys = mutableSetOf<String>()
             if (isRelay) {
                 for (uuid in result.succeededInstanceUuids) refreshedKeys.add("host:$uuid")
-                if (includeCloud && (result.cloudSucceeded || result.cloudProjects.isNotEmpty())) {
+                if (includeCloud && result.cloudSucceeded) {
                     refreshedKeys.add("cloud")
                 }
             } else {
@@ -143,9 +172,16 @@ public class ConversationSyncStore(
                         fallbackHostName = host.hostname,
                     )
                 )
-                if (result.summaries.any { it.isCloud } || result.cloudProjects.isNotEmpty()) {
+                if (result.summaries.any { it.isCloud }) {
                     refreshedKeys.add("cloud")
                 }
+            }
+
+            val hasMoreCloudPages = isRelay && includeCloud && result.cloudSucceeded && client.hasPendingCloudConversationsPage()
+            val preserveOlderCloudTailBeforeMs = if (hasMoreCloudPages) {
+                result.summaries.filter { it.isCloud }.minOfOrNull { it.updatedAtEpochMs }
+            } else {
+                null
             }
 
             mergeAndPersist(
@@ -154,7 +190,19 @@ public class ConversationSyncStore(
                 incomingSummaries = result.summaries,
                 incomingCloudProjects = result.cloudProjects,
                 refreshedHostKeys = refreshedKeys,
+                preserveOlderCloudTailBeforeMs = preserveOlderCloudTailBeforeMs,
             )
+            if (hasMoreCloudPages) {
+                scope.launch {
+                    try {
+                        backfillRemainingCloudPagesIfNeeded(client, host)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort background Cloud page backfill
+                    }
+                }
+            }
             _state.update { it.copy(isRefreshing = false, lastSyncedAtEpochMs = currentTimeMillis()) }
             result
         } catch (e: Throwable) {
@@ -255,6 +303,7 @@ public class ConversationSyncStore(
     }
 
     public fun applyStreamEvent(event: JsonStepAndSummaryDecoder.JetboxDecodedEvent) {
+        recordObservedCloudIds(event.summaries)
         _state.update { prev ->
             val byId = prev.summaries.associateBy { it.cascadeId }.toMutableMap()
             val nextHydrating = prev.hydratingCascadeIds.toMutableSet()
@@ -265,12 +314,28 @@ public class ConversationSyncStore(
                 nextSettled.remove(removedId)
             }
             for (incoming in event.summaries) {
-                val existing = byId[incoming.cascadeId]
-                val mergedItem = mergeIncomingSummary(existing = existing, incoming = incoming)
-                byId[incoming.cascadeId] = mergedItem
+                val matchedKey = if (incoming.cascadeId in byId) {
+                    incoming.cascadeId
+                } else {
+                    byId.keys.firstOrNull { AntigravityCloudDetector.matchesCascadeIdentifier(it, incoming.cascadeId) }
+                }
+                val existing = matchedKey?.let { byId[it] }
+                val preferredCid = if (matchedKey != null) {
+                    AntigravityCloudDetector.preferCanonicalCascadeId(matchedKey, incoming.cascadeId)
+                } else {
+                    incoming.cascadeId
+                }
+                if (matchedKey != null && matchedKey != preferredCid) {
+                    byId.remove(matchedKey)
+                }
+                val mergedItem = mergeIncomingSummary(
+                    existing = existing,
+                    incoming = if (incoming.cascadeId == preferredCid) incoming else incoming.copy(cascadeId = preferredCid),
+                )
+                byId[preferredCid] = mergedItem
                 if (mergedItem.hasResolvedTitle) {
-                    nextHydrating.remove(incoming.cascadeId)
-                    nextSettled.remove(incoming.cascadeId)
+                    nextHydrating.remove(preferredCid)
+                    nextSettled.remove(preferredCid)
                 }
             }
             val merged = byId.values.sortedWith(
@@ -381,6 +446,9 @@ public class ConversationSyncStore(
         cascadeId: String,
         steps: List<CascadeStep>,
         persist: Boolean = true,
+        isCloudHint: Boolean = false,
+        defaultProjectSlug: String = "",
+        defaultWorkspaceUri: String = "",
     ): Boolean {
         if (cascadeId.isEmpty()) return false
         val derivedTitle = CascadeSummaryTitleResolver.deriveTitleFromSteps(steps)
@@ -388,21 +456,53 @@ public class ConversationSyncStore(
         var touchedSummary: CascadeSummary? = null
 
         _state.update { prev ->
-            val idx = prev.summaries.indexOfFirst { it.cascadeId == cascadeId }
+            val idx = prev.summaries.indexOfFirst {
+                it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+            }
             val nextHydrating = prev.hydratingCascadeIds - cascadeId
             val nextCached = if (steps.isNotEmpty()) prev.cachedStepCascadeIds + cascadeId else prev.cachedStepCascadeIds
             if (idx < 0) {
+                if (steps.isEmpty()) {
+                    return@update prev.copy(
+                        hydratingCascadeIds = nextHydrating,
+                        cachedStepCascadeIds = nextCached,
+                    )
+                }
+                val resolvedCloud = isCloudHint || AntigravityCloudDetector.isCloudWorkspaceUri(defaultWorkspaceUri, cascadeId = cascadeId)
+                val synthTitle = derivedTitle?.takeIf { it.isNotBlank() } ?: CascadeSummaryTitleResolver.UNTITLED_FALLBACK
+                val synthSlug = defaultProjectSlug.ifBlank { AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME }
+                val synthesized = CascadeSummary(
+                    cascadeId = cascadeId,
+                    title = synthTitle,
+                    projectSlug = synthSlug,
+                    workspaceUri = defaultWorkspaceUri,
+                    status = CortexStepStatus.DONE,
+                    stepCount = steps.size,
+                    currentStepIndex = maxOf(1, steps.size),
+                    totalSteps = maxOf(1, steps.size),
+                    updatedAtEpochMs = steps.lastOrNull()?.createdAtEpochMs?.takeIf { it > 0L } ?: currentTimeMillis(),
+                    statusSubtitle = "${steps.size} steps",
+                    isCloud = resolvedCloud,
+                    originInstanceUuid = if (resolvedCloud) null else host?.instanceId,
+                    originHostName = if (resolvedCloud) "Antigravity" else host?.hostname,
+                    hasResolvedTitle = !derivedTitle.isNullOrBlank(),
+                )
+                changed = true
+                touchedSummary = synthesized
                 return@update prev.copy(
+                    summaries = listOf(synthesized) + prev.summaries,
                     hydratingCascadeIds = nextHydrating,
                     cachedStepCascadeIds = nextCached,
                 )
             }
             val current = prev.summaries[idx]
+            val canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(current.cascadeId, cascadeId)
             val nextStepCount = maxOf(current.stepCount, steps.size)
             val shouldUpdateTitle = current.needsTitleHydration && !derivedTitle.isNullOrBlank()
-            val updated = if (shouldUpdateTitle || nextStepCount != current.stepCount) {
+            val updated = if (shouldUpdateTitle || nextStepCount != current.stepCount || canonicalId != current.cascadeId) {
                 changed = true
                 current.copy(
+                    cascadeId = canonicalId,
                     title = if (shouldUpdateTitle) derivedTitle!! else current.title,
                     hasResolvedTitle = if (shouldUpdateTitle) true else current.hasResolvedTitle,
                     stepCount = nextStepCount,
@@ -465,6 +565,10 @@ public class ConversationSyncStore(
         cascadeId: String,
         steps: List<CascadeStep>,
         runStatus: String? = null,
+        totalLengthHint: Int? = null,
+        isCloudHint: Boolean = false,
+        defaultProjectSlug: String = "",
+        defaultWorkspaceUri: String = "",
     ): Boolean {
         if (cascadeId.isEmpty()) return false
         val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
@@ -508,9 +612,43 @@ public class ConversationSyncStore(
 
         var isRunning = resolvedStatus == CortexStepStatus.IN_PROGRESS || resolvedStatus == CortexStepStatus.PENDING
         _state.update { prev ->
-            val idx = prev.summaries.indexOfFirst { it.cascadeId == cascadeId }
-            if (idx < 0) return@update prev
+            val idx = prev.summaries.indexOfFirst {
+                it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+            }
+            if (idx < 0) {
+                if (steps.isEmpty() && resolvedStatus == null) return@update prev
+                val effectiveCount = maxOf(steps.size, totalLengthHint ?: 0)
+                val nextStatus = resolvedStatus ?: CortexStepStatus.IN_PROGRESS
+                isRunning = nextStatus == CortexStepStatus.IN_PROGRESS || nextStatus == CortexStepStatus.PENDING
+                val resolvedCloud = isCloudHint || AntigravityCloudDetector.isCloudWorkspaceUri(defaultWorkspaceUri, cascadeId = cascadeId)
+                val synthTitle = derivedTitle?.takeIf { it.isNotBlank() } ?: CascadeSummaryTitleResolver.PLACEHOLDER_TITLE
+                val synthSlug = defaultProjectSlug.ifBlank { AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME }
+                val synthesized = CascadeSummary(
+                    cascadeId = cascadeId,
+                    title = synthTitle,
+                    projectSlug = synthSlug,
+                    workspaceUri = defaultWorkspaceUri,
+                    status = nextStatus,
+                    stepCount = effectiveCount,
+                    currentStepIndex = maxOf(1, effectiveCount),
+                    totalSteps = maxOf(1, effectiveCount),
+                    updatedAtEpochMs = steps.lastOrNull()?.createdAtEpochMs?.takeIf { it > 0L } ?: currentTimeMillis(),
+                    statusSubtitle = JsonStepAndSummaryDecoder.buildLiveStatusSubtitle(
+                        status = nextStatus,
+                        stepCount = effectiveCount,
+                        isUnread = false,
+                    ),
+                    isCloud = resolvedCloud,
+                    originHostName = if (resolvedCloud) "Antigravity" else null,
+                    hasResolvedTitle = !derivedTitle.isNullOrBlank(),
+                )
+                return@update prev.copy(
+                    summaries = listOf(synthesized) + prev.summaries,
+                    cachedStepCascadeIds = if (steps.isNotEmpty()) prev.cachedStepCascadeIds + cascadeId else prev.cachedStepCascadeIds,
+                )
+            }
             val current = prev.summaries[idx]
+            val canonicalId = AntigravityCloudDetector.preferCanonicalCascadeId(current.cascadeId, cascadeId)
             val nextStatus = when {
                 resolvedStatus != null -> resolvedStatus
                 endsWithPendingUserTurn && (current.status == CortexStepStatus.IN_PROGRESS || current.status == CortexStepStatus.PENDING) ->
@@ -518,7 +656,7 @@ public class ConversationSyncStore(
                 else -> current.status
             }
             isRunning = nextStatus == CortexStepStatus.IN_PROGRESS || nextStatus == CortexStepStatus.PENDING
-            val nextStepCount = maxOf(current.stepCount, steps.size)
+            val nextStepCount = maxOf(current.stepCount, maxOf(steps.size, totalLengthHint ?: 0))
             val shouldUpdateTitle = current.needsTitleHydration && !derivedTitle.isNullOrBlank()
             val req = waitingStep?.requestedInteraction
             val pendingTitle = req?.runCommand?.proposedCommandLine
@@ -536,12 +674,14 @@ public class ConversationSyncStore(
             if (nextStatus == current.status &&
                 nextStepCount == current.stepCount &&
                 !shouldUpdateTitle &&
+                canonicalId == current.cascadeId &&
                 pendingTitle == current.pendingInteractionTitle &&
                 nextSubtitle == current.statusSubtitle
             ) {
                 return@update prev
             }
             val updated = current.copy(
+                cascadeId = canonicalId,
                 title = if (shouldUpdateTitle) derivedTitle!! else current.title,
                 hasResolvedTitle = if (shouldUpdateTitle) true else current.hasResolvedTitle,
                 status = nextStatus,
@@ -562,6 +702,7 @@ public class ConversationSyncStore(
     }
 
     public fun upsertSummary(summary: CascadeSummary) {
+        recordObservedCloudIds(listOf(summary))
         if (summary.cascadeId.startsWith("cas-") ||
             summary.cascadeId.startsWith("cascade-new-") ||
             summary.status == CortexStepStatus.IN_PROGRESS ||
@@ -814,6 +955,7 @@ public class ConversationSyncStore(
     public fun clear() {
         stopSummarySubscriptionStream()
         protectedSummaryExpiryMs.value = emptyMap()
+        activeViewedCascadeId.value = ""
         _state.value = ConversationSyncState()
     }
 
@@ -823,25 +965,53 @@ public class ConversationSyncStore(
         incomingSummaries: List<CascadeSummary>,
         incomingCloudProjects: List<ProjectWorkspace>,
         refreshedHostKeys: Set<String>,
+        preserveOlderCloudTailBeforeMs: Long? = null,
     ) {
         val prev = _state.value
         val existingById = prev.summaries.associateBy { it.cascadeId }
+        val matchedExistingIds = HashSet<String>()
         val reconciledIncomingSummaries = incomingSummaries.map { incoming ->
-            mergeIncomingSummary(existing = existingById[incoming.cascadeId], incoming = incoming)
+            val exact = existingById[incoming.cascadeId]
+            val existing = exact ?: if (incoming.isCloud) {
+                prev.summaries.firstOrNull { cand ->
+                    cand.isCloud && AntigravityCloudDetector.matchesCascadeIdentifier(cand.cascadeId, incoming.cascadeId)
+                }
+            } else {
+                null
+            }
+            if (existing != null) {
+                matchedExistingIds.add(existing.cascadeId)
+            }
+            val canonicalId = if (existing != null && incoming.isCloud) {
+                AntigravityCloudDetector.preferCanonicalCascadeId(existing.cascadeId, incoming.cascadeId)
+            } else {
+                incoming.cascadeId
+            }
+            val normalizedIncoming = if (canonicalId == incoming.cascadeId) incoming else incoming.copy(cascadeId = canonicalId)
+            mergeIncomingSummary(existing = existing, incoming = normalizedIncoming).let { merged ->
+                if (merged.cascadeId == canonicalId) merged else merged.copy(cascadeId = canonicalId)
+            }
         }
         val incomingIds = reconciledIncomingSummaries.map { it.cascadeId }.toSet()
         val nowMs = currentTimeMillis()
         protectedSummaryExpiryMs.update { map ->
-            map.filter { (cid, expiry) -> cid !in incomingIds && expiry > nowMs }
+            map.filter { (cid, expiry) -> cid !in incomingIds && cid !in matchedExistingIds && expiry > nowMs }
         }
         val activeProtectedIds = protectedSummaryExpiryMs.value.keys
+        val viewedId = activeViewedCascadeId.value
 
-        // Preserve local optimistic drafts, recently created/migrated conversations not yet indexed by
-        // GetAllCascadeTrajectories (e.g. brand-new Cloud conversations), and summaries belonging to offline/unrefreshed host shards.
+        // Preserve local optimistic drafts, recently created/migrated conversations, the currently open conversation,
+        // older paged Cloud conversations beyond page 0, and summaries belonging to offline/unrefreshed host shards.
         val preservedSummaries = prev.summaries.filter { existing ->
-            if (existing.cascadeId in incomingIds) return@filter false
+            if (existing.cascadeId in incomingIds || existing.cascadeId in matchedExistingIds) return@filter false
             if (existing.cascadeId.startsWith("cas-") || existing.cascadeId.startsWith("cascade-new-")) return@filter true
             if (existing.cascadeId in activeProtectedIds) return@filter true
+            if (viewedId.isNotEmpty() && AntigravityCloudDetector.matchesCascadeIdentifier(existing.cascadeId, viewedId)) {
+                return@filter true
+            }
+            if (existing.isCloud && preserveOlderCloudTailBeforeMs != null && existing.updatedAtEpochMs <= preserveOlderCloudTailBeforeMs) {
+                return@filter true
+            }
             val key = HostProjectionKey.compute(
                 isCloud = existing.isCloud,
                 instanceId = existing.originInstanceUuid,
@@ -922,6 +1092,7 @@ public class ConversationSyncStore(
             defaultHostName = host.hostname,
             defaultInstanceUuid = host.instanceId,
         )
+        recordObservedCloudIds(normalizedSummaries)
 
         _state.update {
             it.copy(
