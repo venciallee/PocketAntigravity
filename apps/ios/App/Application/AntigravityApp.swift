@@ -52,8 +52,8 @@ public struct AntigravityApp: App {
                     await performInitialLaunchTask()
                 }
                 .modifier(WatchCompanionSyncModifier(store: store, isVerifyMode: activeVerifyCase != nil))
-                .onChange(of: scenePhase) { _, newPhase in
-                    handleScenePhaseChange(newPhase)
+                .onChange(of: scenePhase) { oldPhase, newPhase in
+                    handleScenePhaseChange(from: oldPhase, to: newPhase)
                 }
                 #if canImport(UIKit)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
@@ -134,20 +134,28 @@ public struct AntigravityApp: App {
                 }
             }
         }
-        LiveActivityCoordinator.shared.sync(with: store)
+        LiveActivityCoordinator.shared.setAppForeground(scenePhase == .active, store: store)
         NotificationCoordinator.shared.attach(store: store)
         WatchConnectivityBridge.shared.attach(store: store)
     }
 
     @MainActor
-    private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+    private func handleScenePhaseChange(from oldPhase: ScenePhase, to newPhase: ScenePhase) {
         guard activeVerifyCase == nil else { return }
         switch newPhase {
+        case .inactive:
+            // Transitioning out of active foreground (Home swipe / app switch / screen lock):
+            // request the Dynamic Island Live Activity while SpringBoard still allows foreground requests.
+            if oldPhase == .active {
+                LiveActivityCoordinator.shared.setAppForeground(false, store: store)
+            }
         case .background:
-            LiveActivityCoordinator.shared.sync(with: store)
+            LiveActivityCoordinator.shared.setAppForeground(false, store: store)
             WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             store.suspendNetworkingForBackground()
         case .active:
+            // User entered/returned to the app: immediately dismiss the redundant Dynamic Island.
+            LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
             if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
                 if (store.stepsByCascadeId[cid] ?? []).isEmpty && !store.isLocallyCreatedEmptyCascade(cid) {
@@ -165,11 +173,9 @@ public struct AntigravityApp: App {
             Task {
                 await activeStore.consumePendingLiveActivityActions()
                 await activeStore.resumeNetworkingFromForeground()
-                LiveActivityCoordinator.shared.sync(with: activeStore)
+                LiveActivityCoordinator.shared.setAppForeground(true, store: activeStore)
                 WatchConnectivityBridge.shared.sync(with: activeStore, immediate: true)
             }
-        case .inactive:
-            break
         @unknown default:
             break
         }
@@ -208,6 +214,7 @@ public struct AntigravityApp: App {
                 }
                 return
             case "cascade", "c":
+                LiveActivityCoordinator.shared.setAppForeground(true, store: store)
                 if !pathId.isEmpty {
                     store.selectCascade(pathId)
                 }

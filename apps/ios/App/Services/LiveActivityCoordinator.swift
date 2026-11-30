@@ -11,69 +11,69 @@ public final class LiveActivityCoordinator {
     public static let shared = LiveActivityCoordinator()
 
     private var activeCascadeId: String? = nil
+    private var isAppInForeground: Bool = true
+    private var trackedActiveCascadeIds: Set<String> = []
+    private var completedWhileAwayIds: Set<String> = []
     private var runStartTimes: [String: Date] = [:]
+    private var lastAlertedWaitingKey: String? = nil
 
     private init() {}
 
+    /// Updates whether the app is actively visible in the foreground.
+    /// - Entering foreground (`true`): immediately dismisses the Dynamic Island Live Activity
+    ///   so it never redundantly duplicates the in-app status, and acknowledges completed counts.
+    /// - Leaving foreground (`false`): publishes or updates the Dynamic Island if any tasks
+    ///   are waiting for confirmation, running, or completed while away.
+    public func setAppForeground(_ isForeground: Bool, store: AntigravitySessionStore) {
+        guard !store.isVerificationMode else { return }
+        isAppInForeground = isForeground
+        if isForeground {
+            completedWhileAwayIds.removeAll()
+            lastAlertedWaitingKey = nil
+            endAllActivities(preserveRunStartTimes: true)
+            refreshTrackedActiveTasks(from: store, recordCompletions: false)
+        } else {
+            sync(with: store)
+        }
+    }
+
     public func sync(with store: AntigravitySessionStore) {
         guard !store.isVerificationMode else { return }
+        refreshTrackedActiveTasks(from: store, recordCompletions: !isAppInForeground)
+
         #if canImport(ActivityKit) && os(iOS)
+        // Do not redundantly display the Dynamic Island while the user is already inside the app.
+        guard !isAppInForeground else {
+            endAllActivities(preserveRunStartTimes: true)
+            return
+        }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
-        let activeSummary = store.summaries.first(where: { $0.status == .waiting || $0.status == .blocked })
-            ?? store.summaries.first(where: { $0.status == .inProgress || $0.status == .pending })
+        let nonArchived = store.summaries.filter { !$0.isArchived }
+        let waitingSummaries = nonArchived.filter { $0.status == .waiting || $0.status == .blocked }
+        let runningSummaries = nonArchived.filter { $0.status == .inProgress || $0.status == .pending }
 
-        let activeActivities = Activity<AntigravityActivityAttributes>.activities.filter {
-            $0.activityState == .active
-        }
+        let summaryById = Dictionary(nonArchived.map { ($0.cascadeId, $0) }, uniquingKeysWith: { first, _ in first })
+        let completedSummaries = completedWhileAwayIds.compactMap { summaryById[$0] }
+        let completedCount = completedSummaries.count
 
-        // End any active Live Activities whose session is no longer running/waiting
-        // (including sessions that transitioned to IDLE/UNSPECIFIED, DONE, ERROR, or CANCELLED).
-        for existing in activeActivities where existing.attributes.cascadeId != activeSummary?.cascadeId {
-            let existingId = existing.id
-            let existingCascadeId = existing.attributes.cascadeId
-            let finishedSummary = store.summaries.first(where: { $0.cascadeId == existingCascadeId })
-            let elapsed = runStartTimes[existingCascadeId].map { max(1, Int(Date().timeIntervalSince($0))) } ?? 1
-            runStartTimes.removeValue(forKey: existingCascadeId)
-
-            if let finishedSummary, finishedSummary.status != .cancelled {
-                let progress = resolveStepProgress(for: finishedSummary, in: store)
-                let completedState = AntigravityActivityAttributes.ContentState(
-                    statusRaw: CortexStepStatus.done.jsonName,
-                    currentStepIndex: progress.current,
-                    totalSteps: progress.total,
-                    activeToolAction: finishedSummary.statusSubtitle.isEmpty ? "Completed" : finishedSummary.statusSubtitle,
-                    pendingApprovalCommand: nil,
-                    elapsedSeconds: elapsed,
-                    additions: finishedSummary.totalAdditions,
-                    deletions: finishedSummary.totalDeletions
-                )
-                Task.detached(priority: .utility) {
-                    await Self.endActivity(
-                        activityId: existingId,
-                        finalState: completedState,
-                        dismissAfterSeconds: 8
-                    )
-                }
-            } else {
-                Task.detached(priority: .utility) {
-                    await Self.endActivity(
-                        activityId: existingId,
-                        finalState: nil,
-                        dismissAfterSeconds: 0
-                    )
-                }
-            }
-        }
-
-        guard let summary = activeSummary else {
-            activeCascadeId = nil
+        // Priority: 1. Needs user confirmation -> 2. Running -> 3. Completed while away.
+        guard let summary = waitingSummaries.first
+            ?? runningSummaries.first
+            ?? completedSummaries.first else {
+            endAllActivities(preserveRunStartTimes: true)
             return
         }
 
         let cascadeId = summary.cascadeId
         let startTime = runStartTimes[cascadeId] ?? Date()
-        runStartTimes[cascadeId] = startTime
+        if waitingSummaries.contains(where: { $0.cascadeId == cascadeId })
+            || runningSummaries.contains(where: { $0.cascadeId == cascadeId }) {
+            runStartTimes[cascadeId] = startTime
+        }
+
+        let isWaiting = (summary.status == .waiting || summary.status == .blocked)
+        let isRunning = (summary.status == .inProgress || summary.status == .pending)
 
         let pendingWaiting: CascadeStep? = {
             if store.activeCascadeId == cascadeId, let pending = store.pendingWaitingStep {
@@ -96,23 +96,64 @@ public final class LiveActivityCoordinator {
         let pendingCmd: String? = pendingCmdCandidates.compactMap { $0 }.first(where: { !$0.isEmpty })
 
         let progress = resolveStepProgress(for: summary, in: store)
-        let isWaiting = (summary.status == .waiting || summary.status == .blocked)
+        let statusRawForState: String = {
+            if isWaiting || isRunning {
+                return summary.status.jsonName
+            }
+            return CortexStepStatus.done.jsonName
+        }()
         let contentState = AntigravityActivityAttributes.ContentState(
-            statusRaw: summary.status.jsonName,
+            statusRaw: statusRawForState,
             currentStepIndex: progress.current,
             totalSteps: progress.total,
-            activeToolAction: summary.statusSubtitle.isEmpty ? "Working..." : summary.statusSubtitle,
+            activeToolAction: summary.statusSubtitle.isEmpty
+                ? (isWaiting ? "Needs your confirmation" : (isRunning ? "Working..." : "Completed"))
+                : summary.statusSubtitle,
             pendingApprovalCommand: isWaiting ? pendingCmd : nil,
             elapsedSeconds: max(1, Int(Date().timeIntervalSince(startTime))),
             additions: summary.totalAdditions,
-            deletions: summary.totalDeletions
+            deletions: summary.totalDeletions,
+            runningTaskCount: runningSummaries.count,
+            waitingTaskCount: waitingSummaries.count,
+            completedTaskCount: completedCount,
+            startedAt: isRunning ? startTime : nil
         )
 
-        if let existingActivityId = activeActivities.first(where: { $0.attributes.cascadeId == cascadeId })?.id {
+        var alertTitle: String? = nil
+        var alertBody: String? = nil
+        if isWaiting {
+            let alertKey = "\(cascadeId):\(progress.current):\(pendingCmd ?? "")"
+            if alertKey != lastAlertedWaitingKey {
+                lastAlertedWaitingKey = alertKey
+                let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+                alertTitle = isZh ? "需要你确认" : "Confirmation Required"
+                alertBody = pendingCmd ?? summary.title
+            }
+        }
+
+        let activeActivities = Activity<AntigravityActivityAttributes>.activities.filter {
+            $0.activityState == .active
+        }
+
+        // Reuse the single active Live Activity in place so background transitions
+        // (e.g. another task entering waitingApproval or all tasks completing) never
+        // fail on iOS background `Activity.request` visibility restrictions.
+        if let existing = activeActivities.first {
+            let existingId = existing.id
+            let duplicateIds = activeActivities.dropFirst().map(\.id)
+            if !duplicateIds.isEmpty {
+                Task.detached(priority: .utility) {
+                    await Self.endActivities(ids: duplicateIds)
+                }
+            }
+            let titleForAlert = alertTitle
+            let bodyForAlert = alertBody
             Task.detached(priority: .utility) {
                 await Self.updateActivity(
-                    activityId: existingActivityId,
-                    contentState: contentState
+                    activityId: existingId,
+                    contentState: contentState,
+                    alertTitle: titleForAlert,
+                    alertBody: bodyForAlert
                 )
             }
             activeCascadeId = cascadeId
@@ -131,20 +172,20 @@ public final class LiveActivityCoordinator {
                 attributes: attributes,
                 content: ActivityContent(
                     state: contentState,
-                    staleDate: Date().addingTimeInterval(300)
+                    staleDate: Date().addingTimeInterval(isRunning || isWaiting ? 600 : 1800)
                 ),
                 pushType: nil
             )
             activeCascadeId = cascadeId
         } catch {
-            // Live Activity request may be denied when backgrounded or unsupported on simulator without entitlement
+            // Live Activity request may be denied when already fully backgrounded or unsupported on simulator
         }
         #else
         _ = store
         #endif
     }
 
-    public func endAllActivities() {
+    public func endAllActivities(preserveRunStartTimes: Bool = false) {
         #if canImport(ActivityKit) && os(iOS)
         let activityIds = Activity<AntigravityActivityAttributes>.activities.map(\.id)
         if !activityIds.isEmpty {
@@ -153,8 +194,39 @@ public final class LiveActivityCoordinator {
             }
         }
         #endif
-        runStartTimes.removeAll()
+        if !preserveRunStartTimes {
+            runStartTimes.removeAll()
+        }
         activeCascadeId = nil
+    }
+
+    private func refreshTrackedActiveTasks(from store: AntigravitySessionStore, recordCompletions: Bool) {
+        let nonArchived = store.summaries.filter { !$0.isArchived }
+        let activeNow = nonArchived.filter {
+            $0.status == .waiting || $0.status == .blocked || $0.status == .inProgress || $0.status == .pending
+        }
+        let activeNowIds = Set(activeNow.map(\.cascadeId))
+        let now = Date()
+
+        for id in activeNowIds {
+            trackedActiveCascadeIds.insert(id)
+            completedWhileAwayIds.remove(id)
+            if runStartTimes[id] == nil {
+                runStartTimes[id] = now
+            }
+        }
+
+        let summaryById = Dictionary(nonArchived.map { ($0.cascadeId, $0) }, uniquingKeysWith: { first, _ in first })
+        let finishedIds = trackedActiveCascadeIds.subtracting(activeNowIds)
+        for finishedId in finishedIds {
+            trackedActiveCascadeIds.remove(finishedId)
+            runStartTimes.removeValue(forKey: finishedId)
+            if recordCompletions,
+               let finishedSummary = summaryById[finishedId],
+               finishedSummary.status != .cancelled {
+                completedWhileAwayIds.insert(finishedId)
+            }
+        }
     }
 
     private func resolveStepProgress(
@@ -169,8 +241,7 @@ public final class LiveActivityCoordinator {
         if summary.totalSteps > summary.currentStepIndex && summary.totalSteps > 0 {
             return (current: max(1, summary.currentStepIndex), total: summary.totalSteps)
         }
-        // Open-ended execution: backend reports cumulative `stepCount` without a fixed step total.
-        // Pass `totalSteps = 0` so Dynamic Island displays `Step N` instead of a misleading `N/N`.
+        // Open-ended execution: no finite step total exists; emit `totalSteps = 0`.
         let executedSteps = max(1, summary.stepCount > 0 ? summary.stepCount : summary.currentStepIndex)
         return (current: executedSteps, total: 0)
     }
@@ -178,39 +249,28 @@ public final class LiveActivityCoordinator {
     #if canImport(ActivityKit) && os(iOS)
     private nonisolated static func updateActivity(
         activityId: String,
-        contentState: AntigravityActivityAttributes.ContentState
+        contentState: AntigravityActivityAttributes.ContentState,
+        alertTitle: String?,
+        alertBody: String?
     ) async {
         guard let existing = Activity<AntigravityActivityAttributes>.activities.first(where: {
             $0.id == activityId && $0.activityState == .active
         }) else {
             return
         }
-        await existing.update(
-            ActivityContent(
-                state: contentState,
-                staleDate: Date().addingTimeInterval(300)
-            )
+        let content = ActivityContent(
+            state: contentState,
+            staleDate: Date().addingTimeInterval(contentState.phase == .completed ? 1800 : 600)
         )
-    }
-
-    private nonisolated static func endActivity(
-        activityId: String,
-        finalState: AntigravityActivityAttributes.ContentState?,
-        dismissAfterSeconds: TimeInterval
-    ) async {
-        guard let existing = Activity<AntigravityActivityAttributes>.activities.first(where: {
-            $0.id == activityId && $0.activityState == .active
-        }) else {
-            return
-        }
-        if let finalState, dismissAfterSeconds > 0 {
-            await existing.end(
-                ActivityContent(state: finalState, staleDate: nil),
-                dismissalPolicy: .after(Date().addingTimeInterval(dismissAfterSeconds))
+        if let alertTitle, let alertBody {
+            let alert = AlertConfiguration(
+                title: LocalizedStringResource(stringLiteral: alertTitle),
+                body: LocalizedStringResource(stringLiteral: alertBody),
+                sound: .default
             )
+            await existing.update(content, alertConfiguration: alert)
         } else {
-            let content = finalState.map { ActivityContent(state: $0, staleDate: nil) }
-            await existing.end(content, dismissalPolicy: .immediate)
+            await existing.update(content)
         }
     }
 
