@@ -662,7 +662,10 @@ public final class AntigravitySessionStore {
                firstIncomingIdx > 0,
                existing.count > incomingSteps.count {
                 // Preserve earlier cached prefix when receiving a tail-first fast-paint slice
-                var byIdx = Dictionary(uniqueKeysWithValues: existing.map { ($0.stepIndex, $0) })
+                var byIdx = Dictionary(
+                    existing.map { ($0.stepIndex, $0) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
                 for step in incomingSteps {
                     byIdx[step.stepIndex] = step
                 }
@@ -792,7 +795,10 @@ public final class AntigravitySessionStore {
                 self.hasReceivedLocalStreamEvent = true
                 let now = Date()
                 self.lastBackendActivityAt = now
-                var byId = Dictionary(uniqueKeysWithValues: self.summaries.map { ($0.cascadeId, $0) })
+                var byId = Dictionary(
+                    self.summaries.map { ($0.cascadeId, $0) },
+                    uniquingKeysWith: { lhs, rhs in rhs.updatedAt >= lhs.updatedAt ? rhs : lhs }
+                )
                 var shouldSyncActiveChat = false
 
                 for incoming in updatedSummaries {

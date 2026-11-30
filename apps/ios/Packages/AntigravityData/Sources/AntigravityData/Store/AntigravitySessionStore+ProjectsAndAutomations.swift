@@ -200,6 +200,7 @@ extension AntigravitySessionStore {
             originHostName: resolvedOriginHostName,
             hasResolvedTitle: true
         )
+        summaries.removeAll { $0.cascadeId == newSummary.cascadeId }
         summaries.insert(newSummary, at: 0)
         if (hasPairedBackend || isLiveBackendConnected) && project == nil {
             let existingCloudProjects = projects.filter { $0.runtime == .cloud && $0.cloudProjectId != nil }
@@ -657,7 +658,10 @@ extension AntigravitySessionStore {
                 }
             }
 
-            let existingById = Dictionary(uniqueKeysWithValues: summaries.map { ($0.cascadeId, $0) })
+            let existingById = Dictionary(
+                summaries.map { ($0.cascadeId, $0) },
+                uniquingKeysWith: { lhs, rhs in rhs.updatedAt >= lhs.updatedAt ? rhs : lhs }
+            )
             let remoteIds = Set(remoteSummaries.map(\.cascadeId))
             var shouldResyncActiveCascade = false
             let now = Date()
