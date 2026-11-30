@@ -645,7 +645,14 @@ extension AntigravityRPCClient {
         }
 
         if http.statusCode == 400 || http.statusCode == 403 {
-            let errText = String(decoding: data.prefix(2048), as: UTF8.self)
+            let initialErrData: Data = {
+                if Self.hasBase64TransferHeader(http.allHeaderFields),
+                   let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: data, as: UTF8.self)) {
+                    return decoded
+                }
+                return data
+            }()
+            let errText = String(decoding: initialErrData.prefix(2048), as: UTF8.self)
             if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText),
                let refreshedKey = await resolveRelayApiKey(forceRefresh: true),
                refreshedKey != activeApiKey {
@@ -658,9 +665,10 @@ extension AntigravityRPCClient {
             }
         }
 
+        let isBase64SafetyEncoded = Self.hasBase64TransferHeader(http.allHeaderFields)
         if (200..<300).contains(http.statusCode) {
             var payload = data
-            if Self.hasBase64TransferHeader(http.allHeaderFields),
+            if isBase64SafetyEncoded,
                let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: payload, as: UTF8.self)) {
                 payload = decoded
             }
@@ -668,7 +676,14 @@ extension AntigravityRPCClient {
             return .ok(payload)
         }
 
-        let statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(from: data)
+        let decodedErrorData: Data = {
+            if isBase64SafetyEncoded,
+               let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: data, as: UTF8.self)) {
+                return decoded
+            }
+            return data
+        }()
+        let statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(from: decodedErrorData)
         let errLower = statusMsg.lowercased()
         let msgTag = statusMsg.isEmpty ? "" : ":\(String(statusMsg.prefix(96)))"
         if http.statusCode == 501 || errLower.contains("unimplemented") {
@@ -680,7 +695,8 @@ extension AntigravityRPCClient {
             return .unavailable("auth-\(http.statusCode)\(msgTag)")
         }
         if http.statusCode == 404 {
-            let ct = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+            let ct = (http.value(forHTTPHeaderField: "X-Goog-Safety-Content-Type")
+                ?? http.value(forHTTPHeaderField: "Content-Type"))?.lowercased() ?? ""
             let isEntityNotFound = errLower.contains("interaction")
                 || errLower.contains("conversation")
                 || errLower.contains("trigger")

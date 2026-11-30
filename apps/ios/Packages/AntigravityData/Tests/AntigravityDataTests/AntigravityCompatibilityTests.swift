@@ -3124,6 +3124,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         wsMsg.append(pbLen(4, Data("main".utf8)))
         var convMsg = Data()
         convMsg.append(pbLen(1, Data("App Bug Report and Feedback".utf8)))
+        convMsg.append(pbVarint(2, 42)) // step_count
         convMsg.append(pbLen(3, tsMsg))
         convMsg.append(pbLen(4, Data(qualifiedCid.utf8)))
         convMsg.append(pbVarint(5, 1)) // IDLE
@@ -3143,6 +3144,9 @@ final class AntigravityCompatibilityTests: XCTestCase {
         // Build StartCascadeResponse & SendUserCascadeMessageResponse
         let startResp = pbLen(1, Data(qualifiedCid.utf8))
         let sendResp = pbLen(1, Data(qualifiedCid.utf8))
+        let listProjectsSafetyBase64 = Data(listProjectsResp.base64EncodedString().utf8)
+        let unsafeTrustedDomainStatus = pbVarint(1, 3) + pbLen(2, Data("Request unsafe for trusted domain: aicode.clients6.google.com".utf8))
+        let badOriginStatus = pbVarint(1, 3) + pbLen(2, Data("Bad request: Origin doesn't match Host for XD3.".utf8))
 
         final class OpTracker: @unchecked Sendable {
             private let lock = NSLock()
@@ -3169,11 +3173,34 @@ final class AntigravityCompatibilityTests: XCTestCase {
             let bodyData = CompatMockURLProtocol.readBody(from: req)
             counter.record(path: path)
             if req.url?.host == "aicode.clients6.google.com" {
+                // Simulate real Google ESF trusted-domain security rules:
+                // 1) Binary `application/x-protobuf` + SAPISIDHASH MUST send `X-Goog-Encode-Response-If-Executable: base64`
+                // 2) Sending `X-Origin` to `aicode.clients6.google.com` fails XD3 origin check.
+                let safetyReq = req.value(forHTTPHeaderField: "X-Goog-Encode-Response-If-Executable")?.lowercased()
+                if safetyReq != "base64" {
+                    let bad = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (bad, unsafeTrustedDomainStatus)
+                }
+                if req.value(forHTTPHeaderField: "X-Origin") != nil {
+                    let bad = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (bad, badOriginStatus)
+                }
                 let rpc = (path as NSString).lastPathComponent
                 tracker.record(rpc, bodySize: bodyData.count)
                 let ok = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                let okSafetyBase64 = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": "text/plain",
+                        "X-Goog-Safety-Encoding": "base64",
+                        "X-Goog-Safety-Content-Type": "application/x-protobuf"
+                    ]
+                )!
                 switch rpc {
-                case "ListProjects": return (ok, listProjectsResp)
+                // Return safety-encoded base64 on ListProjects to verify ESF `X-Goog-Safety-Encoding: base64` unwrapping.
+                case "ListProjects": return (okSafetyBase64, listProjectsSafetyBase64)
                 case "ListConversations": return (ok, listConvsResp)
                 case "ListTriggers": return (ok, listTriggersResp)
                 case "RunTrigger", "DeleteTrigger", "CancelCascade": return (ok, Data())
@@ -3208,6 +3235,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(federated.cloudProjects.map(\.id), [cloudProjId])
         XCTAssertEqual(federated.summaries.map(\.cascadeId), [qualifiedCid])
         XCTAssertEqual(federated.summaries.first?.title, "App Bug Report and Feedback")
+        XCTAssertEqual(federated.summaries.first?.stepCount, 42)
 
         let automations = try await client.listAutomations()
         XCTAssertEqual(automations.count, 1)
@@ -3940,6 +3968,11 @@ final class AntigravityCompatibilityTests: XCTestCase {
             let body = CompatMockURLProtocol.readBody(from: req)
             counter.record(path: path)
             if req.url?.host == "aicode.clients6.google.com" {
+                let safetyReq = req.value(forHTTPHeaderField: "X-Goog-Encode-Response-If-Executable")?.lowercased()
+                if safetyReq != "base64" || req.value(forHTTPHeaderField: "X-Origin") != nil {
+                    let bad = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/plain"])!
+                    return (bad, Data("Unsafe trusted domain headers".utf8))
+                }
                 let rpc = (path as NSString).lastPathComponent
                 tracker.record(method: rpc, body: body)
                 let respData: Data

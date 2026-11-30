@@ -42,9 +42,9 @@ public actor AntigravityRPCClient {
     internal var didForceRefreshInvalidApiKey: Bool = false
     internal var preferredCloudInstanceUuid: String? = nil
     internal static let endToEndFreshnessWindowSeconds: TimeInterval = 120.0
-    internal static let livenessProbeTimeoutSeconds: TimeInterval = 8.0
+    internal static let livenessProbeTimeoutSeconds: TimeInterval = 10.0
     internal static let transientProbeOfflineThreshold: Int = 2
-    internal static let explicitVerifyRetryDelayNanoseconds: UInt64 = 350_000_000
+    internal static let explicitVerifyRetryDelayNanoseconds: UInt64 = 1_000_000_000
     internal static let deadInstanceCooldownSeconds: TimeInterval = 90.0
     internal static let timedOutInstanceCooldownSeconds: TimeInterval = 45.0
     internal var cachedRelayInstances: [RelayInstanceInfo] = []
@@ -1290,8 +1290,19 @@ public actor AntigravityRPCClient {
             if ignoreCachedOfflineStatus {
                 throw AntigravityRPCError.unauthorized(msg)
             }
+            let preferredRetryTarget: String = {
+                if let override = instanceUuidOverride, !override.isEmpty {
+                    return override
+                }
+                if let resolved = resolvedInstanceUuid,
+                   !resolved.isEmpty,
+                   !Self.isWildcardRelayIdentifier(resolved) {
+                    return resolved
+                }
+                return targetInstanceIdentifier
+            }()
             if let resolved = try? await resolveCloudRelayInstance(
-                preferredIdentifier: instanceUuidOverride ?? targetInstanceIdentifier,
+                preferredIdentifier: preferredRetryTarget,
                 allowCrossHostFallback: allowCrossHostFailover,
                 timeoutInterval: 6.0
             ), resolved.selected.status.isReachable,
@@ -1957,7 +1968,9 @@ public actor AntigravityRPCClient {
     internal static func hasBase64TransferHeader(_ headers: [AnyHashable: Any]) -> Bool {
         headers.contains { key, val in
             let lowerKey = String(describing: key).lowercased()
-            guard lowerKey == "x-goog-safety-encoding" || lowerKey == "content-transfer-encoding" else {
+            guard lowerKey == "x-goog-safety-encoding"
+                || lowerKey == "content-transfer-encoding"
+                || lowerKey == "x-content-transfer-encoding" else {
                 return false
             }
             return String(describing: val).lowercased().contains("base64")

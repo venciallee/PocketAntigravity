@@ -4791,6 +4791,123 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsEntryAndTransientProbeTimeoutAvoidFalse503AndCachePoisoning() async throws {
+        let staleMiniUuid = "1111-settings-mini-v2"
+        let darkRayUuid = "2222-settings-dark-ray-v2"
+        let validKey = "AI" + "zaSySWIFTSETTINGS50300000000000000000"
+        let darkRayMode = AtomicTestString("ok")
+        let miniZombieInList = AtomicTestInt(0)
+        let darkRayProbeCount = AtomicTestInt(0)
+
+        MockRelayURLProtocol.state.setResponder { urlString, _, body in
+            if urlString.contains("/ListInstances") {
+                let miniCode = miniZombieInList.get() == 1 ? 1 : 2
+                let payload = ")]}'\n[[[\"\(staleMiniUuid)\",[\"huangjiafandemac-mini-local-swift-vapor\",\"2.36.0-2\",1],\(miniCode),[1740000000,0]],[\"\(darkRayUuid)\",[\"fvtj1w3x2h-dark-ray\",\"2.36.0-2\",1],1,[1740000000,0]]],5]"
+                return (200, ["Content-Type": "application/json+protobuf"], Data(payload.utf8))
+            }
+            if urlString.contains("/ProxyCommand") {
+                let bodyText = String(data: body, encoding: .utf8) ?? ""
+                if bodyText.contains(staleMiniUuid) {
+                    let errBody = #"[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED"]]]"#
+                    return (400, ["Content-Type": "application/json+protobuf"], Data(errBody.utf8))
+                }
+                if bodyText.contains(darkRayUuid) {
+                    _ = darkRayProbeCount.increment()
+                    if darkRayMode.get() == "504" {
+                        return (504, ["Content-Type": "application/json+protobuf"], Data("gateway timeout".utf8))
+                    }
+                    let b64 = Data(#"{"workspaces":[],"trajectorySummaries":{}}"#.utf8).base64EncodedString()
+                    return (200, ["Content-Type": "application/json+protobuf"], Data(")]}'\n[\"\(b64)\",[[\"content-type\",\"application/json\"]]]".utf8))
+                }
+            }
+            return (404, [:], Data())
+        }
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [MockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: sessionConfig)
+        defer {
+            MockRelayURLProtocol.state.setResponder(nil)
+            mockSession.invalidateAndCancel()
+        }
+
+        let darkRayHost = RemoteHostInstance(
+            instanceId: darkRayUuid,
+            hostname: "fvtj1w3x2h-dark-ray",
+            version: "2.36.0-2",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(darkRayUuid)")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: darkRayHost,
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            authUser: "0",
+            resolvedInstanceUuid: darkRayUuid,
+            relayApiKey: validKey,
+            urlSession: mockSession
+        )
+
+        // 1. Initial probe verifies dark-ray live
+        let initial = try await client.probeHostReachability(allowCrossHostFallback: true, verifyEndToEnd: false)
+        XCTAssertTrue(initial.isSelectedHostOnline)
+        XCTAssertEqual(initial.activeRelayInstance?.uuid, darkRayUuid)
+        let countAfterInitial = darkRayProbeCount.get()
+
+        // 2. Passive Settings entry (`verifyEndToEnd: false`) skips ProxyCommand while within 120s freshness window
+        darkRayMode.set("504")
+        let passiveProbe = try await client.probeHostReachability(allowCrossHostFallback: true, verifyEndToEnd: false)
+        XCTAssertTrue(passiveProbe.isSelectedHostOnline)
+        XCTAssertEqual(darkRayProbeCount.get(), countAfterInitial)
+
+        // 3. Explicit Refresh (`verifyEndToEnd: true`) hitting transient 504 on freshly verified dark-ray keeps it CONNECTED on strike 1
+        let explicitStrike1 = try await client.probeHostReachability(allowCrossHostFallback: true, verifyEndToEnd: true)
+        XCTAssertTrue(explicitStrike1.isSelectedHostOnline)
+        XCTAssertEqual(explicitStrike1.availableRelayInstances.first(where: { $0.uuid == darkRayUuid })?.status, .connected)
+
+        // 4. Cold/unverified client hitting zombie INSTANCE_NOT_REGISTERED + transient 504 on sole live host throws HTTP 504
+        //    (NOT fake HTTP 503 No reachable), prunes zombie, and preserves dark-ray in cachedRelayInstances.
+        _ = miniZombieInList.increment()
+        let coldClient = AntigravityRPCClient(
+            host: darkRayHost,
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            authUser: "0",
+            resolvedInstanceUuid: darkRayUuid,
+            relayApiKey: validKey,
+            urlSession: mockSession
+        )
+        do {
+            _ = try await coldClient.probeHostReachability(allowCrossHostFallback: true, verifyEndToEnd: true)
+            XCTFail("Expected transient HTTP 504 error")
+        } catch let AntigravityRPCError.httpError(code, _) {
+            XCTAssertEqual(code, 504, "Transient probe timeout must throw HTTP 504 instead of fake HTTP 503 No reachable")
+        }
+        let cachedAfterTransient = await coldClient.currentCachedRelayInstances()
+        XCTAssertEqual(cachedAfterTransient.first(where: { $0.uuid == staleMiniUuid })?.status, .disconnected)
+        XCTAssertEqual(cachedAfterTransient.first(where: { $0.uuid == darkRayUuid })?.status, .connected)
+
+        // 5. Store refreshAvailableRelayHosts must NOT wipe an already-connected store offline on strike 1 transient 504
+        let store = AntigravitySessionStore.makeLiveStore()
+        defer { store.suspendNetworkingForBackground() }
+        store.isVerificationMode = false
+        store.isNetworkingSuspended = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.activeHost = darkRayHost
+        store.rpcClient = coldClient
+        store.hosts = [darkRayHost]
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0-2", status: .connected)
+        ]
+
+        await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
+        XCTAssertTrue(store.isLiveBackendConnected, "Strike 1 transient 504 must not wipe online store to Host Offline")
+        XCTAssertTrue(store.activeHost.isOnline)
+        XCTAssertNil(store.connectionErrorText, "Strike 1 transient 504 must not paint a fake HTTP 503 banner")
+    }
+
+    @MainActor
     func testTC25_ActiveChatStepSyncForegroundAndReentryRecovery() async {
         MockRelayURLProtocol.state.setResponder { urlString, _, _ in
             if urlString.contains("/ProxyCommand") || urlString.contains("GetCascadeTrajectorySteps") {
