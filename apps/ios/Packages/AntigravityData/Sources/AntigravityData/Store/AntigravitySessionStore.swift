@@ -640,6 +640,11 @@ public final class AntigravitySessionStore {
         let generation = summaryStreamGeneration
         let stream = engine.liveChatUpdatesStream()
         kmpLiveChatStreamTask = Task { [weak self] in
+            defer {
+                if let self, self.summaryStreamGeneration == generation {
+                    self.kmpLiveChatStreamTask = nil
+                }
+            }
             for await update in stream {
                 guard let self, !Task.isCancelled, self.summaryStreamGeneration == generation else { break }
                 self.applyKmpLiveChatUpdate(update)
@@ -696,6 +701,10 @@ public final class AntigravitySessionStore {
         }
 
         let currentSteps = self.stepsByCascadeId[cid] ?? incomingSteps
+        if CascadeStep.hasTerminalTurnOutcome(in: currentSteps)
+            || currentSteps.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
+            self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
+        }
         if let sumIdx = self.summaries.firstIndex(where: { $0.cascadeId == cid }) {
             let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cid].map { $0 > Date() } ?? false)
             var summaryDidMutate = false
@@ -804,6 +813,7 @@ public final class AntigravitySessionStore {
                 for incoming in updatedSummaries {
                     let cid = incoming.cascadeId
                     if let existing = byId[cid] {
+                        let rawIncomingStatus = incoming.status
                         var merged = incoming
                         if existing.hasResolvedTitle && !merged.hasResolvedTitle {
                             merged.title = existing.title
@@ -825,7 +835,7 @@ public final class AntigravitySessionStore {
 
                         if let optimisticExpiry = self.optimisticActiveUntilByCascadeId[cid],
                            optimisticExpiry > now,
-                           merged.status != .waiting && merged.status != .blocked && merged.status != .error {
+                           merged.status != .waiting && merged.status != .blocked && merged.status != .error && merged.status != .cancelled {
                             merged.status = .inProgress
                         }
 
@@ -842,9 +852,14 @@ public final class AntigravitySessionStore {
                             || existing.status == .pending
                             || existing.status == .waiting
                             || existing.status == .blocked
-                        let isTerminalFailureStatus = merged.status == .error || merged.status == .cancelled
-                        let meaningfulStatusChanged = merged.status != existing.status
-                            && (isActivelyRunningOrWaiting || wasActivelyRunningOrWaiting || isTerminalFailureStatus)
+                        let isTerminalFailureStatus = rawIncomingStatus == .error || rawIncomingStatus == .cancelled
+                        let rawLeftActiveRun = wasActivelyRunningOrWaiting
+                            && rawIncomingStatus != .inProgress
+                            && rawIncomingStatus != .pending
+                        let meaningfulStatusChanged = (merged.status != existing.status
+                            && (isActivelyRunningOrWaiting || wasActivelyRunningOrWaiting || isTerminalFailureStatus))
+                            || isTerminalFailureStatus
+                            || rawLeftActiveRun
                         let hasNewActivity = stepCountAdvanced || timestampAdvanced
 
                         if hasNewActivity {
@@ -877,7 +892,7 @@ public final class AntigravitySessionStore {
                         byId[cid] = merged
 
                         let existingLoadedStepsCount = self.stepsByCascadeId[cid]?.count ?? 0
-                        let hasUnfetchedSteps = stepCountAdvanced && merged.stepCount > existingLoadedStepsCount
+                        let hasUnfetchedSteps = merged.stepCount > existingLoadedStepsCount
                         if cid == self.activeCascadeId && (hasUnfetchedSteps || meaningfulStatusChanged || (timestampAdvanced && isActivelyRunningOrWaiting)) {
                             shouldSyncActiveChat = true
                         }

@@ -3,6 +3,9 @@ import AntigravityData
 #if canImport(LocalAuthentication)
 import LocalAuthentication
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - UE07 Native Chat Stream Cards (`StepCellViews.swift`)
 
@@ -1122,6 +1125,7 @@ private struct ErrorMessageStepCardView: View {
     let store: AntigravitySessionStore
     @Environment(\.appLanguage) private var lang
     @State private var isDetailExpanded: Bool = false
+    @State private var didCopyDebugInfo: Bool = false
 
     private var primaryMessage: String? {
         let candidates: [String?] = [
@@ -1157,6 +1161,24 @@ private struct ErrorMessageStepCardView: View {
             return code
         }
         return lang.t("ERROR", "错误")
+    }
+
+    private var canRetryThisError: Bool {
+        !store.isCascadeStreaming
+            && CascadeStep.canRetryErrorStep(in: store.activeSteps, errorStepIndex: step.stepIndex)
+    }
+
+    private func copyDebugInfo() {
+        let payload = step.formatErrorDebugInfo()
+        guard !payload.isEmpty else { return }
+        #if canImport(UIKit)
+        UIPasteboard.general.string = payload
+        #endif
+        didCopyDebugInfo = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            didCopyDebugInfo = false
+        }
     }
 
     var body: some View {
@@ -1218,6 +1240,49 @@ private struct ErrorMessageStepCardView: View {
                         .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
+
+            HStack(spacing: 8) {
+                Button {
+                    copyDebugInfo()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: didCopyDebugInfo ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(didCopyDebugInfo
+                             ? lang.t("Copied", "已复制")
+                             : lang.t("Copy debug info", "复制调试信息"))
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(AntigravityTheme.surfaceBadge, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-step-error-copy-\(step.stepIndex)")
+
+                Spacer(minLength: 4)
+
+                if canRetryThisError {
+                    Button {
+                        store.retryErrorTurn(forErrorStepIndex: step.stepIndex)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(lang.t("Retry", "重试"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6)
+                        .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-step-error-retry-\(step.stepIndex)")
+                }
+            }
+            .padding(.top, 2)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
