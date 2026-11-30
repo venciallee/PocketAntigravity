@@ -567,6 +567,7 @@ public object ProtobufStepCodec {
         val cursor = Cursor(0)
         var summaryTitle = ""
         var trajectoryId = ""
+        var protoStepCount = 0
         var runStatusRaw = 0
         var lastModifiedMs = 0L
         var createdMs = 0L
@@ -583,6 +584,9 @@ public object ProtobufStepCodec {
                 fieldNumber == 1 && wireType == 2 -> {
                     val sub = readLengthDelimited(data, cursor) ?: break
                     summaryTitle = sub.decodeToString().trim()
+                }
+                fieldNumber == 2 && wireType == 0 -> {
+                    protoStepCount = (readVarint(data, cursor) ?: break).toInt()
                 }
                 fieldNumber == 3 && wireType == 2 -> {
                     val sub = readLengthDelimited(data, cursor) ?: break
@@ -639,7 +643,7 @@ public object ProtobufStepCodec {
                 ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         }
         val title = summaryTitle.ifEmpty { "Untitled Conversation" }
-        val stepCount = if (lastUserInputStepIndex > 0) lastUserInputStepIndex + 1 else 0
+        val stepCount = max(protoStepCount, if (lastUserInputStepIndex > 0) lastUserInputStepIndex + 1 else 0)
         return CascadeSummary(
             cascadeId = trajectoryId,
             title = title,
