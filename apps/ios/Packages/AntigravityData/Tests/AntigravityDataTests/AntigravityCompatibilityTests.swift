@@ -4252,6 +4252,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
 
         let streamMsg = pbLen(1, agentUpdate) + pbStr(2, "resume-swift-1")
         let pbStreamBytes = pbLen(1, streamMsg) + pbLen(2, pbVarint(1, 0))
+        let sendHex1Resp = pbStr(1, hexId1)
 
         let box = ChromeParityBox()
         let session = makeMockSession { req in
@@ -4288,7 +4289,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 case "SendUserCascadeMessage":
                     box.recordSend(body)
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
-                    return (resp, pbStr(1, hexId1))
+                    return (resp, sendHex1Resp)
                 case "CancelCascade":
                     box.recordCancel(body)
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
@@ -4340,12 +4341,14 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertFalse(handshake.isSelectedHostOnline)
         XCTAssertEqual(box.listConvCalls, 1)
         XCTAssertEqual(handshake.summaries.count, 2)
-        XCTAssertTrue(client.hasPendingCloudConversationsPage())
+        let pendingAfterHandshake = await client.hasPendingCloudConversationsPage()
+        XCTAssertTrue(pendingAfterHandshake)
 
         // 2. Background Page 2 backfill
         let page2 = await client.fetchNextCloudConversationsPageIfAvailable()
         XCTAssertEqual(page2.map(\.cascadeId), [hexId2])
-        XCTAssertFalse(client.hasPendingCloudConversationsPage())
+        let pendingAfterPage2 = await client.hasPendingCloudConversationsPage()
+        XCTAssertFalse(pendingAfterPage2)
 
         // 3. Authoritative hexId1 sends verbatim with pageSize=60 (0x18, 0x3C), retries 1x on timeout, and succeeds
         let steps = try await client.fetchAllTrajectorySteps(
@@ -4375,7 +4378,12 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertFalse(box.streamedUpdates.isEmpty)
 
         // 5. Verbatim SendUserCascadeMessage & CancelCascade + fast 504 offline fail on hexId2
-        try await client.sendUserCascadeMessage(cascadeId: hexId1, message: "Ship fix", isCloud: true)
+        try await client.sendUserCascadeMessage(
+            cascadeId: hexId1,
+            message: "Ship fix",
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: true
+        )
         try await client.cancelCascadeInvocation(cascadeId: hexId1)
         XCTAssertEqual(box.sendBodies.count, 1)
         XCTAssertFalse(String(decoding: box.sendBodies[0], as: UTF8.self).contains("jetski_remote_agents_3p"))
