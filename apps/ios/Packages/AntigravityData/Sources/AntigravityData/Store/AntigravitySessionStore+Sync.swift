@@ -121,12 +121,15 @@ extension AntigravitySessionStore {
             // through a Desktop Relay `StreamProxyCommand` tunnel.
             if !isRelayChannel || hasReachableRelayMac {
                 cloudSummaryStreamTask = Task { [weak self] in
-                    if isRelayChannel,
-                       !(await client.shouldFallbackCloudToDesktopRelay()) || (await client.canUseDirectOnePlatformCloud()) {
-                        if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
-                            self.cloudSummaryStreamTask = nil
+                    if isRelayChannel {
+                        let shouldFallback = await client.shouldFallbackCloudToDesktopRelay()
+                        let canUseDirectCloud = await client.canUseDirectOnePlatformCloud()
+                        if !shouldFallback || canUseDirectCloud {
+                            if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                                self.cloudSummaryStreamTask = nil
+                            }
+                            return
                         }
-                        return
                     }
                     let cloudTargetUuid: String? = {
                         guard let self else { return nil }

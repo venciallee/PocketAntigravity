@@ -5080,6 +5080,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         }
 
         let cloudCid = "v1/default/jetski_remote_agents_3p_devbox/swift-backoff-cloud-01"
+        let cloudCidPayload = pbStr(1, cloudCid)
         let stepUser = pbVarint(1, 14) + pbVarint(4, 3) + pbLen(19, pbStr(2, "Hello Swift Cloud"))
         let stepReply = pbVarint(1, 15) + pbVarint(4, 3) + pbLen(20, pbStr(1, "Recovered on retry"))
         var packedIndices = Data()
@@ -5104,7 +5105,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                         return (resp, Data("unavailable".utf8))
                     }
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
-                    return (resp, pbStr(1, cloudCid))
+                    return (resp, cloudCidPayload)
                 case "SendUserCascadeMessage":
                     let (n, exhaust) = box.nextSend()
                     if exhaust || n <= 2 {
@@ -5112,7 +5113,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                         return (resp, Data("bad_gateway".utf8))
                     }
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
-                    return (resp, pbStr(1, cloudCid))
+                    return (resp, cloudCidPayload)
                 case "GetConversation":
                     let n = box.nextGet()
                     if n <= 3 {
@@ -5190,13 +5191,13 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(box.startCalls, 3)
 
         // 2. Follow-up Cloud send recovers on attempt 3 (`502 -> 502 -> 200`), and 4-attempt exhaustion waits exponential backoff (`35+70+140=245ms`)
-        try await client.sendUserCascadeMessage(cascadeId: cloudCid, message: "Turn 2", isCloud: true)
+        try await client.sendUserCascadeMessage(cascadeId: cloudCid, message: "Turn 2", modelId: "MODEL_PLACEHOLDER_M37", isCloud: true)
         XCTAssertEqual(box.sendCalls, 3)
 
         box.setSendExhaust(true)
         let backoffStart = Date()
         do {
-            try await client.sendUserCascadeMessage(cascadeId: cloudCid, message: "Turn 3 fails", isCloud: true)
+            try await client.sendUserCascadeMessage(cascadeId: cloudCid, message: "Turn 3 fails", modelId: "MODEL_PLACEHOLDER_M37", isCloud: true)
             XCTFail("Expected Cloud send exhaustion error")
         } catch let AntigravityRPCError.httpError(code, _) {
             XCTAssertEqual(code, 502)
@@ -5246,7 +5247,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                         return (resp, Data("unavailable".utf8))
                     }
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
-                    return (resp, pbStr(1, cloudCid))
+                    return (resp, cloudCidPayload)
                 }
                 let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
                 return (resp, getConvPayload)
