@@ -3817,7 +3817,7 @@ class CoreDomainStoreTest {
 
     @Test
     fun testOutsideOfProjectAndLegacyNoProjectSelfHealToRecents() = runTest {
-        val storage = InMemoryProjectionStoragePort()
+        val storage = InMemoryProjectionStorage()
         storage.saveHostShards(
             listOf(
                 HostProjectionShard(
@@ -3852,6 +3852,7 @@ class CoreDomainStoreTest {
                             projectSlug = "outside-of-project",
                             workspaceUri = "cloud://outside-of-project",
                             branchName = "main",
+                            status = CortexStepStatus.DONE,
                             stepCount = 4,
                             updatedAtEpochMs = 2000L,
                             isCloud = true,
@@ -3864,6 +3865,7 @@ class CoreDomainStoreTest {
                             projectSlug = "cloud:No Project",
                             workspaceUri = "file:///home/antigravity/out-of-project",
                             branchName = "main",
+                            status = CortexStepStatus.DONE,
                             stepCount = 3,
                             updatedAtEpochMs = 1500L,
                             isCloud = true,
@@ -3876,6 +3878,7 @@ class CoreDomainStoreTest {
                             projectSlug = "PocketAntigravity",
                             workspaceUri = "cloud://venciallee/PocketAntigravity",
                             branchName = "main",
+                            status = CortexStepStatus.DONE,
                             stepCount = 6,
                             updatedAtEpochMs = 1000L,
                             isCloud = true,
@@ -3907,6 +3910,7 @@ class CoreDomainStoreTest {
                             projectSlug = "No Project",
                             workspaceUri = "file:///Users/dev/.gemini/antigravity/playground/silver-comet",
                             branchName = "main",
+                            status = CortexStepStatus.DONE,
                             stepCount = 2,
                             updatedAtEpochMs = 1800L,
                             isCloud = false,

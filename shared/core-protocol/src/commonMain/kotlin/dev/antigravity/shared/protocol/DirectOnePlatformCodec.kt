@@ -398,6 +398,7 @@ public object DirectOnePlatformCodec {
             }
             ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         val isUnassigned = matchedProject == null &&
+            rawProjectId == null &&
             AntigravityCloudDetector.isNoProjectSlug(effectiveProjectSlug)
 
         val chosenTitle = annotTitle?.takeIf { it.isNotEmpty() }

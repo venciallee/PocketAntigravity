@@ -396,6 +396,7 @@ public enum DirectOnePlatformCodec: Sendable {
             return AntigravityCloudDetector.noProjectDisplayName
         }()
         let isUnassigned = (matchedProject == nil)
+            && (rawProjectId == nil)
             && AntigravityCloudDetector.isNoProjectSlug(effectiveProjectSlug)
 
         let chosenTitle: String? = {
