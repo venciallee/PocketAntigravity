@@ -1965,7 +1965,7 @@ class AndroidInteractiveE2eTest {
         assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
 
         composeRule.setContent {
-            AntigravityTheme {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
                 dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
                     coordinator = coordinator,
                     onNewConversation = {},

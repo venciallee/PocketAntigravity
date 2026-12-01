@@ -5388,7 +5388,7 @@ final class AntigravityProtocolTests: XCTestCase {
         let host = RemoteHostInstance(
             instanceId: "mac-local-autopin",
             hostname: "MacBook Pro",
-            channel: .directLAN,
+            channel: .directHost,
             endpointURL: URL(string: "https://127.0.0.1:42100")!,
             isOnline: true
         )
