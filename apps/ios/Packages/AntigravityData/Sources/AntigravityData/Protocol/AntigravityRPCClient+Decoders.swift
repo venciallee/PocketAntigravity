@@ -1074,7 +1074,9 @@ extension AntigravityRPCClient {
             obj["projectEnvConfig"]?.objectValue?["projectId"]?.stringValue,
             obj["metadata"]?.objectValue?["projectId"]?.stringValue
         ]
-        let cloudProjectId = projectIdCandidates.compactMap(Self.nonEmptyString).first
+        let cloudProjectId = projectIdCandidates
+            .compactMap(Self.nonEmptyString)
+            .first(where: { !AntigravityCloudDetector.isNoProjectSlug($0) })
         let explicitCloudBool = (obj["cloud"]?.boolValue == true)
             || (obj["isCloud"]?.boolValue == true)
             || (trajMeta?["isCloud"]?.boolValue == true)
