@@ -3591,12 +3591,8 @@ class CoreDomainStoreTest {
             // 1. Cloud state sync (`AntigravityCloud` scope) retries 3 times (4 total attempts),
             //    makes 0 Desktop Relay calls, surfaces sync error text, and recovers on user pull-to-refresh!
             coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
-            // Let post-connect hydration & selectHostScope's async refresh settle before measuring isolated pull-to-refresh
-            for (i in 0 until 40) {
-                if (!coordinator.syncState.value.isRefreshing && stateLock.withLock { listAttempts } >= 8) break
-                delay(20L)
-            }
-            delay(50L)
+            // Deterministically join post-connect hydration & selectHostScope's async refresh before measuring isolated pull-to-refresh
+            coordinator.awaitBackgroundSyncJobsForTesting()
             stateLock.withLock { listAttempts = 0 }
             coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
             assertEquals(4, stateLock.withLock { listAttempts }, "ListConversations must run 1 initial + 3 retries = 4 attempts")

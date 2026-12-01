@@ -132,6 +132,8 @@ public class AntigravityCoreCoordinator(
     public val capabilityErrorBanner: StateFlow<String?> = _capabilityErrorBanner.asStateFlow()
     private var hostSwitchJob: Job? = null
     private var hostSwitchGeneration: Long = 0L
+    private var postConnectSyncJob: Job? = null
+    private var cloudBackfillJob: Job? = null
     private var connectivityHeartbeatJob: Job? = null
     private var streamErrorProbeJob: Job? = null
     private var outboxAutoReplayJob: Job? = null
@@ -3191,6 +3193,12 @@ public class AntigravityCoreCoordinator(
         hostSwitchGeneration += 1L
         outboxAutoReplayJob?.cancel()
         outboxAutoReplayJob = null
+        val activePostConnect = postConnectSyncJob
+        postConnectSyncJob = null
+        activePostConnect?.cancelAndJoin()
+        val activeBackfill = cloudBackfillJob
+        cloudBackfillJob = null
+        activeBackfill?.cancelAndJoin()
         val activeHostSwitch = hostSwitchJob
         hostSwitchJob = null
         activeHostSwitch?.cancelAndJoin()
@@ -3219,6 +3227,10 @@ public class AntigravityCoreCoordinator(
         hostSwitchGeneration += 1L
         outboxAutoReplayJob?.cancel()
         outboxAutoReplayJob = null
+        postConnectSyncJob?.cancel()
+        postConnectSyncJob = null
+        cloudBackfillJob?.cancel()
+        cloudBackfillJob = null
         hostSwitchJob?.cancel()
         hostSwitchJob = null
         stopForegroundConnectivityLoop()
@@ -3227,6 +3239,18 @@ public class AntigravityCoreCoordinator(
         conversationSyncStore.stopSummarySubscriptionStream()
         connectionStore.close()
         scope.cancel()
+    }
+
+    internal suspend fun awaitBackgroundSyncJobsForTesting() {
+        while (
+            cloudBackfillJob?.isActive == true ||
+            postConnectSyncJob?.isActive == true ||
+            hostSwitchJob?.isActive == true
+        ) {
+            cloudBackfillJob?.join()
+            postConnectSyncJob?.join()
+            hostSwitchJob?.join()
+        }
     }
 
     @Throws(Throwable::class)
@@ -3549,8 +3573,12 @@ public class AntigravityCoreCoordinator(
         reconcileSelectedProjectForScope(connectionStore.state.value.selectedHostScope)
         conversationSyncStore.resetSettledEmptyTitles()
         val client = connectionStore.activeClient()
+        cloudBackfillJob?.cancel()
+        cloudBackfillJob = null
+        postConnectSyncJob?.cancel()
+        postConnectSyncJob = null
         if (client != null && host.channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            scope.launch {
+            cloudBackfillJob = scope.launch {
                 try {
                     conversationSyncStore.backfillRemainingCloudPagesIfNeeded(client = client, host = host)
                 } catch (e: CancellationException) {
@@ -3568,7 +3596,7 @@ public class AntigravityCoreCoordinator(
                 (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty() && handshake.workspaces.isEmpty()))
             ) {
                 val activeScope = connectionStore.state.value.selectedHostScope
-                scope.launch {
+                postConnectSyncJob = scope.launch {
                     try {
                         val synced = conversationSyncStore.refreshWorkspacesAndSummaries(
                             client = client,

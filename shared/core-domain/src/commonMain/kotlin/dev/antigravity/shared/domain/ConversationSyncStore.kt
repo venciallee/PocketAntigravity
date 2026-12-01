@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.Throws
@@ -54,10 +55,16 @@ public class ConversationSyncStore(
     private val scope: CoroutineScope,
     private val projectionStorage: ProjectionStoragePort,
 ) {
+    private data class RefreshConcurrencyTracker(
+        val activeCount: Int = 0,
+        val latestGeneration: Long = 0L,
+    )
+
     private val _state = MutableStateFlow(ConversationSyncState())
     public val state: StateFlow<ConversationSyncState> = _state.asStateFlow()
 
     private var summaryStreamJob: Job? = null
+    private val refreshTracker = MutableStateFlow(RefreshConcurrencyTracker())
     private val protectedSummaryExpiryMs = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val activeViewedCascadeId = MutableStateFlow("")
     private val observedCloudCascadeIds = MutableStateFlow<Set<String>>(emptySet())
@@ -233,6 +240,10 @@ public class ConversationSyncStore(
         hostScope: AgentsHostFilterScope = AgentsHostFilterScope.AllHosts,
         skipRelayListRefresh: Boolean = false,
     ): FederatedWorkspaceSyncResult {
+        val started = refreshTracker.updateAndGet { cur ->
+            cur.copy(activeCount = cur.activeCount + 1, latestGeneration = cur.latestGeneration + 1L)
+        }
+        val myGeneration = started.latestGeneration
         _state.update { it.copy(isRefreshing = true, errorText = null) }
         return try {
             val isRelay = host.channel == RemoteConnectionChannel.CLOUD_RELAY
@@ -299,10 +310,35 @@ public class ConversationSyncStore(
             } else {
                 null
             }
-            _state.update { it.copy(isRefreshing = false, errorText = cloudSyncError, lastSyncedAtEpochMs = currentTimeMillis()) }
+            val finished = refreshTracker.updateAndGet { cur ->
+                cur.copy(activeCount = (cur.activeCount - 1).coerceAtLeast(0))
+            }
+            val isLatest = finished.latestGeneration == myGeneration
+            _state.update { cur ->
+                cur.copy(
+                    isRefreshing = finished.activeCount > 0,
+                    errorText = if (isLatest) cloudSyncError else cur.errorText,
+                    lastSyncedAtEpochMs = currentTimeMillis(),
+                )
+            }
             result
+        } catch (e: CancellationException) {
+            val cancelled = refreshTracker.updateAndGet { cur ->
+                cur.copy(activeCount = (cur.activeCount - 1).coerceAtLeast(0))
+            }
+            _state.update { it.copy(isRefreshing = cancelled.activeCount > 0) }
+            throw e
         } catch (e: Throwable) {
-            _state.update { it.copy(isRefreshing = false, errorText = e.message ?: "Sync failed") }
+            val failed = refreshTracker.updateAndGet { cur ->
+                cur.copy(activeCount = (cur.activeCount - 1).coerceAtLeast(0))
+            }
+            val isLatest = failed.latestGeneration == myGeneration
+            _state.update { cur ->
+                cur.copy(
+                    isRefreshing = failed.activeCount > 0,
+                    errorText = if (isLatest) (e.message ?: "Sync failed") else cur.errorText,
+                )
+            }
             throw e
         }
     }
@@ -1050,6 +1086,7 @@ public class ConversationSyncStore(
 
     public fun clear() {
         stopSummarySubscriptionStream()
+        refreshTracker.value = RefreshConcurrencyTracker()
         protectedSummaryExpiryMs.value = emptyMap()
         activeViewedCascadeId.value = ""
         _state.value = ConversationSyncState()
