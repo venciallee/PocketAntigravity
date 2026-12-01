@@ -541,22 +541,20 @@ public enum class MessageDeliveryStrategy(
     public val isSteer: Boolean get() = this == NEXT_INVOCATION
 
     public fun localizedTitle(lang: AppLanguage): String = when (this) {
-        NEXT_INVOCATION -> if (lang == AppLanguage.CHINESE_SIMPLIFIED) "即时引导 (Steer)" else "Steer (Send Immediately)"
-        WHEN_IDLE -> if (lang == AppLanguage.CHINESE_SIMPLIFIED) "排队等待 (Queue)" else "Queue"
-        UNSPECIFIED -> if (lang == AppLanguage.CHINESE_SIMPLIFIED) "默认" else "Default"
+        NEXT_INVOCATION -> lang.t("Steer (Send Immediately)", "即时引导 (Steer)")
+        WHEN_IDLE -> lang.t("Queue", "排队等待 (Queue)")
+        UNSPECIFIED -> lang.t("Default", "默认")
     }
 
     public fun localizedDescription(lang: AppLanguage): String = when (this) {
-        NEXT_INVOCATION -> if (lang == AppLanguage.CHINESE_SIMPLIFIED) {
-            "不中断正在执行的工具，在下一步模型推理前即时注入你的引导消息。"
-        } else {
-            "Inject at the next step boundary without stopping active tools."
-        }
-        WHEN_IDLE -> if (lang == AppLanguage.CHINESE_SIMPLIFIED) {
-            "保留待发消息，等待当前轮次完全结束后按顺序自动发送。"
-        } else {
-            "Hold follow-up messages until the current turn completes."
-        }
+        NEXT_INVOCATION -> lang.t(
+            "Inject at the next step boundary without stopping active tools.",
+            "不中断正在执行的工具，在下一步模型推理前即时注入你的引导消息。",
+        )
+        WHEN_IDLE -> lang.t(
+            "Hold follow-up messages until the current turn completes.",
+            "保留待发消息，等待当前轮次完全结束后按顺序自动发送。",
+        )
         UNSPECIFIED -> ""
     }
 
