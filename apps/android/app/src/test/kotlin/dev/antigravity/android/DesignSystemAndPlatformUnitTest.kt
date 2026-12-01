@@ -115,20 +115,36 @@ class DesignSystemAndPlatformUnitTest {
         val legacy53Spec = AndroidLiveUpdateBuilder.buildRenderSpec(legacy53)
         assertEquals("Running", legacy53Spec.shortCriticalText)
 
-        // Mixed batch: 1 completed + 2 running shows both counts and real 1/3 progress segments
+        // Mixed batch: 1 completed + 2 running shows clear 1/3 done ratio and real 1/3 progress segments
         val mixedBatch = openEnded.copy(runningTaskCount = 2, completedTaskCount = 1)
         val mixedSpec = AndroidLiveUpdateBuilder.buildRenderSpec(mixedBatch)
-        assertEquals("1✓ · 2", mixedSpec.shortCriticalText)
+        assertEquals("1/3 done", mixedSpec.shortCriticalText)
         assertEquals(3, mixedSpec.totalSegments)
         assertEquals(1, mixedSpec.completedSegments)
         assertTrue(mixedSpec.subtitle.contains("2 running · 1 done"))
 
-        // Multiple waiting confirmations & multiple completed tasks
+        val mixedZhSpec = AndroidLiveUpdateBuilder.buildRenderSpec(mixedBatch, isChinese = true)
+        assertEquals("完成 1/3", mixedZhSpec.shortCriticalText)
+        assertTrue(mixedZhSpec.subtitle.contains("进行中 2 · 已完成 1"))
+
+        // Multiple running tasks (e.g. 13 running): always includes clear semantic status word
+        val multiRunning = openEnded.copy(runningTaskCount = 13, activeToolAction = "Running")
+        assertEquals("13 running", AndroidLiveUpdateBuilder.buildRenderSpec(multiRunning).shortCriticalText)
+        val multiRunningZh = AndroidLiveUpdateBuilder.buildRenderSpec(multiRunning, isChinese = true)
+        assertEquals("运行 13", multiRunningZh.shortCriticalText)
+        assertTrue(multiRunningZh.subtitle.contains("进行中 13"))
+        assertTrue(multiRunningZh.subtitle.contains("任务执行中..."))
+
+        // Multiple waiting confirmations & multiple completed tasks (EN + ZH)
         val multiWaiting = waiting.copy(waitingTaskCount = 2, runningTaskCount = 1)
         assertEquals("2 Approve", AndroidLiveUpdateBuilder.buildRenderSpec(multiWaiting).shortCriticalText)
+        assertEquals("待确认 2", AndroidLiveUpdateBuilder.buildRenderSpec(multiWaiting, isChinese = true).shortCriticalText)
+        assertEquals("待确认", AndroidLiveUpdateBuilder.buildRenderSpec(waiting, isChinese = true).shortCriticalText)
 
         val multiDone = doneZeroDiff.copy(completedTaskCount = 3)
         assertEquals("3 done", AndroidLiveUpdateBuilder.buildRenderSpec(multiDone).shortCriticalText)
+        assertEquals("完成 3", AndroidLiveUpdateBuilder.buildRenderSpec(multiDone, isChinese = true).shortCriticalText)
+        assertEquals("已完成", AndroidLiveUpdateBuilder.buildRenderSpec(doneZeroDiff, isChinese = true).shortCriticalText)
 
         // Build real Android notification without crashing on Robolectric API 35
         val notification = AndroidLiveUpdateBuilder.buildNotification(context, waiting)
