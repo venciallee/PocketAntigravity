@@ -1335,10 +1335,13 @@ extension AntigravityRPCClient {
         var stepsByIndex: [Int: CascadeStep] = [:]
         for s in initialSteps { stepsByIndex[s.stepIndex] = s }
         var reportedTotalLength: Int? = nil
-        let startIndex: Int? = (initialSteps.count >= 60
-            && initialSteps.first?.stepIndex == 0
-            && initialSteps.last?.stepIndex == initialSteps.count - 1)
-            ? max(0, initialSteps.count - 16)
+        let firstInitialIdx = initialSteps.first?.stepIndex ?? -1
+        let lastInitialIdx = initialSteps.last?.stepIndex ?? -1
+        let hasContiguousInitialSlice = initialSteps.count >= 16
+            && firstInitialIdx >= 0
+            && lastInitialIdx == firstInitialIdx + initialSteps.count - 1
+        let startIndex: Int? = hasContiguousInitialSlice
+            ? max(firstInitialIdx, lastInitialIdx - 15)
             : nil
 
         func wireRunStatus(_ status: CortexStepStatus?, fullyIdle: Bool) -> String? {
@@ -1897,7 +1900,9 @@ extension AntigravityRPCClient {
         }
         if !nextToken.isEmpty, let onPartialSteps {
             let page0Sorted = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
-            await onPartialSteps(page0Sorted)
+            if page0Sorted.contains(where: \.hasRenderableChatContent) {
+                await onPartialSteps(page0Sorted)
+            }
         }
 
         if !nextToken.isEmpty && !isBackgroundPreload {
@@ -1926,21 +1931,15 @@ extension AntigravityRPCClient {
                     guard case let .ok(olderPayload) = nextRes else { break }
                     let olderPage = ProtobufStepCodec.decodeGetConversationResponse(olderPayload, cascadeId: cascadeId)
                     pagesFetched += 1
-                    var addedAny = false
                     for step in olderPage.steps {
                         if stepsByIndex[step.stepIndex] == nil {
                             stepsByIndex[step.stepIndex] = step
-                            addedAny = true
                         }
                     }
                     if olderPage.nextPageToken == nextToken {
                         break
                     }
                     nextToken = olderPage.nextPageToken
-                    if addedAny, !nextToken.isEmpty, let onPartialSteps {
-                        let mergedSorted = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
-                        await onPartialSteps(mergedSorted)
-                    }
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -4163,10 +4162,12 @@ extension AntigravityRPCClient {
                 cascadeId: cascadeId,
                 startingIndex: startIndex
             )
-            if !decoded.isEmpty, let onDecodedBeforeRepair {
+            if !repairUnknownSteps { return decoded }
+            if !decoded.isEmpty,
+               let onDecodedBeforeRepair,
+               Self.hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair: allowNonCriticalRepair) {
                 await onDecodedBeforeRepair(decoded)
             }
-            if !repairUnknownSteps { return decoded }
             return await repairUnrecognizedWireInteractionsIfNeeded(
                 decoded,
                 cascadeId: cascadeId,
@@ -4200,10 +4201,12 @@ extension AntigravityRPCClient {
             cascadeId: cascadeId,
             startingIndex: startIndex
         )
-        if !decoded.isEmpty, let onDecodedBeforeRepair {
+        if !repairUnknownSteps { return decoded }
+        if !decoded.isEmpty,
+           let onDecodedBeforeRepair,
+           Self.hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair: allowNonCriticalRepair) {
             await onDecodedBeforeRepair(decoded)
         }
-        if !repairUnknownSteps { return decoded }
         return await repairUnrecognizedWireInteractionsIfNeeded(
             decoded,
             cascadeId: cascadeId,
@@ -4211,6 +4214,29 @@ extension AntigravityRPCClient {
             allowCrossHostFailover: allowCrossHostFailover,
             allowNonCriticalRepair: allowNonCriticalRepair
         )
+    }
+
+    private static func hasStepsNeedingWireRepair(
+        _ steps: [CascadeStep],
+        allowNonCriticalRepair: Bool
+    ) -> Bool {
+        let totalStepCount = steps.count
+        for idx in steps.indices {
+            let step = steps[idx]
+            let needsInteractionRepair = step.isWaitingForUser
+                && step.requestedInteraction?.isUnrecognizedWireMember == true
+            let needsErrorRepair = step.type == .errorMessage
+                && (step.errorMessage?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let tailSpan = totalStepCount - idx
+            let needsStepTypeRepair = allowNonCriticalRepair
+                && tailSpan <= 24
+                && step.type == .unspecified
+                && step.rawTypeName != nil
+            if needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair {
+                return true
+            }
+        }
+        return false
     }
 
     private static func isHousekeepingStepType(_ type: CortexStepType) -> Bool {

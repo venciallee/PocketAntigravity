@@ -957,7 +957,7 @@ extension AntigravityRPCClient {
             plannerPayload = PlannerResponsePayload(response: "")
         }
 
-        let createdDate = Self.parseProtoTimestamp(obj["metadata"]?.objectValue?["createdAt"] ?? obj["createdAt"]) ?? Date()
+        let createdDate = Self.parseProtoTimestamp(obj["metadata"]?.objectValue?["createdAt"] ?? obj["createdAt"]) ?? Date(timeIntervalSince1970: 0)
 
         // Forward compatibility: if a newer Desktop host emits a step type we don't recognize yet,
         // preserve its raw type name & extract a readable fallback summary from any unknown sub-object.

@@ -4749,5 +4749,141 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(2, relaySendCalls)
         }
     }
+
+    @Test
+    fun testFirstOpenHistoryLoadMinimizesPartialRefreshesAndStabilizesTimestamps() = runTest {
+        withContext(Dispatchers.Default) {
+            fun encodeVarint(v: ULong): ByteArray {
+                val out = mutableListOf<Byte>()
+                var x = v
+                while (x >= 0x80UL) {
+                    out.add(((x and 0x7FUL) or 0x80UL).toByte())
+                    x = x shr 7
+                }
+                out.add(x.toByte())
+                return out.toByteArray()
+            }
+            fun pbVarint(field: Int, v: ULong) = encodeVarint((field.toULong() shl 3) or 0UL) + encodeVarint(v)
+            fun pbLen(field: Int, b: ByteArray) = encodeVarint((field.toULong() shl 3) or 2UL) + encodeVarint(b.size.toULong()) + b
+            fun makePage(convId: String, indices: List<Int>, texts: List<String>, total: Int, nextToken: String): ByteArray {
+                var packedIndices = ByteArray(0)
+                for (idx in indices) packedIndices += encodeVarint(idx.toULong())
+                var stepsUpdate = pbLen(1, packedIndices)
+                for (text in texts) {
+                    val planner = pbLen(1, text.encodeToByteArray())
+                    val step = pbVarint(1, 15UL) + pbVarint(4, 3UL) + pbLen(20, planner)
+                    stepsUpdate += pbLen(2, step)
+                }
+                stepsUpdate += pbVarint(3, total.toULong())
+                val mainTraj = pbLen(1, stepsUpdate)
+                val agentUpdate = pbLen(7, mainTraj)
+                var resp = pbLen(1, convId.encodeToByteArray()) + pbLen(2, agentUpdate)
+                if (nextToken.isNotEmpty()) resp += pbLen(3, nextToken.encodeToByteArray())
+                return resp
+            }
+            fun extractToken(bytes: ByteArray): String {
+                val off = intArrayOf(0)
+                while (off[0] < bytes.size) {
+                    val tag = ProtobufStepCodec.readVarint(bytes, off) ?: break
+                    val field = (tag shr 3).toInt()
+                    val wire = (tag and 0x07UL).toInt()
+                    if (wire == 2) {
+                        val len = (ProtobufStepCodec.readVarint(bytes, off) ?: break).toInt()
+                        val str = bytes.copyOfRange(off[0], off[0] + len).decodeToString()
+                        off[0] += len
+                        if (field == 2) return str
+                    } else if (wire == 0) {
+                        ProtobufStepCodec.readVarint(bytes, off) ?: break
+                    } else break
+                }
+                return ""
+            }
+
+            // 1. 3-page Direct OnePlatform Cloud history load must emit onPartialSteps ONLY ONCE (Page 0),
+            // never firing intermediate refreshes on Page 1 before returning all 3 pages cleanly.
+            val qualifiedCid = "v1/default/jetski_remote_agents_3p_devbox/11111111-2222-3333-4444-555555555555"
+            val p0 = makePage(qualifiedCid, listOf(4, 5), listOf("Reply 4", "Reply 5"), total = 6, nextToken = "tok-p1")
+            val p1 = makePage(qualifiedCid, listOf(2, 3), listOf("Reply 2", "Reply 3"), total = 6, nextToken = "tok-p2")
+            val p2 = makePage(qualifiedCid, listOf(0, 1), listOf("Reply 0", "Reply 1"), total = 6, nextToken = "")
+            val engine = MockEngine { req ->
+                val bodyBytes = (req.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    req.url.encodedPath.endsWith("/GetConversation") -> {
+                        val tok = extractToken(bodyBytes)
+                        val payload = when (tok) {
+                            "" -> p0
+                            "tok-p1" -> p1
+                            else -> p2
+                        }
+                        respond(
+                            content = payload,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-host",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-host",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            val partialSizes = mutableListOf<Int>()
+            val allSteps = client.fetchAllTrajectorySteps(
+                cascadeId = qualifiedCid,
+                knownStepCount = 6,
+                isCloud = true,
+                onPartialSteps = { partial -> partialSizes.add(partial.size) },
+            )
+            assertEquals(listOf(2), partialSizes, "3-page Direct Cloud load must emit at most 1 partial paint (Page 0) and accumulate older pages silently")
+            assertEquals(listOf(0, 1, 2, 3, 4, 5), allSteps.map { it.stepIndex })
+
+            // 2. Clean Binary Protobuf load with 0 steps needing wire repair must skip redundant onDecodedBeforeRepair callback.
+            val cleanStep = pbVarint(1, 15UL) + pbVarint(4, 3UL) + pbLen(20, pbLen(1, "All good".encodeToByteArray()))
+            val cleanProtoResp = pbLen(1, cleanStep)
+            val lanEngine = MockEngine {
+                respond(
+                    content = cleanProtoResp,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/proto"),
+                )
+            }
+            val lanClient = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "local-1",
+                    hostname = "MacBook Pro",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42100",
+                    isOnline = true,
+                ),
+                csrfToken = "csrf-1",
+                httpClientOverride = HttpClient(lanEngine),
+            )
+            var beforeRepairCalls = 0
+            val protoSteps = lanClient.fetchTrajectoryStepsProtobuf(
+                cascadeId = "cas-clean-proto",
+                onDecodedBeforeRepair = { beforeRepairCalls += 1 },
+            )
+            assertEquals(1, protoSteps.size)
+            assertEquals(0, beforeRepairCalls, "Clean protobuf response with 0 steps needing repair must not fire duplicate onDecodedBeforeRepair")
+
+            // 3. JSON step decoding without a wire timestamp must deterministically default to 0L (equality-stable across decodes).
+            val rawJson = kotlinx.serialization.json.Json.parseToJsonElement(
+                """{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Stable"}}"""
+            ) as kotlinx.serialization.json.JsonObject
+            val decodedA = requireNotNull(JsonStepAndSummaryDecoder.decodeJsonStep(rawJson, cascadeId = "cas-stable", fallbackIndex = 0, nowEpochMs = 1_700_000_001L))
+            val decodedB = requireNotNull(JsonStepAndSummaryDecoder.decodeJsonStep(rawJson, cascadeId = "cas-stable", fallbackIndex = 0, nowEpochMs = 1_700_099_999L))
+            assertEquals(0L, decodedA.createdAtEpochMs)
+            assertEquals(decodedA, decodedB, "Steps without wire timestamps must decode identically regardless of wall-clock time")
+        }
+    }
 }
 
