@@ -1361,7 +1361,7 @@ final class AntigravityProtocolTests: XCTestCase {
             AntigravityRPCClient.parseProtoTimestamp(.string("2026-11-12T10:00:00Z"))
         )
 
-        // 1. Local `No Project` trajectory (`workspaces: []`) -> "No Project", empty URI & empty branch
+        // 1. Local unassigned trajectory (`workspaces: []`) -> "Recents", empty URI & empty branch
         let localUnassignedJSON: JSONValue = .object([
             "summary": .string("Explain Swift 6 actor isolation"),
             "stepCount": .int(6),
@@ -1377,11 +1377,11 @@ final class AntigravityProtocolTests: XCTestCase {
             )
         )
         XCTAssertFalse(localNoProj.isCloud)
-        XCTAssertEqual(localNoProj.projectSlug, "No Project")
+        XCTAssertEqual(localNoProj.projectSlug, "Recents")
         XCTAssertEqual(localNoProj.workspaceUri, "")
         XCTAssertEqual(localNoProj.branchName, "")
 
-        // 2. Local scratch playground (`~/.gemini/antigravity/playground/silver-comet`) -> grouped under "No Project"
+        // 2. Local scratch playground (`~/.gemini/antigravity/playground/silver-comet`) -> grouped under "Recents"
         let scratchPlaygroundJSON: JSONValue = .object([
             "summary": .string("Quick Python regex scratchpad"),
             "stepCount": .int(4),
@@ -1399,13 +1399,39 @@ final class AntigravityProtocolTests: XCTestCase {
             )
         )
         XCTAssertFalse(scratchNoProj.isCloud)
-        XCTAssertEqual(scratchNoProj.projectSlug, "No Project")
+        XCTAssertEqual(scratchNoProj.projectSlug, "Recents")
         XCTAssertEqual(scratchNoProj.workspaceUri, "file:///Users/dev/.gemini/antigravity/playground/silver-comet")
         XCTAssertEqual(scratchNoProj.branchName, "")
 
+        // 2b. Cloud `outside-of-project` & `out-of-project` JSON summaries must normalize to "Recents" with nil cloudProjectId
+        let outsideOfProjectJSON: JSONValue = .object([
+            "summary": .string("Cloud standalone outside-of-project turn"),
+            "stepCount": .int(3),
+            "status": .string("CASCADE_RUN_STATUS_DONE"),
+            "lastModifiedTime": .string("2026-11-12T09:55:00Z"),
+            "trajectoryMetadata": .object([
+                "projectId": .string("outside-of-project"),
+                "workspaceUris": .array([.string("file:///home/antigravity/outside-of-project")])
+            ]),
+            "workspaces": .array([])
+        ])
+        let decodedOutside = try XCTUnwrap(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "v1/default/jetski_remote_agents_3p/outside-1",
+                value: outsideOfProjectJSON,
+                now: refNow,
+                forceCloud: true
+            )
+        )
+        XCTAssertTrue(decodedOutside.isCloud)
+        XCTAssertNil(decodedOutside.cloudProjectId)
+        XCTAssertEqual(decodedOutside.projectSlug, "Recents")
+        XCTAssertEqual(decodedOutside.workspaceUri, "")
+        XCTAssertEqual(decodedOutside.branchName, "")
+
         // 3. Cloud `BACKEND_TYPE_REMOTE_AICODE` `JetboxSubscribeToSummaries` (`forceCloud: true`) with:
-        //    - UUID key & empty `workspaces` (Cloud `No Project`) -> MUST NOT be dropped!
-        //    - `v1/...` key & container root `file:///home/antigravity` -> "No Project", `isCloud == true`
+        //    - UUID key & empty `workspaces` (Cloud `Recents`) -> MUST NOT be dropped!
+        //    - `v1/...` key & container root `file:///home/antigravity` -> "Recents", `isCloud == true`
         //    - Echoed local `file:///Users/dev/code/game_loop` -> filtered out cleanly
         let jetboxCloudEvent: [String: JSONValue] = [
             "updates": .object([
@@ -1441,16 +1467,16 @@ final class AntigravityProtocolTests: XCTestCase {
             originInstanceUuid: "inst-1",
             originHostName: "Antigravity"
         )
-        XCTAssertEqual(cloudBatch.upserts.count, 2, "Both Cloud No Project sessions must survive while echoed local repo is filtered out")
+        XCTAssertEqual(cloudBatch.upserts.count, 2, "Both Cloud Recents sessions must survive while echoed local repo is filtered out")
         for s in cloudBatch.upserts {
             XCTAssertTrue(s.isCloud)
             XCTAssertEqual(s.originHostName, "Antigravity")
-            XCTAssertEqual(s.projectSlug, "No Project")
+            XCTAssertEqual(s.projectSlug, "Recents")
             XCTAssertEqual(s.workspaceUri, "")
             XCTAssertEqual(s.branchName, "")
         }
 
-        // 4. Legacy cached `"workspace"` summary migration & project ordering (named projects first, `No Project` at bottom)
+        // 4. Legacy cached `"workspace"` / `"outside-of-project"` summary migration & project ordering (named projects first, `Recents` at bottom)
         let namedRepoSummary = CascadeSummary(
             cascadeId: "cid-game-loop",
             title: "Optimize render frame pacing",
@@ -1471,39 +1497,68 @@ final class AntigravityProtocolTests: XCTestCase {
             stepCount: 2,
             updatedAt: refNow
         )
+        let legacyOutsideSummary = CascadeSummary(
+            cascadeId: "v1/default/jetski_remote_agents_3p/legacy-outside",
+            title: "Cached outside-of-project chat",
+            projectSlug: "outside-of-project",
+            workspaceUri: "cloud://outside-of-project",
+            branchName: "main",
+            status: .done,
+            stepCount: 2,
+            updatedAt: refNow.addingTimeInterval(-30),
+            isCloud: true,
+            cloudProjectId: "outside-of-project",
+            originHostName: "Antigravity"
+        )
+        let bogusOutsideCloudProject = ProjectWorkspace(
+            id: "outside-of-project",
+            name: "outside-of-project",
+            pathDisplay: "cloud://outside-of-project",
+            workspaceUri: "cloud://outside-of-project",
+            runtime: .cloud,
+            hostName: "Antigravity",
+            cloudProjectId: "outside-of-project"
+        )
 
-        var allSummaries = [legacyCachedWorkspaceSummary, localNoProj, scratchNoProj] + cloudBatch.upserts + [namedRepoSummary]
+        var allSummaries = [legacyCachedWorkspaceSummary, legacyOutsideSummary, localNoProj, scratchNoProj] + cloudBatch.upserts + [namedRepoSummary]
         let reconciled = AntigravitySessionStore.reconcileLiveProjects(
             workspaces: [
                 WorkspaceInfo(workspaceUri: "file:///Users/dev/code/game_loop", displayName: "game_loop", activeBranch: "main", isCloud: false)
             ],
             summaries: &allSummaries,
             existingProjects: [],
-            hostName: "Mac Mini"
+            hostName: "Mac Mini",
+            cloudProjects: [bogusOutsideCloudProject]
         )
 
-        // Named `game_loop` comes BEFORE both `No Project` (Local) and `cloud:No Project` (Cloud)
-        XCTAssertEqual(reconciled.map(\.id), ["game_loop", "No Project", "cloud:No Project"])
+        // Named `game_loop` comes BEFORE both `Recents` (Local) and `cloud:Recents` (Cloud); bogus `outside-of-project` is dropped!
+        XCTAssertEqual(reconciled.map(\.id), ["game_loop", "Recents", "cloud:Recents"])
 
-        let localNoProjSection = try XCTUnwrap(reconciled.first(where: { $0.id == "No Project" }))
+        let localNoProjSection = try XCTUnwrap(reconciled.first(where: { $0.id == "Recents" }))
         XCTAssertTrue(localNoProjSection.isNoProject)
         XCTAssertEqual(localNoProjSection.homeSubtitle(isHostOnline: true), "Local · Mac Mini")
         XCTAssertEqual(localNoProjSection.homeSubtitle(isHostOnline: false), "Offline · Mac Mini")
         XCTAssertEqual(localNoProjSection.activeBranch, "")
         XCTAssertEqual(localNoProjSection.workspaceUri, "")
 
-        let cloudNoProjSection = try XCTUnwrap(reconciled.first(where: { $0.id == "cloud:No Project" }))
+        let cloudNoProjSection = try XCTUnwrap(reconciled.first(where: { $0.id == "cloud:Recents" }))
         XCTAssertTrue(cloudNoProjSection.isNoProject)
-        XCTAssertEqual(cloudNoProjSection.name, "No Project")
+        XCTAssertEqual(cloudNoProjSection.name, "Recents")
         XCTAssertEqual(cloudNoProjSection.homeSubtitle(isHostOnline: true), "Antigravity Cloud")
         XCTAssertEqual(cloudNoProjSection.activeBranch, "")
 
         let migratedLegacy = try XCTUnwrap(allSummaries.first(where: { $0.cascadeId == "cid-legacy-cached" }))
-        XCTAssertEqual(migratedLegacy.projectSlug, "No Project")
+        XCTAssertEqual(migratedLegacy.projectSlug, "Recents")
         XCTAssertEqual(migratedLegacy.workspaceUri, "")
         XCTAssertEqual(migratedLegacy.branchName, "")
 
-        // 5. Cloud `No Project` entry with `workspaces: []` + `trajectoryMetadata.workspaceUris: ["file:///home/antigravity"]`
+        let migratedOutside = try XCTUnwrap(allSummaries.first(where: { $0.cascadeId.hasSuffix("/legacy-outside") }))
+        XCTAssertEqual(migratedOutside.projectSlug, "cloud:Recents")
+        XCTAssertNil(migratedOutside.cloudProjectId)
+        XCTAssertEqual(migratedOutside.workspaceUri, "")
+        XCTAssertEqual(migratedOutside.branchName, "")
+
+        // 5. Cloud `Recents` entry with `workspaces: []` + `trajectoryMetadata.workspaceUris: ["file:///home/antigravity"]`
         let metaContainerCloudJSON: JSONValue = .object([
             "displayName": .string("Remote Cloud quick script"),
             "stepCount": .int(3),
@@ -1521,11 +1576,11 @@ final class AntigravityProtocolTests: XCTestCase {
             )
         )
         XCTAssertTrue(metaCloudNoProj.isCloud)
-        XCTAssertEqual(metaCloudNoProj.projectSlug, "No Project")
+        XCTAssertEqual(metaCloudNoProj.projectSlug, "Recents")
         XCTAssertEqual(metaCloudNoProj.workspaceUri, "")
         XCTAssertEqual(metaCloudNoProj.branchName, "")
 
-        // 6. Creating a new `No Project` conversation on a paired store never gets stuck in `isLoadingSteps`
+        // 6. Creating a new `Recents` conversation on a paired store never gets stuck in `isLoadingSteps`
         let store = AntigravitySessionStore.makeESDDVerificationStore()
         store.hasPairedBackend = true
         store.isLiveBackendConnected = false
@@ -1538,13 +1593,13 @@ final class AntigravityProtocolTests: XCTestCase {
         )
         store.projects = reconciled
         store.summaries = allSummaries
-        let createdOptimisticId = store.createConversationInProject("No Project")
+        let createdOptimisticId = store.createConversationInProject("Recents")
         XCTAssertTrue(store.locallyCreatedEmptyCascadeIds.contains(createdOptimisticId))
         store.syncStepsForCascade(createdOptimisticId, pollUntilIdle: true)
         XCTAssertFalse(store.isLoadingSteps)
         XCTAssertNil(store.stepLoadErrorText)
         let createdSummary = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == createdOptimisticId }))
-        XCTAssertEqual(createdSummary.projectSlug, "No Project")
+        XCTAssertEqual(createdSummary.projectSlug, "Recents")
         XCTAssertEqual(createdSummary.branchName, "")
         XCTAssertEqual(createdSummary.workspaceUri, "")
     }
@@ -3073,6 +3128,12 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(AntigravityCloudDetector.stripProjectScopePrefix("host:uuid-1:iOSAntigravity"), "iOSAntigravity")
         XCTAssertEqual(AntigravityCloudDetector.stripProjectScopePrefix("cloud:No Project"), "No Project")
         XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("host:uuid-1:No Project"))
+        XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("outside-of-project"))
+        XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("out-of-project"))
+        XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("projects/outside-of-project"))
+        XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("Recents"))
+        XCTAssertEqual(AntigravityCloudDetector.displayProjectLabel("cloud:outside-of-project"), "Recents")
+        XCTAssertEqual(AntigravityCloudDetector.displayProjectLabel("host:uuid-1:No Project"), "Recents")
         XCTAssertFalse(AntigravityCloudDetector.isNoProjectSlug("host:uuid-1:iOSAntigravity"))
 
         let now = Date()
@@ -3160,14 +3221,15 @@ final class AntigravityProtocolTests: XCTestCase {
             CascadeSummary(
                 cascadeId: "cid-cloud-noproj",
                 title: "Cloud quick task",
-                projectSlug: "No Project",
-                workspaceUri: "",
+                projectSlug: "outside-of-project",
+                workspaceUri: "cloud://outside-of-project",
                 branchName: "",
                 status: .done,
                 stepCount: 4,
                 updatedAt: now.addingTimeInterval(-240),
                 isUnread: true,
                 isCloud: true,
+                cloudProjectId: "outside-of-project",
                 originInstanceUuid: miniUuid,
                 originHostName: "Antigravity"
             )
@@ -3182,9 +3244,9 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let miniProj = try XCTUnwrap(reconciled.first(where: { $0.id == "host:\(miniUuid):iOSAntigravity" }))
         let goldenProj = try XCTUnwrap(reconciled.first(where: { $0.id == "host:\(goldenUuid):iOSAntigravity" }))
-        let miniNoProj = try XCTUnwrap(reconciled.first(where: { $0.id == "host:\(miniUuid):No Project" }))
-        let goldenNoProj = try XCTUnwrap(reconciled.first(where: { $0.id == "host:\(goldenUuid):No Project" }))
-        let cloudNoProj = try XCTUnwrap(reconciled.first(where: { $0.id == "cloud:No Project" }))
+        let miniNoProj = try XCTUnwrap(reconciled.first(where: { $0.id == "host:\(miniUuid):Recents" }))
+        let goldenNoProj = try XCTUnwrap(reconciled.first(where: { $0.id == "host:\(goldenUuid):Recents" }))
+        let cloudNoProj = try XCTUnwrap(reconciled.first(where: { $0.id == "cloud:Recents" }))
 
         XCTAssertEqual(miniProj.name, "iOSAntigravity")
         XCTAssertEqual(miniProj.hostName, miniName)

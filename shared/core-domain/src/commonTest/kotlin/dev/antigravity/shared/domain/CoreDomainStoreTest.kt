@@ -3813,5 +3813,145 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testOutsideOfProjectAndLegacyNoProjectSelfHealToRecents() = runTest {
+        val storage = InMemoryProjectionStoragePort()
+        storage.saveHostShards(
+            listOf(
+                HostProjectionShard(
+                    hostKey = "cloud",
+                    instanceId = null,
+                    hostname = "Antigravity",
+                    isCloud = true,
+                    projects = listOf(
+                        ProjectWorkspace(
+                            id = "outside-of-project",
+                            name = "outside-of-project",
+                            pathDisplay = "cloud://outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            runtime = ProjectRuntimeTarget.CLOUD,
+                            hostName = "Antigravity",
+                            cloudProjectId = "outside-of-project",
+                        ),
+                        ProjectWorkspace(
+                            id = "proj-real-cloud",
+                            name = "PocketAntigravity",
+                            pathDisplay = "cloud://venciallee/PocketAntigravity",
+                            workspaceUri = "cloud://venciallee/PocketAntigravity",
+                            runtime = ProjectRuntimeTarget.CLOUD,
+                            hostName = "Antigravity",
+                            cloudProjectId = "proj-real-cloud",
+                        ),
+                    ),
+                    summaries = listOf(
+                        CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p/out-1",
+                            title = "Cloud outside-of-project chat",
+                            projectSlug = "outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            branchName = "main",
+                            stepCount = 4,
+                            updatedAtEpochMs = 2000L,
+                            isCloud = true,
+                            cloudProjectId = "outside-of-project",
+                            originHostName = "Antigravity",
+                        ),
+                        CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p/out-2",
+                            title = "Cloud legacy No Project chat",
+                            projectSlug = "cloud:No Project",
+                            workspaceUri = "file:///home/antigravity/out-of-project",
+                            branchName = "main",
+                            stepCount = 3,
+                            updatedAtEpochMs = 1500L,
+                            isCloud = true,
+                            cloudProjectId = "out-of-project",
+                            originHostName = "Antigravity",
+                        ),
+                        CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p/named-1",
+                            title = "Named Cloud repo chat",
+                            projectSlug = "PocketAntigravity",
+                            workspaceUri = "cloud://venciallee/PocketAntigravity",
+                            branchName = "main",
+                            stepCount = 6,
+                            updatedAtEpochMs = 1000L,
+                            isCloud = true,
+                            cloudProjectId = "proj-real-cloud",
+                            originHostName = "Antigravity",
+                        ),
+                    ),
+                ),
+                HostProjectionShard(
+                    hostKey = "host:mac-1",
+                    instanceId = "mac-1",
+                    hostname = "MacBook Pro",
+                    isCloud = false,
+                    projects = listOf(
+                        ProjectWorkspace(
+                            id = "No Project",
+                            name = "No Project",
+                            pathDisplay = "Unassigned · MacBook Pro",
+                            workspaceUri = "",
+                            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                            hostName = "MacBook Pro",
+                            originInstanceUuid = "mac-1",
+                        ),
+                    ),
+                    summaries = listOf(
+                        CascadeSummary(
+                            cascadeId = "local-no-proj-1",
+                            title = "Local scratch chat",
+                            projectSlug = "No Project",
+                            workspaceUri = "file:///Users/dev/.gemini/antigravity/playground/silver-comet",
+                            branchName = "main",
+                            stepCount = 2,
+                            updatedAtEpochMs = 1800L,
+                            isCloud = false,
+                            originInstanceUuid = "mac-1",
+                            originHostName = "MacBook Pro",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val syncStore = ConversationSyncStore(this, storage)
+        syncStore.hydrateFromCache()
+
+        val state = syncStore.state.value
+        assertEquals(
+            listOf("PocketAntigravity"),
+            state.projects.filter { !it.isNoProject }.map { it.name },
+            "Bogus outside-of-project must never survive cache hydration as a named project",
+        )
+        assertTrue(
+            state.projects.filter { it.isNoProject }.all { it.name == "Recents" },
+            "All unassigned projects must normalize to Recents: ${state.projects}",
+        )
+        assertEquals(
+            "PocketAntigravity",
+            state.projects.first().name,
+            "Named projects must be ordered before Recents",
+        )
+        val out1 = state.summaries.first { it.cascadeId.endsWith("/out-1") }
+        val out2 = state.summaries.first { it.cascadeId.endsWith("/out-2") }
+        val local1 = state.summaries.first { it.cascadeId == "local-no-proj-1" }
+        assertNull(out1.cloudProjectId)
+        assertNull(out2.cloudProjectId)
+        assertEquals("", out1.workspaceUri)
+        assertEquals("", out2.workspaceUri)
+        assertEquals("", out1.branchName)
+        assertEquals("", out2.branchName)
+        assertEquals("", local1.branchName)
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(out1.projectSlug))
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(out2.projectSlug))
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(local1.projectSlug))
+        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(out1.projectSlug))
+        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(out2.projectSlug))
+        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(local1.projectSlug))
+    }
 }
+
 

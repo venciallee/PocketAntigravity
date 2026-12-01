@@ -3801,29 +3801,53 @@ class AdaptiveTrajectorySyncTest {
         )
         assertEquals("", ProtobufStepCodec.extractGoogleRpcStatusMessage(ByteArray(0)))
 
-        // 2. ListProjects filters archived=true
+        // 2. ListProjects filters archived=true and sentinel outside-of-project / out-of-project entries
         val activeProj = pbLen(1, "proj-active".encodeToByteArray()) + pbLen(2, "Active Project".encodeToByteArray())
         val archivedProj = pbLen(1, "proj-old".encodeToByteArray()) + pbLen(2, "Archived".encodeToByteArray()) + pbVarint(4, 1L)
-        val decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(pbLen(1, activeProj) + pbLen(1, archivedProj))
+        val outsideProj = pbLen(1, "outside-of-project".encodeToByteArray()) + pbLen(2, "outside-of-project".encodeToByteArray())
+        val outOfProj = pbLen(1, "out-of-project".encodeToByteArray()) + pbLen(2, "out-of-project".encodeToByteArray())
+        val decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(
+            pbLen(1, activeProj) + pbLen(1, archivedProj) + pbLen(1, outsideProj) + pbLen(1, outOfProj),
+        )
         assertEquals(listOf("proj-active"), decodedProjects.map { it.id })
         assertEquals("Active Project", decodedProjects.first().name)
 
-        // 3. ListConversations handles No Project, RUNNING, WAITING, and nextPageToken
+        // 3. ListConversations handles Recents (outside-of-project / out-of-project / No Project), RUNNING, WAITING, and nextPageToken
         val waitingConv = pbLen(1, "Needs Approval".encodeToByteArray()) +
             pbLen(4, "v1/default/jetski_remote_agents_3p_devbox/wait-1".encodeToByteArray()) +
             pbVarint(5, 2L) +
-            pbLen(8, pbVarint(1, 0L))
+            pbLen(8, pbVarint(1, 0L)) +
+            pbLen(15, pbLen(23, "outside-of-project".encodeToByteArray()))
         val runningConv = pbLen(1, "Running Turn".encodeToByteArray()) +
             pbLen(4, "v1/default/jetski_remote_agents_3p_devbox/run-1".encodeToByteArray()) +
-            pbVarint(5, 2L)
+            pbVarint(5, 2L) +
+            pbLen(17, pbLen(7, "file:///home/antigravity/out-of-project".encodeToByteArray()) + pbLen(18, "out-of-project".encodeToByteArray()))
         val (decodedConvs, nextToken) = ProtobufStepCodec.decodeListConversationsResponse(
             pbLen(1, waitingConv) + pbLen(1, runningConv) + pbLen(2, "next-tok-2".encodeToByteArray()),
         )
         assertEquals("next-tok-2", nextToken)
         assertEquals(2, decodedConvs.size)
         assertEquals(CortexStepStatus.WAITING, decodedConvs[0].status)
+        assertEquals("Recents", decodedConvs[0].projectSlug)
         assertEquals(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, decodedConvs[0].projectSlug)
+        assertNull(decodedConvs[0].cloudProjectId)
+        assertEquals("", decodedConvs[0].workspaceUri)
+        assertEquals("", decodedConvs[0].branchName)
         assertEquals(CortexStepStatus.IN_PROGRESS, decodedConvs[1].status)
+        assertEquals("Recents", decodedConvs[1].projectSlug)
+        assertNull(decodedConvs[1].cloudProjectId)
+        assertEquals("", decodedConvs[1].workspaceUri)
+
+        // Ensure StartCascade translates Recents/No Project back to wire sentinel "outside-of-project",
+        // while EnsureEnvironment omits projectId for standalone chats
+        val startPayload = DirectOnePlatformCodec.encodeStartCascadeRequest(
+            initialPrompt = "hello",
+            projectId = "Recents",
+        ).decodeToString()
+        assertTrue(startPayload.contains("outside-of-project"), "Standalone StartCascade must send outside-of-project wire ID")
+        assertFalse(startPayload.contains("Recents"), "Standalone StartCascade must not send UI label Recents as projectId")
+        val envPayload = DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(projectId = "Recents").decodeToString()
+        assertFalse(envPayload.contains("Recents"), "EnsureEnvironment must omit sentinel projectId")
 
         // 4. ListTriggers maps PAUSED and ERROR states and resolves projectId via projectNameById
         val pausedTrig = pbLen(1, "trg-paused".encodeToByteArray()) +

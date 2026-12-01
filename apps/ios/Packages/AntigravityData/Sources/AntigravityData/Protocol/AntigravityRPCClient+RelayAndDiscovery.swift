@@ -1993,7 +1993,8 @@ extension AntigravityRPCClient {
         for summary: CascadeSummary,
         cloudProjects: [ProjectWorkspace]
     ) -> ProjectWorkspace? {
-        guard !cloudProjects.isEmpty else { return nil }
+        let namedCloudProjects = cloudProjects.filter { !$0.isNoProject }
+        guard !namedCloudProjects.isEmpty else { return nil }
 
         func normalizeProjectId(_ raw: String) -> String {
             var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2003,9 +2004,9 @@ extension AntigravityRPCClient {
             return trimmed
         }
 
-        if let rawCpid = summary.cloudProjectId, !rawCpid.isEmpty {
+        if let rawCpid = AntigravityCloudDetector.nonSentinelCloudProjectId(summary.cloudProjectId) {
             let normCpid = normalizeProjectId(rawCpid)
-            if let exact = cloudProjects.first(where: { cp in
+            if let exact = namedCloudProjects.first(where: { cp in
                 let cpId = cp.cloudProjectId ?? cp.id
                 return cpId == rawCpid || cp.id == rawCpid
                     || normalizeProjectId(cpId) == normCpid
@@ -2015,15 +2016,15 @@ extension AntigravityRPCClient {
             }
         }
 
-        if !summary.workspaceUri.isEmpty {
-            if let byUri = cloudProjects.first(where: {
+        if !summary.workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(summary.workspaceUri) {
+            if let byUri = namedCloudProjects.first(where: {
                 !$0.workspaceUri.isEmpty
                     && $0.workspaceUri.caseInsensitiveCompare(summary.workspaceUri) == .orderedSame
             }) {
                 return byUri
             }
             if let summaryLabel = AntigravityCloudDetector.extractCloudLocationLabel(summary.workspaceUri) {
-                if let byLabel = cloudProjects.first(where: { cp in
+                if let byLabel = namedCloudProjects.first(where: { cp in
                     if let cpLabel = AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri),
                        cpLabel.caseInsensitiveCompare(summaryLabel) == .orderedSame {
                         return true
@@ -2036,15 +2037,13 @@ extension AntigravityRPCClient {
         }
 
         if summary.isCloud && !AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug) {
-            let cleanSlug = summary.projectSlug.lowercased().hasPrefix("cloud:")
-                ? String(summary.projectSlug.dropFirst("cloud:".count))
-                : summary.projectSlug
-            if let exactName = cloudProjects.first(where: {
+            let cleanSlug = AntigravityCloudDetector.stripProjectScopePrefix(summary.projectSlug)
+            if let exactName = namedCloudProjects.first(where: {
                 $0.name.caseInsensitiveCompare(cleanSlug) == .orderedSame
             }) {
                 return exactName
             }
-            let suffixMatches = cloudProjects.filter { cp in
+            let suffixMatches = namedCloudProjects.filter { cp in
                 let repoFromName = cp.name.split(separator: "/").last.map(String.init) ?? cp.name
                 let repoFromUri = AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri)?
                     .split(separator: "/").last.map(String.init)
@@ -2075,8 +2074,9 @@ extension AntigravityRPCClient {
         cloudProjectsById: [String: ProjectWorkspace],
         preferredInstanceUuid: String? = nil
     ) {
-        let allCloudProjects = Array(cloudProjectsById.values)
+        let allCloudProjects = Array(cloudProjectsById.values).filter { !$0.isNoProject }
         var resolved = incoming
+        resolved.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(resolved.cloudProjectId)
         if let cp = matchCloudProject(for: resolved, cloudProjects: allCloudProjects) {
             resolved.isCloud = true
             resolved.cloudProjectId = cp.cloudProjectId ?? cp.id
@@ -2134,7 +2134,8 @@ extension AntigravityRPCClient {
 
         // 2. Cloud identity & canonical project binding
         merged.isCloud = existing.isCloud || resolved.isCloud
-        merged.cloudProjectId = nonEmptyString(resolved.cloudProjectId) ?? nonEmptyString(existing.cloudProjectId)
+        merged.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(resolved.cloudProjectId)
+            ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
         if merged.isCloud {
             merged.originHostName = "Antigravity"
         }
@@ -2393,7 +2394,9 @@ extension AntigravityRPCClient {
                     instanceUuidOverride: targetUuid,
                     timeoutInterval: timeoutInterval ?? 8.0
                 )
-                let ids = listResp["projectIds"]?.arrayValue?.compactMap(\.stringValue).filter { !$0.isEmpty } ?? []
+                let ids = listResp["projectIds"]?.arrayValue?
+                    .compactMap(\.stringValue)
+                    .filter { !$0.isEmpty && !AntigravityCloudDetector.isNoProjectSlug($0) } ?? []
                 guard !ids.isEmpty else { continue }
 
                 var loadedByIndex: [Int: ProjectWorkspace] = [:]
@@ -2419,7 +2422,7 @@ extension AntigravityRPCClient {
                         }
                     }
                     for await (idx, parsed) in group {
-                        if let parsed {
+                        if let parsed, !parsed.isNoProject {
                             loadedByIndex[idx] = parsed
                         }
                     }
@@ -2453,8 +2456,9 @@ extension AntigravityRPCClient {
         _ projObj: [String: JSONValue],
         fallbackId: String,
         originInstanceUuid: String?
-    ) -> ProjectWorkspace {
+    ) -> ProjectWorkspace? {
         let pid = nonEmptyString(projObj["id"]?.stringValue) ?? fallbackId
+        guard !pid.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(pid) else { return nil }
         let name = nonEmptyString(projObj["name"]?.stringValue) ?? "Antigravity Cloud"
         let resources = projObj["projectResources"]?.objectValue?["resources"]?.arrayValue ?? []
         var repoDisplay: String? = nil
@@ -2497,6 +2501,9 @@ extension AntigravityRPCClient {
                     .replacingOccurrences(of: "https://github.com/", with: "")
                     .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             }
+        }
+        if (repoDisplay?.isEmpty ?? true) && AntigravityCloudDetector.isNoProjectSlug(name) {
+            return nil
         }
         let cloudSlug = repoDisplay ?? name
         let workspaceUri = "cloud://\(cloudSlug)"

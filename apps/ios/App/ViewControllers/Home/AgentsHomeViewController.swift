@@ -268,7 +268,7 @@ public struct AgentsHomeViewController: View {
             if store.isSwitchingHost || store.isRefreshingSelectedHost {
                 return lang.t("Loading...", "加载中...")
             }
-            return lang.t(AntigravityCloudDetector.noProjectDisplayName, "无项目")
+            return lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
         }
         return "ledger-svc"
     }
@@ -1109,7 +1109,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             .filter(matchesSearch)
     }
 
-    private var projectGroups: [DrawerProjectGroup] {
+    private var sidebarSections: (projects: [DrawerProjectGroup], recents: [DrawerConversationRow]) {
         if !usesLiveData {
             let ledgerRows: [DrawerConversationRow] = [
                 DrawerConversationRow(
@@ -1177,14 +1177,16 @@ public struct AgentsSidebarDrawerPanelView: View {
                 )
             ].filter(matchesSearch)
 
-            return [
+            let fixtureGroups = [
                 DrawerProjectGroup(id: "ledger-svc", displayName: "ledger-svc", isCloud: false, conversations: ledgerRows),
                 DrawerProjectGroup(id: "web-console", displayName: "acme/web-console", isCloud: true, conversations: webRows)
             ].filter { !$0.conversations.isEmpty || searchQuery.isEmpty }
+            return (fixtureGroups, [])
         }
 
-        // Live mode: group real summaries by project honoring host scope and displayOptions
-        let visibleSummaries = store.summaries.filter { summary in
+        // Live mode: group named projects under `Projects` and unify ALL standalone / `outside-of-project` / `No Project`
+        // conversations across runtimes into ONE single `Recents` section honoring host scope and displayOptions.
+        let filteredSummaries = store.summaries.filter { summary in
             guard store.summaryMatchesHostScope(summary) else { return false }
             if store.displayOptions.archivedOnly {
                 guard summary.isArchived else { return false }
@@ -1196,10 +1198,25 @@ public struct AgentsSidebarDrawerPanelView: View {
             }
             return true
         }
+        let visibleSummaries = filteredSummaries.sorted { lhs, rhs in
+            switch store.displayOptions.sortBy {
+            case .title:
+                let cmp = store.displayTitle(for: lhs).localizedCaseInsensitiveCompare(store.displayTitle(for: rhs))
+                if cmp != .orderedSame {
+                    return store.displayOptions.newestFirst ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+                return lhs.cascadeId < rhs.cascadeId
+            case .lastUpdated, .dateCreated:
+                if lhs.updatedAt != rhs.updatedAt {
+                    return store.displayOptions.newestFirst ? (lhs.updatedAt > rhs.updatedAt) : (lhs.updatedAt < rhs.updatedAt)
+                }
+                return lhs.cascadeId < rhs.cascadeId
+            }
+        }
 
         var groups: [DrawerProjectGroup] = []
         var consumedIds: Set<String> = []
-        for proj in store.projects where store.projectMatchesHostScope(proj) {
+        for proj in store.projects where !proj.isNoProject && store.projectMatchesHostScope(proj) {
             let projIsCloud = (proj.runtime == .cloud)
             let matching = visibleSummaries.filter { summary in
                 guard !consumedIds.contains(summary.cascadeId) else { return false }
@@ -1210,11 +1227,11 @@ public struct AgentsSidebarDrawerPanelView: View {
             }
             for item in matching { consumedIds.insert(item.cascadeId) }
             let rows = matching.map(rowModel(from:)).filter(matchesSearch)
-            if !rows.isEmpty || (searchQuery.isEmpty && !proj.isNoProject) {
+            if !rows.isEmpty || searchQuery.isEmpty {
                 groups.append(
                     DrawerProjectGroup(
                         id: proj.id,
-                        displayName: proj.isNoProject ? lang.t(proj.name, "无项目") : proj.name,
+                        displayName: proj.name,
                         isCloud: projIsCloud,
                         conversations: rows
                     )
@@ -1224,21 +1241,23 @@ public struct AgentsSidebarDrawerPanelView: View {
         // Suppress empty duplicate project rows when another runtime group with the same display name already has active sessions
         let populatedNames = Set(groups.filter { !$0.conversations.isEmpty }.map(\.displayName))
         groups.removeAll { $0.conversations.isEmpty && populatedNames.contains($0.displayName) }
-        let ungrouped = visibleSummaries
-            .filter { !consumedIds.contains($0.cascadeId) }
+
+        var seenRecentIds: Set<String> = []
+        let recentsRows = visibleSummaries
+            .filter { summary in
+                guard !consumedIds.contains(summary.cascadeId) else { return false }
+                return seenRecentIds.insert(summary.cascadeId).inserted
+            }
             .map(rowModel(from:))
             .filter(matchesSearch)
-        if !ungrouped.isEmpty {
-            groups.append(
-                DrawerProjectGroup(
-                    id: AntigravityCloudDetector.noProjectDisplayName,
-                    displayName: lang.t(AntigravityCloudDetector.noProjectDisplayName, "无项目"),
-                    isCloud: false,
-                    conversations: ungrouped
-                )
-            )
+        return (groups, recentsRows)
+    }
+
+    private var recentsTargetProjectId: String {
+        if store.selectedHostScope == .antigravityCloud {
+            return "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
         }
-        return groups
+        return AntigravityCloudDetector.noProjectDisplayName
     }
 
     private func rowModel(from summary: CascadeSummary) -> DrawerConversationRow {
@@ -1456,9 +1475,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .padding(.top, 14)
 
                     // Project Groups & Conversations (with direct tap collapse/expand & long-press project actions)
-                    ForEach(projectGroups) { group in
+                    let sections = sidebarSections
+                    ForEach(sections.projects) { group in
                         let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
-                        let isNoProjectGroup = AntigravityCloudDetector.isNoProjectSlug(group.id)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 2) {
                                 Button {
@@ -1513,25 +1532,23 @@ public struct AgentsSidebarDrawerPanelView: View {
                                         Label(lang.t("New Conversation in Project", "在项目中新建会话"), systemImage: "plus.bubble")
                                     }
 
-                                    if !isNoProjectGroup {
-                                        Button {
-                                            if let onOpenProjectCustomizations {
-                                                onOpenProjectCustomizations(group.id)
-                                            } else {
-                                                store.isSidebarPresented = false
-                                                store.selectProject(group.id)
-                                                store.activeRoute = .rulesAndSkills
-                                            }
-                                        } label: {
-                                            Label(lang.t("Project Rules & Skills", "项目规则与技能"), systemImage: "doc.text")
+                                    Button {
+                                        if let onOpenProjectCustomizations {
+                                            onOpenProjectCustomizations(group.id)
+                                        } else {
+                                            store.isSidebarPresented = false
+                                            store.selectProject(group.id)
+                                            store.activeRoute = .rulesAndSkills
                                         }
+                                    } label: {
+                                        Label(lang.t("Project Rules & Skills", "项目规则与技能"), systemImage: "doc.text")
+                                    }
 
-                                        if !group.isCloud {
-                                            Button {
-                                                store.revealProjectInFinder(group.id)
-                                            } label: {
-                                                Label(lang.t("Reveal in Finder on Mac", "在 Mac 访达中显示"), systemImage: "laptopcomputer")
-                                            }
+                                    if !group.isCloud {
+                                        Button {
+                                            store.revealProjectInFinder(group.id)
+                                        } label: {
+                                            Label(lang.t("Reveal in Finder on Mac", "在 Mac 访达中显示"), systemImage: "laptopcomputer")
                                         }
                                     }
                                 }
@@ -1578,6 +1595,104 @@ public struct AgentsSidebarDrawerPanelView: View {
                                 LazyVStack(alignment: .leading, spacing: 2) {
                                     ForEach(group.conversations) { row in
                                         drawerConversationItem(row, indented: true)
+                                            .onAppear {
+                                                store.requestPreloadForVisibleConversation(row.id)
+                                            }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Unified `Recents` Section for standalone / unassigned / `outside-of-project` conversations
+                    if !sections.recents.isEmpty {
+                        let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
+                        let recentsDisplayName = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+                        let isRecentsCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(recentsGroupId)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 2) {
+                                Button {
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        store.toggleProjectCollapsedPersisted(recentsGroupId)
+                                    }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(recentsDisplayName)
+                                            .font(.system(size: 13, weight: .regular))
+                                            .foregroundStyle(AntigravityTheme.textSecondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        if isRecentsCollapsed {
+                                            Text("\(sections.recents.count)")
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(AntigravityTheme.textMuted)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(AntigravityTheme.surfaceElevated)
+                                                )
+                                                .accessibilityIdentifier("project-collapsed-count-\(recentsGroupId)")
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("project-header-\(recentsGroupId)")
+                                .contextMenu {
+                                    Button {
+                                        if let onOpenConversation {
+                                            onOpenConversation("new-\(recentsTargetProjectId)")
+                                        } else {
+                                            store.isSidebarPresented = false
+                                            _ = store.createConversationInProject(recentsTargetProjectId)
+                                        }
+                                    } label: {
+                                        Label(lang.t("New Conversation", "新建对话"), systemImage: "plus.bubble")
+                                    }
+                                }
+
+                                Button {
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        store.toggleProjectCollapsedPersisted(recentsGroupId)
+                                    }
+                                } label: {
+                                    Image(systemName: isRecentsCollapsed ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.textMuted)
+                                        .frame(width: 32, height: 34)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(isRecentsCollapsed ? lang.t("Expand \(recentsDisplayName)", "展开 \(recentsDisplayName)") : lang.t("Collapse \(recentsDisplayName)", "收起 \(recentsDisplayName)"))
+                                .accessibilityIdentifier("btn-toggle-project-\(recentsGroupId)")
+
+                                Button {
+                                    if let onOpenConversation {
+                                        onOpenConversation("new-\(recentsTargetProjectId)")
+                                    } else {
+                                        store.isSidebarPresented = false
+                                        _ = store.createConversationInProject(recentsTargetProjectId)
+                                    }
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 15, weight: .regular))
+                                        .foregroundStyle(AntigravityTheme.textSecondary)
+                                        .frame(width: 36, height: 34)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-add-conv-\(recentsGroupId)")
+                            }
+                            .padding(.leading, 18)
+                            .padding(.trailing, 10)
+                            .padding(.top, 14)
+
+                            if !isRecentsCollapsed {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(sections.recents) { row in
+                                        drawerConversationItem(row, indented: false)
                                             .onAppear {
                                                 store.requestPreloadForVisibleConversation(row.id)
                                             }
@@ -1846,7 +1961,11 @@ private struct GlobalConversationSearchSheet: View {
                                             .foregroundStyle(AntigravityTheme.textPrimary)
                                             .lineLimit(1)
                                     }
-                                    Text("\(summary.projectSlug) · \(summary.statusSubtitle)")
+                                    let displayProject = AntigravityCloudDetector.displayProjectLabel(
+                                        summary.projectSlug,
+                                        fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+                                    )
+                                    Text("\(displayProject) · \(summary.statusSubtitle)")
                                         .font(.system(size: 13))
                                         .foregroundStyle(AntigravityTheme.textSecondary)
                                         .lineLimit(1)

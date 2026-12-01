@@ -1060,7 +1060,8 @@ extension AntigravitySessionStore {
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(1, copy.stepCount)
-                copy.cloudProjectId = remote.cloudProjectId ?? existing.cloudProjectId
+                copy.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                    ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -1150,8 +1151,8 @@ extension AntigravitySessionStore {
         }
 
         let effectiveCloudProjects: [ProjectWorkspace] = result.refreshedCloud
-            ? result.cloudProjects
-            : projects.filter { $0.runtime == .cloud && $0.cloudProjectId != nil }
+            ? result.cloudProjects.filter { !$0.isNoProject }
+            : projects.filter { $0.runtime == .cloud && !$0.isNoProject && $0.cloudProjectId != nil }
         let reconcileDefaultHostName: String = {
             if case .localHost(_, let targetName) = scope, !targetName.isEmpty {
                 return targetName

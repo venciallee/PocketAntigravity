@@ -893,8 +893,9 @@ internal object V233RpcPayloadCodec {
         projObj: JsonObject,
         fallbackId: String,
         originInstanceUuid: String? = null,
-    ): ProjectWorkspace {
+    ): ProjectWorkspace? {
         val pid = nonEmpty(projObj.str("id")) ?: fallbackId
+        if (pid.isEmpty() || AntigravityCloudDetector.isNoProjectSlug(pid)) return null
         val name = nonEmpty(projObj.str("name")) ?: "Antigravity Cloud"
         val resources = projObj.obj("projectResources")?.arr("resources") ?: JsonArray(emptyList())
         var repoDisplay: String? = null
@@ -934,6 +935,9 @@ internal object V233RpcPayloadCodec {
                     .removePrefix("http://github.com/")
                     .trim('/')
             }
+        }
+        if (repoDisplay.isNullOrEmpty() && AntigravityCloudDetector.isNoProjectSlug(name)) {
+            return null
         }
         val cloudSlug = repoDisplay ?: name
         val workspaceUri = "cloud://$cloudSlug"

@@ -243,7 +243,9 @@ extension AntigravitySessionStore {
             for p in shard.projects where !Self.esddFixtureProjectIds.contains(p.id) {
                 cachedProjects.append(p)
                 if p.runtime == .cloud {
-                    cachedCloudProjects.append(p)
+                    if !p.isNoProject {
+                        cachedCloudProjects.append(p)
+                    }
                 } else if !p.isNoProject && !p.workspaceUri.isEmpty {
                     let wsKey = "\(p.originInstanceUuid ?? p.hostName)|\(p.workspaceUri.lowercased())"
                     if seenWorkspaceKeys.insert(wsKey).inserted {
@@ -1939,6 +1941,9 @@ extension AntigravitySessionStore {
 
     internal static func normalizeNoProjectSummary(_ s: inout CascadeSummary) {
         guard !esddFixtureCascadeIds.contains(s.cascadeId) else { return }
+        if let cpid = s.cloudProjectId, AntigravityCloudDetector.nonSentinelCloudProjectId(cpid) == nil {
+            s.cloudProjectId = nil
+        }
         guard (s.cloudProjectId ?? "").isEmpty else { return }
         if AntigravityCloudDetector.isGenericContainerURI(s.workspaceUri) {
             s.workspaceUri = ""
@@ -1963,9 +1968,11 @@ extension AntigravitySessionStore {
         hostName: String,
         cloudProjects: [ProjectWorkspace] = []
     ) -> [ProjectWorkspace] {
+        let validCloudProjects = cloudProjects.filter { !$0.isNoProject }
         let nonDemoExisting = existingProjects.filter { existing in
             guard !esddFixtureProjectIds.contains(existing.id) else { return false }
-            if (existing.cloudProjectId ?? "").isEmpty && AntigravityCloudDetector.isNoProjectSlug(existing.name) {
+            if AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId) == nil
+                && AntigravityCloudDetector.isNoProjectSlug(existing.name) {
                 return existing.name == AntigravityCloudDetector.noProjectDisplayName
             }
             return true
@@ -1977,7 +1984,7 @@ extension AntigravitySessionStore {
             existingById[p.id] = p
         }
 
-        let cloudProjByName = Dictionary(grouping: cloudProjects, by: \.name)
+        let cloudProjByName = Dictionary(grouping: validCloudProjects, by: \.name)
 
         func baseSlug(for rawSlug: String) -> String {
             AntigravityCloudDetector.stripProjectScopePrefix(rawSlug)
@@ -2017,9 +2024,9 @@ extension AntigravitySessionStore {
         }
 
         // Link Cloud summaries (by projectId, workspaceUri, or owner/repo label) to their canonical Cloud project,
-        // and normalize unassigned / legacy `"workspace"` / scratch playground summaries to `"No Project"`.
+        // and normalize unassigned / legacy `"workspace"` / `"outside-of-project"` / scratch playground summaries to `"Recents"`.
         for idx in summaries.indices {
-            if let cp = AntigravityRPCClient.matchCloudProject(for: summaries[idx], cloudProjects: cloudProjects) {
+            if let cp = AntigravityRPCClient.matchCloudProject(for: summaries[idx], cloudProjects: validCloudProjects) {
                 summaries[idx].isCloud = true
                 summaries[idx].cloudProjectId = cp.cloudProjectId ?? cp.id
                 summaries[idx].projectSlug = cp.name
@@ -2287,7 +2294,7 @@ extension AntigravitySessionStore {
         }
 
         // Append any 0-conversation Antigravity Cloud (`BACKEND_TYPE_REMOTE_AICODE`) projects
-        for cp in cloudProjects {
+        for cp in validCloudProjects {
             let cpid = cp.cloudProjectId ?? cp.id
             if let existingIdx = reconciled.firstIndex(where: {
                 $0.cloudProjectId == cpid
@@ -2604,7 +2611,8 @@ extension AntigravitySessionStore {
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(existing.totalSteps, copy.stepCount)
-                copy.cloudProjectId = remote.cloudProjectId ?? existing.cloudProjectId
+                copy.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                    ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -2669,7 +2677,7 @@ extension AntigravitySessionStore {
             }
             return lhs.cascadeId < rhs.cascadeId
         }
-        let preservedCloudProjects = preservedOfflineProjects.filter { $0.runtime == .cloud }
+        let preservedCloudProjects = preservedOfflineProjects.filter { $0.runtime == .cloud && !$0.isNoProject }
         let nextProjects = Self.reconcileLiveProjects(
             workspaces: mergedWorkspaces,
             summaries: &sortedSummaries,

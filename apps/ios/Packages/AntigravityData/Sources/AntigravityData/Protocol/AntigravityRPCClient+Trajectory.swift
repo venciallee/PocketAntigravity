@@ -4618,7 +4618,10 @@ extension AntigravityRPCClient {
             } else if isUnassigned {
                 slug = AntigravityCloudDetector.noProjectDisplayName
             } else {
-                slug = (rawUri as NSString).lastPathComponent
+                let comp = (rawUri as NSString).lastPathComponent
+                slug = (comp.isEmpty || AntigravityCloudDetector.isNoProjectSlug(comp))
+                    ? AntigravityCloudDetector.noProjectDisplayName
+                    : comp
             }
             let statusName = obj["status"]?.stringValue ?? "CORTEX_STEP_STATUS_DONE"
             let stepCount = obj["stepCount"]?.intValue ?? 0

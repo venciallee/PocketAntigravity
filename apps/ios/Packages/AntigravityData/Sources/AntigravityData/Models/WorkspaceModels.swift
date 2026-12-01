@@ -262,7 +262,7 @@ public enum AntigravityCloudDetector {
         "codespace://"
     ]
 
-    public static let noProjectDisplayName = "No Project"
+    public static let noProjectDisplayName = "Recents"
 
     public static let genericContainerRoots: Set<String> = [
         "/home/antigravity",
@@ -289,15 +289,48 @@ public enum AntigravityCloudDetector {
 
     public static func isNoProjectSlug(_ rawSlug: String) -> Bool {
         let cleaned = stripProjectScopePrefix(rawSlug)
-        let lower = cleaned.lowercased()
+        var lower = cleaned.lowercased()
+        if lower.hasPrefix("projects/") {
+            lower = String(lower.dropFirst("projects/".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         return lower.isEmpty
+            || lower == "recents"
+            || lower == "recent"
             || lower == "no project"
             || lower == "no-project"
+            || lower == "no_project"
             || lower == "noproject"
+            || lower == "outside-of-project"
+            || lower == "outside_of_project"
+            || lower == "outside of project"
+            || lower == "outsideofproject"
+            || lower == "out-of-project"
+            || lower == "out_of_project"
+            || lower == "out of project"
+            || lower == "outofproject"
             || lower == "unassigned"
             || lower == "workspace"
             || lower == "antigravity"
             || lower == "antigravity-cloud"
+            || lower == "无项目"
+            || lower == "未选项目"
+    }
+
+    public static func nonSentinelCloudProjectId(_ rawProjectId: String?) -> String? {
+        guard let trimmed = rawProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !isNoProjectSlug(trimmed) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    public static func displayProjectLabel(
+        _ rawSlug: String,
+        fallback: String = noProjectDisplayName
+    ) -> String {
+        let cleaned = stripProjectScopePrefix(rawSlug)
+        return isNoProjectSlug(cleaned) ? fallback : cleaned
     }
 
     public static func isGenericContainerURI(_ rawURI: String) -> Bool {
@@ -308,23 +341,39 @@ public enum AntigravityCloudDetector {
         let decoded = (trimmed.removingPercentEncoding ?? trimmed)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let lower = decoded.lowercased()
-        if lower == "cloud://workspace"
-            || lower == "cloud://antigravity"
-            || lower == "cloud://antigravity-cloud"
-            || lower == "cloud://no-project"
-            || lower == "cloud://no project"
-            || lower == "file:///users/wl/code/workspace" {
+        if lower.hasPrefix("cloud://") {
+            let tail = String(decoded.dropFirst("cloud://".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return isNoProjectSlug(tail)
+        }
+        if lower == "file:///users/wl/code/workspace" {
             return true
         }
+        let fsPath: String?
         if lower.hasPrefix("file://") {
             let tail = String(decoded.dropFirst("file://".count))
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let fsPath = tail.isEmpty ? "/" : "/\(tail)"
-            return genericContainerRoots.contains(fsPath.lowercased()) || genericContainerRoots.contains(fsPath)
+            fsPath = tail.isEmpty ? "/" : "/\(tail)"
+        } else if decoded.hasPrefix("/") {
+            fsPath = "/\(decoded.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
+        } else {
+            fsPath = nil
         }
-        if decoded.hasPrefix("/") {
-            let fsPath = "/\(decoded.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
-            return genericContainerRoots.contains(fsPath)
+        if let fsPath {
+            let lowerFs = fsPath.lowercased()
+            if genericContainerRoots.contains(lowerFs) || genericContainerRoots.contains(fsPath) {
+                return true
+            }
+            for root in genericContainerRoots {
+                let prefix = "\(root)/"
+                if lowerFs.hasPrefix(prefix) {
+                    let child = String(lowerFs.dropFirst(prefix.count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    if !child.isEmpty && !child.contains("/") && isNoProjectSlug(child) {
+                        return true
+                    }
+                }
+            }
         }
         return false
     }
@@ -387,7 +436,7 @@ public enum AntigravityCloudDetector {
             if parts.count >= 2 {
                 return "cloud://\(parts[0])/\(parts[1])"
             }
-            return tail.isEmpty ? "" : "cloud://\(tail)"
+            return (tail.isEmpty || isNoProjectSlug(tail)) ? "" : "cloud://\(tail)"
         }
 
         if lower.hasPrefix("vscode-vfs://") {
@@ -405,9 +454,10 @@ public enum AntigravityCloudDetector {
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let parts = suffix.split(separator: "/").map(String.init)
             if parts.count >= 2 {
+                if isNoProjectSlug(parts[0]) { return "" }
                 return "cloud://\(parts[0])/\(parts[1])"
             }
-            if let first = parts.first, !first.isEmpty {
+            if let first = parts.first, !first.isEmpty, !isNoProjectSlug(first) {
                 return "cloud://\(first)"
             }
             return ""
@@ -523,7 +573,9 @@ public struct ProjectWorkspace: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var isNoProject: Bool {
-        AntigravityCloudDetector.isNoProjectSlug(name) || AntigravityCloudDetector.isNoProjectSlug(id)
+        AntigravityCloudDetector.isNoProjectSlug(name)
+            || AntigravityCloudDetector.isNoProjectSlug(id)
+            || (cloudProjectId.map { !$0.isEmpty && AntigravityCloudDetector.isNoProjectSlug($0) } ?? false)
     }
 
     public var homeSubtitle: String {

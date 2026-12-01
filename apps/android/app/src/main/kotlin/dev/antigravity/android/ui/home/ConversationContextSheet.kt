@@ -69,7 +69,11 @@ fun ConversationContextSheetScreen(
     }
     val title = targetSummary?.title ?: "Fix flaky TestSettlementBatch"
     val metadataLine = if (targetSummary != null) {
-        "${targetSummary.projectSlug} · ${targetSummary.modelLabel} · ${AppLocalizationFormatter.localizeRelativeTime(targetSummary.relativeTimeLabel, lang)}"
+        val displayProject = dev.antigravity.shared.model.AntigravityCloudDetector.displayProjectLabel(
+            rawSlug = targetSummary.projectSlug,
+            fallback = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
+        )
+        "$displayProject · ${targetSummary.modelLabel} · ${AppLocalizationFormatter.localizeRelativeTime(targetSummary.relativeTimeLabel, lang)}"
     } else {
         "ledger-svc · Gemini 4 Neon · ${AppLocalizationFormatter.localizeRelativeTime("8m", lang)}"
     }

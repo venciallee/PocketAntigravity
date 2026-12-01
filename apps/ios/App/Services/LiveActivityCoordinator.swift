@@ -164,7 +164,7 @@ public final class LiveActivityCoordinator {
             cascadeId: cascadeId,
             cascadeTitle: summary.title,
             hostName: store.activeHost.hostname,
-            workspaceName: summary.projectSlug,
+            workspaceName: AntigravityCloudDetector.displayProjectLabel(summary.projectSlug),
             branchName: summary.branchName.isEmpty ? "main" : summary.branchName
         )
         do {

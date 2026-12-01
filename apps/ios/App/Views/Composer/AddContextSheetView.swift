@@ -181,6 +181,10 @@ public struct AddContextSheetView: View {
         for summary in store.summaries.prefix(12) {
             let rowId = "conv:\(summary.cascadeId)"
             guard seenIds.insert(rowId).inserted else { continue }
+            let displayProject = AntigravityCloudDetector.displayProjectLabel(
+                summary.projectSlug,
+                fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+            )
             rows.append(
                 ContextRowSpec(
                     id: rowId,
@@ -188,7 +192,7 @@ public struct AddContextSheetView: View {
                     category: .mentions,
                     iconName: "bubble.left",
                     title: summary.title,
-                    subtitle: lang.t("Conversation · \(summary.projectSlug)", "对话 · \(summary.projectSlug)"),
+                    subtitle: lang.t("Conversation · \(displayProject)", "对话 · \(displayProject)"),
                     isMonospacedTitle: false,
                     usesPlusAffordance: false,
                     testId: "ctx-row-\(summary.cascadeId)"

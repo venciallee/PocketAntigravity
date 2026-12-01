@@ -101,14 +101,41 @@ public class ConversationSyncStore(
     public suspend fun hydrateFromCache() {
         val shards = projectionStorage.loadAllHostShards()
         if (shards.isEmpty()) return
-        val allSummaries = shards.flatMap { it.summaries }
+        val rawSummaries = shards.flatMap { it.summaries }
             .distinctBy { it.cascadeId }
             .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
-        recordObservedCloudIds(allSummaries)
-        val allProjects = shards.flatMap { it.projects }.distinctBy { it.id }
+        val rawProjects = shards.flatMap { it.projects }.distinctBy { it.id }
+        val cachedCloudProjects = rawProjects.filter { it.runtime == ProjectRuntimeTarget.CLOUD && !it.isNoProject }
+        val cachedWorkspaces = rawProjects
+            .filter { it.runtime != ProjectRuntimeTarget.CLOUD && !it.isNoProject && it.workspaceUri.isNotBlank() }
+            .map { p ->
+                WorkspaceInfo(
+                    workspaceUri = p.workspaceUri,
+                    displayName = p.name,
+                    activeBranch = p.activeBranch,
+                    worktrees = p.worktrees,
+                    isCloud = false,
+                    originInstanceUuid = p.originInstanceUuid,
+                    originHostName = p.hostName,
+                )
+            }
+        val defaultHostName = shards.firstOrNull { !it.isCloud && it.hostname.isNotBlank() }?.hostname ?: "MacBook Pro"
+        val defaultInstanceUuid = shards.firstOrNull { !it.isCloud && !it.instanceId.isNullOrBlank() }?.instanceId
+        val (reconciledProjects, normalizedSummaries) = reconcileProjects(
+            workspaces = cachedWorkspaces,
+            summaries = rawSummaries,
+            cloudProjects = cachedCloudProjects,
+            defaultHostName = defaultHostName,
+            defaultInstanceUuid = defaultInstanceUuid,
+        )
+        recordObservedCloudIds(normalizedSummaries)
         _state.update { prev ->
             if (prev.summaries.isNotEmpty()) prev
-            else prev.copy(summaries = allSummaries, projects = allProjects)
+            else prev.copy(
+                workspaces = cachedWorkspaces,
+                summaries = normalizedSummaries,
+                projects = reconciledProjects,
+            )
         }
     }
 
@@ -383,9 +410,40 @@ public class ConversationSyncStore(
         val keepExistingTitle = existing.hasResolvedTitle && !incoming.hasResolvedTitle
         val resolvedTitle = if (keepExistingTitle) existing.title else incoming.title
         val resolvedHasTitle = existing.hasResolvedTitle || incoming.hasResolvedTitle
+        val incomingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(incoming.projectSlug)
+        val existingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(existing.projectSlug)
+        val resolvedProjectSlug = when {
+            incomingHasNamedProj -> incoming.projectSlug
+            existingHasNamedProj -> existing.projectSlug
+            else -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        }
+        val cleanIncomingUri = incoming.workspaceUri.takeUnless { AntigravityCloudDetector.isGenericContainerUri(it) }.orEmpty()
+        val cleanExistingUri = existing.workspaceUri.takeUnless { AntigravityCloudDetector.isGenericContainerUri(it) }.orEmpty()
+        val resolvedWorkspaceUri = when {
+            incomingHasNamedProj && cleanIncomingUri.isNotBlank() -> cleanIncomingUri
+            existingHasNamedProj && cleanExistingUri.isNotBlank() -> cleanExistingUri
+            else -> cleanIncomingUri.ifBlank { cleanExistingUri }
+        }
+        val resolvedCloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(incoming.cloudProjectId)
+            ?: AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
+        val resolvedIsCloud = existing.isCloud || incoming.isCloud
+        val resolvedBranch = if (!incomingHasNamedProj && !existingHasNamedProj) {
+            ""
+        } else {
+            incoming.branchName.ifBlank { existing.branchName }
+        }
+        val resolvedOriginHostName = if (resolvedIsCloud) {
+            "Antigravity"
+        } else {
+            incoming.originHostName ?: existing.originHostName
+        }
+        val resolvedOriginInstanceUuid = incoming.originInstanceUuid ?: existing.originInstanceUuid
         return existing.copy(
             title = resolvedTitle,
             hasResolvedTitle = resolvedHasTitle,
+            projectSlug = resolvedProjectSlug,
+            workspaceUri = resolvedWorkspaceUri,
+            branchName = resolvedBranch,
             status = incoming.status,
             stepCount = mergedStepCount,
             currentStepIndex = incoming.currentStepIndex,
@@ -396,6 +454,10 @@ public class ConversationSyncStore(
             isPinned = existing.isPinned || incoming.isPinned,
             isArchived = existing.isArchived || incoming.isArchived,
             isUnread = effectiveUnread,
+            isCloud = resolvedIsCloud,
+            cloudProjectId = resolvedCloudProjectId,
+            originInstanceUuid = resolvedOriginInstanceUuid,
+            originHostName = resolvedOriginHostName,
             lastUserViewTimeEpochMs = latestViewed,
             pendingInteractionTitle = incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle,
         )
@@ -1236,6 +1298,7 @@ public class ConversationSyncStore(
         }
 
         for (cp in cloudProjects) {
+            if (cp.isNoProject) continue
             val key = dedupeKey(cp.name, true, cp.originInstanceUuid, "Cloud", cp.workspaceUri)
             if (!keyToProjectId.containsKey(key)) {
                 val id = if (cp.id.isNotBlank() && !byId.containsKey(cp.id)) cp.id else allocateProjectId(cp.name, true, cp.originInstanceUuid, "Cloud")
@@ -1246,7 +1309,12 @@ public class ConversationSyncStore(
 
         for (ws in workspaces) {
             val baseName = ws.displayName.ifBlank { ws.workspaceUri }
-            if (AntigravityCloudDetector.isNoProjectSlug(baseName)) continue
+            if (AntigravityCloudDetector.isNoProjectSlug(baseName) ||
+                AntigravityCloudDetector.isGenericContainerUri(ws.workspaceUri) ||
+                AntigravityCloudDetector.isPlaygroundScratchUri(ws.workspaceUri)
+            ) {
+                continue
+            }
             val isCloud = ws.isCloud || AntigravityCloudDetector.isCloudWorkspaceUri(ws.workspaceUri)
             val resolvedHost = if (isCloud) "Cloud" else (ws.originHostName?.takeIf { it.isNotBlank() } ?: defaultHostName)
             val resolvedUuid = ws.originInstanceUuid?.takeIf { it.isNotBlank() } ?: if (isCloud) null else defaultInstanceUuid
@@ -1270,15 +1338,33 @@ public class ConversationSyncStore(
         }
 
         val normalizedSummaries = summaries.map { s ->
+            val sanitizedCloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(s.cloudProjectId)
+            val cleanedUri = if (AntigravityCloudDetector.isGenericContainerUri(s.workspaceUri)) "" else s.workspaceUri
+            val isScratch = AntigravityCloudDetector.isPlaygroundScratchUri(cleanedUri)
             val rawSlug = s.projectSlug.ifBlank { AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME }
-            val baseName = AntigravityCloudDetector.stripProjectScopePrefix(rawSlug).ifBlank {
+            val strippedSlug = AntigravityCloudDetector.stripProjectScopePrefix(rawSlug)
+            val isNoProj = (sanitizedCloudProjectId == null) &&
+                (AntigravityCloudDetector.isNoProjectSlug(strippedSlug) || isScratch)
+            val baseName = if (isNoProj) {
                 AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+            } else {
+                strippedSlug.ifBlank { AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME }
             }
             val resolvedHost = if (s.isCloud) "Cloud" else (s.originHostName?.takeIf { it.isNotBlank() } ?: defaultHostName)
             val resolvedUuid = s.originInstanceUuid?.takeIf { it.isNotBlank() } ?: if (s.isCloud) null else defaultInstanceUuid
-            val key = dedupeKey(baseName, s.isCloud, resolvedUuid, resolvedHost, s.workspaceUri)
+            val keyWorkspaceUri = if (isNoProj) "" else cleanedUri
+            val key = dedupeKey(baseName, s.isCloud, resolvedUuid, resolvedHost, keyWorkspaceUri)
 
-            val matchedProjectId = keyToProjectId[key]
+            val matchedProjectId = (if (!isNoProj && sanitizedCloudProjectId != null) {
+                byId.values.firstOrNull { existing ->
+                    !existing.isNoProject &&
+                        existing.runtime == ProjectRuntimeTarget.CLOUD &&
+                        (existing.cloudProjectId == sanitizedCloudProjectId || existing.id == sanitizedCloudProjectId)
+                }?.id
+            } else {
+                null
+            })
+                ?: keyToProjectId[key]
                 ?: byId.values.firstOrNull { existing ->
                     existing.name.equals(baseName, ignoreCase = true) &&
                         (existing.runtime == ProjectRuntimeTarget.CLOUD) == s.isCloud &&
@@ -1290,12 +1376,17 @@ public class ConversationSyncStore(
                         byId[id] = ProjectWorkspace(
                             id = id,
                             name = baseName,
-                            pathDisplay = s.workspaceUri.removePrefix("file://").ifBlank { baseName },
-                            workspaceUri = s.workspaceUri,
+                            pathDisplay = if (isNoProj) {
+                                if (s.isCloud) "Antigravity Cloud · Recents" else "Recents · $resolvedHost"
+                            } else {
+                                cleanedUri.removePrefix("file://").ifBlank { baseName }
+                            },
+                            workspaceUri = if (isNoProj) "" else cleanedUri,
                             runtime = if (s.isCloud) ProjectRuntimeTarget.CLOUD else ProjectRuntimeTarget.MAC_BOOK_PRO,
                             hostName = resolvedHost,
-                            activeBranch = s.branchName,
-                            cloudProjectId = s.cloudProjectId,
+                            activeBranch = if (isNoProj) "" else s.branchName,
+                            worktrees = if (isNoProj) emptyList() else listOf(s.branchName.ifBlank { "main" }),
+                            cloudProjectId = if (isNoProj) null else sanitizedCloudProjectId,
                             originInstanceUuid = resolvedUuid,
                         )
                     }
@@ -1303,8 +1394,26 @@ public class ConversationSyncStore(
                     id
                 }
 
-            if (s.projectSlug == matchedProjectId) s else s.copy(projectSlug = matchedProjectId)
+            val finalUri = if (isNoProj && !isScratch) "" else cleanedUri
+            val finalBranch = if (isNoProj) "" else s.branchName
+            val finalCloudProjectId = if (isNoProj) null else sanitizedCloudProjectId
+            if (s.projectSlug == matchedProjectId &&
+                s.workspaceUri == finalUri &&
+                s.branchName == finalBranch &&
+                s.cloudProjectId == finalCloudProjectId
+            ) {
+                s
+            } else {
+                s.copy(
+                    projectSlug = matchedProjectId,
+                    workspaceUri = finalUri,
+                    branchName = finalBranch,
+                    cloudProjectId = finalCloudProjectId,
+                )
+            }
         }
-        return byId.values.toList() to normalizedSummaries
+        val namedProjects = byId.values.filter { !it.isNoProject }
+        val unassignedProjects = byId.values.filter { it.isNoProject }
+        return (namedProjects + unassignedProjects) to normalizedSummaries
     }
 }

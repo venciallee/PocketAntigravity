@@ -159,8 +159,13 @@ public struct StructuredQuestionCardView: View {
 
     private var topNavigationBar: some View {
         let navTitle = (!store.isVerificationMode ? store.activeSummary?.title : nil) ?? "Audit log for admin actions"
+        let rawProject = store.activeSummary?.projectSlug ?? ""
+        let projectLabel = AntigravityCloudDetector.displayProjectLabel(
+            rawProject,
+            fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+        )
         let navSub = !store.isVerificationMode
-            ? "\(store.activeSummary?.projectSlug ?? "workspace") · \(lang.t("/plan interview", "/plan 需求确认")) · \(store.selectedModelConfig.displayName)"
+            ? "\(projectLabel) · \(lang.t("/plan interview", "/plan 需求确认")) · \(store.selectedModelConfig.displayName)"
             : "ledger-svc · /plan interview · Gemini 4 Neon"
 
         return HStack(spacing: 8) {
