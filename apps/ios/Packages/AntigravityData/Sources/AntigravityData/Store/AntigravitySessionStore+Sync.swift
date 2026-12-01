@@ -1735,7 +1735,7 @@ extension AntigravitySessionStore {
                                 stepCount: remoteSteps.count,
                                 currentStepIndex: max(1, remoteSteps.count),
                                 totalSteps: max(1, remoteSteps.count),
-                                updatedAt: remoteSteps.last?.createdAt ?? Date(),
+                                updatedAt: remoteSteps.last(where: { $0.createdAt.timeIntervalSince1970 > 1.0 })?.createdAt ?? Date(),
                                 relativeTimeLabel: "now",
                                 statusSubtitle: AntigravityRPCClient.buildLiveStatusSubtitle(
                                     status: reconciled.status,

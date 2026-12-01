@@ -3,6 +3,7 @@ package dev.antigravity.shared.domain
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.QueuedMessageItem
 import dev.antigravity.shared.model.SideQuestionMessage
 import dev.antigravity.shared.model.SideQuestionThread
@@ -23,6 +24,7 @@ import kotlin.random.Random
 
 public data class OrchestrationState(
     public val overview: ConversationOverviewSnapshot = ConversationOverviewSnapshot(),
+    public val resolvedPullRequests: Map<String, GitHubPullRequestInfo> = emptyMap(),
     public val sideQuestionThread: SideQuestionThread = SideQuestionThread(),
     public val swarmBoard: SwarmBoardPayload? = null,
     public val swarmMemberFilter: String? = null,
@@ -32,7 +34,19 @@ public data class OrchestrationState(
     public val voicePlaybackSpeed: Double = 1.0,
     public val lastVoiceCallSummary: VoiceCallTranscriptSummary? = null,
     public val lastCapabilityError: String? = null,
-)
+) {
+    public fun resolvedPullRequest(pr: GitHubPullRequestInfo): GitHubPullRequestInfo {
+        val live = resolvedPullRequests[pr.canonicalKey]
+        if (live != null && live.normalizedState != "UNKNOWN") {
+            return live
+        }
+        val fromOverview = overview.linkedPullRequests.firstOrNull { it.canonicalKey == pr.canonicalKey }
+        if (fromOverview != null && fromOverview.normalizedState != "UNKNOWN") {
+            return fromOverview
+        }
+        return pr
+    }
+}
 
 /**
  * Shared KMP domain store for Antigravity 2.0 (v2.33) multi-agent orchestration:
@@ -54,6 +68,7 @@ public class OrchestrationAndSideChannelStore(
         _state.update {
             it.copy(
                 overview = overview,
+                resolvedPullRequests = emptyMap(),
                 swarmBoard = swarmBoard,
                 swarmMemberFilter = null,
                 sideQuestionThread = sideQuestionThread,
@@ -67,6 +82,41 @@ public class OrchestrationAndSideChannelStore(
         }
     }
 
+    public fun recordResolvedPullRequests(resolved: List<GitHubPullRequestInfo>) {
+        val meaningful = resolved.filter { it.normalizedState != "UNKNOWN" }
+        if (meaningful.isEmpty()) return
+        _state.update { prev ->
+            val updatedMap = prev.resolvedPullRequests.toMutableMap()
+            for (pr in meaningful) {
+                updatedMap[pr.canonicalKey] = pr
+            }
+            val updatedOverviewPrs = prev.overview.linkedPullRequests.map { existing ->
+                updatedMap[existing.canonicalKey] ?: existing
+            }
+            prev.copy(
+                resolvedPullRequests = updatedMap,
+                overview = prev.overview.copy(linkedPullRequests = updatedOverviewPrs),
+            )
+        }
+    }
+
+    public fun mergeFallbackOverviewPullRequests(extractedPullRequests: List<GitHubPullRequestInfo>) {
+        if (extractedPullRequests.isEmpty()) return
+        _state.update { prev ->
+            val resolvedMap = prev.resolvedPullRequests
+            val existingKeys = prev.overview.linkedPullRequests.map { it.canonicalKey }.toMutableSet()
+            val merged = prev.overview.linkedPullRequests.map { pr ->
+                resolvedMap[pr.canonicalKey] ?: pr
+            }.toMutableList()
+            for (pr in extractedPullRequests) {
+                if (existingKeys.add(pr.canonicalKey)) {
+                    merged.add(resolvedMap[pr.canonicalKey] ?: pr)
+                }
+            }
+            prev.copy(overview = prev.overview.copy(linkedPullRequests = merged))
+        }
+    }
+
     public suspend fun refreshOverview(
         client: AntigravityKmpRpcClient?,
         cascadeId: String,
@@ -74,8 +124,13 @@ public class OrchestrationAndSideChannelStore(
         if (client == null) return _state.value.overview
         return try {
             val fetched = client.fetchConversationOverview(cascadeId)
-            _state.update { it.copy(overview = fetched, lastCapabilityError = null) }
-            fetched
+            val resolvedMap = _state.value.resolvedPullRequests
+            val mergedPrs = fetched.linkedPullRequests.map { pr ->
+                resolvedMap[pr.canonicalKey]?.takeIf { it.normalizedState != "UNKNOWN" } ?: pr
+            }
+            val mergedOverview = fetched.copy(linkedPullRequests = mergedPrs)
+            _state.update { it.copy(overview = mergedOverview, lastCapabilityError = null) }
+            mergedOverview
         } catch (c: CancellationException) {
             throw c
         } catch (e: Throwable) {

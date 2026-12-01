@@ -959,7 +959,15 @@ final class KmpEnginePortTests: XCTestCase {
     @MainActor
     func testIdleUnspecifiedCachedConversationUsesZeroRttAndOfflineHandshakeClearsLoadingSpinner() async throws {
         let engine = SlowStepKmpEngineDouble()
-        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: engine)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-idle-zero-rtt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
         let connected = await store.connectDirectLAN(
             endpointURLString: "http://127.0.0.1:18794",
             csrfToken: "csrf-idle-test",
@@ -986,10 +994,10 @@ final class KmpEnginePortTests: XCTestCase {
         ]
         store.syncedStepsMarkerByCascadeId.removeValue(forKey: cid)
 
-        let beforeCalls = await engine.syncStepsCalls.count
+        let beforeCalls = await engine.syncStepsCalls.filter { $0 == cid }.count
         store.syncStepsForCascade(cid, pollUntilIdle: false)
         try? await Task.sleep(nanoseconds: 80_000_000)
-        let afterCalls = await engine.syncStepsCalls.count
+        let afterCalls = await engine.syncStepsCalls.filter { $0 == cid }.count
         XCTAssertEqual(afterCalls, beforeCalls, "Settled IDLE (.unspecified) cached conversation must render in 0 RTT after cold restart")
         XCTAssertFalse(store.isLoadingSteps)
 
@@ -1380,6 +1388,72 @@ final class KmpEnginePortTests: XCTestCase {
         let afterRefresh = store.summaries.filter { $0.cascadeId == "kmp-echo-1" }
         XCTAssertEqual(afterRefresh.count, 1, "Scoped refresh merge must never crash on duplicate cascadeIds")
         XCTAssertEqual(afterRefresh.first?.stepCount, 3)
+    }
+
+    @MainActor
+    func testLiveChatUpdatePreservesValidTimestampsAndDurationGuardsEpochZero() async throws {
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(
+                storageDirectory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("ag-live-ts-\(UUID().uuidString)", isDirectory: true)
+            ),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let cid = "cas-ts-stable"
+        let knownDate = Date(timeIntervalSince1970: 1_740_000_000)
+        let original = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .plannerResponse,
+            status: .done,
+            createdAt: knownDate,
+            plannerResponse: PlannerResponsePayload(response: "Completed response")
+        )
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = [original]
+
+        // Incoming stream echo omits timestamp (`Date(timeIntervalSince1970: 0)`): must preserve valid timestamp
+        // so `existing == normalizedMergedSteps` and avoids redundant UI re-renders.
+        let echoWithEpochZero = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 0,
+            type: .plannerResponse,
+            status: .done,
+            createdAt: Date(timeIntervalSince1970: 0),
+            plannerResponse: PlannerResponsePayload(response: "Completed response")
+        )
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: [echoWithEpochZero],
+                totalLength: 1,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        XCTAssertEqual(store.stepsByCascadeId[cid]?.first?.createdAt, knownDate)
+
+        // Mixed epoch-0 and real timestamps in an evidence group must not yield multi-year durations.
+        let mixedSteps = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .viewFile,
+                status: .done,
+                createdAt: Date(timeIntervalSince1970: 0),
+                viewFile: ViewFilePayload(fileUri: "file:///a.swift")
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 2,
+                type: .viewFile,
+                status: .done,
+                createdAt: knownDate,
+                viewFile: ViewFilePayload(fileUri: "file:///b.swift")
+            )
+        ]
+        XCTAssertEqual(mixedSteps.resolveWorkedDurationSeconds(), 1)
     }
 
     @MainActor

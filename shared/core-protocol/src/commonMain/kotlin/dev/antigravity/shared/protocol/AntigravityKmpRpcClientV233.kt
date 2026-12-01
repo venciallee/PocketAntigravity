@@ -736,12 +736,21 @@ internal object V233RpcPayloadCodec {
                 val repo = nonEmpty(obj.str("ownerRepo"))
                 val url = nonEmpty(obj.str("url"))
                     ?: if (repo != null) "https://github.com/$repo/pull/$number" else return@mapNotNull null
+                val resolvedRepo = repo ?: GitHubPullRequestInfo.extractOwnerRepoFromUrl(url)
+                val normalizedState = GitHubPullRequestInfo.normalizeState(
+                    rawState = obj.str("state"),
+                    merged = obj.bool("merged") == true || !obj.str("mergedAt").isNullOrBlank() || !obj.str("merged_at").isNullOrBlank(),
+                    draft = obj.bool("draft") == true,
+                )
                 GitHubPullRequestInfo(
                     number = number,
                     title = nonEmpty(obj.str("title")) ?: "PR #$number",
                     url = url,
-                    state = (obj.str("state") ?: "OPEN").uppercase(),
-                    checksStatus = nonEmpty(obj.str("checksSummary")) ?: nonEmpty(obj.str("checksStatus")) ?: "PASSING",
+                    state = normalizedState,
+                    checksStatus = nonEmpty(obj.str("checksSummary")) ?: nonEmpty(obj.str("checksStatus")) ?: "",
+                    ownerRepo = resolvedRepo,
+                    additions = obj.int("additions") ?: 0,
+                    deletions = obj.int("deletions") ?: 0,
                 )
             }
 

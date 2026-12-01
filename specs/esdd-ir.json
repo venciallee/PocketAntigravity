@@ -40,7 +40,6 @@
         "[data-testid='banner-needs-approval']",
         "[data-testid='composer-project-pill']",
         "[data-testid='composer-branch-pill']",
-        "[data-testid='composer-cloud-toggle']",
         "[data-testid='composer-btn-add-context']",
         "[data-testid='composer-pill-model']",
         "[data-testid='composer-pill-preset']",

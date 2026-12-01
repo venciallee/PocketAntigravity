@@ -821,7 +821,7 @@ public struct CascadeStepCellView: View {
                             durationSeconds: max(1, Int(step.plannerResponse?.thinkingDurationSeconds ?? 1)),
                             reasoningSummary: thinking,
                             isStreaming: isStreamingThought,
-                            startedAt: step.createdAt,
+                            startedAt: step.createdAt.timeIntervalSince1970 > 1.0 ? step.createdAt : nil,
                             store: store
                         )
                     }
@@ -894,7 +894,11 @@ public struct CascadeStepCellView: View {
                     if !store.isVerificationMode {
                         let prs = AntigravityMarkdownParser.extractGitHubPRLinks(from: prose)
                         if !prs.isEmpty {
-                            GitHubPRStatusPillsRow(pullRequests: prs)
+                            GitHubPRStatusPillsRow(
+                                pullRequests: prs.map { store.resolvedPullRequest($0) },
+                                onAppearPRs: { store.resolveGitHubPullRequests(prs) },
+                                onOpenPR: { pr in store.markPullRequestOpenedExternally(pr) }
+                            )
                         }
                     }
                 }

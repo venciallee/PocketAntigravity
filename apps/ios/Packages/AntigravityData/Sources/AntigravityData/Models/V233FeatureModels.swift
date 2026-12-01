@@ -315,11 +315,28 @@ public struct GitHubPullRequestInfo: Codable, Sendable, Equatable, Identifiable 
         case draft
         case merged
         case closed
+        case unknown
 
         public static var unknownFallback: PRState { .open }
+
+        public static func normalized(
+            rawState: String?,
+            merged: Bool = false,
+            draft: Bool = false
+        ) -> PRState {
+            if merged { return .merged }
+            switch rawState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "merged": return .merged
+            case "closed": return .closed
+            case "draft": return .draft
+            case "open": return draft ? .draft : .open
+            default: return draft ? .draft : .unknown
+            }
+        }
     }
 
     public var id: String { "\(ownerRepo)#\(number)" }
+    public var canonicalKey: String { "\(ownerRepo.lowercased())#\(number)" }
     public var ownerRepo: String
     public var number: Int
     public var title: String
