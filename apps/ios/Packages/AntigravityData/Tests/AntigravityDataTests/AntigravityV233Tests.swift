@@ -452,7 +452,7 @@ final class AntigravityV233Tests: XCTestCase {
         )
         XCTAssertEqual(closed.state, .closed)
 
-        let store = AntigravitySessionStore()
+        let store = AntigravitySessionStore.makeLiveStore()
         store.conversationOverview.pullRequests = [fallback]
         XCTAssertEqual(store.resolvedPullRequest(fallback).state, .unknown)
 
