@@ -1314,6 +1314,7 @@ extension AntigravitySessionStore {
         }
         inFlightPreloadTasksByCascadeId.removeAll()
         syncedStepsMarkerByCascadeId.removeAll()
+        pendingOptimisticTurnsByCascadeId.removeAll()
         displayItemsCacheByCascadeId.removeAll()
         networkMonitor.stop()
         hasPairedBackend = false
