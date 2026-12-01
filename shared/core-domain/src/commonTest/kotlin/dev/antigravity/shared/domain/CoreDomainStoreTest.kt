@@ -3157,4 +3157,63 @@ class CoreDomainStoreTest {
             assertFalse(store.state.value.requiresCloudSignIn)
         }
     }
+
+    @Test
+    fun testHistoryPrefixPreservedOnPartialTailSliceAndCloudZeroStepCountCacheReuse() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "v1/default/jetski_remote_agents_3p_devbox/cloud-cache-test"
+            val storage = InMemoryProjectionStorage()
+            val chatStore = CascadeChatDomainStore(projectionStorage = storage)
+            val initialHistory = listOf(
+                CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "First question"),
+                CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "First answer")),
+                CascadeStep(cascadeId = cid, stepIndex = 2, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Follow-up"),
+            )
+            storage.saveSteps(cid, initialHistory)
+            chatStore.setActiveCascade(cid)
+            chatStore.loadCachedSteps(cid)
+            assertEquals(3, chatStore.state.value.stepsByCascadeId[cid]?.size)
+
+            // 1. Receiving a tail-only partial slice (starting at stepIndex = 2) MUST preserve cached steps 0..1
+            val tailSlice = listOf(
+                CascadeStep(cascadeId = cid, stepIndex = 2, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Follow-up"),
+                CascadeStep(cascadeId = cid, stepIndex = 3, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "Follow-up answer")),
+            )
+            chatStore.applyLiveSteps(cascadeId = cid, steps = tailSlice)
+            val merged = chatStore.state.value.stepsByCascadeId[cid].orEmpty()
+            assertEquals(listOf(0, 1, 2, 3), merged.map { it.stepIndex })
+            assertEquals("First question", merged[0].userInput)
+            assertEquals("Follow-up answer", merged[3].plannerResponse?.response)
+
+            // 2. Persist snapshot with updatedAt marker; subsequent syncSteps with Cloud knownStepCount == 0 hits 0-RTT cache
+            val updatedAtMs = 1_740_000_500_000L
+            chatStore.persistLiveStepsSnapshot(cid, merged, summaryUpdatedAtEpochMs = updatedAtMs)
+            var networkCalls = 0
+            val engine = MockEngine {
+                networkCalls += 1
+                respond("", HttpStatusCode.InternalServerError)
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "host-cache",
+                    hostname = "Antigravity",
+                    endpointUrl = "https://antigravity.google.com",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                ),
+                httpClientOverride = HttpClient(engine),
+            )
+            val cachedResult = chatStore.syncSteps(
+                client = client,
+                cascadeId = cid,
+                knownStepCount = 0,
+                isCloud = true,
+                summaryStatus = CortexStepStatus.DONE,
+                summaryUpdatedAtEpochMs = updatedAtMs,
+                forceRefresh = false,
+            )
+            assertEquals(0, networkCalls, "Settled Cloud summary with matching updatedAt marker must reuse 0-RTT cache even when stepCount == 0")
+            assertEquals(4, cachedResult.size)
+            assertFalse(chatStore.state.value.isLoadingSteps)
+        }
+    }
 }

@@ -784,6 +784,42 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForNonExistence(scrollToBottomButton, timeout: 5),
             "Tapping btn-scroll-to-bottom must scroll back to bottom and dismiss the floating button"
         )
+        XCTAssertTrue(
+            waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
+            "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
+        )
+        let latestReplyAfterTap = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "第 4 轮回复完成")
+        ).firstMatch
+        XCTAssertTrue(
+            latestReplyAfterTap.exists && latestReplyAfterTap.frame.height > 0 && latestReplyAfterTap.frame.maxY > 0 && latestReplyAfterTap.frame.minY < app.frame.height,
+            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (got \(latestReplyAfterTap.frame))"
+        )
+
+        // Also reproduce scrolling up + tapping btn-scroll-to-bottom while the composer text field is focused (keyboard up)
+        let composerInput = app.descendants(matching: .any)["chat-composer-input"].firstMatch
+        if composerInput.waitForExistence(timeout: 3) {
+            composerInput.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            let kbScrollStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22))
+            let kbScrollEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+            for _ in 0..<2 {
+                kbScrollStart.press(forDuration: 0.02, thenDragTo: kbScrollEnd)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                if scrollToBottomButton.exists { break }
+            }
+            if scrollToBottomButton.waitForExistence(timeout: 3) {
+                scrollToBottomButton.tap()
+                XCTAssertTrue(
+                    waitForNonExistence(scrollToBottomButton, timeout: 5),
+                    "Tapping btn-scroll-to-bottom with keyboard up must dismiss the floating button"
+                )
+                XCTAssertTrue(
+                    waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
+                    "Latest history reply MUST remain visibly rendered with keyboard up after tapping btn-scroll-to-bottom"
+                )
+            }
+        }
     }
 
     /// Domain: Sidebar Drawer Swipe Open/Close (`UE01B`) + Direct Project Collapse/Expand + Conversation Navigation & Left-Edge Swipe-Back.

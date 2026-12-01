@@ -316,11 +316,9 @@ fun AntigravityAppRoot(
         }
         val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
         val resolvedIsCloud = isCloudConversation(cid, summary)
-        val hasExistingSteps = !chatState.stepsByCascadeId[cid].isNullOrEmpty()
         runCatching {
-            if (isManualRetry || !hasExistingSteps) {
-                if (isManualRetry &&
-                    !resolvedIsCloud &&
+            if (isManualRetry) {
+                if (!resolvedIsCloud &&
                     !connectionState.isConnected &&
                     !hasAnyReachableRelayHost &&
                     connectionState.hasPairedBackend

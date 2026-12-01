@@ -511,11 +511,12 @@ public class CascadeChatDomainStore(
             )
         }
         if (remoteSteps.isNotEmpty()) {
-            if (remoteSteps != baselineSteps) {
-                putSteps(cascadeId, remoteSteps)
-                projectionStorage.saveSteps(cascadeId, remoteSteps)
+            val merged = mergeIncomingWithCachedPrefix(existing = baselineSteps, incoming = remoteSteps)
+            if (merged != baselineSteps) {
+                putSteps(cascadeId, merged)
+                projectionStorage.saveSteps(cascadeId, merged)
             }
-            return remoteSteps
+            return merged
         }
         return baselineSteps
     }
@@ -558,6 +559,7 @@ public class CascadeChatDomainStore(
 
     /**
      * Applies progressive or live-streamed steps immediately to UI state without blocking on disk I/O.
+     * Preserves any earlier cached prefix when [steps] is a tail-first partial slice (`first().stepIndex > 0`).
      */
     public fun applyLiveSteps(
         cascadeId: String,
@@ -566,8 +568,9 @@ public class CascadeChatDomainStore(
     ) {
         if (cascadeId.isEmpty() || steps.isEmpty()) return
         val existing = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-        if (existing != steps) {
-            putSteps(cascadeId, steps)
+        val merged = mergeIncomingWithCachedPrefix(existing = existing, incoming = steps)
+        if (existing != merged) {
+            putSteps(cascadeId, merged)
         }
         _state.update {
             if (it.activeCascadeId == cascadeId) {
@@ -634,6 +637,7 @@ public class CascadeChatDomainStore(
 
         // Idle cached fast-path (0 RTT): if the conversation is terminal or idle (`CASCADE_RUN_STATUS_IDLE`
         // maps to `CortexStepStatus.UNSPECIFIED`) and cached steps already satisfy `knownStepCount`
+        // (or match a previously synced Cloud `summaryUpdatedAtEpochMs` when `knownStepCount == 0`)
         // with no pending/in-progress/waiting steps, render immediately with 0 RTT even after cold restart.
         val isActiveSummary = summaryStatus == CortexStepStatus.IN_PROGRESS ||
             summaryStatus == CortexStepStatus.PENDING ||
@@ -641,11 +645,16 @@ public class CascadeChatDomainStore(
             summaryStatus == CortexStepStatus.BLOCKED
         val marker = syncedMarkersByCascadeId.value[cascadeId]
         val canSkipIdleRefresh = summaryStatus != null && !isActiveSummary
+        val satisfiesKnownCountOrSyncedMarker =
+            (knownStepCount > 0 && existingSteps.size >= knownStepCount) ||
+                (knownStepCount == 0 &&
+                    marker != null &&
+                    summaryUpdatedAtEpochMs > 0L &&
+                    marker.summaryUpdatedAtEpochMs >= summaryUpdatedAtEpochMs)
         if (!forceRefresh &&
             existingSteps.isNotEmpty() &&
             canSkipIdleRefresh &&
-            knownStepCount > 0 &&
-            existingSteps.size >= knownStepCount &&
+            satisfiesKnownCountOrSyncedMarker &&
             !hasActiveOrPendingSteps(existingSteps)
         ) {
             val updatedAtUnchanged = marker == null ||
@@ -717,17 +726,22 @@ public class CascadeChatDomainStore(
                     onPartialStatus = onPartialStatus,
                 )
             }
-            val remoteAdvanced = remoteSteps.size > existingSteps.size
-            if (remoteSteps.isNotEmpty()) {
-                val latestStored = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-                if (remoteSteps != latestStored) {
-                    putSteps(cascadeId, remoteSteps)
+            val latestStored = _state.value.stepsByCascadeId[cascadeId].orEmpty()
+            val mergedRemoteSteps = if (remoteSteps.isNotEmpty()) {
+                mergeIncomingWithCachedPrefix(existing = latestStored, incoming = remoteSteps)
+            } else {
+                emptyList()
+            }
+            val remoteAdvanced = mergedRemoteSteps.size > existingSteps.size
+            if (mergedRemoteSteps.isNotEmpty()) {
+                if (mergedRemoteSteps != latestStored) {
+                    putSteps(cascadeId, mergedRemoteSteps)
                 }
-                if (remoteSteps != existingSteps) {
-                    projectionStorage.saveSteps(cascadeId, remoteSteps)
+                if (mergedRemoteSteps != existingSteps) {
+                    projectionStorage.saveSteps(cascadeId, mergedRemoteSteps)
                 }
                 val nextMarker = SyncedTrajectoryMarker(
-                    stepCount = maxOf(knownStepCount, remoteSteps.size),
+                    stepCount = maxOf(knownStepCount, mergedRemoteSteps.size),
                     summaryUpdatedAtEpochMs = summaryUpdatedAtEpochMs,
                 )
                 syncedMarkersByCascadeId.update { it + (cascadeId to nextMarker) }
@@ -754,7 +768,7 @@ public class CascadeChatDomainStore(
                     it
                 }
             }
-            remoteSteps
+            if (mergedRemoteSteps.isNotEmpty()) mergedRemoteSteps else remoteSteps
         } catch (e: CancellationException) {
             if (activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
                 _state.update {
@@ -1383,6 +1397,27 @@ public class CascadeChatDomainStore(
         markdownCache.clear()
         syncedMarkersByCascadeId.value = emptyMap()
         _state.value = CascadeChatState()
+    }
+
+    internal fun mergeIncomingWithCachedPrefix(
+        existing: List<CascadeStep>,
+        incoming: List<CascadeStep>,
+    ): List<CascadeStep> {
+        if (incoming.isEmpty()) return existing
+        if (existing.isEmpty()) return incoming
+        val firstIncomingIdx = incoming.first().stepIndex
+        val firstExistingIdx = existing.first().stepIndex
+        if (firstIncomingIdx > 0 && firstExistingIdx < firstIncomingIdx) {
+            val byIndex = LinkedHashMap<Int, CascadeStep>(existing.size + incoming.size)
+            for (step in existing) {
+                byIndex[step.stepIndex] = step
+            }
+            for (step in incoming) {
+                byIndex[step.stepIndex] = step
+            }
+            return byIndex.values.sortedBy { it.stepIndex }
+        }
+        return incoming
     }
 
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {

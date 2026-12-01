@@ -117,19 +117,28 @@ object AntigravityScrollOcclusionMetrics {
 
 /**
  * Smoothly scrolls a [LazyListState] all the way to the exact bottom edge of its final item,
- * including when the last item itself is taller than the viewport.
+ * including when the last item itself is taller than the viewport or variable-height items
+ * materialize/expand mid-scroll.
  */
 suspend fun LazyListState.animateScrollToBottom() {
-    val total = layoutInfo.totalItemsCount
-    if (total <= 0) return
-    val lastIndex = total - 1
-    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
-    if (lastVisible == null || lastVisible.index < lastIndex) {
-        animateScrollToItem(index = lastIndex)
-    }
-    val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(layoutInfo)
-    if (remainingPx in 1 until Int.MAX_VALUE) {
-        animateScrollBy(remainingPx.toFloat())
+    repeat(3) {
+        val total = layoutInfo.totalItemsCount
+        if (total <= 0) return
+        val lastIndex = total - 1
+        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+        if (lastVisible == null || lastVisible.index < lastIndex) {
+            animateScrollToItem(index = lastIndex)
+        }
+        val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(layoutInfo)
+        if (remainingPx == Int.MAX_VALUE) {
+            // Another item materialized or was appended; retry the next bounded pass.
+            return@repeat
+        }
+        if (remainingPx > 0) {
+            animateScrollBy(remainingPx.toFloat())
+        } else {
+            return
+        }
     }
 }
 

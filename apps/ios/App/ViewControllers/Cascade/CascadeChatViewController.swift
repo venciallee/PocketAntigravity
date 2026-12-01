@@ -14,7 +14,8 @@ public struct CascadeChatViewController: View {
     @State private var hasSettledInitialScroll: Bool = false
     @State private var olderMessagesLoadTask: Task<Void, Never>?
     @State private var isContentOccludedBelowComposer: Bool = false
-    @State private var scrollPosition: ScrollPosition = ScrollPosition()
+    @State private var isUserScrolling: Bool = false
+    @State private var hasAnchoredInitialBottomForCascadeId: String = ""
 
     public init(
         store: AntigravitySessionStore,
@@ -196,6 +197,25 @@ public struct CascadeChatViewController: View {
         }
     }
 
+    @MainActor
+    private func anchorInitialBottomIfNeeded(scrollProxy: ScrollViewProxy) {
+        guard !isStaticESDDFixtureView, !store.displayItems.isEmpty else { return }
+        let targetCascadeId = store.activeCascadeId
+        guard !targetCascadeId.isEmpty, hasAnchoredInitialBottomForCascadeId != targetCascadeId else { return }
+        hasAnchoredInitialBottomForCascadeId = targetCascadeId
+        let targetId: String
+        if let waiting = store.pendingWaitingStep {
+            targetId = scrollTargetId(forStepIndex: waiting.stepIndex)
+        } else {
+            targetId = "chat-bottom-anchor"
+        }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            scrollProxy.scrollTo(targetId, anchor: .bottom)
+        }
+    }
+
     public var body: some View {
         let allDisplayItems = store.displayItems
         let hiddenPrefixCount = (store.isVerificationMode && !store.isLiveBackendConnected)
@@ -228,34 +248,34 @@ public struct CascadeChatViewController: View {
                                     emptyOrLoadingSessionCard
                                 }
                             } else {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    LazyVStack(alignment: .leading, spacing: 9) {
-                                        if hiddenPrefixCount > 0 {
-                                            Button {
+                                LazyVStack(alignment: .leading, spacing: 9) {
+                                    if hiddenPrefixCount > 0 {
+                                        Button {
+                                            loadOlderMessages(
+                                                scrollProxy: scrollProxy,
+                                                anchorItemId: renderedItems.first?.id
+                                            )
+                                        } label: {
+                                            Color.clear
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 12)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
+                                        .accessibilityIdentifier("btn-load-earlier-messages")
+                                        .onAppear {
+                                            if hasSettledInitialScroll && !isLoadingOlderMessages {
                                                 loadOlderMessages(
                                                     scrollProxy: scrollProxy,
                                                     anchorItemId: renderedItems.first?.id
                                                 )
-                                            } label: {
-                                                Color.clear
-                                                    .frame(maxWidth: .infinity)
-                                                    .frame(height: 12)
-                                                    .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
-                                            .accessibilityIdentifier("btn-load-earlier-messages")
-                                            .onAppear {
-                                                if hasSettledInitialScroll && !isLoadingOlderMessages {
-                                                    loadOlderMessages(
-                                                        scrollProxy: scrollProxy,
-                                                        anchorItemId: renderedItems.first?.id
-                                                    )
-                                                }
                                             }
                                         }
+                                    }
 
-                                        ForEach(renderedItems) { item in
+                                    ForEach(renderedItems) { item in
+                                        Group {
                                             switch item {
                                             case .single(let step):
                                                 CascadeStepCellView(store: store, step: step)
@@ -281,33 +301,35 @@ public struct CascadeChatViewController: View {
                                                 )
                                             }
                                         }
+                                        .id(item.id)
+                                    }
 
-                                        if store.isCascadeStreaming {
-                                            HStack(spacing: 10) {
-                                                AntigravityFourDotLoadingView(
-                                                    isAnimated: shouldAnimateLive,
-                                                    dotSize: 4.5,
-                                                    spacing: 3.5,
-                                                    tint: AntigravityTheme.accentPeriwinkle
-                                                )
-                                                Text(lang.t("Agent is thinking and executing steps...", "Agent 正在思考并执行步骤..."))
-                                                    .font(.system(size: 13.5, weight: .medium))
-                                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                                Spacer()
-                                            }
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 10)
-                                            .background(AntigravityTheme.surfaceCard)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                    if store.isCascadeStreaming {
+                                        HStack(spacing: 10) {
+                                            AntigravityFourDotLoadingView(
+                                                isAnimated: shouldAnimateLive,
+                                                dotSize: 4.5,
+                                                spacing: 3.5,
+                                                tint: AntigravityTheme.accentPeriwinkle
                                             )
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                            .accessibilityIdentifier("chat-inline-four-dot-loading")
+                                            Text(lang.t("Agent is thinking and executing steps...", "Agent 正在思考并执行步骤..."))
+                                                .font(.system(size: 13.5, weight: .medium))
+                                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                            Spacer()
                                         }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .background(AntigravityTheme.surfaceCard)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                        )
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .accessibilityIdentifier("chat-inline-four-dot-loading")
                                     }
 
                                     Color.clear
+                                        .frame(maxWidth: .infinity)
                                         .frame(height: 1)
                                         .id("chat-bottom-anchor")
                                 }
@@ -316,11 +338,14 @@ public struct CascadeChatViewController: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                     }
-                    .defaultScrollAnchor((isStaticESDDFixtureView || allDisplayItems.isEmpty) ? nil : .bottom)
-                    .scrollPosition($scrollPosition)
+                    .defaultScrollAnchor(
+                        (isStaticESDDFixtureView || allDisplayItems.isEmpty) ? nil : .bottom,
+                        for: .initialOffset
+                    )
                     .scrollDismissesKeyboard(.interactively)
                     .antigravityTrackBottomOcclusion(
-                        isOccluded: $isContentOccludedBelowComposer
+                        isOccluded: $isContentOccludedBelowComposer,
+                        isUserScrolling: $isUserScrolling
                     ) { isPinned in
                         store.isAutoScrollPinnedToBottom = isPinned
                     }
@@ -335,12 +360,23 @@ public struct CascadeChatViewController: View {
                         if (store.hasPairedBackend || store.isLiveBackendConnected)
                             && !store.activeCascadeId.isEmpty
                             && (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
-                            && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
-                            store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                            && !store.isBrandNewEmptyCascade(store.activeCascadeId)
+                            && !store.hasActiveStepSync(for: store.activeCascadeId) {
+                            store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: false)
                         }
-                        guard !allDisplayItems.isEmpty else { return }
-                        if let waiting = store.pendingWaitingStep {
-                            scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
+                        anchorInitialBottomIfNeeded(scrollProxy: scrollProxy)
+                    }
+                    .onChange(of: allDisplayItems.isEmpty) { _, isEmpty in
+                        if !isEmpty {
+                            DispatchQueue.main.async {
+                                anchorInitialBottomIfNeeded(scrollProxy: scrollProxy)
+                            }
+                        }
+                    }
+                    .onChange(of: store.activeCascadeId) { _, _ in
+                        hasAnchoredInitialBottomForCascadeId = ""
+                        DispatchQueue.main.async {
+                            anchorInitialBottomIfNeeded(scrollProxy: scrollProxy)
                         }
                     }
                     .onChange(of: streamingFollowSignature) { _, _ in
@@ -369,10 +405,15 @@ public struct CascadeChatViewController: View {
                 .animation(.easeOut(duration: 0.2), value: floatingPill?.title)
                 .antigravityScrollToBottomOverlay(
                     isVisible: isContentOccludedBelowComposer && (isStaticESDDFixtureView || !allDisplayItems.isEmpty),
-                    scrollPosition: $scrollPosition,
+                    scrollProxy: scrollProxy,
+                    bottomAnchorId: "chat-bottom-anchor",
+                    isUserScrolling: isUserScrolling,
                     accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
                     isAnimated: shouldAnimateLive
                 ) {
+                    olderMessagesLoadTask?.cancel()
+                    olderMessagesLoadTask = nil
+                    isLoadingOlderMessages = false
                     store.isAutoScrollPinnedToBottom = true
                 }
 
@@ -462,18 +503,17 @@ public struct CascadeChatViewController: View {
             hasSettledInitialScroll = false
             visibleTailLimit = 60
             isContentOccludedBelowComposer = false
-            scrollPosition = ScrollPosition()
+            isUserScrolling = false
+            hasAnchoredInitialBottomForCascadeId = ""
             store.isAutoScrollPinnedToBottom = true
             if (store.hasPairedBackend || store.isLiveBackendConnected)
                 && !store.activeCascadeId.isEmpty
                 && store.lastFailedSendByCascadeId[store.activeCascadeId] == nil
                 && !store.hasActiveStepSync(for: store.activeCascadeId) {
-                let isEmptyUncached = (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
-                    && !store.isLocallyCreatedEmptyCascade(store.activeCascadeId)
                 store.syncStepsForCascade(
                     store.activeCascadeId,
                     pollUntilIdle: true,
-                    forceRefresh: isEmptyUncached
+                    forceRefresh: false
                 )
             }
             if shouldAnimateLive {

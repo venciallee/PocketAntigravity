@@ -7,7 +7,7 @@ public struct SideQuestionSheetView: View {
     @Bindable private var store: AntigravitySessionStore
     @State private var draftText: String = ""
     @State private var isContentOccludedBelowComposer: Bool = false
-    @State private var scrollPosition: ScrollPosition = ScrollPosition()
+    @State private var isUserScrolling: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     public init(store: AntigravitySessionStore) {
@@ -31,61 +31,76 @@ public struct SideQuestionSheetView: View {
                 .padding(.vertical, 10)
                 .background(AntigravityTheme.surfaceObsidian)
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if store.sideQuestionThread.messages.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "sparkles.rectangle.stack")
-                                    .font(.system(size: 28))
-                                    .foregroundStyle(AntigravityTheme.inkMuted)
-                                Text(lang.t("Ask a quick `/btw` follow-up", "发起快捷 `/btw` 旁路提问"))
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                Text(lang.t("Inspect code, verify edge cases, or clarify design choices without interrupting the main agent turn.", "在不打断主 Agent 任务的情况下，随时查看代码、验证边界情况或澄清设计方案。"))
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 48)
-                        } else {
-                            ForEach(store.sideQuestionThread.messages) { msg in
-                                HStack {
-                                    if msg.isUser { Spacer(minLength: 40) }
-                                    Text(msg.text)
-                                        .font(.system(size: 14))
-                                        .foregroundStyle(msg.isUser ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.inkReading)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            msg.isUser ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfaceCard,
-                                            in: RoundedRectangle(cornerRadius: 14)
-                                        )
-                                    if !msg.isUser { Spacer(minLength: 40) }
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            if store.sideQuestionThread.messages.isEmpty {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "sparkles.rectangle.stack")
+                                        .font(.system(size: 28))
+                                        .foregroundStyle(AntigravityTheme.inkMuted)
+                                    Text(lang.t("Ask a quick `/btw` follow-up", "发起快捷 `/btw` 旁路提问"))
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.inkReading)
+                                    Text(lang.t("Inspect code, verify edge cases, or clarify design choices without interrupting the main agent turn.", "在不打断主 Agent 任务的情况下，随时查看代码、验证边界情况或澄清设计方案。"))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                        .multilineTextAlignment(.center)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                            } else {
+                                ForEach(store.sideQuestionThread.messages) { msg in
+                                    HStack {
+                                        if msg.isUser { Spacer(minLength: 40) }
+                                        Text(msg.text)
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(msg.isUser ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.inkReading)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 10)
+                                            .background(
+                                                msg.isUser ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfaceCard,
+                                                in: RoundedRectangle(cornerRadius: 14)
+                                            )
+                                        if !msg.isUser { Spacer(minLength: 40) }
+                                    }
+                                    .id(msg.id)
                                 }
                             }
-                        }
 
-                        if store.sideQuestionThread.isStreaming {
-                            HStack(spacing: 8) {
-                                ProgressView().tint(AntigravityTheme.accentPeriwinkle)
-                                Text(lang.t("Thinking on side thread...", "正在旁路线程中思考..."))
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                            if store.sideQuestionThread.isStreaming {
+                                HStack(spacing: 8) {
+                                    ProgressView().tint(AntigravityTheme.accentPeriwinkle)
+                                    Text(lang.t("Thinking on side thread...", "正在旁路线程中思考..."))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                }
                             }
+
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 1)
+                                .id("side-question-bottom-anchor")
                         }
+                        .padding(16)
                     }
-                    .padding(16)
+                    .defaultScrollAnchor(
+                        store.sideQuestionThread.messages.isEmpty ? nil : .bottom,
+                        for: .initialOffset
+                    )
+                    .antigravityTrackBottomOcclusion(
+                        isOccluded: $isContentOccludedBelowComposer,
+                        isUserScrolling: $isUserScrolling
+                    )
+                    .antigravityScrollToBottomOverlay(
+                        isVisible: isContentOccludedBelowComposer && !store.sideQuestionThread.messages.isEmpty,
+                        scrollProxy: scrollProxy,
+                        bottomAnchorId: "side-question-bottom-anchor",
+                        isUserScrolling: isUserScrolling,
+                        accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
+                        accessibilityIdentifier: "btn-side-question-scroll-to-bottom"
+                    )
                 }
-                .defaultScrollAnchor(store.sideQuestionThread.messages.isEmpty ? nil : .bottom)
-                .scrollPosition($scrollPosition)
-                .antigravityTrackBottomOcclusion(isOccluded: $isContentOccludedBelowComposer)
-                .antigravityScrollToBottomOverlay(
-                    isVisible: isContentOccludedBelowComposer && !store.sideQuestionThread.messages.isEmpty,
-                    scrollPosition: $scrollPosition,
-                    accessibilityLabel: lang.t("Scroll to bottom", "滚动到底部"),
-                    accessibilityIdentifier: "btn-side-question-scroll-to-bottom"
-                )
 
                 if store.sideQuestionThread.latestAssistantAnswer != nil {
                     Button {
