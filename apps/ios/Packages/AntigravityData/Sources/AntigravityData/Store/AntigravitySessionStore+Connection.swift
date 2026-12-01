@@ -2625,14 +2625,19 @@ extension AntigravitySessionStore {
             selectedProjectId = defaultProject?.id ?? ""
             selectedWorkspaceUri = defaultProject?.workspaceUri ?? ""
         }
-        let isViewingActiveChat: Bool = {
-            if case .cascadeChat(let routeCid) = activeRoute, !routeCid.isEmpty, routeCid == activeCascadeId {
-                return true
+        var isViewingActiveChat: Bool = {
+            if case .cascadeChat(let routeCid) = activeRoute, !routeCid.isEmpty {
+                return routeCid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(routeCid, activeCascadeId)
             }
             return false
         }()
         if activeCascadeId.isEmpty || (!isViewingActiveChat && !sortedSummaries.contains(where: { $0.cascadeId == activeCascadeId })) {
             activeCascadeId = sortedSummaries.first?.cascadeId ?? ""
+            if case .cascadeChat(let routeCid) = activeRoute, !routeCid.isEmpty {
+                isViewingActiveChat = routeCid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(routeCid, activeCascadeId)
+            } else {
+                isViewingActiveChat = false
+            }
         }
 
         // Clear offline ESDD demo state when transitioning out of demo mode, while keeping any cached steps read during cold-start
@@ -2690,12 +2695,6 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
         let canSyncActiveChat = hostOnline
             || (isActiveSessionCloud && isCloudRelay && isDeviceNetworkReachable)
-        let isViewingActiveChat: Bool = {
-            if case .cascadeChat(let cid) = activeRoute {
-                return cid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(cid, activeCascadeId)
-            }
-            return false
-        }()
         if canSyncActiveChat && !activeCascadeId.isEmpty && isViewingActiveChat {
             syncStepsForCascade(
                 activeCascadeId,
