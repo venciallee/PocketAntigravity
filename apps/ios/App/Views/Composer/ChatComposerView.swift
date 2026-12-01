@@ -1061,20 +1061,6 @@ public struct ChatComposerView: View {
             }
             .buttonStyle(.plain)
             .disabled(primaryActionMode == .disabledSend)
-            .contextMenu {
-                if isMidTurnStreaming && canSendDraft {
-                    Button {
-                        submitMessage(deliveryStrategyOverride: .nextInvocation)
-                    } label: {
-                        Label(lang.t("Steer at next step", "下一步立即引导 (Steer)"), systemImage: "bolt.fill")
-                    }
-                    Button {
-                        submitMessage(deliveryStrategyOverride: .whenIdle)
-                    } label: {
-                        Label(lang.t("Queue after current turn", "排队等待本轮结束"), systemImage: "clock")
-                    }
-                }
-            }
             .animation(.snappy(duration: 0.2), value: primaryActionMode)
             .accessibilityLabel(primaryActionAccessibilityLabel)
             .accessibilityIdentifier(primaryActionAccessibilityId)

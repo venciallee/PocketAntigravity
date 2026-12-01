@@ -788,8 +788,14 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
             "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
         )
-        let latestReplyAfterTap = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "第 4 轮回复完成")
+        let latestReplyAfterTap = app.descendants(matching: .any).matching(
+            NSPredicate(
+                format: "(elementType == %d OR elementType == %d) AND (label CONTAINS[c] %@ OR value CONTAINS[c] %@)",
+                XCUIElement.ElementType.staticText.rawValue,
+                XCUIElement.ElementType.textView.rawValue,
+                "第 4 轮回复完成",
+                "第 4 轮回复完成"
+            )
         ).firstMatch
         XCTAssertTrue(
             latestReplyAfterTap.exists && latestReplyAfterTap.frame.height > 0 && latestReplyAfterTap.frame.maxY > 0 && latestReplyAfterTap.frame.minY < app.frame.height,

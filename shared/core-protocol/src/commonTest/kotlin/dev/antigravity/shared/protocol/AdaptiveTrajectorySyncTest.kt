@@ -5281,61 +5281,63 @@ class AdaptiveTrajectorySyncTest {
 
     @Test
     fun steerDeliveryStrategyEncodesOnDirectCloudAndSelfHealsOnLegacyDesktopHost() = runTest {
-        // 1. Direct OnePlatform Cloud binary Protobuf encodes field 5 = 1 (NEXT_INVOCATION) & field 13 (clientMessageId)
-        val protoBytes = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
-            cascadeId = "projects/p/conversations/c-steer",
-            messageText = "Skip slow benchmarks",
-            deliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION.protoInt,
-            clientMessageId = "msg-steer-001",
-            includeConfigOverrides = true,
-        )
-        // Tag (5 << 3) | 0 = 0x28, value = 0x01
-        var foundField5 = false
-        for (i in 0 until protoBytes.size - 1) {
-            if (protoBytes[i] == 0x28.toByte() && protoBytes[i + 1] == 0x01.toByte()) {
-                foundField5 = true
-                break
+        withContext(Dispatchers.Default) {
+            // 1. Direct OnePlatform Cloud binary Protobuf encodes field 5 = 1 (NEXT_INVOCATION) & field 13 (clientMessageId)
+            val protoBytes = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+                cascadeId = "projects/p/conversations/c-steer",
+                messageText = "Skip slow benchmarks",
+                deliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION.protoInt,
+                clientMessageId = "msg-steer-001",
+                includeConfigOverrides = true,
+            )
+            // Tag (5 << 3) | 0 = 0x28, value = 0x01
+            var foundField5 = false
+            for (i in 0 until protoBytes.size - 1) {
+                if (protoBytes[i] == 0x28.toByte() && protoBytes[i + 1] == 0x01.toByte()) {
+                    foundField5 = true
+                    break
+                }
             }
-        }
-        assertTrue(foundField5, "DirectOnePlatform SendUserCascadeMessageRequest must encode deliveryStrategy=1 in field 5")
-        assertTrue(protoBytes.decodeToString().contains("msg-steer-001"))
+            assertTrue(foundField5, "DirectOnePlatform SendUserCascadeMessageRequest must encode deliveryStrategy=1 in field 5")
+            assertTrue(protoBytes.decodeToString().contains("msg-steer-001"))
 
-        // 2. Desktop Connect-RPC JSON sends deliveryStrategy + clientMessageId and self-heals on older Desktop host
-        val recordedBodies = mutableListOf<String>()
-        val mockEngine = MockEngine { request ->
-            val bodyStr = (request.body as? io.ktor.http.content.TextContent)?.text
-                ?: (request.body as? ByteArrayContent)?.bytes()?.decodeToString()
-                ?: ""
-            recordedBodies.add(bodyStr)
-            if (bodyStr.contains("\"deliveryStrategy\"")) {
-                respond(
-                    content = """{"code":"invalid_argument","message":"unknown field \"deliveryStrategy\""}""",
-                    status = HttpStatusCode.BadRequest,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
-            } else {
-                respond(
-                    content = """{"ok":true}""",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
+            // 2. Desktop Connect-RPC JSON sends deliveryStrategy + clientMessageId and self-heals on older Desktop host
+            val recordedBodies = mutableListOf<String>()
+            val mockEngine = MockEngine { request ->
+                val bodyStr = (request.body as? io.ktor.http.content.TextContent)?.text
+                    ?: (request.body as? ByteArrayContent)?.bytes()?.decodeToString()
+                    ?: ""
+                recordedBodies.add(bodyStr)
+                if (bodyStr.contains("\"deliveryStrategy\"")) {
+                    respond(
+                        content = """{"code":"invalid_argument","message":"unknown field \"deliveryStrategy\""}""",
+                        status = HttpStatusCode.BadRequest,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                } else {
+                    respond(
+                        content = """{"ok":true}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
             }
+            val client = AntigravityKmpRpcClient(
+                host = testHost(),
+                csrfToken = "csrf-steer",
+                httpClientOverride = HttpClient(mockEngine),
+            )
+            client.sendUserCascadeMessage(
+                cascadeId = "cas-steer-desktop",
+                message = "Focus only on middleware",
+                deliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+                clientMessageId = "msg-steer-002",
+            )
+            assertEquals(2, recordedBodies.size, "Legacy Desktop rejecting deliveryStrategy must self-heal in 1 retry")
+            assertTrue(recordedBodies[0].contains("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"))
+            assertTrue(recordedBodies[0].contains("msg-steer-002"))
+            assertFalse(recordedBodies[1].contains("\"deliveryStrategy\""))
         }
-        val client = AntigravityKmpRpcClient(
-            host = testHost(),
-            csrfToken = "csrf-steer",
-            httpClientOverride = HttpClient(mockEngine),
-        )
-        client.sendUserCascadeMessage(
-            cascadeId = "cas-steer-desktop",
-            message = "Focus only on middleware",
-            deliveryStrategy = dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
-            clientMessageId = "msg-steer-002",
-        )
-        assertEquals(2, recordedBodies.size, "Legacy Desktop rejecting deliveryStrategy must self-heal in 1 retry")
-        assertTrue(recordedBodies[0].contains("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"))
-        assertTrue(recordedBodies[0].contains("msg-steer-002"))
-        assertFalse(recordedBodies[1].contains("\"deliveryStrategy\""))
     }
 }
 
