@@ -783,7 +783,7 @@ echo "[*] Installing AGPocket.app onto ${DEVICE_NAME}..."
 xcrun devicectl device install app --device "$CORE_DEVICE_ID" "$APP_PATH"
 if ! xcrun devicectl device process launch --device "$CORE_DEVICE_ID" "$ACTUAL_BUNDLE_ID" >/dev/null 2>&1; then
   echo "[!] Installed on ${DEVICE_NAME}! If launch was blocked by iOS first-time signing trust:"
-  echo "    On iPhone, open Settings > General > VPN & Device Management -> trust your Apple ID certificate, then tap AG Pocket."
+  echo "    On iPhone, open Settings > General > VPN & Device Management -> trust your Apple ID certificate, then tap Pocket AGY."
 fi
 
 echo ""

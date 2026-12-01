@@ -1077,7 +1077,7 @@ private fun SettingsMoreSubpage(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "AG Pocket",
+                        text = "Pocket AGY",
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                         color = colors.inkReading,
                     )

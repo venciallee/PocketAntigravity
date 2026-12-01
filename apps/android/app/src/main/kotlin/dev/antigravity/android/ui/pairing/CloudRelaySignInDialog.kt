@@ -526,8 +526,8 @@ fun RemoteControlLinkDialog(
 
                 Text(
                     text = tr(
-                        "Paste the link from Antigravity Desktop → Remote Control (or scan its QR code with your Android Camera app to open AG Pocket directly).",
-                        "粘贴来自 Antigravity Desktop → 远程控制 的链接（或使用系统相机扫描二维码直接打开 AG Pocket）。",
+                        "Paste the link from Antigravity Desktop → Remote Control (or scan its QR code with your Android Camera app to open Pocket AGY directly).",
+                        "粘贴来自 Antigravity Desktop → 远程控制 的链接（或使用系统相机扫描二维码直接打开 Pocket AGY）。",
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
