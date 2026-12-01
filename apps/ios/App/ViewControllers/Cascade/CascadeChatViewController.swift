@@ -328,7 +328,11 @@ public struct CascadeChatViewController: View {
                                                 Group {
                                                     switch item {
                                                     case .single(let step):
-                                                        CascadeStepCellView(store: store, step: step)
+                                                        CascadeStepCellView(
+                                                            store: store,
+                                                            step: step,
+                                                            isTargetHostOnline: store.isLiveBackendConnected && store.isDeviceNetworkReachable && isActiveSessionHostOnline
+                                                        )
                                                             .contextMenu {
                                                                 if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
                                                                     Button {

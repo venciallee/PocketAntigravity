@@ -207,6 +207,13 @@ fun CascadeChatScreen(
             coordinator.isHostOnlineForSummary(activeSummary)
         }
     }
+    val canReplayQueuedNow = remember(activeCascadeId, activeSummary, resolvedIsCloud, connectionState) {
+        coordinator.canReplayQueuedMessageNow(
+            cascadeId = activeCascadeId,
+            summary = activeSummary,
+            isCloudOverride = resolvedIsCloud,
+        )
+    }
     val effectiveHeaderHostLabel = when {
         resolvedIsCloud -> if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
         !coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline ->
@@ -1314,7 +1321,7 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
-                                    isBackendOnline = connectionState.isConnected && connectionState.activeHost?.isOnline == true,
+                                    isBackendOnline = canReplayQueuedNow,
                                     onFlushQueuedOutbox = {
                                         scope.launch {
                                             try {
@@ -1522,6 +1529,7 @@ private fun UserInputStepView(
                 )
                 if (step.isQueuedInOutbox) {
                     Row(
+                        modifier = Modifier.testTag("step-user-queued-badge"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
