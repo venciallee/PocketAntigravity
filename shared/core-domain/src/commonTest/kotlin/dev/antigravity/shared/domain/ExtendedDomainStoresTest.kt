@@ -663,7 +663,7 @@ class ExtendedDomainStoresTest {
             // End-to-end Auto-Pin remote writeback + stream delta safety + remote unpin reconciliation
             val pinWritePayloads = mutableListOf<String>()
             var serverPinned = false
-            val serverCascadeId = "cas-live-autopin-1"
+            val serverCascadeId = "8f24d168-272c-4af9-9691-f5b2e84832fb"
             val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
                 val path = request.url.encodedPath
                 val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")

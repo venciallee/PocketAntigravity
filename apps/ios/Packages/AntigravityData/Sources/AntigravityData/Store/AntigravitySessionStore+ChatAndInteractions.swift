@@ -252,7 +252,9 @@ extension AntigravitySessionStore {
         let summaryCloudProjId = currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
         let summaryOriginUuid = currentSummary?.originInstanceUuid ?? currentProj?.originInstanceUuid
         let shouldAutoPin = displayOptions.autoPinOnMessage
-        let previousPinned = materializedDirectly ? false : (currentSummary?.isPinned ?? false)
+        let isOptimisticCid = activeCascadeId.isEmpty
+            || (activeCascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(activeCascadeId))
+        let previousPinned = (materializedDirectly || isOptimisticCid) ? false : (currentSummary?.isPinned ?? false)
 
         if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
             summaries[sumIdx].stepCount = currentSteps.count
@@ -312,8 +314,6 @@ extension AntigravitySessionStore {
             return isVerificationMode ? "file:///Users/wl/code/ledger-svc" : ""
         }()
 
-        let isOptimisticCid = cid.isEmpty
-            || (cid.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cid))
         if shouldSendLive && !cid.isEmpty {
             recentlyCreatedCascadeExpiryById[cid] = Date().addingTimeInterval(120)
             optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(60)

@@ -5327,7 +5327,7 @@ final class AntigravityProtocolTests: XCTestCase {
     func testAutoPinSyncsToBackendAndRemoteUnpinReconcilesCleanly() async throws {
         let serverPinned = AtomicTestInt(0)
         let pinRpcCount = AtomicTestInt(0)
-        let createdId = "cas-ios-autopin-live-1"
+        let createdId = "9a35e279-383d-4bf0-a702-e6c3f959430c"
 
         RelayDiscoveryMockURLProtocol.setHandler { req in
             let url = req.url ?? URL(string: "https://127.0.0.1:42100")!
@@ -5416,8 +5416,11 @@ final class AntigravityProtocolTests: XCTestCase {
         store.selectedProjectId = "repo"
         store.updateDisplayOptions { $0.autoPinOnMessage = true }
 
-        store.composerDraftText = "iOS Auto-Pin Task"
-        store.sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
+        _ = store.createConversationInProject(
+            "repo",
+            title: "iOS Auto-Pin Task",
+            initialPrompt: "iOS Auto-Pin Task"
+        )
 
         for _ in 0..<40 {
             if pinRpcCount.get() >= 1 { break }

@@ -2193,7 +2193,7 @@ public class AntigravityCoreCoordinator(
             instanceUuidOverride = instanceUuidOverride,
             autoPinEnabled = autoPinEnabled,
             shouldSyncAutoPin = autoPinEnabled && !wasAlreadyPinnedOnServer,
-            previousPinned = preSendSummary?.isPinned ?: false,
+            previousPinned = wasAlreadyPinnedOnServer,
         )
         return outcome
     }
