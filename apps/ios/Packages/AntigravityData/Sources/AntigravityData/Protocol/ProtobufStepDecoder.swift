@@ -749,7 +749,7 @@ public enum ProtobufStepCodec {
         var rawType: Int = 0
         var stepType: CortexStepType = .unspecified
         var stepStatus: CortexStepStatus = .unspecified
-        var createdAt: Date = Date()
+        var createdAt: Date = Date(timeIntervalSince1970: 0)
 
         var userInputText: String?
         var attachedMentions: [String] = []

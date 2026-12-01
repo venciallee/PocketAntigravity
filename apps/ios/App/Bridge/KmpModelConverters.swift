@@ -224,7 +224,7 @@ enum KmpModelConverters {
         let stepStatus = AntigravityData.CortexStepStatus(rawValue: Int(kmp.status.rawValue)) ?? .unspecified
         let createdDate = kmp.createdAtEpochMs > 0
             ? Date(timeIntervalSince1970: Double(kmp.createdAtEpochMs) / 1000.0)
-            : Date()
+            : Date(timeIntervalSince1970: 0)
 
         let planner = kmp.plannerResponse.map { pr in
             AntigravityData.PlannerResponsePayload(

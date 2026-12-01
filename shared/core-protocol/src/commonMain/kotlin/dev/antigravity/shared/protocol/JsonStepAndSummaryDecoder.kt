@@ -980,7 +980,7 @@ public object JsonStepAndSummaryDecoder {
         }
 
         val createdAtMs = parseProtoTimestampEpochMs(obj.obj("metadata")?.get("createdAt") ?: obj["createdAt"])
-            ?: nowEpochMs
+            ?: 0L
 
         val resolvedRawTypeName: String? = if (stepType == CortexStepType.UNSPECIFIED) {
             val rawInt = rawTypePrim?.intOrNull

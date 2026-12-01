@@ -821,7 +821,7 @@ public struct CascadeStepCellView: View {
                             durationSeconds: max(1, Int(step.plannerResponse?.thinkingDurationSeconds ?? 1)),
                             reasoningSummary: thinking,
                             isStreaming: isStreamingThought,
-                            startedAt: step.createdAt,
+                            startedAt: step.createdAt.timeIntervalSince1970 > 1.0 ? step.createdAt : nil,
                             store: store
                         )
                     }
