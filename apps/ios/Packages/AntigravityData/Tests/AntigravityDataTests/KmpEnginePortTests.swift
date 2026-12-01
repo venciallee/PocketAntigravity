@@ -1455,6 +1455,74 @@ final class KmpEnginePortTests: XCTestCase {
         ]
         XCTAssertEqual(mixedSteps.resolveWorkedDurationSeconds(), 1)
     }
+
+    @MainActor
+    func testPartialTailSlicePreservesCachedPrefixAndZeroStepCountCloudCacheHitsZeroRtt() async throws {
+        let cid = "v1/default/jetski_remote_agents_3p_devbox/cloud-cache-ios"
+        let cachedPrefix: [CascadeStep] = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Initial prompt"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Initial reply")),
+            CascadeStep(cascadeId: cid, stepIndex: 2, type: .userInput, status: .done, userInput: "Follow-up")
+        ]
+        let tailSlice: [CascadeStep] = [
+            CascadeStep(cascadeId: cid, stepIndex: 2, type: .userInput, status: .done, userInput: "Follow-up"),
+            CascadeStep(cascadeId: cid, stepIndex: 3, type: .plannerResponse, status: .done, plannerResponse: PlannerResponsePayload(response: "Follow-up reply"))
+        ]
+
+        let merged = AntigravitySessionStore.mergeIncomingStepsPreservingCachedPrefix(
+            existing: cachedPrefix,
+            incoming: tailSlice
+        )
+        XCTAssertEqual(merged.map(\.stepIndex), [0, 1, 2, 3], "Partial tail slice must never drop cached earlier history steps")
+        XCTAssertEqual(merged[0].userInput, "Initial prompt")
+        XCTAssertEqual(merged[3].plannerResponse?.response, "Follow-up reply")
+
+        // Authoritative full snapshot starting at stepIndex 0 (e.g. revert) replaces cleanly
+        let reverted = AntigravitySessionStore.mergeIncomingStepsPreservingCachedPrefix(
+            existing: merged,
+            incoming: Array(merged.prefix(2))
+        )
+        XCTAssertEqual(reverted.map(\.stepIndex), [0, 1])
+
+        // Cloud summary with stepCount == 0 reuses 0-RTT cache when updatedAt matches synced marker
+        let store = AntigravitySessionStore.makeLiveStore()
+        let syncedAt = Date(timeIntervalSince1970: 1_740_000_500)
+        let cloudSummary = CascadeSummary(
+            cascadeId: cid,
+            title: "Image And Message Send Failure",
+            projectSlug: "venciallee/PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            status: .done,
+            stepCount: 0,
+            updatedAt: syncedAt,
+            isCloud: true,
+            hasResolvedTitle: true
+        )
+        XCTAssertFalse(
+            store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: merged, summary: cloudSummary),
+            "Without a synced marker, stepCount == 0 should still verify freshness"
+        )
+        store.syncedStepsMarkerByCascadeId[cid] = (stepCount: merged.count, updatedAt: syncedAt)
+        XCTAssertTrue(
+            store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: merged, summary: cloudSummary),
+            "With matching synced updatedAt marker, settled Cloud summary with stepCount == 0 must hit 0-RTT cache"
+        )
+        let newerSummary = CascadeSummary(
+            cascadeId: cid,
+            title: "Image And Message Send Failure",
+            projectSlug: "venciallee/PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            status: .done,
+            stepCount: 0,
+            updatedAt: syncedAt.addingTimeInterval(60),
+            isCloud: true,
+            hasResolvedTitle: true
+        )
+        XCTAssertFalse(
+            store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: merged, summary: newerSummary),
+            "When Cloud summary updatedAt advances, cache must refresh"
+        )
+    }
 }
 
 private actor DeltaAndLiveStreamKmpEngineDouble: AntigravityKmpEnginePort {
