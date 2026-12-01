@@ -269,7 +269,9 @@ extension AntigravityRPCClient {
         }
         lastLocalProjectFetchAt = Date()
         guard let listResp = try? await callUnaryJSON(method: "ListProjects", body: [:], timeoutInterval: 6.0),
-              let ids = (listResp["projectIds"] ?? listResp["project_ids"])?.arrayValue?.compactMap(\.stringValue).filter({ !$0.isEmpty }),
+              let ids = (listResp["projectIds"] ?? listResp["project_ids"])?.arrayValue?.compactMap(\.stringValue).filter({
+                  !$0.isEmpty && !AntigravityCloudDetector.isNoProjectSlug($0)
+              }),
               !ids.isEmpty else {
             return
         }

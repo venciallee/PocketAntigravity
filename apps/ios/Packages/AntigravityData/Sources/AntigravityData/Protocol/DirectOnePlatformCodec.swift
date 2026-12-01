@@ -487,25 +487,26 @@ public enum DirectOnePlatformCodec: Sendable {
         workspaceUri: String,
         cloudProjectsById: [String: ProjectWorkspace]
     ) -> ProjectWorkspace? {
-        guard !cloudProjectsById.isEmpty else { return nil }
-        if let cid = cloudProjectId, !cid.isEmpty {
-            if let exact = cloudProjectsById[cid] { return exact }
+        let namedProjects = cloudProjectsById.filter { !$0.value.isNoProject }
+        guard !namedProjects.isEmpty else { return nil }
+        if let cid = cloudProjectId, !cid.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(cid) {
+            if let exact = namedProjects[cid] { return exact }
             let norm = cid.lowercased().replacingOccurrences(of: "projects/", with: "")
-            if let match = cloudProjectsById.values.first(where: { cp in
+            if let match = namedProjects.values.first(where: { cp in
                 let cpId = (cp.cloudProjectId ?? cp.id).lowercased().replacingOccurrences(of: "projects/", with: "")
                 return cpId == norm || cp.id.lowercased().replacingOccurrences(of: "projects/", with: "") == norm
             }) {
                 return match
             }
         }
-        if !workspaceUri.isEmpty {
-            if let byUri = cloudProjectsById.values.first(where: {
+        if !workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri) {
+            if let byUri = namedProjects.values.first(where: {
                 $0.workspaceUri.caseInsensitiveCompare(workspaceUri) == .orderedSame
             }) {
                 return byUri
             }
             if let label = AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri) {
-                if let byLabel = cloudProjectsById.values.first(where: { cp in
+                if let byLabel = namedProjects.values.first(where: { cp in
                     cp.name.caseInsensitiveCompare(label) == .orderedSame
                         || AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri)?.caseInsensitiveCompare(label) == .orderedSame
                 }) {
@@ -635,8 +636,13 @@ public enum DirectOnePlatformCodec: Sendable {
                 r.skipField(wireType: w)
             }
         }
-        guard !projectId.isEmpty, !archived else { return nil }
+        guard !projectId.isEmpty, !archived, !AntigravityCloudDetector.isStandaloneProjectId(projectId) else { return nil }
         let displayName = title.isEmpty ? (repoDisplay?.split(separator: "/").last.map(String.init) ?? projectId) : title
+        if (repoDisplay ?? "").isEmpty
+            && AntigravityCloudDetector.isNoProjectSlug(projectId)
+            && AntigravityCloudDetector.isNoProjectSlug(displayName) {
+            return nil
+        }
         let slug = repoDisplay ?? projectId
         let workspaceUri = "cloud://\(slug)"
         return ProjectWorkspace(
@@ -1203,7 +1209,10 @@ public enum DirectOnePlatformCodec: Sendable {
             w.writeMessageField(7, item)
         }
         let trimmedProj = projectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        w.writeStringField(9, trimmedProj.isEmpty ? standaloneProjectId : trimmedProj)
+        let effectiveProj = (trimmedProj.isEmpty || AntigravityCloudDetector.isNoProjectSlug(trimmedProj))
+            ? standaloneProjectId
+            : trimmedProj
+        w.writeStringField(9, effectiveProj)
         w.writeStringField(10, aceVmId?.trimmingCharacters(in: .whitespacesAndNewlines))
         for media in encodeInlineMedia(attachments: attachments) {
             w.writeMessageField(11, media)

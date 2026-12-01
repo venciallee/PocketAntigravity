@@ -3012,15 +3012,16 @@ public class AntigravityKmpRpcClient(
         summary: CascadeSummary,
         cloudProjectsById: Map<String, ProjectWorkspace>,
     ): CascadeSummary {
-        if (!summary.isCloud || cloudProjectsById.isEmpty()) return summary
-        val cid = summary.cloudProjectId
+        val namedProjects = cloudProjectsById.filterValues { !it.isNoProject }
+        if (!summary.isCloud || namedProjects.isEmpty()) return summary
+        val cid = summary.cloudProjectId?.takeIf { !AntigravityCloudDetector.isNoProjectSlug(it) }
         val matched = when {
-            !cid.isNullOrEmpty() -> cloudProjectsById[cid] ?: cloudProjectsById.values.firstOrNull { cp ->
+            !cid.isNullOrEmpty() -> namedProjects[cid] ?: namedProjects.values.firstOrNull { cp ->
                 val normTarget = cid.removePrefix("projects/").lowercase()
                 val cpId = (cp.cloudProjectId ?: cp.id).removePrefix("projects/").lowercase()
                 cpId == normTarget || cp.id.removePrefix("projects/").lowercase() == normTarget
             }
-            summary.workspaceUri.isNotEmpty() -> cloudProjectsById.values.firstOrNull { cp ->
+            summary.workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(summary.workspaceUri) -> namedProjects.values.firstOrNull { cp ->
                 cp.workspaceUri.equals(summary.workspaceUri, ignoreCase = true) ||
                     cp.name.equals(summary.projectSlug, ignoreCase = true)
             }
@@ -3076,7 +3077,7 @@ public class AntigravityKmpRpcClient(
         }
         val resolvedHasTitle = existing.hasResolvedTitle || resolvedIncoming.hasResolvedTitle
         val preferIncomingProj = resolvedIncoming.projectSlug.isNotBlank() &&
-            !resolvedIncoming.projectSlug.equals(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, ignoreCase = true)
+            !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
         map[existingKey] = base.copy(
             cascadeId = existingKey,
             title = resolvedTitle,
@@ -4957,7 +4958,9 @@ public class AntigravityKmpRpcClient(
         workspaceUri: String,
     ): String? {
         val explicit = cloudProjectId?.trim()?.takeIf {
-            it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+            it.isNotEmpty() &&
+                !AntigravityCloudDetector.isNoProjectSlug(it) &&
+                !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
         }
         if (explicit != null) return explicit
         val trimmedUri = workspaceUri.trim()
@@ -5025,7 +5028,9 @@ public class AntigravityKmpRpcClient(
             return DirectThreePVmOutcome(vmId = null, isConnected = false)
         }
         val trimmedProj = projectId?.trim()?.takeIf {
-            it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+            it.isNotEmpty() &&
+                !AntigravityCloudDetector.isNoProjectSlug(it) &&
+                !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
         }
         val trimmedCid = cascadeId?.trim()?.takeIf { it.isNotEmpty() }
         var currentVmId = initialVmId?.trim()?.takeIf { it.isNotEmpty() }
@@ -7988,9 +7993,12 @@ public class AntigravityKmpRpcClient(
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
     ): String {
+        val effectiveCloudProjectId = cloudProjectId?.trim()?.takeIf {
+            it.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(it)
+        }
         val protoModel = JsonStepAndSummaryDecoder.normalizeProtoModelEnum(modelId)
         val clientCid = randomUuidV4()
-        val isCloudRequest = isCloud || !cloudProjectId.isNullOrEmpty()
+        val isCloudRequest = isCloud || !effectiveCloudProjectId.isNullOrEmpty()
         val startMs = currentTimeMillis()
 
         // Direct OnePlatform 1-hop `StartCascade` for Antigravity Cloud:
@@ -8016,7 +8024,7 @@ public class AntigravityKmpRpcClient(
                     attachments = emptyList(),
                     modelId = protoModel,
                     permissionPreset = null,
-                    cloudProjectId = cloudProjectId,
+                    cloudProjectId = effectiveCloudProjectId,
                     isModelAlias = false,
                 )
                 if (!directId.isNullOrEmpty()) {
@@ -8034,10 +8042,10 @@ public class AntigravityKmpRpcClient(
                 put("ideVersion", "2.33.0")
             })
             put("modelId", protoModel)
-            if (!cloudProjectId.isNullOrEmpty()) {
+            if (!effectiveCloudProjectId.isNullOrEmpty()) {
                 cloudField?.jsonKey?.let { put(it, "BACKEND_TYPE_REMOTE_AICODE") }
                 put("projectEnvConfig", buildJsonObject {
-                    put("projectId", cloudProjectId)
+                    put("projectId", effectiveCloudProjectId)
                     put("defaultProjectEnvironment", JsonObject(emptyMap()))
                 })
             } else if (isCloud) {
@@ -9636,7 +9644,11 @@ public class AntigravityKmpRpcClient(
             }.getOrNull() ?: continue
 
             val ids = ((listResp["projectIds"] ?: listResp["project_ids"]) as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotEmpty() } }
+                ?.mapNotNull {
+                    (it as? JsonPrimitive)?.contentOrNull?.takeIf { s ->
+                        s.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(s)
+                    }
+                }
                 ?: emptyList()
             if (ids.isEmpty()) continue
 
@@ -9653,6 +9665,7 @@ public class AntigravityKmpRpcClient(
                         }.getOrNull() ?: return@async null
                         val projObj = readResp["project"] as? JsonObject ?: return@async null
                         V233RpcPayloadCodec.decodeCloudProjectObject(projObj, fallbackId = pid, originInstanceUuid = targetUuid)
+                            .takeIf { !it.isNoProject }
                     }
                 }.awaitAll().filterNotNull()
             }
@@ -9878,7 +9891,11 @@ public class AntigravityKmpRpcClient(
             callUnaryJson(method = "ListProjects", body = JsonObject(emptyMap()), perCallTimeoutMs = 5_000L)
         }.getOrNull() ?: return
         val ids = ((listResp["projectIds"] ?: listResp["project_ids"]) as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+            ?.mapNotNull {
+                (it as? JsonPrimitive)?.contentOrNull?.takeIf { s ->
+                    s.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(s)
+                }
+            }
             ?.take(32)
             .orEmpty()
         if (ids.isEmpty()) return

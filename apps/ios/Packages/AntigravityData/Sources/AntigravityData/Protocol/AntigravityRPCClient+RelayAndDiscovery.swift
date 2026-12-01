@@ -1995,6 +1995,9 @@ extension AntigravityRPCClient {
     ) -> ProjectWorkspace? {
         guard !cloudProjects.isEmpty else { return nil }
 
+        let namedCloudProjects = cloudProjects.filter { !$0.isNoProject }
+        guard !namedCloudProjects.isEmpty else { return nil }
+
         func normalizeProjectId(_ raw: String) -> String {
             var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if trimmed.hasPrefix("projects/") {
@@ -2003,9 +2006,11 @@ extension AntigravityRPCClient {
             return trimmed
         }
 
-        if let rawCpid = summary.cloudProjectId, !rawCpid.isEmpty {
+        if let rawCpid = summary.cloudProjectId,
+           !rawCpid.isEmpty,
+           !AntigravityCloudDetector.isNoProjectSlug(rawCpid) {
             let normCpid = normalizeProjectId(rawCpid)
-            if let exact = cloudProjects.first(where: { cp in
+            if let exact = namedCloudProjects.first(where: { cp in
                 let cpId = cp.cloudProjectId ?? cp.id
                 return cpId == rawCpid || cp.id == rawCpid
                     || normalizeProjectId(cpId) == normCpid
@@ -2015,15 +2020,15 @@ extension AntigravityRPCClient {
             }
         }
 
-        if !summary.workspaceUri.isEmpty {
-            if let byUri = cloudProjects.first(where: {
+        if !summary.workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(summary.workspaceUri) {
+            if let byUri = namedCloudProjects.first(where: {
                 !$0.workspaceUri.isEmpty
                     && $0.workspaceUri.caseInsensitiveCompare(summary.workspaceUri) == .orderedSame
             }) {
                 return byUri
             }
             if let summaryLabel = AntigravityCloudDetector.extractCloudLocationLabel(summary.workspaceUri) {
-                if let byLabel = cloudProjects.first(where: { cp in
+                if let byLabel = namedCloudProjects.first(where: { cp in
                     if let cpLabel = AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri),
                        cpLabel.caseInsensitiveCompare(summaryLabel) == .orderedSame {
                         return true
@@ -2039,12 +2044,12 @@ extension AntigravityRPCClient {
             let cleanSlug = summary.projectSlug.lowercased().hasPrefix("cloud:")
                 ? String(summary.projectSlug.dropFirst("cloud:".count))
                 : summary.projectSlug
-            if let exactName = cloudProjects.first(where: {
+            if let exactName = namedCloudProjects.first(where: {
                 $0.name.caseInsensitiveCompare(cleanSlug) == .orderedSame
             }) {
                 return exactName
             }
-            let suffixMatches = cloudProjects.filter { cp in
+            let suffixMatches = namedCloudProjects.filter { cp in
                 let repoFromName = cp.name.split(separator: "/").last.map(String.init) ?? cp.name
                 let repoFromUri = AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri)?
                     .split(separator: "/").last.map(String.init)
@@ -2393,7 +2398,9 @@ extension AntigravityRPCClient {
                     instanceUuidOverride: targetUuid,
                     timeoutInterval: timeoutInterval ?? 8.0
                 )
-                let ids = listResp["projectIds"]?.arrayValue?.compactMap(\.stringValue).filter { !$0.isEmpty } ?? []
+                let ids = listResp["projectIds"]?.arrayValue?.compactMap(\.stringValue).filter {
+                    !$0.isEmpty && !AntigravityCloudDetector.isNoProjectSlug($0)
+                } ?? []
                 guard !ids.isEmpty else { continue }
 
                 var loadedByIndex: [Int: ProjectWorkspace] = [:]
@@ -2415,7 +2422,7 @@ extension AntigravityRPCClient {
                                 fallbackId: pid,
                                 originInstanceUuid: targetUuid
                             )
-                            return (idx, parsed)
+                            return (idx, parsed.isNoProject ? nil : parsed)
                         }
                     }
                     for await (idx, parsed) in group {

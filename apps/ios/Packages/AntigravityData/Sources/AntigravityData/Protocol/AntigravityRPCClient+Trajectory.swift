@@ -1078,6 +1078,7 @@ extension AntigravityRPCClient {
     ) -> String? {
         if let explicit = cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
            !explicit.isEmpty,
+           !AntigravityCloudDetector.isNoProjectSlug(explicit),
            explicit.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame {
             return explicit
         }
@@ -1138,6 +1139,7 @@ extension AntigravityRPCClient {
         let trimmedProj: String? = {
             guard let raw = projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty,
+                  !AntigravityCloudDetector.isNoProjectSlug(raw),
                   raw.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame else {
                 return nil
             }
@@ -5078,9 +5080,17 @@ extension AntigravityRPCClient {
         isCloud: Bool = false,
         instanceUuidOverride: String? = nil
     ) async throws -> String {
+        let effectiveCloudProjectId: String? = {
+            guard let raw = cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  !AntigravityCloudDetector.isNoProjectSlug(raw) else {
+                return nil
+            }
+            return raw
+        }()
         let protoModel = Self.normalizeProtoModelEnum(modelId)
         let clientCid = UUID().uuidString.lowercased()
-        let isCloudRequest = isCloud || (cloudProjectId?.isEmpty == false)
+        let isCloudRequest = isCloud || (effectiveCloudProjectId != nil)
 
         // Direct OnePlatform 1-hop `StartCascade` for Antigravity Cloud:
         // completely bypasses the Mac mini Relay tunnel and never falls back to Desktop Relay
@@ -5106,7 +5116,7 @@ extension AntigravityRPCClient {
                     attachments: [],
                     modelId: protoModel,
                     permissionPreset: nil,
-                    cloudProjectId: cloudProjectId,
+                    cloudProjectId: effectiveCloudProjectId,
                     isModelAlias: false
                 ), !directId.isEmpty {
                     return directId
@@ -5125,12 +5135,12 @@ extension AntigravityRPCClient {
             if channel != .cloudRelay {
                 payload["cascadeId"] = .string(clientCid)
             }
-            if let cloudProjectId, !cloudProjectId.isEmpty {
+            if let effectiveCloudProjectId, !effectiveCloudProjectId.isEmpty {
                 if let key = cloudField?.jsonKey {
                     payload[key] = .string("BACKEND_TYPE_REMOTE_AICODE")
                 }
                 payload["projectEnvConfig"] = .object([
-                    "projectId": .string(cloudProjectId),
+                    "projectId": .string(effectiveCloudProjectId),
                     "defaultProjectEnvironment": .object([:])
                 ])
             } else if isCloud {

@@ -478,22 +478,23 @@ public object DirectOnePlatformCodec {
         workspaceUri: String,
         cloudProjectsById: Map<String, ProjectWorkspace>,
     ): ProjectWorkspace? {
-        if (cloudProjectsById.isEmpty()) return null
-        if (!cloudProjectId.isNullOrEmpty()) {
-            cloudProjectsById[cloudProjectId]?.let { return it }
+        val namedProjects = cloudProjectsById.filterValues { !it.isNoProject }
+        if (namedProjects.isEmpty()) return null
+        if (!cloudProjectId.isNullOrEmpty() && !AntigravityCloudDetector.isNoProjectSlug(cloudProjectId)) {
+            namedProjects[cloudProjectId]?.let { return it }
             val norm = cloudProjectId.removePrefix("projects/").lowercase()
-            cloudProjectsById.values.firstOrNull { cp ->
+            namedProjects.values.firstOrNull { cp ->
                 val cid = (cp.cloudProjectId ?: cp.id).removePrefix("projects/").lowercase()
                 cid == norm || cp.id.removePrefix("projects/").lowercase() == norm
             }?.let { return it }
         }
-        if (workspaceUri.isNotEmpty()) {
-            cloudProjectsById.values.firstOrNull {
+        if (workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)) {
+            namedProjects.values.firstOrNull {
                 it.workspaceUri.equals(workspaceUri, ignoreCase = true)
             }?.let { return it }
             val label = AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri)
             if (!label.isNullOrEmpty()) {
-                cloudProjectsById.values.firstOrNull { cp ->
+                namedProjects.values.firstOrNull { cp ->
                     cp.name.equals(label, ignoreCase = true) ||
                         AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri).equals(label, ignoreCase = true)
                 }?.let { return it }
@@ -619,8 +620,11 @@ public object DirectOnePlatformCodec {
                 else -> r.skipField(wire)
             }
         }
-        if (projectId.isEmpty() || archived) return null
+        if (projectId.isEmpty() || archived || AntigravityCloudDetector.isStandaloneProjectId(projectId)) return null
         val displayName = title.ifEmpty { repoDisplay?.substringAfterLast('/') ?: projectId }
+        if (repoDisplay.isNullOrEmpty() && AntigravityCloudDetector.isNoProjectSlug(projectId) && AntigravityCloudDetector.isNoProjectSlug(displayName)) {
+            return null
+        }
         val slug = repoDisplay ?: projectId
         val workspaceUri = "cloud://$slug"
         return ProjectWorkspace(
@@ -1178,7 +1182,9 @@ public object DirectOnePlatformCodec {
             for (item in encodedItems) {
                 writeMessageField(7, item)
             }
-            val effectiveProj = projectId?.trim()?.takeIf { it.isNotEmpty() } ?: STANDALONE_PROJECT_ID
+            val effectiveProj = projectId?.trim()
+                ?.takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(it) }
+                ?: STANDALONE_PROJECT_ID
             writeStringField(9, effectiveProj)
             writeStringField(10, aceVmId?.trim())
             for (media in encodeInlineMedia(attachments)) {
