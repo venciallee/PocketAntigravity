@@ -324,6 +324,8 @@ public final class AntigravitySessionStore {
         PermissionRuleEntry(list: .deny, action: .readFile, target: "~/.ssh/**")
     ]
     public var conversationOverview: ConversationOverviewSnapshot = ConversationOverviewSnapshot()
+    public var resolvedPullRequestsByKey: [String: GitHubPullRequestInfo] = [:]
+    internal var externallyOpenedPullRequestKeys: Set<String> = []
     public var sideQuestionThread: SideQuestionThread = SideQuestionThread()
     public var queuedMessages: [QueuedMessageItem] = []
     public var voiceModeState: VoiceModeState = VoiceModeState()

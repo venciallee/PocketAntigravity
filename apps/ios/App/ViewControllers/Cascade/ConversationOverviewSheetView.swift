@@ -96,22 +96,46 @@ public struct ConversationOverviewSheetView: View {
 
     @ViewBuilder
     private var pullRequestsCard: some View {
-        let prs = store.conversationOverview.pullRequests
+        let prs = store.conversationOverview.pullRequests.map { store.resolvedPullRequest($0) }
         if !prs.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Label(lang.t("Pull Requests (\(prs.count))", "拉取请求 (\(prs.count))"), systemImage: "arrow.triangle.pull")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
                 ForEach(prs) { pr in
+                    let dotColor: Color = {
+                        switch pr.state {
+                        case .open: return AntigravityTheme.statusDone
+                        case .merged: return AntigravityTheme.statusMerged
+                        case .closed: return AntigravityTheme.statusError
+                        case .draft, .unknown: return AntigravityTheme.inkSecondary
+                        }
+                    }()
+                    let detailLine: String = {
+                        if pr.checksSummary.isEmpty {
+                            return pr.title
+                        }
+                        return "\(pr.title) · \(pr.checksSummary)"
+                    }()
                     HStack(spacing: 10) {
                         Circle()
-                            .fill(pr.state == .merged ? Color.purple : (pr.state == .open ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary))
+                            .fill(dotColor)
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(pr.ownerRepo) #\(pr.number)")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                            Text("\(pr.title) · \(pr.checksSummary)")
+                            HStack(spacing: 6) {
+                                Text("\(pr.ownerRepo) #\(pr.number)")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.inkReading)
+                                if pr.state != .unknown {
+                                    Text(pr.state.rawValue.uppercased())
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(dotColor.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(dotColor)
+                                }
+                            }
+                            Text(detailLine)
                                 .font(.system(size: 12))
                                 .foregroundStyle(AntigravityTheme.inkSecondary)
                                 .lineLimit(1)
@@ -122,6 +146,9 @@ public struct ConversationOverviewSheetView: View {
                                 Image(systemName: "arrow.up.right.square")
                                     .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                             }
+                            .simultaneousGesture(TapGesture().onEnded {
+                                store.markPullRequestOpenedExternally(pr)
+                            })
                         }
                     }
                     .padding(10)

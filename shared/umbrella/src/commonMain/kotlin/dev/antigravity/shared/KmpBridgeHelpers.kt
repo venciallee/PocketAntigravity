@@ -12,6 +12,7 @@ import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DownloadUrlInteractionSpec
 import dev.antigravity.shared.model.ExecuteUrlInteractionSpec
 import dev.antigravity.shared.model.FilePermissionInteractionSpec
+import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.PermissionInteractionSpec
 import dev.antigravity.shared.model.PersistSuggestionType
@@ -375,4 +376,24 @@ public object KmpBridgeHelpers {
         is AntigravityRpcError.InteractionRejected -> throwable.detail
         else -> throwable.message ?: "Unknown error"
     }
+
+    public fun makeGitHubPullRequestInfo(
+        ownerRepo: String,
+        number: Int,
+        title: String,
+        url: String,
+        state: String,
+        checksStatus: String,
+        additions: Int,
+        deletions: Int,
+    ): GitHubPullRequestInfo = GitHubPullRequestInfo(
+        number = number,
+        title = title,
+        url = url,
+        state = state,
+        checksStatus = checksStatus,
+        ownerRepo = ownerRepo,
+        additions = additions,
+        deletions = deletions,
+    )
 }

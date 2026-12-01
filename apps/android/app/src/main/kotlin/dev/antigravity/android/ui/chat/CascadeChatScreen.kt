@@ -96,6 +96,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Merge
+import androidx.compose.ui.platform.LocalUriHandler
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
@@ -112,6 +117,7 @@ import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.model.CascadeDisplayItem
 import dev.antigravity.shared.model.CascadeStep
@@ -119,6 +125,7 @@ import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DynamicWorkflowPayload
+import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.McpToolCallPayload
 import dev.antigravity.shared.model.SlashCommandItem
@@ -166,6 +173,7 @@ fun CascadeChatScreen(
     val syncState by coordinator.syncState.collectAsState()
     val workspaceState by coordinator.workspaceStore.state.collectAsState()
     val settingsState by coordinator.settingsStore.state.collectAsState()
+    val orchState by coordinator.orchestrationStore.state.collectAsState()
     val scope = rememberCoroutineScope()
 
     val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
@@ -1149,6 +1157,17 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
+                                    resolvePullRequest = { pr -> orchState.resolvedPullRequest(pr) },
+                                    onResolvePullRequests = { prs ->
+                                        if (!coordinator.isVerificationMode && prs.isNotEmpty()) {
+                                            scope.launch {
+                                                runCatching { coordinator.resolveGitHubPullRequests(prs) }
+                                            }
+                                        }
+                                    },
+                                    onOpenPullRequest = { pr ->
+                                        coordinator.markPullRequestOpenedExternally(pr)
+                                    },
                                 )
                             }
                         }
@@ -1204,6 +1223,9 @@ private fun CascadeStepItemView(
     onStopSubagent: (String) -> Unit,
     canRetryError: Boolean = false,
     onRetryErrorTurn: () -> Unit = {},
+    resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
+    onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
+    onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
 ) {
     when {
         // 1. Run Command Approval / Output Card (must take precedence over generic fallback gate)
@@ -1270,13 +1292,16 @@ private fun CascadeStepItemView(
             TaskBoundaryProgressCard(taskBoundary = requireNotNull(step.taskBoundary))
         }
 
-        // 6. Planner Response (Collapsible Thinking + Markdown Prose + Plan Artifact Card)
+        // 6. Planner Response (Collapsible Thinking + Markdown Prose + Plan Artifact Card + Live PR Pills)
         step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER -> {
             PlannerResponseStepView(
                 step = step,
                 isThinkingExpanded = isThinkingExpanded,
                 onToggleThinking = onToggleThinking,
                 onOpenPlanReview = onOpenPlanReview,
+                resolvePullRequest = resolvePullRequest,
+                onResolvePullRequests = onResolvePullRequests,
+                onOpenPullRequest = onOpenPullRequest,
             )
         }
 
@@ -1411,11 +1436,23 @@ private fun PlannerResponseStepView(
     isThinkingExpanded: Boolean,
     onToggleThinking: () -> Unit,
     onOpenPlanReview: () -> Unit,
+    resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
+    onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
+    onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
     val planner = step.plannerResponse ?: return
     val seconds = planner.thinkingDurationSeconds?.toInt()
     val thoughtTag = if (seconds == 14) "row-thought-14s" else "row-thought-${step.stepIndex}"
+    val extractedPrs = remember(planner.response) {
+        AntigravityMarkdownParser.extractGitHubPRLinks(planner.response)
+    }
+    val prKeys = remember(extractedPrs) { extractedPrs.joinToString(",") { it.canonicalKey } }
+    LaunchedEffect(prKeys) {
+        if (extractedPrs.isNotEmpty()) {
+            onResolvePullRequests(extractedPrs)
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1443,6 +1480,14 @@ private fun PlannerResponseStepView(
         // Markdown Prose Response
         if (planner.response.isNotBlank()) {
             MarkdownContentView(markdown = planner.response)
+        }
+
+        if (extractedPrs.isNotEmpty()) {
+            val resolvedPrs = extractedPrs.map(resolvePullRequest)
+            GitHubPRStatusPillsRow(
+                pullRequests = resolvedPrs,
+                onOpenPullRequest = onOpenPullRequest,
+            )
         }
 
         // Implementation Plan Artifact Card (`and-chat.png`)
@@ -1498,6 +1543,104 @@ private fun PlannerResponseStepView(
                         tint = colors.inkSecondary,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+internal fun githubPrStateAccentColor(
+    normalizedState: String,
+    statusDone: Color,
+    statusError: Color,
+    inkSecondary: Color,
+): Color = when (normalizedState) {
+    "OPEN" -> statusDone
+    "MERGED" -> Color(0xFF8957E5)
+    "CLOSED" -> statusError
+    else -> inkSecondary
+}
+
+@Composable
+private fun GitHubPRStatusPillsRow(
+    pullRequests: List<GitHubPullRequestInfo>,
+    onOpenPullRequest: (GitHubPullRequestInfo) -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    val uriHandler = LocalUriHandler.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        pullRequests.forEach { pr ->
+            val state = pr.normalizedState
+            val accent = githubPrStateAccentColor(
+                normalizedState = state,
+                statusDone = colors.statusDone,
+                statusError = colors.statusError,
+                inkSecondary = colors.inkSecondary,
+            )
+            val icon = when (state) {
+                "MERGED" -> Icons.Rounded.Merge
+                "CLOSED" -> Icons.Rounded.Close
+                else -> Icons.Rounded.AccountTree
+            }
+            val label = pr.resolvedOwnerRepo
+                .takeIf { it.isNotEmpty() }
+                ?.let { "$it #${pr.number}" }
+                ?: "PR #${pr.number}"
+
+            Surface(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable {
+                        onOpenPullRequest(pr)
+                        runCatching { uriHandler.openUri(pr.url) }
+                    }
+                    .testTag("pill-github-pr-${pr.number}"),
+                shape = CircleShape,
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.34f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        ),
+                        color = accent,
+                        maxLines = 1,
+                    )
+                    if (state != "UNKNOWN") {
+                        Surface(
+                            shape = CircleShape,
+                            color = accent.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = state,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

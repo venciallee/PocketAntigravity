@@ -582,4 +582,56 @@ class ExtendedDomainStoresTest {
             assertTrue(ws.state.value.automations.none { it.id == triggerId }, "Deleted Cloud trigger must stay removed without rollback")
         }
     }
+
+    @Test
+    fun liveGitHubPrResolutionUpdatesOnForegroundAndSkipsVerificationMode() = runTest {
+        var mergedOnGitHub = false
+        var apiCalls = 0
+        val mockEngine = io.ktor.client.engine.mock.MockEngine {
+            apiCalls += 1
+            val payload = if (mergedOnGitHub) {
+                """{"state":"closed","merged":true,"merged_at":"2026-11-30T16:06:11Z","title":"fix(voice): remove bar"}"""
+            } else {
+                """{"state":"open","merged":false,"draft":false,"title":"fix(voice): remove bar"}"""
+            }
+            respond(
+                content = payload,
+                status = io.ktor.http.HttpStatusCode.OK,
+                headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val prClient = dev.antigravity.shared.protocol.GitHubPullRequestStatusClient(
+            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+        )
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.githubPrStatusClientOverride = prClient
+
+        val extracted = dev.antigravity.shared.markdown.AntigravityMarkdownParser.extractGitHubPRLinks(
+            "See https://github.com/venciallee/PocketAntigravity/pull/111",
+        )
+        assertEquals(1, extracted.size)
+        assertEquals("UNKNOWN", extracted[0].normalizedState)
+
+        val firstResolved = coordinator.resolveGitHubPullRequests(extracted)
+        assertEquals("OPEN", firstResolved[0].normalizedState)
+        assertEquals("OPEN", coordinator.orchestrationStore.state.value.resolvedPullRequest(extracted[0]).normalizedState)
+        assertEquals(1, apiCalls)
+
+        // Simulate user opening PR in Safari/Chrome, merging it, and returning to app foreground
+        coordinator.markPullRequestOpenedExternally(extracted[0])
+        mergedOnGitHub = true
+        coordinator.refreshTrackedPullRequestStatuses(forceRefresh = true)
+        assertEquals("MERGED", coordinator.orchestrationStore.state.value.resolvedPullRequest(extracted[0]).normalizedState)
+        assertEquals(2, apiCalls)
+
+        // Verification mode must never fire outbound GitHub API requests
+        val verifyCoordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        verifyCoordinator.githubPrStatusClientOverride = prClient
+        val verifyRes = verifyCoordinator.resolveGitHubPullRequests(extracted, forceRefresh = true)
+        assertEquals("UNKNOWN", verifyRes[0].normalizedState)
+        assertEquals(2, apiCalls, "ESDD verification mode must not call live GitHub API")
+    }
 }
