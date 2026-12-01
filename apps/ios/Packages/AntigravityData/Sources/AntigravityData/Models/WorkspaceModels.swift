@@ -2300,3 +2300,49 @@ public struct PendingDraftConversation: Codable, Sendable, Equatable {
     }
 }
 
+/// Shared multi-photo payload budget keeping combined inline image bytes strictly under `1,536 KB` raw
+/// (`~2.73 MB` after double Base64 encoding inside JSON `media[].inlineData` + JSPB `ProxyCommand`),
+/// safely below gRPC's 4 MB (`4,194,304` B) message ceiling across both 1-hop Cloud and 2-hop Desktop Relay.
+public enum InlineMediaBudget {
+    public static let maxSingleImageBytes: Int = 560 * 1024
+    public static let maxTotalTurnImageBytes: Int = 1536 * 1024
+    public static let minPerImageFloorBytes: Int = 180 * 1024
+
+    public static func perImageByteBudget(totalImageCount: Int) -> Int {
+        let count = max(1, totalImageCount)
+        return max(
+            minPerImageFloorBytes,
+            min(maxSingleImageBytes, maxTotalTurnImageBytes / count)
+        )
+    }
+
+    public static func maxDimensionPx(forByteBudget byteBudget: Int) -> Int {
+        if byteBudget >= 480 * 1024 {
+            return 1440
+        }
+        if byteBudget >= 340 * 1024 {
+            return 1280
+        }
+        return 1080
+    }
+
+    public static func estimatedRawBytesFromBase64(_ base64Length: Int) -> Int {
+        (max(0, base64Length) * 3) / 4
+    }
+
+    public static func totalInlineImageRawBytes(in attachments: [ComposerAttachmentChip]) -> Int {
+        attachments.reduce(0) { sum, chip in
+            guard chip.kind == .imageScreenshot,
+                  let b64 = chip.inlineBase64Data,
+                  !b64.isEmpty else {
+                return sum
+            }
+            if let byteSize = chip.byteSize, byteSize > 0 {
+                return sum + byteSize
+            }
+            return sum + estimatedRawBytesFromBase64(b64.count)
+        }
+    }
+}
+
+

@@ -3664,4 +3664,154 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testOnlineRequestTimeoutSurfacesRetryAndOutboxAutoReplaysWhileConnected() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyOUTBOXDEADLOCK0000000000000000000"
+            val hostUuid = "inst-cloud-outbox-auto"
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/slardar-photo-turn"
+            val localCid = "cas-local-outbox-auto-turn"
+            var mode = "timeout"
+            var sendCalls = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        val method = path.substringAfterLast('/')
+                        if (method == "SendUserCascadeMessage") {
+                            sendCalls += 1
+                            when (mode) {
+                                "timeout" -> throw RuntimeException("The request timed out. Code=-1001")
+                                "transient503" -> respond(
+                                    content = "Service temporarily unavailable",
+                                    status = HttpStatusCode.ServiceUnavailable,
+                                )
+                                else -> respond(
+                                    content = ByteArray(0),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                                )
+                            }
+                        } else {
+                            respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        sendCalls += 1
+                        when (mode) {
+                            "timeout" -> throw RuntimeException("The request timed out. Code=-1001")
+                            "transportDrop" -> throw RuntimeException("Software caused connection abort")
+                            "transient503" -> respond("Upstream 503", HttpStatusCode.ServiceUnavailable)
+                            else -> respond(
+                                content = """[["e30=",[["content-type","application/json"]]],null]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayKey,
+                        tlsConfig = tls,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+
+            val photos = (1..3).map { idx ->
+                dev.antigravity.shared.model.ComposerAttachmentChip(
+                    id = "photo-$idx",
+                    kind = dev.antigravity.shared.model.ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+                    label = "photo-$idx.jpg",
+                    targetUri = "attachment://photo/$idx/photo-$idx.jpg",
+                    mimeType = "image/jpeg",
+                    inlinePayload = "iVBORw0KGgo=",
+                )
+            }
+
+            // 1. Online request timeout (`Code=-1001`) MUST NOT trap turn in Outbox; must surface error + Retry with all 3 photos!
+            val timeoutOutcome = coordinator.sendMessage(
+                cascadeId = cloudCid,
+                message = "为什么移动端会话页要显示这么多细节啊？",
+                workspaceUri = "cloud://slardar_app_ai",
+                attachments = photos,
+                isCloud = true,
+            )
+            assertFalse(timeoutOutcome.dispatchedLive)
+            assertFalse(timeoutOutcome.queuedInOutbox, "Online request timeout must NOT silently trap message in Outbox")
+            assertEquals(0, storage.loadPendingOutbox().size)
+            val failedSnap = coordinator.chatState.value.lastFailedSendByCascadeId[cloudCid]
+            assertNotNull(failedSnap, "Failed multi-photo turn must expose one-tap Retry snapshot")
+            assertEquals(3, failedSnap.attachments.size, "All 3 photo attachments must be preserved for Retry")
+            assertNotNull(coordinator.chatState.value.stepLoadErrorText)
+
+            // 2. Transient 503 on Cloud session while online also surfaces Retry instead of hiding in Outbox (#121 parity)
+            mode = "transient503"
+            val cloud503Outcome = coordinator.sendMessage(
+                cascadeId = cloudCid,
+                message = "Transient Cloud 503 turn",
+                workspaceUri = "cloud://slardar_app_ai",
+                attachments = photos,
+                isCloud = true,
+            )
+            assertFalse(cloud503Outcome.dispatchedLive)
+            assertFalse(cloud503Outcome.queuedInOutbox)
+            assertEquals(0, storage.loadPendingOutbox().size)
+
+            // 3. Transient transport drop on a local Desktop turn while `isConnected == true` queues in Outbox AND auto-replays!
+            mode = "transportDrop"
+            val queuedLocalOutcome = coordinator.sendMessage(
+                cascadeId = localCid,
+                message = "Transient local drop turn",
+                workspaceUri = "file:///Users/dev/code/slardar_app_ai",
+                attachments = photos,
+                isCloud = false,
+            )
+            assertTrue(queuedLocalOutcome.queuedInOutbox)
+            assertEquals(1, storage.loadPendingOutbox().size)
+            assertTrue(coordinator.connectionState.value.isConnected, "Cloud Relay remains connected")
+
+            // Flip backend healthy before the 2.5s auto-replay fires -> must drain Outbox automatically without deadlock!
+            mode = "ok"
+            for (i in 0 until 80) {
+                if (storage.loadPendingOutbox().isEmpty()) break
+                delay(50L)
+            }
+            assertEquals(0, storage.loadPendingOutbox().size, "Auto-replay must flush Outbox without waiting for disconnect/reconnect")
+            assertFalse(
+                coordinator.chatState.value.stepsByCascadeId[localCid].orEmpty().any { it.isQueuedInOutbox },
+                "Replayed step must clear isQueuedInOutbox badge",
+            )
+            coordinator.close()
+        }
+    }
 }
+

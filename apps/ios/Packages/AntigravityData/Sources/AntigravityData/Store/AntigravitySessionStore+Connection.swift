@@ -1767,6 +1767,62 @@ extension AntigravitySessionStore {
         return false
     }
 
+    /// Distinguishes genuine offline / host-unregistered transport drops (which should queue in Durable Outbox)
+    /// from online request timeouts (`URLError.timedOut` / `408` / `504 timed out`), `413` oversized payloads,
+    /// and `401/403` auth failures (which must surface an immediate error banner + one-tap Retry CTA).
+    internal static func shouldQueueSendFailureInOutbox(
+        _ error: Error,
+        isDeviceNetworkReachable: Bool
+    ) -> Bool {
+        if error is CancellationError {
+            return false
+        }
+        if !isDeviceNetworkReachable {
+            return true
+        }
+        if ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
+            return true
+        }
+        if let rpcErr = error as? AntigravityRPCError {
+            switch rpcErr {
+            case .unauthorized, .invalidEndpoint, .decodingError, .interactionRejected:
+                return false
+            case .httpError(let statusCode, let body):
+                if statusCode == 408 || statusCode == 413 {
+                    return false
+                }
+                if statusCode == 504 && Self.isOnlineRequestTimeoutMessage(body) {
+                    return false
+                }
+                return statusCode == -1 || statusCode == 502 || statusCode == 503 || statusCode == 504
+            }
+        }
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .timedOut, .cancelled, .badURL, .unsupportedURL:
+                return false
+            default:
+                return true
+            }
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain {
+            return nsErr.code != NSURLErrorTimedOut && nsErr.code != NSURLErrorCancelled
+        }
+        if nsErr.domain == NSPOSIXErrorDomain {
+            return true
+        }
+        return false
+    }
+
+    private static func isOnlineRequestTimeoutMessage(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        return lower.contains("antigravity cloud timed out")
+            || lower.contains("the request timed out")
+            || lower.contains("request timeout")
+            || lower.contains("deadline exceeded")
+    }
+
     /// Marks a specific local Desktop host offline (without clobbering other healthy peer hosts) and
     /// transitions `activeHost` / `isLiveBackendConnected` offline when that host is currently active.
     internal func markLocalHostOffline(

@@ -946,6 +946,11 @@ public struct ChatComposerView: View {
         mediaErrorMessage = nil
         defer { isImportingMedia = false }
 
+        let existingImageCount = store.composerAttachments.filter {
+            $0.kind == .imageScreenshot && !($0.inlineBase64Data ?? "").isEmpty
+        }.count
+        let expectedTotalImages = existingImageCount + items.count
+
         var failedCount = 0
         for item in items {
             let preferredMime = item.supportedContentTypes.first?.preferredMIMEType
@@ -954,7 +959,11 @@ public struct ChatComposerView: View {
                 continue
             }
             let prepared = await Task.detached(priority: .userInitiated) {
-                Self.prepareImagePayload(from: rawData, preferredMimeType: preferredMime)
+                Self.prepareImagePayload(
+                    from: rawData,
+                    preferredMimeType: preferredMime,
+                    expectedTotalImages: expectedTotalImages
+                )
             }.value
             guard let prepared else {
                 failedCount += 1
@@ -976,6 +985,7 @@ public struct ChatComposerView: View {
                 attachedChipLabels.append(label)
             }
         }
+        await rebalanceAttachedImagesIfNeeded()
         if failedCount > 0 {
             mediaErrorMessage = failedCount == 1
                 ? lang.t("Could not load 1 selected photo.", "无法加载 1 张所选照片。")
@@ -987,6 +997,14 @@ public struct ChatComposerView: View {
         isImportingMedia = true
         mediaErrorMessage = nil
         defer { isImportingMedia = false }
+
+        let incomingImageCount = urls.filter {
+            ["png", "jpg", "jpeg", "webp", "heic", "heif", "gif"].contains($0.pathExtension.lowercased())
+        }.count
+        let existingImageCount = store.composerAttachments.filter {
+            $0.kind == .imageScreenshot && !($0.inlineBase64Data ?? "").isEmpty
+        }.count
+        let expectedTotalImages = max(1, existingImageCount + incomingImageCount)
 
         var failedCount = 0
         for url in urls {
@@ -1011,7 +1029,11 @@ public struct ChatComposerView: View {
                     return nil
                 }
                 if kind == .imageScreenshot {
-                    return Self.prepareImagePayload(from: rawData, preferredMimeType: inferredMime)
+                    return Self.prepareImagePayload(
+                        from: rawData,
+                        preferredMimeType: inferredMime,
+                        expectedTotalImages: expectedTotalImages
+                    )
                 }
                 let maxFileBytes = 8 * 1024 * 1024
                 guard rawData.count <= maxFileBytes else { return nil }
@@ -1053,9 +1075,47 @@ public struct ChatComposerView: View {
                 attachedChipLabels.append(uniqueLabel)
             }
         }
+        await rebalanceAttachedImagesIfNeeded()
         if failedCount > 0 {
             mediaErrorMessage = lang.t("Some files could not be attached (exceeds 8 MB or unreadable).", "部分文件无法附加（超过 8 MB 或不可读）。")
         }
+    }
+
+    private func rebalanceAttachedImagesIfNeeded() async {
+        let snapshot = store.composerAttachments
+        guard InlineMediaBudget.totalInlineImageRawBytes(in: snapshot) > InlineMediaBudget.maxTotalTurnImageBytes else {
+            return
+        }
+        let imageCount = snapshot.filter {
+            $0.kind == .imageScreenshot && !($0.inlineBase64Data ?? "").isEmpty
+        }.count
+        guard imageCount > 0 else { return }
+        let perChipBudget = InlineMediaBudget.perImageByteBudget(totalImageCount: imageCount)
+        let rebalanced = await Task.detached(priority: .userInitiated) {
+            snapshot.map { chip -> ComposerAttachmentChip in
+                guard chip.kind == .imageScreenshot,
+                      let b64 = chip.inlineBase64Data,
+                      !b64.isEmpty else {
+                    return chip
+                }
+                let currentBytes = chip.byteSize ?? InlineMediaBudget.estimatedRawBytesFromBase64(b64.count)
+                guard currentBytes > perChipBudget,
+                      let raw = Data(base64Encoded: b64),
+                      let recompressed = Self.prepareImagePayload(
+                          from: raw,
+                          preferredMimeType: chip.mimeType,
+                          expectedTotalImages: imageCount
+                      ) else {
+                    return chip
+                }
+                var updated = chip
+                updated.mimeType = recompressed.mimeType
+                updated.byteSize = recompressed.byteSize
+                updated.inlineBase64Data = recompressed.base64
+                return updated
+            }
+        }.value
+        store.composerAttachments = rebalanced
     }
 
     private func uniqueAttachmentLabel(base: String, ext: String) -> String {
@@ -1074,15 +1134,16 @@ public struct ChatComposerView: View {
 
     private nonisolated static func prepareImagePayload(
         from rawData: Data,
-        preferredMimeType: String?
+        preferredMimeType: String?,
+        expectedTotalImages: Int = 1
     ) -> PreparedMediaPayload? {
         #if canImport(UIKit)
         guard let image = UIImage(data: rawData) else { return nil }
-        // Keep raw image bytes <= 560 KB (1440px max edge) so multi-photo turns stay fast over
-        // mobile cellular/Wi-Fi uplinks and well under gRPC's 4 MB message ceiling after Base64 framing.
-        let maxDimension: CGFloat = 1440
-        let maxPassthroughBytes = 560 * 1024
-        let maxEncodedBytes = 560 * 1024
+        // Enforce both per-image and total-turn raw byte budgets (`<= 1,536 KB` total raw across all
+        // attached photos) so double Base64 encoding over Desktop Cloud Relay stays well under gRPC's 4 MB ceiling.
+        let maxEncodedBytes = InlineMediaBudget.perImageByteBudget(totalImageCount: expectedTotalImages)
+        let maxPassthroughBytes = maxEncodedBytes
+        let maxDimension = CGFloat(InlineMediaBudget.maxDimensionPx(forByteBudget: maxEncodedBytes))
         let pixelWidth = image.size.width * image.scale
         let pixelHeight = image.size.height * image.scale
         let largest = max(pixelWidth, pixelHeight)
@@ -1101,30 +1162,42 @@ public struct ChatComposerView: View {
             )
         }
 
-        let targetScale: CGFloat = largest > maxDimension && largest > 0 ? (maxDimension / largest) : 1.0
-        let targetSize = CGSize(
-            width: max(1, (pixelWidth * targetScale).rounded()),
-            height: max(1, (pixelHeight * targetScale).rounded())
-        )
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        format.opaque = (lowerMime != "image/png")
-        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-        let normalizedImage = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-
-        let qualities: [CGFloat] = [0.76, 0.64, 0.52, 0.40]
+        let baseScale: CGFloat = largest > maxDimension && largest > 0 ? (maxDimension / largest) : 1.0
+        let scaleSteps: [CGFloat] = [1.0, 0.75, 0.55]
         var encoded: Data? = nil
-        for quality in qualities {
-            if let jpeg = normalizedImage.jpegData(compressionQuality: quality) {
-                encoded = jpeg
-                if jpeg.count <= maxEncodedBytes {
-                    break
+        var lastRenderedImage: UIImage? = nil
+
+        for stepScale in scaleSteps {
+            let effectiveScale = baseScale * stepScale
+            let targetSize = CGSize(
+                width: max(1, (pixelWidth * effectiveScale).rounded()),
+                height: max(1, (pixelHeight * effectiveScale).rounded())
+            )
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            format.opaque = (lowerMime != "image/png") || stepScale < 1.0
+            let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+            let normalizedImage = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: targetSize))
+            }
+            lastRenderedImage = normalizedImage
+
+            let qualities: [CGFloat] = stepScale == 1.0 ? [0.76, 0.64, 0.52, 0.40] : [0.42, 0.34]
+            var fitWithinBudget = false
+            for quality in qualities {
+                if let jpeg = normalizedImage.jpegData(compressionQuality: quality) {
+                    encoded = jpeg
+                    if jpeg.count <= maxEncodedBytes {
+                        fitWithinBudget = true
+                        break
+                    }
                 }
             }
+            if fitWithinBudget {
+                break
+            }
         }
-        guard let finalData = encoded ?? normalizedImage.pngData(), !finalData.isEmpty else {
+        guard let finalData = encoded ?? lastRenderedImage?.pngData(), !finalData.isEmpty else {
             return nil
         }
         let mime = encoded != nil ? "image/jpeg" : "image/png"

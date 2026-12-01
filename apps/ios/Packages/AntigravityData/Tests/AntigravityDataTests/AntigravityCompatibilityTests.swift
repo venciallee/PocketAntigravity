@@ -5318,6 +5318,161 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(store.activeCascadeId, cloudCid)
         XCTAssertNil(store.stepLoadErrorText)
     }
+
+    @MainActor
+    func testInlineMediaBudgetOutboxTimeoutClassificationAndCloudStartSendBackendReuse() async throws {
+        // 1. Multi-photo InlineMediaBudget parity
+        XCTAssertEqual(InlineMediaBudget.perImageByteBudget(totalImageCount: 1), 560 * 1024)
+        XCTAssertEqual(InlineMediaBudget.perImageByteBudget(totalImageCount: 3), 512 * 1024)
+        XCTAssertEqual(InlineMediaBudget.perImageByteBudget(totalImageCount: 4), 384 * 1024)
+        XCTAssertLessThanOrEqual(InlineMediaBudget.perImageByteBudget(totalImageCount: 5) * 5, InlineMediaBudget.maxTotalTurnImageBytes)
+        XCTAssertEqual(InlineMediaBudget.maxDimensionPx(forByteBudget: 512 * 1024), 1440)
+        XCTAssertEqual(InlineMediaBudget.maxDimensionPx(forByteBudget: 384 * 1024), 1280)
+        XCTAssertEqual(InlineMediaBudget.maxDimensionPx(forByteBudget: 240 * 1024), 1080)
+
+        // 2. Online request timeout / 401 / 413 must NOT get trapped in Outbox, while genuine offline errors DO queue
+        XCTAssertFalse(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                URLError(.timedOut),
+                isDeviceNetworkReachable: true
+            )
+        )
+        XCTAssertFalse(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.unauthorized("Expired cookie"),
+                isDeviceNetworkReachable: true
+            )
+        )
+        XCTAssertFalse(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 413, body: "Payload too large"),
+                isDeviceNetworkReachable: true
+            )
+        )
+        XCTAssertFalse(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 504, body: "Antigravity Cloud timed out"),
+                isDeviceNetworkReachable: true
+            )
+        )
+        XCTAssertTrue(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                URLError(.networkConnectionLost),
+                isDeviceNetworkReachable: true
+            )
+        )
+        XCTAssertTrue(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                URLError(.timedOut),
+                isDeviceNetworkReachable: false
+            )
+        )
+        XCTAssertTrue(
+            AntigravitySessionStore.shouldQueueSendFailureInOutbox(
+                AntigravityRPCError.httpError(statusCode: 503, body: "Desktop temporarily offline"),
+                isDeviceNetworkReachable: true
+            )
+        )
+
+        // 3. Explicit opt-in Desktop Cloud Relay fallback: StartCascade -> SendUserCascadeMessage with 3 photos
+        //    must reuse learned `backend: BACKEND_TYPE_REMOTE_AICODE` on Attempt 1 without LoadTrajectory!
+        let hostUuid = "d25a1fd8-86d5-4478-b0c1-2155382cd6c7-v2"
+        let peerUuid = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
+        let mintedBareUuid = "d2f5d693-b602-40bb-b27e-539e00000001"
+        let probe = CompatCloudWakeProbeState()
+        let counter = CompatRequestCounter()
+
+        let session = makeMockSession { req in
+            let url = req.url!
+            let path = url.path
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            if url.host == "aicode.clients6.google.com" {
+                let resp = HTTPURLResponse(url: url, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, Data())
+            }
+            if path.hasSuffix("/ListInstances") {
+                let listJson = "[[[\"\(hostUuid)\",[\"fvtj1w3x2h-dark-ray\",\"2.36.0\",true],1,[1740000000,0]],[\"\(peerUuid)\",[\"mac-mini-peer\",\"2.36.0\",true],1,[1740000000,0]]],5]"
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(listJson.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand") {
+                let arr = (try? JSONDecoder().decode([JSONValue].self, from: bodyData)) ?? []
+                let targetInst = arr.first?.stringValue ?? ""
+                let rpcPath = arr.count > 1 ? (arr[1].stringValue ?? "") : ""
+                let method = rpcPath.split(separator: "/").last.map(String.init) ?? ""
+                let b64Payload = arr.count > 2 ? (arr[2].stringValue ?? "") : ""
+                let innerData = CloudRelayJSPBCodec.decodeBase64Flexible(b64Payload) ?? Data()
+                let innerObj = (try? JSONDecoder().decode([String: JSONValue].self, from: innerData)) ?? [:]
+                counter.record(path: "/\(method)")
+
+                if method == "StartCascade" {
+                    let okB64 = Data("{\"cascadeId\":\"\(mintedBareUuid)\"}".utf8).base64EncodedString()
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("[\"\(okB64)\",[[\"content-type\",\"application/json\"]]]".utf8))
+                }
+                if method == "SendUserCascadeMessage" {
+                    probe.recordLoadPayload(innerObj)
+                    if targetInst != hostUuid || innerObj["backend"]?.stringValue != "BACKEND_TYPE_REMOTE_AICODE" {
+                        let nfB64 = Data("{\"code\":\"not_found\",\"message\":\"trajectory not found\"}".utf8).base64EncodedString()
+                        let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                        return (resp, Data("[\"\(nfB64)\",[[\"content-type\",\"application/json\"]]]".utf8))
+                    }
+                    let okB64 = Data("{}".utf8).base64EncodedString()
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("[\"\(okB64)\",[[\"content-type\",\"application/json\"]]]".utf8))
+                }
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: hostUuid,
+                hostname: "fvtj1w3x2h-dark-ray",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        await client.setAllowCloudDesktopRelayFallback(true)
+        _ = try await client.resolveCloudRelayInstance()
+
+        let startedId = try await client.startCascade(
+            workspaceUri: "cloud://slardar_app_ai",
+            initialPrompt: "Test geo fallback",
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+            cloudProjectId: "proj-slardar-cloud",
+            isCloud: true
+        )
+        XCTAssertEqual(startedId, mintedBareUuid)
+
+        let photos = (1...3).map { i in
+            ComposerAttachmentChip(
+                id: "p-\(i)",
+                kind: .imageScreenshot,
+                label: "photo-\(i).jpg",
+                targetUri: "attachment://photo/\(i)/photo-\(i).jpg",
+                mimeType: "image/jpeg",
+                byteSize: 24,
+                inlineBase64Data: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="
+            )
+        }
+        try await client.sendUserCascadeMessage(
+            cascadeId: startedId,
+            message: "为什么移动端会话页要显示这么多细节啊？",
+            attachments: photos,
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud: true
+        )
+
+        XCTAssertEqual(counter.count(forSuffix: "/LoadTrajectory"), 0, "Must not trigger LoadTrajectory on Relay-started Cloud session")
+        XCTAssertEqual(probe.loadPayloads().count, 1, "Must succeed on Attempt 1 without 3x multi-photo re-uploads")
+        XCTAssertEqual(probe.loadPayloads().first?["backend"]?.stringValue, "BACKEND_TYPE_REMOTE_AICODE")
+    }
 }
 
 // MARK: - Swift 6 Strict-Concurrency Mock URLProtocol Helpers

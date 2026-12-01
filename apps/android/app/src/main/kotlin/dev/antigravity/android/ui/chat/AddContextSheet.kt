@@ -69,8 +69,10 @@ import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.home.AgentsHomeScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ContextCandidateCategory
 import dev.antigravity.shared.model.localizedTitle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -102,21 +104,35 @@ fun AddContextSheetScreen(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            val existingLabels = coordinator.workspaceStore.state.value.attachedComposerChips
-                .mapTo(mutableSetOf()) { it.label }
-            for (uri in uris) {
-                val chip = runCatching {
-                    loadMediaAttachmentFromUri(
-                        context = context,
-                        uri = uri,
-                        existingLabels = existingLabels,
-                        preferImageKind = true,
-                    )
-                }.getOrNull()
-                if (chip != null) {
-                    existingLabels.add(chip.label)
-                    coordinator.workspaceStore.addComposerChip(chip)
+            try {
+                val existingChips = coordinator.workspaceStore.state.value.attachedComposerChips
+                val existingImageCount = existingChips.count {
+                    it.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT && !it.inlinePayload.isNullOrEmpty()
                 }
+                val expectedTotalImages = existingImageCount + uris.size
+                val existingLabels = existingChips.mapTo(mutableSetOf()) { it.label }
+                for (uri in uris) {
+                    val chip = runCatching {
+                        loadMediaAttachmentFromUri(
+                            context = context,
+                            uri = uri,
+                            existingLabels = existingLabels,
+                            preferImageKind = true,
+                            expectedTotalImages = expectedTotalImages,
+                        )
+                    }.getOrNull()
+                    if (chip != null) {
+                        existingLabels.add(chip.label)
+                        coordinator.workspaceStore.addComposerChip(chip)
+                    }
+                }
+                val rebalanced = rebalanceInlineImageChipsIfNeeded(
+                    coordinator.workspaceStore.state.value.attachedComposerChips
+                )
+                coordinator.workspaceStore.setComposerChips(rebalanced)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
             onDismiss()
         }
@@ -127,21 +143,35 @@ fun AddContextSheetScreen(
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            val existingLabels = coordinator.workspaceStore.state.value.attachedComposerChips
-                .mapTo(mutableSetOf()) { it.label }
-            for (uri in uris) {
-                val chip = runCatching {
-                    loadMediaAttachmentFromUri(
-                        context = context,
-                        uri = uri,
-                        existingLabels = existingLabels,
-                        preferImageKind = false,
-                    )
-                }.getOrNull()
-                if (chip != null) {
-                    existingLabels.add(chip.label)
-                    coordinator.workspaceStore.addComposerChip(chip)
+            try {
+                val existingChips = coordinator.workspaceStore.state.value.attachedComposerChips
+                val existingImageCount = existingChips.count {
+                    it.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT && !it.inlinePayload.isNullOrEmpty()
                 }
+                val expectedTotalImages = existingImageCount + uris.size
+                val existingLabels = existingChips.mapTo(mutableSetOf()) { it.label }
+                for (uri in uris) {
+                    val chip = runCatching {
+                        loadMediaAttachmentFromUri(
+                            context = context,
+                            uri = uri,
+                            existingLabels = existingLabels,
+                            preferImageKind = false,
+                            expectedTotalImages = expectedTotalImages,
+                        )
+                    }.getOrNull()
+                    if (chip != null) {
+                        existingLabels.add(chip.label)
+                        coordinator.workspaceStore.addComposerChip(chip)
+                    }
+                }
+                val rebalanced = rebalanceInlineImageChipsIfNeeded(
+                    coordinator.workspaceStore.state.value.attachedComposerChips
+                )
+                coordinator.workspaceStore.setComposerChips(rebalanced)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
             onDismiss()
         }

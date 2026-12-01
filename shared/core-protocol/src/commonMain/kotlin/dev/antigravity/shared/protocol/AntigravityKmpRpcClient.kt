@@ -3392,6 +3392,21 @@ public class AntigravityKmpRpcClient(
         }
     }
 
+    /**
+     * Returns a previously verified Cloud backend routing field (`backend` or `backendType`) for
+     * `SendUserCascadeMessage` on the target host — reusing either a prior `SendUserCascadeMessage`
+     * negotiation or the `StartCascade` field that just minted the Cloud conversation on that host.
+     */
+    private suspend fun preferredLearnedCloudSendField(targetUuid: String?): CloudTrajectoryBackendField? =
+        stateMutex.withLock {
+            val hostKey = hostCapabilityKey(targetUuid)
+            val stripped = capabilityProfilesByHost[hostKey]?.strippedFieldsByMethod?.get("SendUserCascadeMessage").orEmpty()
+            val candidate = preferredCloudBackendFieldByHostAndMethod["$hostKey|SendUserCascadeMessage"]
+                ?: preferredCloudBackendFieldByHostAndMethod["$hostKey|StartCascade"]
+            val key = candidate?.jsonKey
+            if (candidate != null && key != null && key !in stripped) candidate else null
+        }
+
     private fun buildTrajectoryRequestBody(
         cascadeId: String,
         cloudField: CloudTrajectoryBackendField?,
@@ -3406,6 +3421,7 @@ public class AntigravityKmpRpcClient(
         cascadeId: String,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
+        perCallTimeoutMs: Long = 8_000L,
     ) {
         val isRemoteCloud = isRemoteCloudCascade(cascadeId, isCloud)
         if (!isRemoteCloud) {
@@ -3414,6 +3430,7 @@ public class AntigravityKmpRpcClient(
                 body = buildJsonObject { put("cascadeId", cascadeId) },
                 instanceUuidOverride = instanceUuidOverride,
                 allowCrossHostFailover = false,
+                perCallTimeoutMs = perCallTimeoutMs,
             )
             return
         }
@@ -3427,6 +3444,7 @@ public class AntigravityKmpRpcClient(
                     instanceUuidOverride = instanceUuidOverride,
                     allowCrossHostFailover = true,
                     allowStripUnknownFields = false,
+                    perCallTimeoutMs = perCallTimeoutMs,
                 )
                 recordPreferredCloudBackendField("LoadTrajectory", instanceUuidOverride, variant)
                 return
@@ -7825,6 +7843,7 @@ public class AntigravityKmpRpcClient(
 
         var lastError: Throwable? = null
         var res: JsonObject? = null
+        var succeededCloudVariant: CloudTrajectoryBackendField? = null
         for (variant in candidates) {
             try {
                 res = callUnaryJson(
@@ -7836,6 +7855,7 @@ public class AntigravityKmpRpcClient(
                     perCallTimeoutMs = 45_000L,
                 )
                 if (variant != null) {
+                    succeededCloudVariant = variant
                     recordPreferredCloudBackendField("StartCascade", instanceUuidOverride, variant)
                 }
                 break
@@ -7868,6 +7888,7 @@ public class AntigravityKmpRpcClient(
                             allowStripUnknownFields = true,
                             perCallTimeoutMs = 45_000L,
                         )
+                        succeededCloudVariant = variant
                         recordPreferredCloudBackendField("StartCascade", instanceUuidOverride, variant)
                         break
                     }
@@ -7883,6 +7904,10 @@ public class AntigravityKmpRpcClient(
         val responseObj = res ?: throw (lastError ?: AntigravityRpcError.HttpError(502, "StartCascade failed"))
         val returnedId = extractServerCascadeId(responseObj)
         if (!returnedId.isNullOrEmpty()) {
+            val pinnedUuid = pinnedInstanceForCascade(returnedId)
+            if (succeededCloudVariant != null && !pinnedUuid.isNullOrEmpty() && pinnedUuid != instanceUuidOverride) {
+                recordPreferredCloudBackendField("StartCascade", pinnedUuid, succeededCloudVariant)
+            }
             if (channel == RemoteConnectionChannel.CLOUD_RELAY && isCloudRequest && '/' !in returnedId) {
                 // Bare UUID allocated by Desktop `language_server` Relay fallback does not exist in
                 // OnePlatform's `JetskiRemoteAgentProxyService` table; mark missing so subsequent
@@ -8175,14 +8200,32 @@ public class AntigravityKmpRpcClient(
             targetUuid: String?,
             allowCrossHostFailover: Boolean,
         ) {
+            val learnedCloudField = if (isRemoteCloud) preferredLearnedCloudSendField(targetUuid) else null
+            val initialBody = learnedCloudField?.jsonKey?.let { key ->
+                JsonObject(baseBody.toMutableMap().apply {
+                    put(key, JsonPrimitive("BACKEND_TYPE_REMOTE_AICODE"))
+                })
+            } ?: baseBody
+            val hasInlineMedia = mediaEntries.isNotEmpty()
+
             try {
                 callUnaryJson(
                     method = "SendUserCascadeMessage",
-                    body = baseBody,
+                    body = initialBody,
                     instanceUuidOverride = targetUuid,
                     allowCrossHostFailover = allowCrossHostFailover,
                     perCallTimeoutMs = 60_000L,
                 )
+                val key = learnedCloudField?.jsonKey
+                if (learnedCloudField != null && key != null) {
+                    val wasStripped = stateMutex.withLock {
+                        key in capabilityProfilesByHost[hostCapabilityKey(targetUuid)]
+                            ?.strippedFieldsByMethod?.get("SendUserCascadeMessage").orEmpty()
+                    }
+                    if (!wasStripped) {
+                        recordPreferredCloudBackendField("SendUserCascadeMessage", targetUuid, learnedCloudField)
+                    }
+                }
                 return
             } catch (e: AntigravityRpcError.Unauthorized) {
                 throw e
@@ -8194,7 +8237,12 @@ public class AntigravityKmpRpcClient(
                 }
                 // Wake dormant disk/remote trajectory into language_server memory before retrying SendUserCascadeMessage.
                 try {
-                    loadTrajectory(cascadeId, isCloud = isRemoteCloud, instanceUuidOverride = targetUuid)
+                    loadTrajectory(
+                        cascadeId = cascadeId,
+                        isCloud = isRemoteCloud,
+                        instanceUuidOverride = targetUuid,
+                        perCallTimeoutMs = 5_500L,
+                    )
                 } catch (wakeErr: AntigravityRpcError.Unauthorized) {
                     throw wakeErr
                 } catch (wakeErr: CancellationException) {
@@ -8204,27 +8252,30 @@ public class AntigravityKmpRpcClient(
                 }
 
                 var retryError: Throwable? = null
-                try {
-                    callUnaryJson(
-                        method = "SendUserCascadeMessage",
-                        body = baseBody,
-                        instanceUuidOverride = targetUuid,
-                        allowCrossHostFailover = allowCrossHostFailover,
-                        perCallTimeoutMs = 60_000L,
-                    )
-                    return
-                } catch (re: AntigravityRpcError.Unauthorized) {
-                    throw re
-                } catch (re: CancellationException) {
-                    throw re
-                } catch (re: Throwable) {
-                    if (!ProtocolCompatibilityEngine.isTrajectoryNotFoundError(re)) {
+                if (!(isRemoteCloud && hasInlineMedia)) {
+                    try {
+                        callUnaryJson(
+                            method = "SendUserCascadeMessage",
+                            body = baseBody,
+                            instanceUuidOverride = targetUuid,
+                            allowCrossHostFailover = allowCrossHostFailover,
+                            perCallTimeoutMs = 60_000L,
+                        )
+                        return
+                    } catch (re: AntigravityRpcError.Unauthorized) {
                         throw re
+                    } catch (re: CancellationException) {
+                        throw re
+                    } catch (re: Throwable) {
+                        if (!ProtocolCompatibilityEngine.isTrajectoryNotFoundError(re)) {
+                            throw re
+                        }
+                        retryError = re
                     }
-                    retryError = re
                 }
 
-                // For Cloud cascades that still return `not_found` after LoadTrajectory, try explicit
+                // For Cloud cascades that still return `not_found` after LoadTrajectory (or immediately for
+                // multi-photo Cloud turns to avoid re-uploading MBs of untagged media), try explicit
                 // `backend` / `backendType` routing hints if the host supports them.
                 if (isRemoteCloud) {
                     val cloudVariants = orderedCloudBackendFields("SendUserCascadeMessage", targetUuid)
@@ -8287,6 +8338,27 @@ public class AntigravityKmpRpcClient(
                                 continue
                             }
                             throw ve
+                        }
+                    }
+                    if (hasInlineMedia) {
+                        try {
+                            callUnaryJson(
+                                method = "SendUserCascadeMessage",
+                                body = baseBody,
+                                instanceUuidOverride = targetUuid,
+                                allowCrossHostFailover = allowCrossHostFailover,
+                                perCallTimeoutMs = 60_000L,
+                            )
+                            return
+                        } catch (re: AntigravityRpcError.Unauthorized) {
+                            throw re
+                        } catch (re: CancellationException) {
+                            throw re
+                        } catch (re: Throwable) {
+                            if (!ProtocolCompatibilityEngine.isTrajectoryNotFoundError(re)) {
+                                throw re
+                            }
+                            retryError = re
                         }
                     }
                 }
