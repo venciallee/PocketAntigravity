@@ -131,6 +131,7 @@ public class AntigravityCoreCoordinator(
     private val _capabilityErrorBanner = MutableStateFlow<String?>(null)
     public val capabilityErrorBanner: StateFlow<String?> = _capabilityErrorBanner.asStateFlow()
     private var hostSwitchJob: Job? = null
+    private var postConnectRefreshJob: Job? = null
     private var hostSwitchGeneration: Long = 0L
     private var connectivityHeartbeatJob: Job? = null
     private var streamErrorProbeJob: Job? = null
@@ -1379,6 +1380,12 @@ public class AntigravityCoreCoordinator(
         liveChatStreamInstanceUuidOverride = null
     }
 
+    internal suspend fun stopAndJoinLiveChatStream() {
+        val activeJob = liveChatStreamJob
+        stopLiveChatStream()
+        activeJob?.cancelAndJoin()
+    }
+
     private fun hasTerminalTurnOutcomeAfterLastUser(steps: List<CascadeStep>): Boolean =
         CascadeStep.hasTerminalTurnOutcome(steps)
 
@@ -2502,6 +2509,8 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun switchToRelayInstance(instance: RelayInstanceInfo) {
         hostSwitchGeneration += 1L
+        postConnectRefreshJob?.cancel()
+        postConnectRefreshJob = null
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = null
         connectionStore.switchToRelayInstance(instance)
@@ -2529,11 +2538,20 @@ public class AntigravityCoreCoordinator(
         if (!connState.hasPairedBackend && !connState.isConnected) return
 
         val generation = ++hostSwitchGeneration
-        hostSwitchJob?.cancel()
+        val stalePostConnect = postConnectRefreshJob
+        postConnectRefreshJob = null
+        stalePostConnect?.cancel()
+        val staleHostSwitch = hostSwitchJob
+        staleHostSwitch?.cancel()
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = null
         hostSwitchJob = scope.launch {
             try {
+                stalePostConnect?.join()
+                staleHostSwitch?.join()
+                if (!isActive || hostSwitchGeneration != generation || !connectionStore.state.value.hasPairedBackend) {
+                    return@launch
+                }
                 val client = connectionStore.activeClient() ?: return@launch
                 if (targetScope is AgentsHostFilterScope.LocalHost &&
                     connState.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
@@ -2582,6 +2600,11 @@ public class AntigravityCoreCoordinator(
                 // Best-effort scoped refresh; offline hosts preserve their cached shards and status.
             }
         }
+    }
+
+    internal suspend fun awaitPendingHostScopeJobs() {
+        postConnectRefreshJob?.join()
+        hostSwitchJob?.join()
     }
 
     private fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
@@ -3184,6 +3207,9 @@ public class AntigravityCoreCoordinator(
         hostSwitchGeneration += 1L
         outboxAutoReplayJob?.cancel()
         outboxAutoReplayJob = null
+        val activePostConnect = postConnectRefreshJob
+        postConnectRefreshJob = null
+        activePostConnect?.cancelAndJoin()
         val activeHostSwitch = hostSwitchJob
         hostSwitchJob = null
         activeHostSwitch?.cancelAndJoin()
@@ -3212,6 +3238,8 @@ public class AntigravityCoreCoordinator(
         hostSwitchGeneration += 1L
         outboxAutoReplayJob?.cancel()
         outboxAutoReplayJob = null
+        postConnectRefreshJob?.cancel()
+        postConnectRefreshJob = null
         hostSwitchJob?.cancel()
         hostSwitchJob = null
         stopForegroundConnectivityLoop()
@@ -3561,14 +3589,18 @@ public class AntigravityCoreCoordinator(
                 (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty() && handshake.workspaces.isEmpty()))
             ) {
                 val activeScope = connectionStore.state.value.selectedHostScope
-                scope.launch {
+                val generation = hostSwitchGeneration
+                postConnectRefreshJob?.cancel()
+                postConnectRefreshJob = scope.launch {
                     try {
+                        if (!isActive || hostSwitchGeneration != generation) return@launch
                         val synced = conversationSyncStore.refreshWorkspacesAndSummaries(
                             client = client,
                             host = host,
                             hostScope = activeScope,
                             skipRelayListRefresh = true,
                         )
+                        if (!isActive || hostSwitchGeneration != generation) return@launch
                         val liveScope = connectionStore.state.value.selectedHostScope
                         if (synced.availableRelayInstances.isNotEmpty()) {
                             connectionStore.syncRelayInstances(
@@ -3602,7 +3634,7 @@ public class AntigravityCoreCoordinator(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
+                        if (hostSwitchGeneration == generation && ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
                             connectionStore.markInstanceOffline(
                                 instanceUuid = host.instanceId,
                                 errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),

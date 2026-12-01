@@ -3592,12 +3592,8 @@ class CoreDomainStoreTest {
             // 1. Cloud state sync (`AntigravityCloud` scope) retries 3 times (4 total attempts),
             //    makes 0 Desktop Relay calls, surfaces sync error text, and recovers on user pull-to-refresh!
             coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
-            // Let post-connect hydration & selectHostScope's async refresh settle before measuring isolated pull-to-refresh
-            for (i in 0 until 40) {
-                if (!coordinator.syncState.value.isRefreshing && stateLock.withLock { listAttempts } >= 8) break
-                delay(20L)
-            }
-            delay(50L)
+            // Deterministically wait for cancelled post-connect refresh and selectHostScope's async refresh to finish
+            coordinator.awaitPendingHostScopeJobs()
             stateLock.withLock { listAttempts = 0 }
             coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
             assertEquals(4, stateLock.withLock { listAttempts }, "ListConversations must run 1 initial + 3 retries = 4 attempts")
@@ -3639,7 +3635,7 @@ class CoreDomainStoreTest {
             assertNotNull(retriedSend)
             assertTrue(retriedSend.dispatchedLive)
             assertEquals(cloudCid, retriedSend.resolvedCascadeId)
-            coordinator.stopLiveChatStream()
+            coordinator.stopAndJoinLiveChatStream()
 
             // 3. Cloud pull messages (`forceSyncSteps`) fails 4 times (1 + 3 retries), surfaces `stepLoadErrorText`
             //    even though optimistic user bubble exists, makes 0 Desktop Relay calls, and manual re-pull succeeds!
