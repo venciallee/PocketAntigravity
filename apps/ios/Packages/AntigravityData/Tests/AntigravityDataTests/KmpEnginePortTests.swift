@@ -1529,7 +1529,7 @@ final class KmpEnginePortTests: XCTestCase {
         let darkRayUuid = "dark-ray-uuid-v2"
         let macMiniUuid = "mac-mini-uuid-v2"
         let vencialUuid = "venciallee-uuid-v2"
-        let cascadeId = "cas-live-status-check"
+        let cascadeId = "relay-live-status-check-1"
 
         let initialInstances = [
             RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected),
