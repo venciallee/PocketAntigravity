@@ -225,6 +225,9 @@ fun CascadeChatScreen(
     val activePermissionPreset = settingsState.permissionPresetFor(isRemote = resolvedIsCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
+    LaunchedEffect(activeCascadeId) {
+        voiceController.stopRecording()
+    }
 
     Scaffold(
         modifier = modifier
@@ -513,10 +516,8 @@ fun CascadeChatScreen(
                 ChatComposerCard(
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
+                        voiceController.handleUserDraftChanged(updated)
                         coordinator.chatStore.setDraftInputText(updated)
-                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                            voiceController.clearError()
-                        }
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
