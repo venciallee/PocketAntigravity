@@ -208,7 +208,7 @@ public struct WatchSessionsListView: View {
             Text("No active agents")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(WatchTheme.inkPrimary)
-            Text("Open AG Pocket on iPhone to sync hosts and sessions.")
+            Text("Open Pocket AGY on iPhone to sync hosts and sessions.")
                 .font(.system(size: 12))
                 .foregroundStyle(WatchTheme.inkSecondary)
             Button {

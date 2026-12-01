@@ -1,6 +1,6 @@
 <div align="center">
 
-# AG Pocket (`PocketAntigravity`)
+# Pocket AGY (`PocketAntigravity`)
 
 **Native iOS, Apple Watch & Android Client for Google Antigravity Remote Control**
 
@@ -16,7 +16,7 @@
 
 ## 1. What Is This Project?
 
-**AG Pocket (`PocketAntigravity`)** is an open-source **native iOS, Apple Watch, and Android client** for **Google Antigravity**, enabling **one-tap pairing and real-time remote control** of your Antigravity PC / Desktop and Cloud agent sessions straight from your phone or wrist. Built with 100% native UI (Swift 6 SwiftUI/UIKit on iOS & watchOS and Kotlin Jetpack Compose Material 3 on Android) backed by a shared Kotlin Multiplatform (KMP) protocol & domain core, it speaks directly to Antigravity's `LanguageServerService` with zero web-bundle overhead.
+**Pocket AGY (`PocketAntigravity`)** is an open-source **native iOS, Apple Watch, and Android client** for **Google Antigravity**, enabling **one-tap pairing and real-time remote control** of your Antigravity PC / Desktop and Cloud agent sessions straight from your phone or wrist. Built with 100% native UI (Swift 6 SwiftUI/UIKit on iOS & watchOS and Kotlin Jetpack Compose Material 3 on Android) backed by a shared Kotlin Multiplatform (KMP) protocol & domain core, it speaks directly to Antigravity's `LanguageServerService` with zero web-bundle overhead.
 
 ---
 
@@ -238,10 +238,10 @@ This project is open-sourced under the **[MIT License](LICENSE)**. You are free 
 ### Original Creation & Copyright Declaration
 
 - **Copyright © 2026 PocketAntigravity Contributors.**
-- All client source code, multiplatform architecture, protocol implementations, companion scripts, diagrams, and the original 7-segment Orbital Terminal app icon (**`AG Pocket`**, [`scripts/assets/ag-pocket-original-icon.svg`](scripts/assets/ag-pocket-original-icon.svg)) are **100% original works** authored by the creator and contributors of this repository.
+- All client source code, multiplatform architecture, protocol implementations, companion scripts, diagrams, and the original 7-segment Orbital Terminal app icon (**`Pocket AGY`**, [`scripts/assets/ag-pocket-original-icon.svg`](scripts/assets/ag-pocket-original-icon.svg)) are **100% original works** authored by the creator and contributors of this repository.
 - This repository contains **zero** official Google graphic assets, icons, or proprietary brand files, designed for full compliance with Apple App Store Review Guidelines 5.2.2 and 4.1.
 
 ### Unofficial Companion & Trademark Disclaimer
 
-- **AG Pocket (`PocketAntigravity`)** is an independent, unofficial third-party companion client. It is **not** affiliated with, endorsed by, sponsored by, or officially connected to **Google LLC**.
+- **Pocket AGY (`PocketAntigravity`)** is an independent, unofficial third-party companion client. It is **not** affiliated with, endorsed by, sponsored by, or officially connected to **Google LLC**.
 - *"Google"*, *"Gemini"*, *"Google Antigravity"*, and *"Antigravity"* are trademarks of **Google LLC**, referenced solely under nominative fair use to describe protocol interoperability with user-managed Antigravity environments (see [`NOTICE`](NOTICE)).
