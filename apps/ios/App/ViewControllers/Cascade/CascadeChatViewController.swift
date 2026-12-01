@@ -14,7 +14,7 @@ public struct CascadeChatViewController: View {
     @State private var hasSettledInitialScroll: Bool = false
     @State private var anchoredCascadeId: String? = nil
     @State private var olderMessagesLoadTask: Task<Void, Never>?
-    @State private var streamingScrollSettleTask: Task<Void, Never>?
+    @State private var streamingFollowSettleTask: Task<Void, Never>?
     @State private var isContentOccludedBelowComposer: Bool = false
     @State private var isUserScrolling: Bool = false
 
@@ -430,19 +430,20 @@ public struct CascadeChatViewController: View {
                                   hasSettledInitialScroll,
                                   !isUserScrolling,
                                   store.isAutoScrollPinnedToBottom else { return }
-                            let targetCid = store.activeCascadeId
+                            let targetCascadeId = store.activeCascadeId
                             withAnimation(.easeOut(duration: 0.2)) {
                                 scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                             }
-                            streamingScrollSettleTask?.cancel()
-                            streamingScrollSettleTask = Task { @MainActor in
-                                // Newly streamed multi-line LazyVStack Markdown bubbles can expand
-                                // intrinsic height 1–2 layout passes after arrival; keep pinned users
-                                // cleanly at the bottom without falsely showing btn-scroll-to-bottom.
-                                for delayMs in [140, 260] {
+                            streamingFollowSettleTask?.cancel()
+                            streamingFollowSettleTask = Task { @MainActor in
+                                // Newly appended variable-height LazyVStack Markdown cells can expand
+                                // contentSize.height across 1-3 layout passes after scrollTo. Re-snap
+                                // without animation while still occluded and pinned, yielding immediately
+                                // if the user starts scrolling.
+                                for delayMs in [80, 200, 400, 700] {
                                     try? await Task.sleep(for: .milliseconds(delayMs))
                                     guard !Task.isCancelled,
-                                          store.activeCascadeId == targetCid,
+                                          store.activeCascadeId == targetCascadeId,
                                           !isUserScrolling,
                                           store.isAutoScrollPinnedToBottom else {
                                         return
@@ -453,16 +454,14 @@ public struct CascadeChatViewController: View {
                                         withTransaction(transaction) {
                                             scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                                         }
-                                    } else {
-                                        return
                                     }
                                 }
                             }
                         }
                         .onChange(of: isUserScrolling) { _, userDriving in
                             if userDriving {
-                                streamingScrollSettleTask?.cancel()
-                                streamingScrollSettleTask = nil
+                                streamingFollowSettleTask?.cancel()
+                                streamingFollowSettleTask = nil
                             }
                         }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
@@ -496,8 +495,8 @@ public struct CascadeChatViewController: View {
                 ) {
                     olderMessagesLoadTask?.cancel()
                     olderMessagesLoadTask = nil
-                    streamingScrollSettleTask?.cancel()
-                    streamingScrollSettleTask = nil
+                    streamingFollowSettleTask?.cancel()
+                    streamingFollowSettleTask = nil
                     isLoadingOlderMessages = false
                     store.isAutoScrollPinnedToBottom = true
                 }
@@ -611,8 +610,8 @@ public struct CascadeChatViewController: View {
             isTurnStopped = false
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
-            streamingScrollSettleTask?.cancel()
-            streamingScrollSettleTask = nil
+            streamingFollowSettleTask?.cancel()
+            streamingFollowSettleTask = nil
             isLoadingOlderMessages = false
             visibleTailLimit = 60
             isUserScrolling = false
@@ -642,8 +641,8 @@ public struct CascadeChatViewController: View {
         .onDisappear {
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
-            streamingScrollSettleTask?.cancel()
-            streamingScrollSettleTask = nil
+            streamingFollowSettleTask?.cancel()
+            streamingFollowSettleTask = nil
             isLoadingOlderMessages = false
             if case .cascadeChat = store.activeRoute {
                 return

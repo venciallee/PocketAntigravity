@@ -117,7 +117,7 @@ private fun AntigravityGlanceWidgetContent(
             .padding(14.dp),
     ) {
         Text(
-            text = "AG Pocket · $runningCount running · $waitingCount needs you",
+            text = "Pocket AGY · $runningCount running · $waitingCount needs you",
             style = TextStyle(
                 color = ColorProvider(inkSecondary),
                 fontSize = 11.sp,

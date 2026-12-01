@@ -656,6 +656,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
     }
 
     @Test
@@ -669,6 +670,7 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-welcome-scan-qr").performClick()
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
