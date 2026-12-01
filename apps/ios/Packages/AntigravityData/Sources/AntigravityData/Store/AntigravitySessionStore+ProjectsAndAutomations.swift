@@ -214,6 +214,7 @@ extension AntigravitySessionStore {
             )
             summaries = nextSummaries
         }
+        cancelActiveStepSyncAndResetLoading()
         stepsByCascadeId[optimisticId] = []
         recentlyCreatedCascadeExpiryById[optimisticId] = Date().addingTimeInterval(120)
         if isCloudProj {
@@ -1517,10 +1518,7 @@ extension AntigravitySessionStore {
             return projects.first(where: { $0.id == targetSlug || $0.name == targetSlug })?.workspaceUri ?? ""
         }()
 
-        stepPollingTask?.cancel()
-        stepPollingTask = nil
-        isLoadingSteps = false
-        stepLoadErrorText = nil
+        cancelActiveStepSyncAndResetLoading()
 
         pendingDraftConversation = PendingDraftConversation(
             title: "New Automation",

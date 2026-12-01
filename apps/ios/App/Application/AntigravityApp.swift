@@ -182,11 +182,15 @@ public struct AntigravityApp: App {
             LiveActivityCoordinator.shared.setAppForeground(true, store: store)
             applyUIKitWindowInterfaceStyle(resolvedColorScheme)
             if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
-                if (store.stepsByCascadeId[cid] ?? []).isEmpty && !store.isLocallyCreatedEmptyCascade(cid) {
-                    store.isLoadingSteps = true
-                }
-                if !store.hasActiveStepSync(for: cid) {
-                    store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: (store.stepsByCascadeId[cid] ?? []).isEmpty)
+                if store.isUnsentLocalNewConversation(cid) {
+                    store.isLoadingSteps = false
+                } else {
+                    if (store.stepsByCascadeId[cid] ?? []).isEmpty {
+                        store.isLoadingSteps = true
+                    }
+                    if !store.hasActiveStepSync(for: cid) {
+                        store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: (store.stepsByCascadeId[cid] ?? []).isEmpty)
+                    }
                 }
             }
             guard store.isNetworkingSuspended
