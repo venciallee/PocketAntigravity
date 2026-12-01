@@ -204,6 +204,7 @@ public struct AntigravityScrollToBottomButton: View {
 public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
     public var threshold: CGFloat
     @Binding public var isOccluded: Bool
+    public var isUserScrolling: Binding<Bool>?
     public var onUserScrollPinChange: ((Bool) -> Void)?
 
     @State private var isUserDrivingScroll: Bool = false
@@ -211,10 +212,12 @@ public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
     public init(
         threshold: CGFloat = AntigravityScrollOcclusionMetrics.defaultOcclusionThreshold,
         isOccluded: Binding<Bool>,
+        isUserScrolling: Binding<Bool>? = nil,
         onUserScrollPinChange: ((Bool) -> Void)? = nil
     ) {
         self.threshold = threshold
         self._isOccluded = isOccluded
+        self.isUserScrolling = isUserScrolling
         self.onUserScrollPinChange = onUserScrollPinChange
     }
 
@@ -225,6 +228,9 @@ public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
                     || newPhase == .interacting
                     || newPhase == .decelerating
                 isUserDrivingScroll = userDriven
+                if let isUserScrolling, isUserScrolling.wrappedValue != userDriven {
+                    isUserScrolling.wrappedValue = userDriven
+                }
                 if userDriven && isOccluded {
                     onUserScrollPinChange?(false)
                 }
@@ -299,10 +305,95 @@ public struct AntigravityScrollToBottomOverlayModifier: ViewModifier {
     }
 }
 
-/// Stateful overlay modifier bound to an iOS 18+ `ScrollPosition`.
-/// Performs a smooth primary scroll to `.bottom` and, if variable-height `LazyVStack` rows expand
-/// `contentSize.height` while materializing mid-scroll, automatically settles to the true bottom
-/// edge while immediately yielding if the user grabs the scroll view.
+/// Stateful overlay modifier bound to a `ScrollViewProxy` + concrete bottom anchor ID inside a
+/// `ScrollView` / `LazyVStack`.
+///
+/// Using view-identity scrolling (`scrollProxy.scrollTo(bottomAnchorId, anchor: .bottom)`) instead of
+/// `ScrollPosition.scrollTo(edge: .bottom)` guarantees SwiftUI materializes the bottom anchor and
+/// surrounding `LazyVStack` cells — preventing the iOS 18+ blank/white-viewport virtualization bug
+/// where edge-based scrolling overshoots estimated `LazyVStack` heights when jumping across history.
+private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>: ViewModifier {
+    var isVisible: Bool
+    var scrollProxy: ScrollViewProxy
+    var bottomAnchorId: AnchorID
+    var isUserScrolling: Bool
+    var bottomPadding: CGFloat
+    var systemImage: String
+    var accessibilityLabel: String
+    var accessibilityIdentifier: String
+    var isAnimated: Bool
+    var onBeforeScrollToBottom: (() -> Void)?
+
+    @State private var settleTask: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .antigravityScrollToBottomOverlay(
+                isVisible: isVisible,
+                bottomPadding: bottomPadding,
+                systemImage: systemImage,
+                accessibilityLabel: accessibilityLabel,
+                accessibilityIdentifier: accessibilityIdentifier,
+                isAnimated: isAnimated
+            ) {
+                triggerScrollToBottom()
+            }
+            .onChange(of: isVisible) { _, visible in
+                if !visible {
+                    settleTask?.cancel()
+                    settleTask = nil
+                }
+            }
+            .onChange(of: isUserScrolling) { _, userDriving in
+                if userDriving {
+                    settleTask?.cancel()
+                    settleTask = nil
+                }
+            }
+            .onDisappear {
+                settleTask?.cancel()
+                settleTask = nil
+            }
+    }
+
+    @MainActor
+    private func scrollToAnchor(animated: Bool, duration: Double) {
+        if animated {
+            withAnimation(.easeOut(duration: duration)) {
+                scrollProxy.scrollTo(bottomAnchorId, anchor: .bottom)
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollProxy.scrollTo(bottomAnchorId, anchor: .bottom)
+            }
+        }
+    }
+
+    @MainActor
+    private func triggerScrollToBottom() {
+        onBeforeScrollToBottom?()
+        settleTask?.cancel()
+        settleTask = Task { @MainActor in
+            scrollToAnchor(animated: isAnimated, duration: 0.24)
+
+            // If variable-height LazyVStack cells expanded mid-scroll and content remains occluded
+            // below the composer, perform up to 2 bounded settle passes while yielding immediately
+            // if the user touches/drags the scroll view.
+            for attempt in 0..<2 {
+                let delayMs: Int = attempt == 0 ? 280 : 180
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, isVisible, !isUserScrolling else {
+                    return
+                }
+                scrollToAnchor(animated: isAnimated && attempt == 0, duration: 0.16)
+            }
+        }
+    }
+}
+
+/// Stateful overlay modifier bound to an iOS 18+ `ScrollPosition` (best suited for non-lazy stacks or `List`).
 private struct AntigravityScrollPositionToBottomOverlayModifier: ViewModifier {
     var isVisible: Bool
     @Binding var scrollPosition: ScrollPosition
@@ -331,8 +422,6 @@ private struct AntigravityScrollPositionToBottomOverlayModifier: ViewModifier {
                 if !visible {
                     settleTask?.cancel()
                     settleTask = nil
-                } else if scrollPosition.edge == .bottom {
-                    scrollPosition = ScrollPosition()
                 }
             }
             .onChange(of: scrollPosition.isPositionedByUser) { _, userDriven in
@@ -352,11 +441,6 @@ private struct AntigravityScrollPositionToBottomOverlayModifier: ViewModifier {
         onBeforeScrollToBottom?()
         settleTask?.cancel()
         settleTask = Task { @MainActor in
-            if scrollPosition.edge == .bottom {
-                scrollPosition = ScrollPosition()
-                await Task.yield()
-            }
-            guard !Task.isCancelled else { return }
             if isAnimated {
                 withAnimation(.easeOut(duration: 0.25)) {
                     scrollPosition.scrollTo(edge: .bottom)
@@ -365,18 +449,13 @@ private struct AntigravityScrollPositionToBottomOverlayModifier: ViewModifier {
                 scrollPosition.scrollTo(edge: .bottom)
             }
 
-            for attempt in 0..<3 {
+            for attempt in 0..<2 {
                 let delayMs: Int = attempt == 0 ? 280 : 180
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled, isVisible, !scrollPosition.isPositionedByUser else {
                     return
                 }
-                scrollPosition = ScrollPosition()
-                await Task.yield()
-                guard !Task.isCancelled, isVisible, !scrollPosition.isPositionedByUser else {
-                    return
-                }
-                if isAnimated && attempt < 2 {
+                if isAnimated && attempt == 0 {
                     withAnimation(.easeOut(duration: 0.16)) {
                         scrollPosition.scrollTo(edge: .bottom)
                     }
@@ -394,12 +473,14 @@ public extension View {
     func antigravityTrackBottomOcclusion(
         threshold: CGFloat = AntigravityScrollOcclusionMetrics.defaultOcclusionThreshold,
         isOccluded: Binding<Bool>,
+        isUserScrolling: Binding<Bool>? = nil,
         onUserScrollPinChange: ((Bool) -> Void)? = nil
     ) -> some View {
         modifier(
             AntigravityBottomOcclusionTrackerModifier(
                 threshold: threshold,
                 isOccluded: isOccluded,
+                isUserScrolling: isUserScrolling,
                 onUserScrollPinChange: onUserScrollPinChange
             )
         )
@@ -429,8 +510,38 @@ public extension View {
         )
     }
 
-    /// Convenience overload bound directly to an iOS 18+ `ScrollPosition`, scrolling reliably to
-    /// the true `.bottom` edge even inside a `LazyVStack` with unrealized variable-height tail items.
+    /// Preferred overload for `ScrollViewReader` + `LazyVStack` chat timelines.
+    /// Scrolls to a concrete bottom anchor view inside the stack so `LazyVStack` always materializes
+    /// tail rows without overshooting into a blank viewport.
+    func antigravityScrollToBottomOverlay<AnchorID: Hashable & Sendable>(
+        isVisible: Bool,
+        scrollProxy: ScrollViewProxy,
+        bottomAnchorId: AnchorID,
+        isUserScrolling: Bool = false,
+        bottomPadding: CGFloat = 12,
+        systemImage: String = "arrow.down",
+        accessibilityLabel: String = "Scroll to bottom",
+        accessibilityIdentifier: String = "btn-scroll-to-bottom",
+        isAnimated: Bool = true,
+        onBeforeScrollToBottom: (() -> Void)? = nil
+    ) -> some View {
+        modifier(
+            AntigravityScrollProxyToBottomOverlayModifier(
+                isVisible: isVisible,
+                scrollProxy: scrollProxy,
+                bottomAnchorId: bottomAnchorId,
+                isUserScrolling: isUserScrolling,
+                bottomPadding: bottomPadding,
+                systemImage: systemImage,
+                accessibilityLabel: accessibilityLabel,
+                accessibilityIdentifier: accessibilityIdentifier,
+                isAnimated: isAnimated,
+                onBeforeScrollToBottom: onBeforeScrollToBottom
+            )
+        )
+    }
+
+    /// Convenience overload bound directly to an iOS 18+ `ScrollPosition` (for non-lazy stacks or `List`).
     func antigravityScrollToBottomOverlay(
         isVisible: Bool,
         scrollPosition: Binding<ScrollPosition>,
