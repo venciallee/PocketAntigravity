@@ -542,7 +542,7 @@ def auto_detect_xcode_account_team() -> tuple[str, str]:
     if not team_meta:
         return "", ""
 
-    # Prefer an active Xcode Account team that already has a cached unexpired Development profile for AG Pocket.
+    # Prefer an active Xcode Account team that already has a cached unexpired Development profile for Pocket AGY.
     agpocket_profile_teams: set[str] = set()
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     for pdir in (

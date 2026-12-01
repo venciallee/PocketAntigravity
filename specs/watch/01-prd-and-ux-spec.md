@@ -1,4 +1,4 @@
-# AG Pocket Apple Watch — 产品需求与 watchOS UX 规范 (`W01`–`W08`, v1.1)
+# Pocket AGY Apple Watch — 产品需求与 watchOS UX 规范 (`W01`–`W08`, v1.1)
 
 - **状态**：Normative Spec（与 iOS `v2.0 / v2.33+` 伴侣端及 `AntigravityData` 保持一致）
 - **目标平台**：`watchOS 11.0+`（Xcode 16+ / Swift 6，单 Target 原生 SwiftUI App：`AGPocketWatch`）

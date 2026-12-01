@@ -1,4 +1,4 @@
-# Platform Support & Feature Status (`AG Pocket` / `PocketAntigravity`)
+# Platform Support & Feature Status (`Pocket AGY` / `PocketAntigravity`)
 
 > **Last updated**: Post-PR `#45` + Apple Watch (`watchOS 11+`) Companion implementation (`feat/apple-watch-companion`).
 >
