@@ -732,7 +732,7 @@ def run_interactive_e2e_suite(
         assert scene_port is not None
         return f"http://127.0.0.1:{scene_port}/scene/{state_id}?rpcPort={rpc_port}"
 
-    # TC-01: UE01_AGENTS_HOME New Conversation Home (Sidebar trigger, Host online, Needs approval banner, Cloud toggle)
+    # TC-01: UE01_AGENTS_HOME New Conversation Home (Sidebar trigger, Host online, Needs approval banner, Project/Branch bar)
     if should_run("TC-01"):
         assert page is not None
         page.goto(scene_url("UE01_AGENTS_HOME"), width=390, height=844, scale=3)
@@ -742,12 +742,9 @@ def run_interactive_e2e_suite(
         assert page.evaluate("document.body.dataset.sidebarOpened") == "true"
         page.click("[data-testid='banner-needs-approval']")
         assert page.evaluate("document.body.dataset.openedApprovalCascade") == "cas-rate-limiter"
-        assert page.evaluate("document.querySelector(\"[data-testid='composer-cloud-toggle']\").dataset.runtimeIcon") == "laptop"
-        page.click("[data-testid='composer-cloud-toggle']")
-        assert page.evaluate("document.body.dataset.cloudTarget") == "true"
-        assert page.evaluate("document.querySelector(\"[data-testid='composer-cloud-toggle']\").dataset.runtimeIcon") == "cloud"
+        assert page.evaluate("document.querySelector(\"[data-testid='composer-cloud-toggle']\") === null") is True
         assert page.evaluate("window.__AGY_AX_REPORT.overflowPx") == 0
-        cases.append({"id": "TC-01", "screen": "UE01_AGENTS_HOME", "passed": True, "detail": "New Conversation Home sidebar trigger, host online pill, Needs approval banner & local-computer/cloud runtime toggle verified (0px overflow)"})
+        cases.append({"id": "TC-01", "screen": "UE01_AGENTS_HOME", "passed": True, "detail": "New Conversation Home sidebar trigger, host online pill, Needs approval banner & clean project/branch bar verified (0px overflow)"})
 
     # TC-02: UE02_DISPLAY_OPTIONS inspect Sort popover, toggle Auto Pin, Mark All as Read & Reset
     if should_run("TC-02"):

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -746,7 +747,7 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
-    fun atc26_homeRuntimeIconShowsComputerForLocalProjectAndCloudForCloudProject() {
+    fun atc26_homeProjectPickerReflectsLocalAndCloudRuntimeWithoutRedundantToggle() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
             AntigravityAppRoot(
@@ -755,39 +756,21 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Default local project (ledger-svc) displays local computer runtime icon semantics
-        composeRule.onNode(
-            androidx.compose.ui.test.hasTestTag("home-cloud-toggle")
-                .and(androidx.compose.ui.test.hasContentDescription("Local runtime selected")),
-        ).assertIsDisplayed()
+        // Redundant top-right cloud/local toggle must not exist
+        assertEquals(0, composeRule.onAllNodesWithTag("home-cloud-toggle").fetchSemanticsNodes().size)
 
-        // Selecting a cloud project switches the runtime icon to Cloud
+        // Default local project (ledger-svc) displays local project icon semantics
+        composeRule.onNodeWithContentDescription("Local project", useUnmergedTree = true).assertIsDisplayed()
+
+        // Selecting a cloud project switches the project picker icon to Cloud
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
-        composeRule.onNode(
-            androidx.compose.ui.test.hasTestTag("home-cloud-toggle")
-                .and(androidx.compose.ui.test.hasContentDescription("Cloud runtime selected")),
-        ).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Cloud project", useUnmergedTree = true).assertIsDisplayed()
 
-        // Switching back to a local project restores the local computer runtime icon
+        // Switching back to a local project restores the local project icon
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-ledger-svc").performClick()
-        composeRule.onNode(
-            androidx.compose.ui.test.hasTestTag("home-cloud-toggle")
-                .and(androidx.compose.ui.test.hasContentDescription("Local runtime selected")),
-        ).assertIsDisplayed()
-
-        // Tapping the runtime toggle directly switches between Cloud and Local computer
-        composeRule.onNodeWithTag("home-cloud-toggle").performClick()
-        composeRule.onNode(
-            androidx.compose.ui.test.hasTestTag("home-cloud-toggle")
-                .and(androidx.compose.ui.test.hasContentDescription("Cloud runtime selected")),
-        ).assertIsDisplayed()
-        composeRule.onNodeWithTag("home-cloud-toggle").performClick()
-        composeRule.onNode(
-            androidx.compose.ui.test.hasTestTag("home-cloud-toggle")
-                .and(androidx.compose.ui.test.hasContentDescription("Local runtime selected")),
-        ).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Local project", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -1334,8 +1317,9 @@ class AndroidInteractiveE2eTest {
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
         composeRule.onNodeWithText("Auto", useUnmergedTree = true).assertIsDisplayed()
 
-        // 2. Switching Home runtime toggle to Cloud opens Remote Permissions (no Auto) and isolates remote preset
-        composeRule.onNodeWithTag("home-cloud-toggle").performClick()
+        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote preset
+        composeRule.onNodeWithTag("home-project-picker").performClick()
+        composeRule.onNodeWithTag("home-project-option-web-console").performClick()
         composeRule.onNodeWithText("Turbo", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
