@@ -319,7 +319,7 @@ public struct AntigravityRootContainerView: View {
                     .ignoresSafeArea()
                     .opacity(clampedProgress)
                     .contentShape(Rectangle())
-                    .allowsHitTesting(clampedProgress > 0.01)
+                    .allowsHitTesting((store.isSidebarPresented || isDraggingDrawer) && clampedProgress > 0.01)
                     .onTapGesture {
                         closeSidebarDrawer()
                     }
@@ -334,23 +334,23 @@ public struct AntigravityRootContainerView: View {
                         closeSidebarDrawer()
                     },
                     onNewConversation: {
-                        closeSidebarDrawer()
+                        closeSidebarDrawer(immediate: true)
                         navigationPath.removeAll()
                         selectedTab = .agents
                         store.activeRoute = .tabRoot
                     },
                     onOpenAutomations: {
-                        closeSidebarDrawer()
+                        closeSidebarDrawer(immediate: true)
                         navigationPath.removeAll()
                         selectedTab = .automations
                         store.activeRoute = .tabRoot
                     },
                     onOpenCustomizations: {
-                        closeSidebarDrawer()
+                        closeSidebarDrawer(immediate: true)
                         store.activeRoute = .rulesAndSkills
                     },
                     onOpenSettings: {
-                        closeSidebarDrawer()
+                        closeSidebarDrawer(immediate: true)
                         navigationPath.removeAll()
                         selectedTab = .settings
                         store.activeRoute = .pairingSettings
@@ -362,18 +362,18 @@ public struct AntigravityRootContainerView: View {
                         activeModalSheet = .createProject
                     },
                     onSelectProject: { slug in
-                        closeSidebarDrawer()
+                        closeSidebarDrawer(immediate: true)
                         navigationPath.removeAll()
                         selectedTab = .agents
                         store.selectProject(slug)
                     },
                     onOpenProjectCustomizations: { slug in
-                        closeSidebarDrawer()
+                        closeSidebarDrawer(immediate: true)
                         store.selectProject(slug)
                         store.activeRoute = .rulesAndSkills
                     },
                     onOpenConversation: { convId in
-                        closeSidebarDrawer()
+                        closeSidebarDrawer(immediate: true)
                         selectedTab = .agents
                         openOrCreateConversation(convId, defaultProjectSlug: store.selectedProjectId)
                     }
@@ -382,7 +382,7 @@ public struct AntigravityRootContainerView: View {
                 .frame(maxHeight: .infinity)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .offset(x: dragOffsetX)
-                .allowsHitTesting(clampedProgress > 0.01)
+                .allowsHitTesting((store.isSidebarPresented || isDraggingDrawer) && clampedProgress > 0.01)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("sidebar-drawer-panel")
                 .transition(.offset(x: slideOriginX))
@@ -622,12 +622,22 @@ public struct AntigravityRootContainerView: View {
         animateDrawerOpen(fromCurrentProgress: drawerMounted)
     }
 
-    private func closeSidebarDrawer() {
+    private func closeSidebarDrawer(immediate: Bool = false) {
         dismissKeyboard()
         if store.isSidebarPresented {
             store.isSidebarPresented = false
         }
-        animateDrawerClosed()
+        if immediate {
+            drawerAnimationGeneration &+= 1
+            var unmountTransaction = Transaction()
+            unmountTransaction.disablesAnimations = true
+            withTransaction(unmountTransaction) {
+                drawerMounted = false
+                visualDrawerProgress = 0.0
+            }
+        } else {
+            animateDrawerClosed()
+        }
     }
 
     private func animateDrawerOpen(fromCurrentProgress: Bool) {
@@ -654,18 +664,12 @@ public struct AntigravityRootContainerView: View {
         drawerAnimationGeneration &+= 1
         let gen = drawerAnimationGeneration
         guard drawerMounted else { return }
-        if visualDrawerProgress >= 0.999 {
-            withAnimation(.spring(duration: 0.28, bounce: 0.0)) {
-                drawerMounted = false
-            }
-            return
-        }
         if visualDrawerProgress <= 0.001 {
             var unmountTransaction = Transaction()
             unmountTransaction.disablesAnimations = true
             withTransaction(unmountTransaction) {
                 drawerMounted = false
-                visualDrawerProgress = 1.0
+                visualDrawerProgress = 0.0
             }
             return
         }
@@ -677,20 +681,20 @@ public struct AntigravityRootContainerView: View {
                 unmountTransaction.disablesAnimations = true
                 withTransaction(unmountTransaction) {
                     drawerMounted = false
-                    visualDrawerProgress = 1.0
+                    visualDrawerProgress = 0.0
                 }
             }
         }
         // Guaranteed fallback unmount if simultaneous NavigationStack / store mutations
         // interrupt the SwiftUI animation completion callback on iOS 18+.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(280))
             guard drawerAnimationGeneration == gen, !store.isSidebarPresented, !isDraggingDrawer, drawerMounted else { return }
             var unmountTransaction = Transaction()
             unmountTransaction.disablesAnimations = true
             withTransaction(unmountTransaction) {
                 drawerMounted = false
-                visualDrawerProgress = 1.0
+                visualDrawerProgress = 0.0
             }
         }
     }

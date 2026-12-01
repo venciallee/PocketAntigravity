@@ -89,6 +89,40 @@ extension AntigravitySessionStore {
         locallyCreatedEmptyCascadeIds.contains(cascadeId)
     }
 
+    /// Returns `true` ONLY for an unsent brand-new conversation created on this device
+    /// (empty draft ID, optimistic `cas-*` ID, or tracked in `locallyCreatedEmptyCascadeIds` with no optimistic send in flight).
+    /// Unlike `isBrandNewEmptyCascade(_:)`, this never matches unhydrated historical server conversations
+    /// whose `stepCount == 0` before `GetConversation` completes.
+    public func isUnsentLocalNewConversation(_ cascadeId: String) -> Bool {
+        if cascadeId.isEmpty {
+            return true
+        }
+        let withinOptimisticSend = optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false
+        if withinOptimisticSend {
+            return false
+        }
+        guard (stepsByCascadeId[cascadeId] ?? []).isEmpty else {
+            return false
+        }
+        if cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId) {
+            return true
+        }
+        return locallyCreatedEmptyCascadeIds.contains(cascadeId)
+    }
+
+    /// Cancels any active conversation step polling task and clears stale loading/error indicators.
+    internal func cancelActiveStepSyncAndResetLoading() {
+        stepPollingTask?.cancel()
+        stepPollingTask = nil
+        activeStepSyncCascadeId = nil
+        activeStepSyncPollsUntilIdle = false
+        isSleepingBetweenStepPolls = false
+        pendingStreamResyncCascadeId = nil
+        stepSyncGeneration &+= 1
+        isLoadingSteps = false
+        stepLoadErrorText = nil
+    }
+
     /// Returns `true` when `cascadeId` is a brand-new local/unsynced empty conversation (rather than an
     /// existing historical conversation whose steps failed or returned empty).
     public func isBrandNewEmptyCascade(_ cascadeId: String) -> Bool {
@@ -1513,6 +1547,10 @@ extension AntigravitySessionStore {
         unreadStreamingStepCount = 0
         isAutoScrollPinnedToBottom = true
         if hasPairedBackend || isLiveBackendConnected {
+            if isUnsentLocalNewConversation(cascadeId) {
+                cancelActiveStepSyncAndResetLoading()
+                return
+            }
             let selectedSummary = summaries.first(where: { $0.cascadeId == cascadeId })
             if shouldSyncViewedAnnotation,
                !isVerificationMode,
@@ -1534,6 +1572,8 @@ extension AntigravitySessionStore {
                 }
             }
             syncStepsForCascade(cascadeId, pollUntilIdle: true)
+        } else {
+            cancelActiveStepSyncAndResetLoading()
         }
     }
 

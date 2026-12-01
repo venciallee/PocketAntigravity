@@ -1208,7 +1208,7 @@ extension AntigravitySessionStore {
            stepPollingTask != nil,
            activeStepSyncCascadeId == cascadeId {
             if !forceRefresh {
-                if isLocallyEmpty && !locallyCreatedEmptyCascadeIds.contains(cascadeId) {
+                if isLocallyEmpty && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if pollUntilIdle {
@@ -1222,7 +1222,7 @@ extension AntigravitySessionStore {
                 // (e.g. KMP `applyHydratedStepsMetadata` emitting right before returning steps).
                 // Record a deferred re-check once the active iteration finishes.
                 pendingStreamResyncCascadeId = cascadeId
-                if isLocallyEmpty && !locallyCreatedEmptyCascadeIds.contains(cascadeId) {
+                if isLocallyEmpty && !isUnsentLocalNewConversation(cascadeId) {
                     isLoadingSteps = true
                 }
                 if pollUntilIdle {
@@ -1265,8 +1265,7 @@ extension AntigravitySessionStore {
         })
         let initialSummaryIsCloud = resolveEffectiveCloudRuntime(for: cascadeId, summary: initialSummary)
         let withinInitialOptimisticSend = (optimisticActiveUntilByCascadeId[cascadeId].map { $0 > Date() } ?? false)
-        let isBrandNewEmptySession = locallyCreatedEmptyCascadeIds.contains(cascadeId)
-            && !withinInitialOptimisticSend
+        let isBrandNewEmptySession = isUnsentLocalNewConversation(cascadeId)
         let summaryHostOnline = isSummaryHostOnline(initialSummary)
         let isKnownOfflineLocal = hasPairedBackend
             && !summaryHostOnline
@@ -1293,9 +1292,11 @@ extension AntigravitySessionStore {
             || canReachCloudViaKmp
         let storeRef = projectionStore
 
-        if isBrandNewEmptySession && isKnownOfflineTarget {
+        if isBrandNewEmptySession {
             isLoadingSteps = false
-            return
+            if isKnownOfflineTarget || !forceRefresh {
+                return
+            }
         }
 
         // Confirmed-offline peer Mac (while another Mac is online), iPhone no-network, or pre-handshake cold start:
@@ -1319,17 +1320,19 @@ extension AntigravitySessionStore {
                     }
                     let cached = await storeRef.loadProjectedSteps(cascadeId: cascadeId)
                     guard let self, !Task.isCancelled, self.stepSyncGeneration == generation else { return }
+                    let matchesActive = self.activeCascadeId == cascadeId
+                        || AntigravityCloudDetector.matchesCascadeIdentifier(self.activeCascadeId, cascadeId)
                     if !cached.isEmpty {
                         if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty {
                             self.stepsByCascadeId[cascadeId] = cached
                             self.harvestEmbedResources(from: cached)
                         }
                         self.applyHydratedMetadataIfNeeded(cascadeId: cascadeId, steps: cached, persist: false)
-                        if self.activeCascadeId == cascadeId {
+                        if matchesActive {
                             self.isLoadingSteps = false
                             self.stepLoadErrorText = nil
                         }
-                    } else if shouldNoteUncachedOffline && self.activeCascadeId == cascadeId {
+                    } else if shouldNoteUncachedOffline && matchesActive {
                         self.isLoadingSteps = false
                         if !self.isDeviceNetworkReachable {
                             self.stepLoadErrorText = "No internet connection and this conversation has not been cached on this device yet."
@@ -1341,7 +1344,7 @@ extension AntigravitySessionStore {
                     } else {
                         let stillConnecting = !self.isLiveBackendConnected
                             && (self.isConnectingToBackend || self.connectionLifecyclePhase == .connecting)
-                        if !stillConnecting && self.activeCascadeId == cascadeId {
+                        if !stillConnecting && matchesActive {
                             self.isLoadingSteps = false
                         }
                     }
@@ -1358,11 +1361,13 @@ extension AntigravitySessionStore {
             || initialSummary?.status == .pending
             || initialSummary?.status == .waiting
             || initialSummary?.status == .blocked
-        let needsHistoryBackfill = forceRefresh
-            || (!initialInMemorySteps.isEmpty
-                && initialKnownCount > initialInMemorySteps.count
-                && !isActiveRunSummary
-                && !withinInitialOptimisticSend)
+        let needsHistoryBackfill = !isBrandNewEmptySession && (
+            forceRefresh
+                || (!initialInMemorySteps.isEmpty
+                    && initialKnownCount > initialInMemorySteps.count
+                    && !isActiveRunSummary
+                    && !withinInitialOptimisticSend)
+        )
         if (initialInMemorySteps.isEmpty && !isBrandNewEmptySession) || needsHistoryBackfill {
             isLoadingSteps = true
         } else {
@@ -1395,7 +1400,8 @@ extension AntigravitySessionStore {
                         if self.pendingStreamResyncCascadeId == cascadeId {
                             self.pendingStreamResyncCascadeId = nil
                         }
-                        if self.activeCascadeId == cascadeId {
+                        if self.activeCascadeId == cascadeId
+                            || AntigravityCloudDetector.matchesCascadeIdentifier(self.activeCascadeId, cascadeId) {
                             self.isLoadingSteps = false
                         }
                         self.stepPollingTask = nil

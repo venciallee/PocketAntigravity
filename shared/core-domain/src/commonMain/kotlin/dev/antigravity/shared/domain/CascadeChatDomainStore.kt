@@ -131,13 +131,20 @@ public class CascadeChatDomainStore(
     private var nextSyncGeneration: Long = 0L
     private val syncedMarkersByCascadeId = MutableStateFlow<Map<String, SyncedTrajectoryMarker>>(emptyMap())
 
+    public fun isUnsentLocalNewConversation(cascadeId: String): Boolean {
+        if (cascadeId.isBlank()) return true
+        if (!isOptimisticLocalDraftId(cascadeId)) return false
+        return _state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()
+    }
+
     public fun setActiveCascade(cascadeId: String, markLoadingIfEmpty: Boolean = false) {
         onActiveCascadeChanged?.invoke(cascadeId)
         _state.update { prev ->
             val hasCachedSteps = !prev.stepsByCascadeId[cascadeId].isNullOrEmpty()
+            val isDraft = isOptimisticLocalDraftId(cascadeId)
             val nextLoading = when {
-                hasCachedSteps -> false
-                markLoadingIfEmpty && cascadeId.isNotBlank() && !isOptimisticLocalDraftId(cascadeId) -> true
+                hasCachedSteps || isDraft -> false
+                markLoadingIfEmpty && cascadeId.isNotBlank() -> true
                 else -> prev.activeCascadeId == cascadeId && prev.isLoadingSteps
             }
             val keepFailedSendError = prev.activeCascadeId == cascadeId &&
@@ -535,9 +542,10 @@ public class CascadeChatDomainStore(
                 prev
             } else {
                 val hasSteps = !prev.stepsByCascadeId[cascadeId].isNullOrEmpty()
+                val isDraft = isOptimisticLocalDraftId(cascadeId)
                 prev.copy(
-                    isLoadingSteps = if (isLoading) !hasSteps else false,
-                    stepLoadErrorText = if (isLoading) null else prev.stepLoadErrorText,
+                    isLoadingSteps = if (isLoading && !isDraft) !hasSteps else false,
+                    stepLoadErrorText = if (isLoading || isDraft) null else prev.stepLoadErrorText,
                 )
             }
         }
@@ -608,6 +616,10 @@ public class CascadeChatDomainStore(
         onPartialStatus: (suspend (CortexStepStatus?, Int?) -> Unit)? = null,
     ): List<CascadeStep> {
         if (cascadeId.isEmpty()) return emptyList()
+        if (isOptimisticLocalDraftId(cascadeId)) {
+            clearLoadingState(cascadeId)
+            return _state.value.stepsByCascadeId[cascadeId].orEmpty()
+        }
         val generation = fetchMutex.withLock {
             nextSyncGeneration += 1L
             val gen = nextSyncGeneration

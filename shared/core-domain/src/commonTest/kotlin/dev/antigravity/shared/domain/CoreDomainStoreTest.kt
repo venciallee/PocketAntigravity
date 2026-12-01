@@ -3159,6 +3159,99 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testNewLocalDraftNeverTriggersOrSticksLoadingStepsAcrossSyncAndForeground() = runTest {
+        withContext(Dispatchers.Default) {
+            val rpcCallPaths = mutableListOf<String>()
+            val engine = MockEngine { request ->
+                rpcCallPaths += request.url.encodedPath
+                respond(
+                    content = """{}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            val macHost = EsddVerificationFixtures.macHost
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = macHost,
+                knownHosts = listOf(macHost),
+                statusText = "Connected · MacBook Pro · 18ms",
+            )
+            coordinator.isVerificationMode = false
+
+            // 1. Simulate a historical conversation currently loading steps
+            val histId = "hist-slow-loading-1"
+            coordinator.chatStore.setActiveCascade(histId, markLoadingIfEmpty = true)
+            assertTrue(coordinator.chatState.value.isLoadingSteps)
+            assertFalse(coordinator.isUnsentLocalNewConversation(histId))
+
+            // 2. Creating a new local draft immediately clears isLoadingSteps
+            val draftId = coordinator.createLocalDraftConversation(
+                projectSlug = "cloud:venciallee/PocketAntigravity",
+                isCloud = true,
+            )
+            assertTrue(coordinator.isUnsentLocalNewConversation(draftId))
+            assertFalse(
+                coordinator.chatState.value.isLoadingSteps,
+                "Creating a new local draft must clear any previous conversation's isLoadingSteps",
+            )
+
+            // 3. Explicit setLoadingSteps / setActiveCascade(markLoadingIfEmpty=true) / syncSteps / forceSyncSteps must never turn loading back on
+            coordinator.chatStore.setLoadingSteps(draftId, true)
+            assertFalse(coordinator.chatState.value.isLoadingSteps)
+
+            coordinator.chatStore.setActiveCascade(draftId, markLoadingIfEmpty = true)
+            assertFalse(coordinator.chatState.value.isLoadingSteps)
+
+            val synced = coordinator.syncSteps(draftId, knownStepCount = 0, isCloud = true)
+            assertTrue(synced.isEmpty())
+            assertFalse(coordinator.chatState.value.isLoadingSteps)
+
+            val forced = coordinator.forceSyncSteps(draftId, knownStepCount = 0, isCloud = true)
+            assertTrue(forced.isEmpty())
+            assertFalse(coordinator.chatState.value.isLoadingSteps)
+            assertTrue(
+                rpcCallPaths.isEmpty(),
+                "Syncing an unsent local draft must not issue any network RPCs, got: $rpcCallPaths",
+            )
+
+            // 4. Unhydrated historical server conversation (stepCount=0, needsTitleHydration=true) is NOT treated as an unsent local draft
+            val unhydratedCloudId = "v1/default/jetski_remote_agents_3p_devbox/unhydrated-hist-1"
+            coordinator.conversationSyncStore.upsertSummary(
+                CascadeSummary(
+                    cascadeId = unhydratedCloudId,
+                    title = "New Conversation",
+                    projectSlug = "cloud:venciallee/PocketAntigravity",
+                    workspaceUri = "cloud://venciallee/PocketAntigravity",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 0,
+                    isCloud = true,
+                    hasResolvedTitle = false,
+                ),
+            )
+            assertFalse(coordinator.isUnsentLocalNewConversation(unhydratedCloudId))
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testHistoryPrefixPreservedOnPartialTailSliceAndCloudZeroStepCountCacheReuse() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "v1/default/jetski_remote_agents_3p_devbox/cloud-cache-test"

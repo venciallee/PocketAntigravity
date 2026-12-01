@@ -135,6 +135,9 @@ public struct CascadeChatViewController: View {
         guard activePendingDraft == nil, !isStaticESDDFixtureView else { return false }
         guard store.hasPairedBackend || store.isLiveBackendConnected else { return false }
         if store.displayItems.isEmpty {
+            if store.isUnsentLocalNewConversation(store.activeCascadeId) {
+                return false
+            }
             return store.isLoadingSteps
                 || (!store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting))
         }
@@ -373,8 +376,16 @@ public struct CascadeChatViewController: View {
                             }
                         }
                     }
-                    .onChange(of: store.activeCascadeId) { _, _ in
+                    .onChange(of: store.activeCascadeId) { _, newCid in
                         hasAnchoredInitialBottomForCascadeId = ""
+                        if (store.hasPairedBackend || store.isLiveBackendConnected)
+                            && !newCid.isEmpty
+                            && (store.stepsByCascadeId[newCid] ?? []).isEmpty
+                            && !store.isUnsentLocalNewConversation(newCid)
+                            && !store.isBrandNewEmptyCascade(newCid)
+                            && !store.hasActiveStepSync(for: newCid) {
+                            store.syncStepsForCascade(newCid, pollUntilIdle: true, forceRefresh: false)
+                        }
                         DispatchQueue.main.async {
                             anchorInitialBottomIfNeeded(scrollProxy: scrollProxy)
                         }
@@ -388,6 +399,15 @@ public struct CascadeChatViewController: View {
                     .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                         if wasStreaming && !nowStreaming {
                             store.flushNextQueuedMessageIfIdle()
+                        }
+                    }
+                    .onChange(of: store.isLiveBackendConnected) { _, nowConnected in
+                        if nowConnected && !store.activeCascadeId.isEmpty
+                            && (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
+                            && !store.isUnsentLocalNewConversation(store.activeCascadeId)
+                            && !store.isBrandNewEmptyCascade(store.activeCascadeId)
+                            && !store.hasActiveStepSync(for: store.activeCascadeId) {
+                            store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: false)
                         }
                     }
 
@@ -510,11 +530,15 @@ public struct CascadeChatViewController: View {
                 && !store.activeCascadeId.isEmpty
                 && store.lastFailedSendByCascadeId[store.activeCascadeId] == nil
                 && !store.hasActiveStepSync(for: store.activeCascadeId) {
-                store.syncStepsForCascade(
-                    store.activeCascadeId,
-                    pollUntilIdle: true,
-                    forceRefresh: false
-                )
+                if store.isUnsentLocalNewConversation(store.activeCascadeId) {
+                    store.isLoadingSteps = false
+                } else {
+                    store.syncStepsForCascade(
+                        store.activeCascadeId,
+                        pollUntilIdle: true,
+                        forceRefresh: false
+                    )
+                }
             }
             if shouldAnimateLive {
                 try? await Task.sleep(for: .milliseconds(350))
