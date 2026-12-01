@@ -817,16 +817,23 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForNonExistence(scrollToBottomButton, timeout: 5),
             "Tapping btn-scroll-to-bottom must scroll back to bottom and dismiss the floating button"
         )
-        let latestReplyPredicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "第 4 轮回复完成", "第 4 轮回复完成")
-        let latestReplyAfterTap = app.descendants(matching: .any).matching(latestReplyPredicate).firstMatch
+        let replyPredicate = NSPredicate(
+            format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
+            "第 4 轮回复完成",
+            "第 4 轮回复完成"
+        )
+        let latestReplyAfterTap = app.descendants(matching: .any)
+            .matching(replyPredicate)
+            .firstMatch
+        let existsAfterTap = latestReplyAfterTap.waitForExistence(timeout: 5)
         XCTAssertTrue(
-            latestReplyAfterTap.waitForExistence(timeout: 5),
+            existsAfterTap,
             "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
         )
-        let replyFrame = latestReplyAfterTap.frame
+        let replyFrame = existsAfterTap ? latestReplyAfterTap.frame : .zero
         XCTAssertTrue(
-            replyFrame.height > 0 && replyFrame.maxY > 0 && replyFrame.minY < app.frame.height,
-            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (got \(replyFrame))"
+            existsAfterTap && replyFrame.height > 0 && replyFrame.maxY > 0 && replyFrame.minY < app.frame.height,
+            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (exists=\(existsAfterTap), got \(replyFrame))"
         )
 
         // Also reproduce scrolling up + tapping btn-scroll-to-bottom while the composer text field is focused (keyboard up)
@@ -1106,6 +1113,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             copyrightCard.waitForExistence(timeout: 5),
             "Settings screen must render card-about-copyright"
+        )
+        XCTAssertTrue(
+            waitForTextContaining("Pocket AGY", in: app, timeout: 5),
+            "Settings screen must display Pocket AGY display name in About & Copyright card"
         )
         XCTAssertTrue(
             waitForTextContaining("Google LLC", in: app, timeout: 5),

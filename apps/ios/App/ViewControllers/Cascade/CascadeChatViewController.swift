@@ -432,32 +432,30 @@ public struct CascadeChatViewController: View {
                         .onChange(of: streamingFollowSignature) { _, _ in
                             guard !isStaticESDDFixtureView,
                                   hasSettledInitialScroll,
-                                  store.isAutoScrollPinnedToBottom,
-                                  !isUserScrolling else { return }
-                            streamingFollowSettleTask?.cancel()
+                                  !isUserScrolling,
+                                  store.isAutoScrollPinnedToBottom else { return }
+                            let targetCascadeId = store.activeCascadeId
                             withAnimation(.easeOut(duration: 0.2)) {
                                 scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                             }
+                            streamingFollowSettleTask?.cancel()
                             streamingFollowSettleTask = Task { @MainActor in
-                                let settleDelaysMs = [160, 200, 220]
-                                for (attempt, delayMs) in settleDelaysMs.enumerated() {
+                                // Newly appended variable-height LazyVStack Markdown cells can expand
+                                // contentSize.height across 1-3 layout passes after scrollTo. Re-snap
+                                // without animation while still occluded and pinned, yielding immediately
+                                // if the user starts scrolling.
+                                for delayMs in [80, 200, 400, 700] {
                                     try? await Task.sleep(for: .milliseconds(delayMs))
                                     guard !Task.isCancelled,
+                                          store.activeCascadeId == targetCascadeId,
                                           !isUserScrolling,
                                           store.isAutoScrollPinnedToBottom else {
                                         return
                                     }
-                                    guard isContentOccludedBelowComposer else {
-                                        continue
-                                    }
-                                    if attempt == 0 && shouldAnimateLive {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                                        }
-                                    } else {
-                                        var tx = Transaction()
-                                        tx.disablesAnimations = true
-                                        withTransaction(tx) {
+                                    if isContentOccludedBelowComposer {
+                                        var transaction = Transaction()
+                                        transaction.disablesAnimations = true
+                                        withTransaction(transaction) {
                                             scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                                         }
                                     }

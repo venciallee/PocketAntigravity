@@ -1,4 +1,4 @@
-# AG Pocket Android — Technical Architecture, KMP Shared Core Parity & Protocol Upstream Sync (v1.0)
+# Pocket AGY Android — Technical Architecture, KMP Shared Core Parity & Protocol Upstream Sync (v1.0)
 
 - **Status**: Normative Technical Design
 - **Scope**:
