@@ -294,14 +294,17 @@ public struct CascadeChatViewController: View {
             }
         }
 
+        let targetCascadeId = store.activeCascadeId
         scrollAnchor(animate: animated, duration: 0.20)
 
         autoScrollSettleTask?.cancel()
         autoScrollSettleTask = Task { @MainActor in
-            let settleDelaysMs = shouldAnimateLive ? [60, 180, 340] : [20, 80]
+            let settleDelaysMs = shouldAnimateLive ? [80, 200, 400, 700] : [20, 80]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled, !isUserScrolling else { return }
+                guard !Task.isCancelled,
+                      store.activeCascadeId == targetCascadeId,
+                      !isUserScrolling else { return }
                 if forceSettle {
                     store.isAutoScrollPinnedToBottom = true
                 } else {
@@ -491,6 +494,7 @@ public struct CascadeChatViewController: View {
                         .onChange(of: streamingFollowSignature) { _, _ in
                             guard !isStaticESDDFixtureView,
                                   hasSettledInitialScroll,
+                                  !isUserScrolling,
                                   store.isAutoScrollPinnedToBottom,
                                   !isLoadingOlderMessages else { return }
                             scrollToBottom(
@@ -499,8 +503,8 @@ public struct CascadeChatViewController: View {
                                 forceSettle: false
                             )
                         }
-                        .onChange(of: isUserScrolling) { _, userDriven in
-                            if userDriven {
+                        .onChange(of: isUserScrolling) { _, userDriving in
+                            if userDriving {
                                 autoScrollSettleTask?.cancel()
                                 autoScrollSettleTask = nil
                             }

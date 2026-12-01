@@ -1,4 +1,4 @@
-# AG Pocket Apple Watch — 单元测试、交互式 E2E 与视觉验收测试计划 (v1.1)
+# Pocket AGY Apple Watch — 单元测试、交互式 E2E 与视觉验收测试计划 (v1.1)
 
 ## 1. 四层端到端验证策略
 

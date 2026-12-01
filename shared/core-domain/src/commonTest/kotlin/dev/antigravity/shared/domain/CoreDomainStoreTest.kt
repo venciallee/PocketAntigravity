@@ -3592,11 +3592,18 @@ class CoreDomainStoreTest {
             //    makes 0 Desktop Relay calls, surfaces sync error text, and recovers on user pull-to-refresh!
             coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
             // Let post-connect hydration & selectHostScope's async refresh settle before measuring isolated pull-to-refresh
-            for (i in 0 until 150) {
-                if (!coordinator.syncState.value.isRefreshing && stateLock.withLock { listAttempts } >= 8) break
-                delay(20L)
+            var settledTicks = 0
+            for (i in 0 until 200) {
+                val refreshing = coordinator.syncState.value.isRefreshing
+                val attempts = stateLock.withLock { listAttempts }
+                if (!refreshing && attempts >= 8) {
+                    settledTicks += 1
+                    if (settledTicks >= 3) break
+                } else {
+                    settledTicks = 0
+                }
+                delay(25L)
             }
-            delay(50L)
             stateLock.withLock { listAttempts = 0 }
             coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
             assertEquals(4, stateLock.withLock { listAttempts }, "ListConversations must run 1 initial + 3 retries = 4 attempts")
