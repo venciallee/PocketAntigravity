@@ -594,8 +594,9 @@ fun CascadeChatScreen(
             if (hiddenPrefixCount > 0) displayItems.takeLast(visibleTailLimit) else displayItems
         }
 
+        val isUnsentLocalDraft = coordinator.isUnsentLocalNewConversation(activeCascadeId)
         val isShowingHistoryLoadPill = !coordinator.isVerificationMode && (
-            (displayItems.isEmpty() && (connectionState.isConnecting || chatState.isLoadingSteps)) ||
+            (displayItems.isEmpty() && !isUnsentLocalDraft && (connectionState.isConnecting || chatState.isLoadingSteps)) ||
                 (displayItems.isNotEmpty() && chatState.isLoadingSteps && !isCascadeStreaming)
             )
         val activeFloatingPillTitle: String? = when {
