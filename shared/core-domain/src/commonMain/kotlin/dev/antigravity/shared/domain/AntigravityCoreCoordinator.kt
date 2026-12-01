@@ -2037,16 +2037,18 @@ public class AntigravityCoreCoordinator(
                 val rotatedByExactName = if (exactName.isNotEmpty()) {
                     instances.firstOrNull {
                         it.uuid != exact.uuid && it.status.isReachable &&
-                            (it.name == exactName || it.sameHostFamily(exactName))
+                            !it.name.trim().equals(exactName, ignoreCase = true) &&
+                            it.sameHostFamily(exactName)
                     }
                 } else {
                     null
                 }
                 if (rotatedByExactName != null) return rotatedByExactName.uuid
-                if (trimmedHint.isNotEmpty() && trimmedHint != exactName) {
+                if (trimmedHint.isNotEmpty() && !trimmedHint.equals(exactName, ignoreCase = true)) {
                     val rotatedByHint = instances.firstOrNull {
                         it.uuid != exact.uuid && it.status.isReachable &&
-                            (it.name == trimmedHint || it.sameHostFamily(trimmedHint))
+                            !it.name.trim().equals(trimmedHint, ignoreCase = true) &&
+                            it.sameHostFamily(trimmedHint)
                     }
                     if (rotatedByHint != null) return rotatedByHint.uuid
                 }

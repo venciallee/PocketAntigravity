@@ -44,20 +44,24 @@ extension AntigravitySessionStore {
                 if exact.status.isReachable {
                     return true
                 }
-                // Same physical machine after Desktop restart / Cloud Relay UUID rotation:
-                // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
+                // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation:
+                // Require a rotated name (`!= exactName`) so duplicate plain display names preserve strict per-UUID status.
                 let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let exactNameLower = exactName.lowercased()
                 if !exactName.isEmpty,
                    availableRelayInstances.contains(where: {
                        $0.uuid != exact.uuid && $0.status.isReachable
-                           && ($0.name == exactName || $0.sameHostFamily(as: exactName))
+                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != exactNameLower
+                           && $0.sameHostFamily(as: exactName)
                    }) {
                     return true
                 }
-                if !trimmedName.isEmpty && trimmedName != exactName,
+                let trimmedNameLower = trimmedName.lowercased()
+                if !trimmedName.isEmpty && trimmedNameLower != exactNameLower,
                    availableRelayInstances.contains(where: {
                        $0.uuid != exact.uuid && $0.status.isReachable
-                           && ($0.name == trimmedName || $0.sameHostFamily(as: trimmedName))
+                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedNameLower
+                           && $0.sameHostFamily(as: trimmedName)
                    }) {
                     return true
                 }

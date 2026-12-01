@@ -75,19 +75,26 @@ public data class ConnectionState(
                 val exact = availableRelayInstances.firstOrNull { it.uuid == trimmedId }
                 if (exact != null) {
                     if (exact.status.isReachable) return true
-                    // Same physical machine after Desktop restart / Cloud Relay UUID rotation:
+                    // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation
+                    // (e.g. `fvtj1w3x2h-dark-ray` -> `fvtj1w3x2h-bright-sky`):
                     // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
+                    // Deliberately require a rotated hostname (`!equals(..., ignoreCase = true)`) so
+                    // two separate devices sharing an identical plain display name keep strict per-UUID status.
                     val exactName = exact.name.trim()
                     if (exactName.isNotEmpty() && availableRelayInstances.any {
                             it.uuid != exact.uuid && it.status.isReachable &&
-                                (it.name == exactName || it.sameHostFamily(exactName))
+                                !it.name.trim().equals(exactName, ignoreCase = true) &&
+                                it.sameHostFamily(exactName)
                         }
                     ) {
                         return true
                     }
-                    if (trimmedName.isNotEmpty() && trimmedName != exactName && availableRelayInstances.any {
+                    if (trimmedName.isNotEmpty() &&
+                        !trimmedName.equals(exactName, ignoreCase = true) &&
+                        availableRelayInstances.any {
                             it.uuid != exact.uuid && it.status.isReachable &&
-                                (it.name == trimmedName || it.sameHostFamily(trimmedName))
+                                !it.name.trim().equals(trimmedName, ignoreCase = true) &&
+                                it.sameHostFamily(trimmedName)
                         }
                     ) {
                         return true
