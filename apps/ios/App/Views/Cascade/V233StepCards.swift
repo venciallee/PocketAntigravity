@@ -220,33 +220,71 @@ internal struct VoiceCallSummaryCardView: View {
 
 internal struct GitHubPRStatusPillsRow: View {
     let pullRequests: [GitHubPullRequestInfo]
+    var onAppearPRs: () -> Void = {}
+    var onOpenPR: (GitHubPullRequestInfo) -> Void = { _ in }
+
+    @Environment(\.openURL) private var openURL
+
+    private func accentColor(for state: GitHubPullRequestInfo.PRState) -> Color {
+        switch state {
+        case .open:
+            return AntigravityTheme.statusDone
+        case .merged:
+            return AntigravityTheme.statusMerged
+        case .closed:
+            return AntigravityTheme.statusError
+        case .draft, .unknown:
+            return AntigravityTheme.inkSecondary
+        }
+    }
+
+    private func iconName(for state: GitHubPullRequestInfo.PRState) -> String {
+        switch state {
+        case .merged:
+            return "arrow.triangle.merge"
+        case .closed:
+            return "xmark.circle"
+        case .open, .draft, .unknown:
+            return "arrow.triangle.pull"
+        }
+    }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(pullRequests) { pr in
                     if let url = URL(string: pr.url) {
-                        Link(destination: url) {
+                        let tint = accentColor(for: pr.state)
+                        Button {
+                            onOpenPR(pr)
+                            openURL(url)
+                        } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: "arrow.triangle.pull")
+                                Image(systemName: iconName(for: pr.state))
                                     .font(.system(size: 11, weight: .semibold))
                                 Text("\(pr.ownerRepo) #\(pr.number)")
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                Text(pr.state.rawValue.uppercased())
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(AntigravityTheme.statusDone.opacity(0.18), in: Capsule())
+                                if pr.state != .unknown {
+                                    Text(pr.state.rawValue.uppercased())
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(tint.opacity(0.18), in: Capsule())
+                                }
                             }
-                            .foregroundStyle(AntigravityTheme.statusDone)
+                            .foregroundStyle(tint)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(AntigravityTheme.surfaceCard, in: Capsule())
-                            .overlay(Capsule().stroke(AntigravityTheme.statusDone.opacity(0.32), lineWidth: 1))
+                            .overlay(Capsule().stroke(tint.opacity(0.32), lineWidth: 1))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
+        }
+        .task(id: pullRequests.map(\.canonicalKey).joined(separator: ",")) {
+            onAppearPRs()
         }
     }
 }

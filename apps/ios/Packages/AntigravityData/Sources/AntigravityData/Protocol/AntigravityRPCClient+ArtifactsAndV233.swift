@@ -447,12 +447,19 @@ extension AntigravityRPCClient {
             guard let obj = val.objectValue,
                   let repo = obj["ownerRepo"]?.stringValue,
                   let num = obj["number"]?.intValue else { return nil }
+            let isMerged = (obj["merged"]?.boolValue == true)
+                || !(obj["mergedAt"]?.stringValue ?? obj["merged_at"]?.stringValue ?? "").isEmpty
+            let isDraft = obj["draft"]?.boolValue == true
             return GitHubPullRequestInfo(
                 ownerRepo: repo,
                 number: num,
                 title: obj["title"]?.stringValue ?? "PR #\(num)",
-                state: GitHubPullRequestInfo.PRState(rawValue: (obj["state"]?.stringValue ?? "open").lowercased()) ?? .open,
-                checksSummary: obj["checksSummary"]?.stringValue ?? "Checks passing",
+                state: GitHubPullRequestInfo.PRState.normalized(
+                    rawState: obj["state"]?.stringValue,
+                    merged: isMerged,
+                    draft: isDraft
+                ),
+                checksSummary: obj["checksSummary"]?.stringValue ?? "",
                 url: obj["url"]?.stringValue ?? "https://github.com/\(repo)/pull/\(num)",
                 additions: obj["additions"]?.intValue ?? 0,
                 deletions: obj["deletions"]?.intValue ?? 0

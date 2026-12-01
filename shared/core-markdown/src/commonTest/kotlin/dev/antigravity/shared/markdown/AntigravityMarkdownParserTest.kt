@@ -204,4 +204,20 @@ class AntigravityMarkdownParserTest {
             )
         )
     }
+
+    @Test
+    fun extractGitHubPRLinksDeduplicatesAndUsesUnknownInitialState() {
+        val md = """
+            Merged https://github.com/venciallee/PocketAntigravity/pull/111 and see
+            [PR #111](https://github.com/VencialLee/PocketAntigravity/pull/111/files)
+            plus https://github.com/venciallee/PocketAntigravity/pull/112.
+        """.trimIndent()
+        val prs = AntigravityMarkdownParser.extractGitHubPRLinks(md)
+        assertEquals(2, prs.size)
+        assertEquals("venciallee/PocketAntigravity", prs[0].resolvedOwnerRepo)
+        assertEquals(111, prs[0].number)
+        assertEquals("UNKNOWN", prs[0].normalizedState)
+        assertEquals(112, prs[1].number)
+        assertEquals("UNKNOWN", prs[1].normalizedState)
+    }
 }

@@ -1,5 +1,6 @@
 package dev.antigravity.shared.markdown
 
+import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.ResolvedEmbedResource
 
 /**
@@ -10,6 +11,11 @@ import dev.antigravity.shared.model.ResolvedEmbedResource
  * and Android (Jetpack Compose) native renderers.
  */
 public object AntigravityMarkdownParser {
+
+    private val githubPrLinkRegex = Regex(
+        pattern = """https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)""",
+        option = RegexOption.IGNORE_CASE,
+    )
 
     private class IdCounter(var value: Int = 0) {
         fun next(): Int = value++
@@ -24,6 +30,38 @@ public object AntigravityMarkdownParser {
         "api", "ui", "ux", "sql", "cli", "rpc", "mcp", "cpu", "gpu", "svg",
         "html", "json", "http", "ts", "go", "ios", "esdd", "gfm", "dag", "kmp",
     )
+
+    /**
+     * Extracts deduplicated GitHub Pull Request links (`https://github.com/<owner>/<repo>/pull/<number>`)
+     * from markdown prose. Initial state is `"UNKNOWN"` (never hardcoded `"OPEN"`) until live status
+     * is resolved from GitHub API or backend Conversation Overview.
+     */
+    public fun extractGitHubPRLinks(text: String): List<GitHubPullRequestInfo> {
+        if (!text.contains("github.com/", ignoreCase = true) || !text.contains("/pull/", ignoreCase = true)) {
+            return emptyList()
+        }
+        val seen = linkedSetOf<String>()
+        val results = mutableListOf<GitHubPullRequestInfo>()
+        for (match in githubPrLinkRegex.findAll(text)) {
+            val fullUrl = match.value
+            val repo = match.groupValues.getOrNull(1).orEmpty()
+            val number = match.groupValues.getOrNull(2)?.toIntOrNull() ?: continue
+            if (repo.isEmpty()) continue
+            val key = "${repo.lowercase()}#$number"
+            if (!seen.add(key)) continue
+            results.add(
+                GitHubPullRequestInfo(
+                    number = number,
+                    title = "Pull Request #$number",
+                    url = fullUrl,
+                    state = "UNKNOWN",
+                    checksStatus = "",
+                    ownerRepo = repo,
+                ),
+            )
+        }
+        return results
+    }
 
     public fun humanReadableEmbedTitle(src: String, explicitTitle: String? = null): String {
         explicitTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
