@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
@@ -226,6 +227,40 @@ fun CascadeChatScreen(
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
 
+    val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
+    val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
+        orchState.queuedMessages.filter { it.cascadeId.isEmpty() || it.cascadeId == activeCascadeId }
+    }
+    LaunchedEffect(
+        activeCascadeId,
+        isCascadeStreaming,
+        isActiveSessionHostOnline,
+        connectionState.isDeviceNetworkReachable,
+        activeQueuedMessages.size,
+    ) {
+        if (coordinator.isVerificationMode) return@LaunchedEffect
+        if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
+        if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
+        val next = coordinator.orchestrationStore.dequeueNextFollowUp(activeCascadeId) ?: return@LaunchedEffect
+        runCatching {
+            coordinator.sendMessage(
+                cascadeId = activeCascadeId,
+                message = next.text,
+                workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                attachments = next.attachments,
+                modelId = settingsState.selectedModelId,
+                effort = settingsState.selectedEffort,
+                mode = settingsState.selectedMode,
+                agentPersona = settingsState.selectedAgentPersona,
+                isCloud = resolvedIsCloud,
+                cloudProjectId = activeSummary?.cloudProjectId,
+                permissionPreset = activePermissionPreset,
+                instanceUuidOverride = activeSummary?.originInstanceUuid,
+                isOptimisticDraft = activeCascadeId.startsWith("cascade-new-"),
+            )
+        }
+    }
+
     Scaffold(
         modifier = modifier
             .fillMaxSize()
@@ -294,12 +329,22 @@ fun CascadeChatScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val isHeaderOfflineTappable = !coordinator.isVerificationMode &&
+                        connectionState.hasPairedBackend &&
+                        !isActiveSessionHostOnline
                     Text(
                         text = headerSubtitle,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = colors.inkSecondary,
+                        color = if (isHeaderOfflineTappable) colors.statusWaiting else colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = if (isHeaderOfflineTappable) {
+                            Modifier
+                                .clickable { onRetryLoadSteps() }
+                                .testTag("btn-chat-header-reconnect")
+                        } else {
+                            Modifier
+                        },
                     )
                 }
 
@@ -509,6 +554,57 @@ fun CascadeChatScreen(
                     }.joinToString(" ").ifBlank { null }
                 }
 
+                // Queued Follow-Up Messages Strip (when messages were queued mid-stream)
+                if (activeQueuedMessages.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("composer-queued-messages-strip"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        activeQueuedMessages.forEach { queued ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surfaceCard)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = colors.statusWaiting,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = tr("Queued: ${queued.text}", "排队中：${queued.text}"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkReading,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { coordinator.orchestrationStore.removeQueuedMessage(queued.id) },
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .testTag("btn-remove-queued-${queued.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = tr("Remove queued message", "移除排队消息"),
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Docked Material 3 Chat Composer (`and-chat.png`)
                 ChatComposerCard(
                     draftText = chatState.draftInputText,
@@ -559,26 +655,41 @@ fun CascadeChatScreen(
                             else -> {
                                 val attachments = workspaceState.attachedComposerChips
                                 val isDraft = activeCascadeId.startsWith("cascade-new-")
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    runCatching {
-                                        coordinator.sendMessage(
-                                            cascadeId = activeCascadeId,
-                                            message = text,
-                                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
-                                            attachments = attachments,
-                                            modelId = settingsState.selectedModelId,
-                                            effort = settingsState.selectedEffort,
-                                            mode = settingsState.selectedMode,
-                                            agentPersona = settingsState.selectedAgentPersona,
-                                            isCloud = resolvedIsCloud,
-                                            cloudProjectId = activeSummary?.cloudProjectId,
-                                            permissionPreset = activePermissionPreset,
-                                            instanceUuidOverride = activeSummary?.originInstanceUuid,
-                                            isOptimisticDraft = isDraft,
-                                        )
+                                if (!coordinator.isVerificationMode &&
+                                    isLiveOrPaired &&
+                                    isCascadeStreaming &&
+                                    chatState.activeSteps.isNotEmpty() &&
+                                    !isDraft
+                                ) {
+                                    coordinator.orchestrationStore.enqueueFollowUp(
+                                        text = text,
+                                        attachments = attachments,
+                                        cascadeId = activeCascadeId,
+                                    )
+                                    coordinator.chatStore.setDraftInputText("")
+                                    coordinator.workspaceStore.clearComposerChips()
+                                } else {
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        runCatching {
+                                            coordinator.sendMessage(
+                                                cascadeId = activeCascadeId,
+                                                message = text,
+                                                workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                                                attachments = attachments,
+                                                modelId = settingsState.selectedModelId,
+                                                effort = settingsState.selectedEffort,
+                                                mode = settingsState.selectedMode,
+                                                agentPersona = settingsState.selectedAgentPersona,
+                                                isCloud = resolvedIsCloud,
+                                                cloudProjectId = activeSummary?.cloudProjectId,
+                                                permissionPreset = activePermissionPreset,
+                                                instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                                isOptimisticDraft = isDraft,
+                                            )
+                                        }
                                     }
+                                    coordinator.workspaceStore.clearComposerChips()
                                 }
-                                coordinator.workspaceStore.clearComposerChips()
                             }
                         }
                     },
@@ -587,7 +698,6 @@ fun CascadeChatScreen(
             }
         },
     ) { innerPadding ->
-        val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
         var visibleTailLimit by remember(activeCascadeId) { mutableIntStateOf(60) }
         var isLoadingOlderMessages by remember(activeCascadeId) { mutableStateOf(false) }
         var hasSettledInitialScroll by remember(activeCascadeId) { mutableStateOf(false) }

@@ -72,14 +72,36 @@ public data class ConnectionState(
 
         if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && availableRelayInstances.isNotEmpty()) {
             if (trimmedId.isNotEmpty()) {
-                availableRelayInstances.firstOrNull { it.uuid == trimmedId }?.let {
-                    return it.status.isReachable
+                val exact = availableRelayInstances.firstOrNull { it.uuid == trimmedId }
+                if (exact != null) {
+                    if (exact.status.isReachable) return true
+                    // Same physical machine after Desktop restart / Cloud Relay UUID rotation:
+                    // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
+                    val exactName = exact.name.trim()
+                    if (exactName.isNotEmpty() && availableRelayInstances.any {
+                            it.uuid != exact.uuid && it.status.isReachable &&
+                                (it.name == exactName || it.sameHostFamily(exactName))
+                        }
+                    ) {
+                        return true
+                    }
+                    if (trimmedName.isNotEmpty() && trimmedName != exactName && availableRelayInstances.any {
+                            it.uuid != exact.uuid && it.status.isReachable &&
+                                (it.name == trimmedName || it.sameHostFamily(trimmedName))
+                        }
+                    ) {
+                        return true
+                    }
+                    return false
                 }
             }
             if (trimmedName.isNotEmpty()) {
                 val nameMatches = availableRelayInstances.filter { it.name == trimmedName }
-                if (nameMatches.isNotEmpty()) {
-                    return nameMatches.any { it.status.isReachable }
+                if (nameMatches.any { it.status.isReachable }) {
+                    return true
+                }
+                if (availableRelayInstances.any { it.status.isReachable && it.sameHostFamily(trimmedName) }) {
+                    return true
                 }
             }
             if (trimmedId.isNotEmpty() || trimmedName.isNotEmpty()) {
