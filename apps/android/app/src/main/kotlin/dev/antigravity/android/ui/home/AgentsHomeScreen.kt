@@ -60,6 +60,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -629,6 +630,60 @@ fun AgentsHomeScreen(
                             tint = colors.accentPeriwinkle,
                             modifier = Modifier.size(20.dp),
                         )
+                    }
+                }
+            } else if (!syncState.errorText.isNullOrBlank() &&
+                syncState.errorText!!.contains("Cloud state sync failed")
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("home-cloud-sync-error-banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(color = colors.statusError, size = 7.dp, glow = false)
+                        Text(
+                            text = tr(
+                                syncState.errorText.orEmpty(),
+                                "Antigravity 云端状态同步重试 3 次后失败，请点击重试或下拉刷新。",
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            color = colors.inkReading,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    try {
+                                        coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        // Error state remains visible in syncState.errorText.
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("btn-home-cloud-sync-retry"),
+                        ) {
+                            Text(
+                                text = tr("Retry", "重试"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accentPeriwinkle,
+                            )
+                        }
                     }
                 }
             }

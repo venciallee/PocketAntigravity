@@ -380,8 +380,8 @@ class CoreDomainStoreTest {
                                 }
                                 bodyText.contains("GetAllCascadeTrajectories") -> {
                                     trajectoryCalls += 1
-                                    if (trajectoryCalls <= 2) {
-                                        // Calls 1 & 2 are the initial handshake's local + cloud trajectory fetches
+                                    if (trajectoryCalls <= 1) {
+                                        // Call 1 is the initial handshake's local Desktop trajectory fetch (Cloud never hits Desktop ProxyCommand)
                                         """{"trajectorySummaries":{}}"""
                                     } else {
                                         """{"trajectorySummaries":{"cas-bg-1":{"summary":"Background Hydrated Chat","stepCount":6,"status":"CORTEX_STEP_STATUS_DONE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/payments"}]}}}"""
@@ -533,9 +533,34 @@ class CoreDomainStoreTest {
             val macMiniName = "huangjiafandemac-mini-local-swift-vapor"
             val validKey = "AI" + "zaSyMULTIHOSTTEST00000000000000000000"
 
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+            val directCloudProjectsResp = pbLen(
+                1,
+                pbStr(1, "cloud-pocket-1") + pbStr(2, "venciallee/PocketAntigravity"),
+            )
+
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        if (path.endsWith("/ListProjects")) {
+                            respond(
+                                content = directCloudProjectsResp,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = ByteArray(0),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        }
+                    }
                     path.endsWith("/ListInstances") -> {
                         respond(
                             content = """[[["$mbpUuid",["MacBook Pro","2.33.0",true],1,[1740000000,0]],["$macMiniUuid",["$macMiniName","2.33.0",true],1,[1740000000,0]]],5]""",
@@ -547,10 +572,6 @@ class CoreDomainStoreTest {
                         val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
                         val targetsMini = bodyText.contains(macMiniUuid)
                         val jsonPayload = when {
-                            bodyText.contains("ListProjects") ->
-                                """{"projectIds":["cloud-pocket-1"]}"""
-                            bodyText.contains("ReadProject") ->
-                                """{"project":{"id":"cloud-pocket-1","name":"venciallee/PocketAntigravity"}}"""
                             bodyText.contains("GetWorkspaceInfos") && targetsMini ->
                                 """{"workspaces":[{"workspaceUri":"file:///Users/mini/vapor-backend","displayName":"vapor-backend"},{"workspaceUri":"file:///Users/mini/PocketAntigravity","displayName":"PocketAntigravity"}]}"""
                             bodyText.contains("GetWorkspaceInfos") ->
@@ -2275,51 +2296,52 @@ class CoreDomainStoreTest {
             val hostUuid = "inst-cloud-send-guard"
             val realCloudCid = "v1/default/jetski_remote_agents_3p_devbox/new-cloud-chat-99"
 
+            fun pbTag(field: Int, wire: Int): ByteArray =
+                dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or (wire.toULong() and 0x07UL)))
+            fun pbStr(field: Int, value: String): ByteArray {
+                val raw = value.encodeToByteArray()
+                return pbTag(field, 2) + dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(raw.size.toULong()) + raw
+            }
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                pbTag(field, 0) + dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(value.toULong())
+
+            val rejectedMediaStatus = pbVarint(1, 3L) + pbStr(2, "media payload rejected")
+
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
-                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
                 when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        when (path.substringAfterLast('/')) {
+                            "StartCascade" -> respond(
+                                content = pbStr(1, realCloudCid),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                            "SendUserCascadeMessage" -> respond(
+                                content = rejectedMediaStatus,
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                            else -> respond(
+                                // ListConversations / ListProjects / GetConversation: realCloudCid not indexed yet
+                                content = ByteArray(0),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        }
+                    }
                     path.endsWith("/ListInstances") -> respond(
                         content = """[[["$hostUuid",["MacBook Pro","2.34.0",true],1,[1740000000,0]]],5]""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
                     path.endsWith("/ProxyCommand") -> {
-                        when {
-                            bodyText.contains("StartCascade") -> {
-                                val b64 = ByteString.of(*"""{"cascadeId":"$realCloudCid"}""".encodeToByteArray()).base64()
-                                respond(
-                                    content = """["$b64",[["content-type","application/json"]]]""",
-                                    status = HttpStatusCode.OK,
-                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                                )
-                            }
-                            bodyText.contains("SendUserCascadeMessage") -> {
-                                val b64 = ByteString.of(*"""{"code":"invalid_argument","message":"media payload rejected"}""".encodeToByteArray()).base64()
-                                respond(
-                                    content = """["$b64",[["content-type","application/json"]]]""",
-                                    status = HttpStatusCode.OK,
-                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                                )
-                            }
-                            bodyText.contains("GetAllCascadeTrajectories") -> {
-                                // Server trajectory list has NOT indexed realCloudCid yet
-                                val b64 = ByteString.of(*"""{"trajectorySummaries":{}}""".encodeToByteArray()).base64()
-                                respond(
-                                    content = """["$b64",[["content-type","application/json"]]]""",
-                                    status = HttpStatusCode.OK,
-                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                                )
-                            }
-                            else -> {
-                                val b64 = ByteString.of(*"""{"workspaceInfos":[],"steps":[]}""".encodeToByteArray()).base64()
-                                respond(
-                                    content = """["$b64",[["content-type","application/json"]]]""",
-                                    status = HttpStatusCode.OK,
-                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                                )
-                            }
-                        }
+                        val b64 = ByteString.of(*"""{"workspaceInfos":[],"trajectorySummaries":{}}""".encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
                     }
                     else -> respond("", HttpStatusCode.NotFound)
                 }
@@ -2358,13 +2380,26 @@ class CoreDomainStoreTest {
                 isCloud = true,
                 cloudProjectId = "proj-pocket-cloud-1",
             )
-            val outcome = coordinator.sendMessage(
+            // Initial turn creates `realCloudCid` via 1-hop Direct OnePlatform StartCascade
+            val initialOutcome = coordinator.sendMessage(
                 cascadeId = draftId,
                 message = "顶部的刘海是53/53是什么",
                 workspaceUri = "cloud://venciallee/PocketAntigravity",
                 isCloud = true,
                 cloudProjectId = "proj-pocket-cloud-1",
                 isOptimisticDraft = true,
+            )
+            assertEquals(realCloudCid, initialOutcome.resolvedCascadeId)
+            assertTrue(initialOutcome.dispatchedLive)
+
+            // Follow-up turn on `realCloudCid` fails on Direct OnePlatform `SendUserCascadeMessage` (without Desktop Relay fallback)
+            val outcome = coordinator.sendMessage(
+                cascadeId = realCloudCid,
+                message = "继续看截图",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                isCloud = true,
+                cloudProjectId = "proj-pocket-cloud-1",
+                isOptimisticDraft = false,
             )
 
             assertEquals(realCloudCid, outcome.resolvedCascadeId)
@@ -2399,52 +2434,49 @@ class CoreDomainStoreTest {
             val validKey = "AI" + "zaSyOUTBOXPHOTO0000000000000000000000"
             val hostUuid = "inst-outbox-photo-host"
             val createdCloudCid = "v1/default/jetski_remote_agents_3p_devbox/replayed-photo-1"
-            var startPayload: String? = null
-            var sendPayload: String? = null
+            var directStartBytes: ByteArray? = null
+            var proxySendHits = 0
+
+            fun pbTag(field: Int, wire: Int): ByteArray =
+                dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or (wire.toULong() and 0x07UL)))
+            fun pbStr(field: Int, value: String): ByteArray {
+                val raw = value.encodeToByteArray()
+                return pbTag(field, 2) + dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(raw.size.toULong()) + raw
+            }
 
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
-                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                val bodyBytes = runCatching { request.body.toByteArray() }.getOrDefault(ByteArray(0))
+                val bodyText = bodyBytes.decodeToString()
                 when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        val rpc = path.substringAfterLast('/')
+                        if (rpc == "StartCascade") {
+                            directStartBytes = bodyBytes
+                            respond(
+                                content = pbStr(1, createdCloudCid),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        } else {
+                            respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
                     path.endsWith("/ListInstances") -> respond(
                         content = """[[["$hostUuid",["MacBook Pro","2.34.0",true],1,[1740000000,0]]],5]""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
                     path.endsWith("/ProxyCommand") -> {
-                        val parsed = kotlinx.serialization.json.Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonArray
-                        val rpcPath = (parsed[1] as kotlinx.serialization.json.JsonPrimitive).content
-                        val innerB64 = (parsed[2] as kotlinx.serialization.json.JsonPrimitive).content
-                        val innerJson = dev.antigravity.shared.protocol.CloudRelayJspbCodec.decodeBase64Flexible(innerB64)
-                            ?.decodeToString().orEmpty()
-                        when {
-                            rpcPath.endsWith("/StartCascade") -> {
-                                startPayload = innerJson
-                                val b64 = ByteString.of(*"""{"cascadeId":"$createdCloudCid"}""".encodeToByteArray()).base64()
-                                respond(
-                                    content = """["$b64",[["content-type","application/json"]]]""",
-                                    status = HttpStatusCode.OK,
-                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                                )
-                            }
-                            rpcPath.endsWith("/SendUserCascadeMessage") -> {
-                                sendPayload = innerJson
-                                val b64 = ByteString.of(*"""{}""".encodeToByteArray()).base64()
-                                respond(
-                                    content = """["$b64",[["content-type","application/json"]]]""",
-                                    status = HttpStatusCode.OK,
-                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                                )
-                            }
-                            else -> {
-                                val b64 = ByteString.of(*"""{"workspaceInfos":[],"trajectorySummaries":{}}""".encodeToByteArray()).base64()
-                                respond(
-                                    content = """["$b64",[["content-type","application/json"]]]""",
-                                    status = HttpStatusCode.OK,
-                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                                )
-                            }
+                        if (bodyText.contains("StartCascade") || bodyText.contains("SendUserCascadeMessage")) {
+                            proxySendHits += 1
                         }
+                        val b64 = ByteString.of(*"""{"workspaceInfos":[],"trajectorySummaries":{}}""".encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
                     }
                     else -> respond("", HttpStatusCode.NotFound)
                 }
@@ -2499,27 +2531,35 @@ class CoreDomainStoreTest {
             assertFalse(coordinator.isCascadeActivelyStreaming(draftId), "Queued outbox message must not report active streaming")
             assertEquals(1, storage.loadPendingOutbox().size)
 
-            // 2. Connect & replay outbox -> MUST call StartCascade with cloudProjectId and SendUserCascadeMessage with photo-1.jpg!
+            // 2. Connect & replay outbox -> MUST dispatch atomic 1-hop Direct OnePlatform StartCascade with cloudProjectId + photo bytes!
             coordinator.connectCloudRelay(
                 relayUrlString = "https://antigravity.google.com/r/$hostUuid",
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
                 relayApiKey = validKey,
                 startSummaryStream = false,
             )
-            // Wait briefly for post-connect outbox replay coroutine to persist removal (or invoke idempotently)
             for (i in 0 until 40) {
-                if (sendPayload != null && storage.loadPendingOutbox().isEmpty()) break
+                if (directStartBytes != null && storage.loadPendingOutbox().isEmpty()) break
                 delay(25L)
             }
-            if (sendPayload == null) {
+            if (directStartBytes == null) {
                 coordinator.replayPendingOutbox()
             }
 
-            assertNotNull(startPayload, "Outbox replay on optimistic draft must call StartCascade")
-            assertTrue(startPayload.orEmpty().contains("proj-pocket-cloud-1"), "StartCascade must preserve cloudProjectId: $startPayload")
-            assertNotNull(sendPayload, "Outbox replay must dispatch SendUserCascadeMessage")
-            assertTrue(sendPayload.orEmpty().contains(createdCloudCid), "SendUserCascadeMessage must target server cascadeId: $sendPayload")
-            assertTrue(sendPayload.orEmpty().contains("iVBORw0KGgo="), "SendUserCascadeMessage must preserve photo inlineData across outbox replay: $sendPayload")
+            val capturedStart = directStartBytes
+            assertNotNull(capturedStart, "Outbox replay on optimistic Cloud draft must call 1-hop Direct OnePlatform StartCascade")
+            val capturedAscii = capturedStart.decodeToString()
+            assertTrue(capturedAscii.contains("proj-pocket-cloud-1"), "Direct StartCascade must preserve cloudProjectId")
+            assertTrue(capturedAscii.contains("image/jpeg"), "Direct StartCascade must preserve inline photo mimeType")
+            val rawPngHeader = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            assertTrue(
+                capturedStart.indices.any { idx ->
+                    idx + rawPngHeader.size <= capturedStart.size &&
+                        rawPngHeader.indices.all { k -> capturedStart[idx + k] == rawPngHeader[k] }
+                },
+                "Direct StartCascade must embed decoded binary photo bytes across outbox replay",
+            )
+            assertEquals(0, proxySendHits, "Cloud outbox replay must NOT fall back to Desktop ProxyCommand")
             assertEquals(0, storage.loadPendingOutbox().size)
             assertNotNull(
                 coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == createdCloudCid },
@@ -3155,6 +3195,226 @@ class CoreDomainStoreTest {
             assertEquals(1, clearCookiesCallCount)
             assertEquals(null, currentJarCookie)
             assertFalse(store.state.value.requiresCloudSignIn)
+        }
+    }
+
+    @Test
+    fun testCloudRelayNeverFallsBackToDesktopRelayRetriesThreeTimesWithBackoffAndAllowsManualUserRetry() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbTag(field: Int, wire: Int): ByteArray =
+                dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or (wire.toULong() and 0x07UL)))
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                pbTag(field, 2) + dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                pbTag(field, 0) + dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(value.toULong())
+
+            val validKey = "AI" + "zaSyCLOUDRETRYTEST0000000000000000000"
+            val hostUuid = "inst-online-mac-never-fallback"
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/cloud-retry-chat-01"
+            val stateLock = kotlinx.coroutines.sync.Mutex()
+
+            var failListConversations = true
+            var failSendCascade = true
+            var failGetConversation = true
+            var listAttempts = 0
+            var startAttempts = 0
+            var getAttempts = 0
+            val desktopProxyCloudHits = mutableListOf<String>()
+
+            val stepUser = pbVarint(1, 14L) + pbVarint(4, 3L) + pbLen(19, pbStr(2, "Retry cloud prompt"))
+            val stepReply = pbVarint(1, 15L) + pbVarint(4, 3L) + pbLen(20, pbStr(1, "Cloud recovered after manual retry"))
+            val stepsUpdate = pbLen(
+                1,
+                dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(0UL) +
+                    dev.antigravity.shared.protocol.ProtobufStepCodec.encodeVarint(1UL),
+            ) + pbLen(2, stepUser) + pbLen(2, stepReply) + pbVarint(3, 2L)
+            val agentUpdate = pbStr(1, cloudCid) + pbVarint(3, 1L) + pbLen(7, pbLen(1, stepsUpdate))
+            val getConvPayload = pbStr(1, cloudCid) + pbLen(2, agentUpdate)
+            val listConvPayload = pbLen(
+                1,
+                pbStr(1, "Retry cloud prompt") +
+                    pbVarint(2, 2L) +
+                    pbStr(4, cloudCid) +
+                    pbVarint(5, 1L),
+            )
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        val rpc = path.substringAfterLast('/')
+                        when (rpc) {
+                            "ListConversations" -> {
+                                val shouldFail = stateLock.withLock {
+                                    listAttempts += 1
+                                    failListConversations
+                                }
+                                if (shouldFail) {
+                                    respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                                } else {
+                                    respond(listConvPayload, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "ListProjects" -> {
+                                val shouldFail = stateLock.withLock { failListConversations }
+                                if (shouldFail) {
+                                    respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                                } else {
+                                    respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "StartCascade" -> {
+                                val shouldFail = stateLock.withLock {
+                                    startAttempts += 1
+                                    failSendCascade
+                                }
+                                if (shouldFail) {
+                                    respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                                } else {
+                                    respond(pbStr(1, cloudCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "GetConversation" -> {
+                                val shouldFail = stateLock.withLock {
+                                    getAttempts += 1
+                                    failGetConversation
+                                }
+                                if (shouldFail) {
+                                    respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                                } else {
+                                    respond(getConvPayload, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook Pro","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
+                        if (bodyText.contains("BACKEND_TYPE_REMOTE_AICODE") ||
+                            bodyText.contains("StartCascade") ||
+                            bodyText.contains("SendUserCascadeMessage") ||
+                            bodyText.contains(cloudCid)
+                        ) {
+                            stateLock.withLock { desktopProxyCloudHits.add(bodyText.take(120)) }
+                        }
+                        val b64 = ByteString.of(*"""{"workspaceInfos":[],"trajectorySummaries":{}}""".encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+
+            // 1. Cloud state sync (`AntigravityCloud` scope) retries 3 times (4 total attempts),
+            //    makes 0 Desktop Relay calls, surfaces sync error text, and recovers on user pull-to-refresh!
+            coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
+            // Let post-connect hydration & selectHostScope's async refresh settle before measuring isolated pull-to-refresh
+            for (i in 0 until 40) {
+                if (!coordinator.syncState.value.isRefreshing && stateLock.withLock { listAttempts } >= 8) break
+                delay(20L)
+            }
+            delay(50L)
+            stateLock.withLock { listAttempts = 0 }
+            coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+            assertEquals(4, stateLock.withLock { listAttempts }, "ListConversations must run 1 initial + 3 retries = 4 attempts")
+            assertTrue(
+                coordinator.syncState.value.errorText?.contains("Cloud state sync failed") == true,
+                "Exhausted Cloud state sync must surface retryable error text, got: ${coordinator.syncState.value.errorText}",
+            )
+
+            stateLock.withLock { failListConversations = false }
+            coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
+            assertEquals(null, coordinator.syncState.value.errorText, "Pull-to-refresh recovery must clear Cloud sync errorText")
+
+            // 2. Cloud send message fails 4 times (1 + 3 retries), NEVER queues in Outbox while phone has network,
+            //    NEVER falls back to online Desktop MacBook Pro, surfaces Retry banner, and manual retry succeeds!
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                projectSlug = "venciallee/PocketAntigravity",
+                title = "Retry cloud prompt",
+                isCloud = true,
+                cloudProjectId = "proj-cloud-1",
+            )
+            val failedSend = coordinator.sendMessage(
+                cascadeId = draftId,
+                message = "Retry cloud prompt",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                isCloud = true,
+                cloudProjectId = "proj-cloud-1",
+                isOptimisticDraft = true,
+            )
+            assertFalse(failedSend.dispatchedLive)
+            assertFalse(failedSend.queuedInOutbox, "Cloud failure with reachable device network must NOT hide in Outbox")
+            assertEquals(0, storage.loadPendingOutbox().size)
+            assertEquals(4, stateLock.withLock { startAttempts }, "StartCascade must run 1 initial + 3 retries = 4 attempts")
+            assertNotNull(coordinator.chatState.value.stepLoadErrorText, "Failed Cloud send must inform user immediately")
+            assertNotNull(coordinator.chatState.value.lastFailedSendByCascadeId[draftId])
+
+            stateLock.withLock { failSendCascade = false }
+            val retriedSend = coordinator.retryLastFailedMessage(draftId)
+            assertNotNull(retriedSend)
+            assertTrue(retriedSend.dispatchedLive)
+            assertEquals(cloudCid, retriedSend.resolvedCascadeId)
+            coordinator.stopLiveChatStream()
+
+            // 3. Cloud pull messages (`forceSyncSteps`) fails 4 times (1 + 3 retries), surfaces `stepLoadErrorText`
+            //    even though optimistic user bubble exists, makes 0 Desktop Relay calls, and manual re-pull succeeds!
+            stateLock.withLock { getAttempts = 0 }
+            runCatching {
+                coordinator.forceSyncSteps(cascadeId = cloudCid, knownStepCount = 2, isCloud = true)
+            }
+            assertEquals(4, stateLock.withLock { getAttempts }, "GetConversation must run 1 initial + 3 retries = 4 attempts")
+            assertNotNull(
+                coordinator.chatState.value.stepLoadErrorText,
+                "Failed Cloud message pull must tell user even when optimistic user bubble is present",
+            )
+
+            stateLock.withLock { failGetConversation = false }
+            val loadedSteps = coordinator.forceSyncSteps(cascadeId = cloudCid, knownStepCount = 2, isCloud = true)
+            assertEquals(2, loadedSteps.size)
+            assertEquals(null, coordinator.chatState.value.stepLoadErrorText)
+            assertEquals(
+                emptyList(),
+                stateLock.withLock { desktopProxyCloudHits.toList() },
+                "Cloud send/pull/sync must NEVER touch Desktop ProxyCommand Relay",
+            )
+            coordinator.close()
         }
     }
 }

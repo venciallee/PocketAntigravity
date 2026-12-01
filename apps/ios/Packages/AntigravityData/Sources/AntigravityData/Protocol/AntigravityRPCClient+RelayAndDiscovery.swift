@@ -1948,8 +1948,12 @@ extension AntigravityRPCClient {
                 return (Array(combined.values), true)
             } else if !fallbackReason.isEmpty && fallbackReason != "cancelled" {
                 let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudList(directCloud) fallback reason=\(fallbackReason) t=\(ms)ms")
+                Self.logStepSyncDiagnostic("CloudList(directCloud) failed reason=\(fallbackReason) t=\(ms)ms")
             }
+        }
+
+        guard shouldFallbackCloudToDesktopRelay() else {
+            return ([], false)
         }
 
         for inst in candidates {
@@ -2347,17 +2351,21 @@ extension AntigravityRPCClient {
                     return (projects, false)
                 case .notFound(let detail):
                     let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                    Self.logStepSyncDiagnostic("CloudProjects(directCloud) fallback reason=\(detail) t=\(ms)ms")
+                    Self.logStepSyncDiagnostic("CloudProjects(directCloud) failed reason=\(detail) t=\(ms)ms")
                 case .unavailable(let reason):
                     let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                    Self.logStepSyncDiagnostic("CloudProjects(directCloud) fallback reason=\(reason) t=\(ms)ms")
+                    Self.logStepSyncDiagnostic("CloudProjects(directCloud) failed reason=\(reason) t=\(ms)ms")
                 }
             } catch is CancellationError {
                 return ([], false)
             } catch {
                 let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudProjects(directCloud) fallback err=\(String(error.localizedDescription.prefix(80))) t=\(ms)ms")
+                Self.logStepSyncDiagnostic("CloudProjects(directCloud) failed err=\(String(error.localizedDescription.prefix(80))) t=\(ms)ms")
             }
+        }
+
+        guard shouldFallbackCloudToDesktopRelay() else {
+            return (Array(cachedCloudProjectsById.values), false)
         }
 
         if channel == .cloudRelay && candidateInstances.isEmpty && resolvedInstanceUuid == nil {
@@ -2508,14 +2516,19 @@ extension AntigravityRPCClient {
     /// Queries connected GitHub repositories available to Antigravity Cloud (`ListAvailableResources`)
     /// via 1-hop Direct OnePlatform first, falling back to Mac mini Relay when unavailable.
     public func fetchCloudGitHubRepos() async -> [GitHubRepoItem] {
-        if channel == .cloudRelay && !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("ListAvailableResources") {
-            let reqBytes = DirectOnePlatformCodec.encodeListAvailableResourcesRequest(resourceType: "github")
-            if let res = try? await callDirectOnePlatformUnary(
-                rpcMethod: "ListAvailableResources",
-                requestBody: reqBytes,
-                timeoutInterval: 8.0
-            ), case .ok(let payload) = res {
-                return DirectOnePlatformCodec.decodeListAvailableResourcesResponse(payload)
+        if channel == .cloudRelay {
+            if !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("ListAvailableResources") {
+                let reqBytes = DirectOnePlatformCodec.encodeListAvailableResourcesRequest(resourceType: "github")
+                if let res = try? await callDirectOnePlatformUnary(
+                    rpcMethod: "ListAvailableResources",
+                    requestBody: reqBytes,
+                    timeoutInterval: 8.0
+                ), case .ok(let payload) = res {
+                    return DirectOnePlatformCodec.decodeListAvailableResourcesResponse(payload)
+                }
+            }
+            if !shouldFallbackCloudToDesktopRelay() {
+                return []
             }
         }
 

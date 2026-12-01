@@ -121,7 +121,8 @@ extension AntigravitySessionStore {
             // through a Desktop Relay `StreamProxyCommand` tunnel.
             if !isRelayChannel || hasReachableRelayMac {
                 cloudSummaryStreamTask = Task { [weak self] in
-                    if isRelayChannel, await client.canUseDirectOnePlatformCloud() {
+                    if isRelayChannel,
+                       !(await client.shouldFallbackCloudToDesktopRelay()) || (await client.canUseDirectOnePlatformCloud()) {
                         if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
                             self.cloudSummaryStreamTask = nil
                         }
@@ -1508,6 +1509,7 @@ extension AntigravitySessionStore {
                 let existingStepsSnapshot = self.stepsByCascadeId[cascadeId] ?? []
                 let useForceOnThisAttempt = forceRefresh && attempts == 1
                 var stillActive = false
+                var didFailFetch = false
                 do {
                     let remoteSteps: [CascadeStep]
                     if let engine = self.kmpEngine {
@@ -1736,6 +1738,7 @@ extension AntigravitySessionStore {
                         await storeRef.saveProjectedSteps(stepsToPersist, for: cascadeId)
                     }
                 } catch {
+                    didFailFetch = true
                     if !Task.isCancelled {
                         if case let AntigravityRPCError.unauthorized(reason) = error,
                            self.activeHost.channel == .cloudRelay {
@@ -1757,10 +1760,17 @@ extension AntigravitySessionStore {
                         }
                         if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
                             self.isLoadingSteps = false
-                            if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty && !isEmptyNewSessionNow {
+                            let currentSteps = self.stepsByCascadeId[cascadeId] ?? []
+                            let hasServerSteps = currentSteps.contains(where: { $0.type != .userInput })
+                            if self.lastFailedSendByCascadeId[cascadeId] == nil
+                                && (forceRefresh || !hasServerSteps)
+                                && !isEmptyNewSessionNow {
                                 self.stepLoadErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                             }
                         }
+                    }
+                    if didFailFetch && summaryIsCloud && self.activeHost.channel == .cloudRelay {
+                        break
                     }
                     if !self.activeStepSyncPollsUntilIdle { break }
                 }
