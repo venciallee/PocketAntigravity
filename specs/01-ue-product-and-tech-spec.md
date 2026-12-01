@@ -2,7 +2,7 @@
 
 ## 1. Product Overview & Design System Alignment
 
-Aligned with the official Google Antigravity 2.0 App (`v2.34.0`) and the canonical iOS UE boards under `docs/ue/ios/`, **AG Pocket (iOS)** delivers a zero-compromise native mobile companion ("Watch · Approve · Direct") synchronized across **Local Desktop Hosts (`MacBook Pro` via Remote Control Cloud Relay / LAN Connect-RPC)** and **Cloud VMs (`Cloud` autonomous sandboxes)**.
+Aligned with the official Google Antigravity 2.0 App (`v2.34.0`) and the canonical iOS UE boards under `docs/ue/ios/`, **Pocket AGY (iOS)** delivers a zero-compromise native mobile companion ("Watch · Approve · Direct") synchronized across **Local Desktop Hosts (`MacBook Pro` via Remote Control Cloud Relay / LAN Connect-RPC)** and **Cloud VMs (`Cloud` autonomous sandboxes)**.
 
 See [`specs/04-ue-official-docs-conflict-audit.md`](04-ue-official-docs-conflict-audit.md) for the authoritative resolution of all legacy spec conflicts against live Google Antigravity documentation.
 
@@ -46,7 +46,7 @@ See [`specs/04-ue-official-docs-conflict-audit.md`](04-ue-official-docs-conflict
 | **`UE12`** | `ios-diff.png` | **Turn Diff Review**: `Accept all`, `Turn 1..3/All` pills, `middleware/ratelimit.go (File 1 of 4 · +96 -4)` pager, `Revert hunk`, single-column line gutter with syntax diff + word emphasis, Line 29 inline comment composer (`Add to review` / `Send to agent`), `Viewed` + `Revert file` + `Accept file` | `GetTurnDiff` + `RevertDiffHunk` + `SendDiffReviewComments` |
 | **`UE13`** | `live-activity.png` | **Dynamic Island & Live Activity**: 7 WidgetKit states (Compact Running/Waiting/Done, Minimal Ring, Expanded Running/Waiting Face ID, Lock Screen Multi-Agent card) | `ActivityKit` + `ApproveWaitingStepIntent` |
 | **`UE14`** | `ios-customizations.png` | **Rules & Skills (Lightweight Customizations)**: `< ledger-svc`, `Loaded every turn · 6.2k tokens` stacked bar (Rules/Skills/Plugins), segmented tabs (`Skills 5 | Rules 4 | Plugins 2 | Agents 1`), `Global`/`Workspace`/`Plugin` badges, `PLUGINS IN THIS PROJECT` toggles (`Firebase`, `Datadog`), desktop-editing footer | `FetchCustomizationsCatalog` + `TogglePlugin` |
-| **`UE15`** | `ios-settings.png`, `ios-settings-more.png` | **Settings**: Connected host card + `Scan New QR`, `Available hosts` (`Refresh`), `Appearance` (`System`/`Dark`/`Light` + `Obsidian`/`Nord`/`Everforest`), `Language` (`English` / `简体中文`), `Permissions` (4 presets), `Notifications` (`Approval & Completion Alerts`, `Quiet on Manual Stop`), `Sign Out & Disconnect Host`, `About AG Pocket` | `AppAppearancePreferences` + `ConnectionDomainStore` |
+| **`UE15`** | `ios-settings.png`, `ios-settings-more.png` | **Settings**: Connected host card + `Scan New QR`, `Available hosts` (`Refresh`), `Appearance` (`System`/`Dark`/`Light` + `Obsidian`/`Nord`/`Everforest`), `Language` (`English` / `简体中文`), `Permissions` (4 presets), `Notifications` (`Approval & Completion Alerts`, `Quiet on Manual Stop`), `Sign Out & Disconnect Host`, `About Pocket AGY` | `AppAppearancePreferences` + `ConnectionDomainStore` |
 
 > **Note (`UE04` Retired)**: The standalone `ProjectDetailViewController` (`UE04`) screen was removed to avoid redundant navigation; project conversations, direct collapse/expand, `+` new conversation, `Project Rules & Skills`, and local-only `Reveal in Finder on Mac` live directly in the Sidebar Drawer (`UE01B`).
 

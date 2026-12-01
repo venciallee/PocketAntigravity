@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render 100% original AG Pocket iOS 18 AppIcon (Light, Dark, Tinted 1024x1024 opaque sRGB)
+"""Render 100% original Pocket AGY iOS 18 AppIcon (Light, Dark, Tinted 1024x1024 opaque sRGB)
 and in-app About/Copyright icon preview assets.
 
 Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
