@@ -354,6 +354,21 @@ public struct CascadeChatViewController: View {
                             store.flushNextQueuedMessageIfIdle()
                         }
                     }
+                    .onChange(of: store.isLiveBackendConnected) { _, nowConnected in
+                        if nowConnected && !store.activeCascadeId.isEmpty
+                            && (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
+                            && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
+                            store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        }
+                    }
+                    .onChange(of: store.activeCascadeId) { _, newCid in
+                        if (store.hasPairedBackend || store.isLiveBackendConnected)
+                            && !newCid.isEmpty
+                            && (store.stepsByCascadeId[newCid] ?? []).isEmpty
+                            && !store.isBrandNewEmptyCascade(newCid) {
+                            store.syncStepsForCascade(newCid, pollUntilIdle: true, forceRefresh: false)
+                        }
+                    }
 
                     if let floatingPill {
                         AntigravityFloatingLoadingPill(

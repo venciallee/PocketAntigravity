@@ -323,21 +323,24 @@ extension AntigravitySessionStore {
                 activeCascadeId = hydratedSummaries.first?.cascadeId ?? ""
             }
 
-            // Warm persisted trajectory steps for recent & unhydrated conversations so entering cached
-            // conversations displays immediately on Frame 0 without flashing a loading card.
+            // Warm persisted trajectory steps only for recent & unhydrated conversations (up to 8)
+            // so launch remains instant (<10ms) without blocking the projection actor with mass decodes.
             var idsToWarm: [String] = []
             var seenWarm = Set<String>()
+            if !activeCascadeId.isEmpty, seenWarm.insert(activeCascadeId).inserted {
+                idsToWarm.append(activeCascadeId)
+            }
             for s in hydratedSummaries where s.needsTitleHydration {
                 if seenWarm.insert(s.cascadeId).inserted {
                     idsToWarm.append(s.cascadeId)
                 }
-                if idsToWarm.count >= 24 { break }
+                if idsToWarm.count >= 8 { break }
             }
             for s in hydratedSummaries where !s.isArchived {
                 if seenWarm.insert(s.cascadeId).inserted {
                     idsToWarm.append(s.cascadeId)
                 }
-                if idsToWarm.count >= 24 { break }
+                if idsToWarm.count >= 8 { break }
             }
             if !idsToWarm.isEmpty {
                 let warmedBatch = await projectionStore.loadProjectedStepsBatch(cascadeIds: idsToWarm)
@@ -2687,12 +2690,19 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
         let canSyncActiveChat = hostOnline
             || (isActiveSessionCloud && isCloudRelay && isDeviceNetworkReachable)
-        if canSyncActiveChat && !activeCascadeId.isEmpty && activeRoute == .cascadeChat(activeCascadeId) {
+        let isViewingActiveChat: Bool = {
+            if case .cascadeChat(let cid) = activeRoute {
+                return cid == activeCascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(cid, activeCascadeId)
+            }
+            return false
+        }()
+        if canSyncActiveChat && !activeCascadeId.isEmpty && isViewingActiveChat {
             syncStepsForCascade(
                 activeCascadeId,
-                pollUntilIdle: true
+                pollUntilIdle: true,
+                forceRefresh: true
             )
-        } else {
+        } else if !isViewingActiveChat {
             isLoadingSteps = false
         }
         if hostOnline {

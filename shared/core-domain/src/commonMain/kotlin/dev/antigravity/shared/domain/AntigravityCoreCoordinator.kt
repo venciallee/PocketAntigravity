@@ -235,13 +235,17 @@ public class AntigravityCoreCoordinator(
         val summaries = conversationSyncStore.state.value.summaries
         if (summaries.isEmpty()) return
         val idsToWarm = buildList {
+            val activeCid = chatStore.state.value.activeCascadeId
+            if (activeCid.isNotBlank() && summaries.any { it.cascadeId == activeCid }) {
+                add(activeCid)
+            }
             for (s in summaries) {
                 if (s.needsTitleHydration && s.cascadeId !in this) add(s.cascadeId)
-                if (size >= 24) break
+                if (size >= 8) break
             }
             for (s in summaries) {
                 if (!s.isArchived && s.cascadeId !in this) add(s.cascadeId)
-                if (size >= 24) break
+                if (size >= 8) break
             }
         }
         val warmed = chatStore.warmCachedSteps(idsToWarm)

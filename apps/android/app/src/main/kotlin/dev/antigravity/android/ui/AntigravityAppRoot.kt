@@ -348,34 +348,36 @@ fun AntigravityAppRoot(
         activeChatSummary?.stepCount,
         activeChatSummary?.status,
         activeChatSummary?.updatedAtEpochMs,
+        connectionState.isConnected,
+        hasAnyReachableRelayHost,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
         if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
         if (coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) return@LaunchedEffect
         if (!connectionState.isConnected && !hasAnyReachableRelayHost && !canSyncCloudDirectly) return@LaunchedEffect
-        val summary = activeChatSummary ?: return@LaunchedEffect
-        if (coordinator.chatState.value.isLoadingSteps) return@LaunchedEffect
+        val summary = activeChatSummary
         val loadedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
         val loadedCount = loadedSteps.size
-        val summaryIsActiveOrTerminalFailure = summary.status == CortexStepStatus.IN_PROGRESS ||
-            summary.status == CortexStepStatus.PENDING ||
-            summary.status == CortexStepStatus.WAITING ||
-            summary.status == CortexStepStatus.BLOCKED ||
-            summary.status == CortexStepStatus.ERROR ||
-            summary.status == CortexStepStatus.CANCELLED
+        val summaryIsActiveOrTerminalFailure = summary?.status == CortexStepStatus.IN_PROGRESS ||
+            summary?.status == CortexStepStatus.PENDING ||
+            summary?.status == CortexStepStatus.WAITING ||
+            summary?.status == CortexStepStatus.BLOCKED ||
+            summary?.status == CortexStepStatus.ERROR ||
+            summary?.status == CortexStepStatus.CANCELLED
         val pendingTurnWithoutOutcome = loadedSteps.isNotEmpty() &&
             !CascadeStep.hasTerminalTurnOutcome(loadedSteps) &&
             loadedSteps.any { it.type == CortexStepType.USER_INPUT }
-        if (summary.stepCount <= loadedCount && !summaryIsActiveOrTerminalFailure && !pendingTurnWithoutOutcome) {
+        val needsInitialLoad = loadedCount == 0
+        if (!needsInitialLoad && (summary == null || summary.stepCount <= loadedCount) && !summaryIsActiveOrTerminalFailure && !pendingTurnWithoutOutcome) {
             return@LaunchedEffect
         }
         val resolvedIsCloud = isCloudConversation(cid, summary)
         runCatching {
             coordinator.syncSteps(
                 cascadeId = cid,
-                knownStepCount = summary.stepCount,
+                knownStepCount = summary?.stepCount ?: 0,
                 isCloud = resolvedIsCloud,
-                instanceUuidOverride = summary.originInstanceUuid,
+                instanceUuidOverride = summary?.originInstanceUuid,
             )
         }
     }
@@ -467,6 +469,9 @@ fun AntigravityAppRoot(
     }
 
     fun openConversation(cascadeId: String) {
+        if (isDrawerOpen) {
+            closeDrawer()
+        }
         val targetSummary = syncState.summaries.firstOrNull {
             it.cascadeId == cascadeId || dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
