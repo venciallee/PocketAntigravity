@@ -4618,6 +4618,7 @@ class AdaptiveTrajectorySyncTest {
             val invalidArgStatus = pbVarint(1, 3L) + pbStr(2, "Request contains an invalid argument.")
 
             val mutex = kotlinx.coroutines.sync.Mutex()
+            var ensureEnvCalls = 0
             var directStartCalls = 0
             var directGetCalls = 0
             var directSendCalls = 0
@@ -4631,8 +4632,13 @@ class AdaptiveTrajectorySyncTest {
                     request.url.host == "aicode.clients6.google.com" -> {
                         when (path.substringAfterLast('/')) {
                             "EnsureEnvironment" -> {
-                                val ace = pbStr(1, "vm-fast-01") + pbVarint(2, 1L)
-                                val env = pbLen(3, ace) + pbVarint(4, 1L) // STARTING (not yet CONNECTED)
+                                val pollNo = mutex.withLock {
+                                    ensureEnvCalls += 1
+                                    ensureEnvCalls
+                                }
+                                val ace = pbStr(1, "vm-fast-01") + pbVarint(2, if (pollNo == 1) 1L else 3L)
+                                val connState = if (pollNo >= 2) 2L else 1L // STARTING -> CONNECTED
+                                val env = pbLen(3, ace) + pbVarint(4, connState)
                                 respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             }
                             "StartCascade" -> {
@@ -4718,8 +4724,7 @@ class AdaptiveTrajectorySyncTest {
                 httpClientOverride = HttpClient(engine),
             )
 
-            // 2. Atomic 1-hop StartCascade returns STARTING vmId immediately (<1s, no 2.4s sleep) and self-heals HTTP 400 configOverrides
-            val atomicStartMs = currentTimeMillis()
+            // 2. Atomic 1-hop StartCascade polls EnsureEnvironment until CONNECTED and self-heals HTTP 400 configOverrides
             val created = client.tryStartAndSendDirectCloudCascade(
                 workspaceUri = "cloud://venciallee/PocketAntigravity",
                 message = "Fix slow send",
@@ -4728,8 +4733,8 @@ class AdaptiveTrajectorySyncTest {
                 cloudProjectId = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
             )
             assertEquals(createdDirectId, created)
+            assertEquals(2, mutex.withLock { ensureEnvCalls }, "EnsureEnvironment must poll STARTING -> CONNECTED before StartCascade")
             assertEquals(2, directStartCalls, "HTTP 400 on configOverrides must self-heal via immediate 1x retry without configOverrides")
-            assertTrue(currentTimeMillis() - atomicStartMs < 2_000L, "EnsureEnvironment with STARTING vmId must return immediately without multi-second sleep")
 
             // 3. Sending 2 inline photos to an unmapped Mac-Relay bare UUID probes tiny GetConversation(pageSize=1)
             //    WITHOUT uploading multi-MB photo payloads to 404 endpoints, then negative-caches the UUID for 0ms subsequent operations!
@@ -5276,6 +5281,249 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(1, observedPayloads.size, "Multi-photo Cloud turn must succeed on Attempt 1 without 3x re-uploads")
             assertEquals(listOf(hostUuid), observedTargets, "SendUserCascadeMessage must hit pinned StartCascade instance")
             assertTrue(observedPayloads.single().contains(""""backend":"BACKEND_TYPE_REMOTE_AICODE""""))
+        }
+    }
+
+    @Test
+    fun testDirectCloudEnsureEnvironmentPollsUntilConnectedPreconditionRecoveryAndErrorDetails() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+                    ProtobufStepCodec.encodeVarint(payload.size.toULong()) +
+                    payload
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) +
+                    ProtobufStepCodec.encodeVarint(value.toULong())
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+
+            // 1. google.rpc.Status ErrorInfo & PreconditionFailure detail extraction
+            val errInfoAny = pbStr(1, "type.googleapis.com/google.rpc.ErrorInfo") +
+                pbLen(2, pbStr(1, "VM_NOT_READY") + pbStr(2, "aicode.googleapis.com"))
+            val preconditionStatusWithInfo = pbVarint(1, 9L) +
+                pbStr(2, "Precondition check failed.") +
+                pbLen(3, errInfoAny)
+            assertEquals(
+                "Precondition check failed. [VM_NOT_READY]",
+                ProtobufStepCodec.extractGoogleRpcStatusMessage(preconditionStatusWithInfo),
+            )
+            val precondFailureAny = pbStr(1, "type.googleapis.com/google.rpc.PreconditionFailure") +
+                pbLen(2, pbLen(1, pbStr(1, "VM") + pbStr(3, "3P microVM is still starting")))
+            val precondStatusWithViolation = pbVarint(1, 9L) +
+                pbStr(2, "Precondition check failed.") +
+                pbLen(3, precondFailureAny)
+            assertEquals(
+                "Precondition check failed. [3P microVM is still starting]",
+                ProtobufStepCodec.extractGoogleRpcStatusMessage(precondStatusWithViolation),
+            )
+
+            // 2. Cold 3P VM (`STARTING -> STARTING -> CONNECTED`) + Standalone ("No Project") + Unready VM timeout
+            //    + StartCascade FAILED_PRECONDITION recovery + dormant SendUserCascadeMessage VM wake
+            val lock = kotlinx.coroutines.sync.Mutex()
+            var mode = "cold-project"
+            var ensurePolls = 0
+            val ensureBodies = mutableListOf<String>()
+            val startBodies = mutableListOf<String>()
+            val cancelBodies = mutableListOf<String>()
+            var sendAttempts = 0
+            var vmReady = false
+
+            val createdCid = "v1/default/jetski_remote_agents_3p_devbox/connected-vm-chat-01"
+            val standaloneCid = "v1/default/jetski_remote_agents_3p_devbox/standalone-vm-chat-02"
+            val recoveredCid = "v1/default/jetski_remote_agents_3p_devbox/precond-recovered-03"
+            val plainPreconditionStatus = pbVarint(1, 9L) + pbStr(2, "Precondition check failed.")
+
+            val engine = MockEngine { request ->
+                val rpc = request.url.encodedPath.substringAfterLast('/')
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                val bodyText = bytes.decodeToString()
+                when (rpc) {
+                    "EnsureEnvironment" -> {
+                        val (curMode, pollNo) = lock.withLock {
+                            ensurePolls += 1
+                            ensureBodies.add(bodyText)
+                            mode to ensurePolls
+                        }
+                        when (curMode) {
+                            "cold-project" -> {
+                                val connected = pollNo >= 3
+                                if (connected) lock.withLock { vmReady = true }
+                                val ace = pbStr(1, "ace-vm-project-01") + pbVarint(2, if (connected) 4L else pollNo.toLong())
+                                val env = pbLen(3, ace) + pbVarint(4, if (connected) 2L else 1L)
+                                respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "standalone" -> {
+                                val connected = pollNo >= 2
+                                if (connected) lock.withLock { vmReady = true }
+                                val ace = pbStr(1, "ace-vm-standalone-02") + pbVarint(2, 2L)
+                                val env = pbLen(3, ace) + pbVarint(4, if (connected) 2L else 1L)
+                                respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "never-connects" -> {
+                                val ace = pbStr(1, "ace-vm-stuck-03") + pbVarint(2, 1L)
+                                val env = pbLen(3, ace) + pbVarint(4, 1L) // always STARTING
+                                respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "precond-strip-vm" -> {
+                                val ace = pbStr(1, "ace-vm-rejected-04") + pbVarint(2, 4L)
+                                val env = pbLen(3, ace) + pbVarint(4, 2L)
+                                respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            "wake-send" -> {
+                                val connected = pollNo >= 2
+                                if (connected) lock.withLock { vmReady = true }
+                                val ace = pbStr(1, "ace-vm-awake-05") + pbVarint(2, 4L)
+                                val env = pbLen(3, ace) + pbVarint(4, if (connected) 2L else 1L)
+                                respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            }
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    "StartCascade" -> {
+                        val (curMode, ready) = lock.withLock {
+                            startBodies.add(bodyText)
+                            mode to vmReady
+                        }
+                        when (curMode) {
+                            "cold-project" -> {
+                                if (!ready) {
+                                    respond(plainPreconditionStatus, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                } else {
+                                    respond(pbStr(1, createdCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "standalone" -> {
+                                if (!ready || !bodyText.contains("ace-vm-standalone-02")) {
+                                    respond(plainPreconditionStatus, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                } else {
+                                    respond(pbStr(1, standaloneCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "precond-strip-vm" -> {
+                                // Reject explicit ace_vm_id with FAILED_PRECONDITION; succeed once client cleans up VM & retries without ace_vm_id
+                                if (bodyText.contains("ace-vm-rejected-04")) {
+                                    respond(preconditionStatusWithInfo, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                } else {
+                                    respond(pbStr(1, recoveredCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            else -> respond(plainPreconditionStatus, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    "SendUserCascadeMessage" -> {
+                        val (attempt, ready) = lock.withLock {
+                            sendAttempts += 1
+                            sendAttempts to vmReady
+                        }
+                        if (attempt == 1 || !ready) {
+                            respond(preconditionStatusWithInfo, HttpStatusCode.BadRequest, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        } else {
+                            respond(pbStr(1, createdCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    "CancelCascade" -> {
+                        lock.withLock { cancelBodies.add(bodyText) }
+                        respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                    }
+                    else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "offline-mac-mini",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/offline-mac-mini",
+                    isOnline = false,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.directCloudEnsureEnvPollIntervalMs = 10L
+            client.directCloudEnsureEnvMaxWaitMs = 600L
+
+            // Scenario A: Cold 3P project VM (STARTING -> STARTING -> CONNECTED) succeeds on StartCascade attempt 1
+            val created = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                message = "首次打开后，加载完消息还是没置底啊",
+                cloudProjectId = "proj-pocket-antigravity",
+            )
+            assertEquals(createdCid, created)
+            assertEquals(3, lock.withLock { ensurePolls })
+            assertEquals(1, lock.withLock { startBodies.size }, "StartCascade must only fire after EnsureEnvironment reaches CONNECTED")
+            assertTrue(lock.withLock { ensureBodies[1].contains("ace-vm-project-01") }, "Poll #2 must pass vm_id back to EnsureEnvironment")
+            assertTrue(lock.withLock { startBodies[0].contains("ace-vm-project-01") })
+
+            // Scenario B: Standalone ("No Project") Cloud chat STILL runs EnsureEnvironment(ace = {}) until CONNECTED
+            lock.withLock {
+                mode = "standalone"
+                ensurePolls = 0
+                ensureBodies.clear()
+                startBodies.clear()
+                vmReady = false
+            }
+            val standalone = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "",
+                message = "Quick standalone cloud question",
+                cloudProjectId = null,
+            )
+            assertEquals(standaloneCid, standalone)
+            assertEquals(2, lock.withLock { ensurePolls })
+            assertEquals(1, lock.withLock { startBodies.size })
+
+            // Scenario C: Stuck STARTING VM times out cleanly with HTTP 504 + CancelCascade(ace_vm_id), NEVER hitting StartCascade
+            lock.withLock {
+                mode = "never-connects"
+                ensurePolls = 0
+                startBodies.clear()
+                cancelBodies.clear()
+                vmReady = false
+            }
+            val timeoutErr = kotlin.test.assertFailsWith<AntigravityRpcError.HttpError> {
+                client.tryStartAndSendDirectCloudCascade(
+                    workspaceUri = "cloud://venciallee/PocketAntigravity",
+                    message = "Stuck VM",
+                    cloudProjectId = "proj-pocket-antigravity",
+                )
+            }
+            assertEquals(504, timeoutErr.statusCode)
+            assertEquals(0, lock.withLock { startBodies.size }, "Unready STARTING VM must NEVER be sent to StartCascade")
+            assertTrue(lock.withLock { cancelBodies.any { it.contains("ace-vm-stuck-03") } }, "Timed-out microVM must be cleaned up via CancelCascade(ace_vm_id)")
+
+            // Scenario D: StartCascade rejecting connected ace_vm_id with FAILED_PRECONDITION cleans up VM & self-heals without ace_vm_id
+            lock.withLock {
+                mode = "precond-strip-vm"
+                ensurePolls = 0
+                startBodies.clear()
+                cancelBodies.clear()
+                vmReady = true
+            }
+            val recovered = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                message = "Recover rejected vmId",
+                cloudProjectId = "proj-pocket-antigravity",
+            )
+            assertEquals(recoveredCid, recovered)
+            assertTrue(lock.withLock { cancelBodies.any { it.contains("ace-vm-rejected-04") } })
+            assertFalse(lock.withLock { startBodies.last().contains("ace-vm-rejected-04") })
+
+            // Scenario E: Existing Cloud chat SendUserCascadeMessage hitting FAILED_PRECONDITION wakes VM via EnsureEnvironment(cascadeId) and succeeds
+            lock.withLock {
+                mode = "wake-send"
+                ensurePolls = 0
+                ensureBodies.clear()
+                sendAttempts = 0
+                vmReady = false
+            }
+            client.sendUserCascadeMessage(
+                cascadeId = createdCid,
+                message = "Follow-up after VM sleep",
+                isCloud = true,
+            )
+            assertEquals(2, lock.withLock { sendAttempts })
+            assertEquals(2, lock.withLock { ensurePolls })
+            assertTrue(lock.withLock { ensureBodies.first().contains(createdCid) })
         }
     }
 }

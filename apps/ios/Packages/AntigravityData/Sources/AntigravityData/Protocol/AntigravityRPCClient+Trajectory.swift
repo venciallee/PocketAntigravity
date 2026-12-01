@@ -589,8 +589,18 @@ extension AntigravityRPCClient {
         return !allKnownDesktopsOffline
     }
 
+    internal static func isDirectOnePlatformPreconditionReason(_ reason: String) -> Bool {
+        guard reason.hasPrefix("http-400") else { return false }
+        let lower = reason.lowercased()
+        return lower.contains("precondition")
+            || lower.contains("not ready")
+            || lower.contains("vm_not_running")
+            || lower.contains("not running")
+    }
+
     internal static func isDirectOnePlatformInvalidArgumentReason(_ reason: String) -> Bool {
         guard reason.hasPrefix("http-400") else { return false }
+        if isDirectOnePlatformPreconditionReason(reason) { return false }
         let lower = reason.lowercased()
         return !lower.contains("not_found")
             && !lower.contains("not found")
@@ -1043,31 +1053,312 @@ extension AntigravityRPCClient {
             || qualifiedCloudIdByBareId[trimmed] != nil
     }
 
-    /// 1-hop Direct OnePlatform `EnsureEnvironment` for a Cloud project before starting a cascade.
-    internal func ensureThreePVmDirect(
-        projectId: String,
-        timeoutInterval: TimeInterval = 4.5
-    ) async -> String? {
-        let trimmed = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+    internal struct DirectThreePVmOutcome: Sendable {
+        let vmId: String?
+        let isConnected: Bool
+        let lastErrorReason: String?
+        let timedOut: Bool
+
+        init(
+            vmId: String?,
+            isConnected: Bool,
+            lastErrorReason: String? = nil,
+            timedOut: Bool = false
+        ) {
+            self.vmId = vmId
+            self.isConnected = isConnected
+            self.lastErrorReason = lastErrorReason
+            self.timedOut = timedOut
+        }
+    }
+
+    private func resolveCachedCloudProjectId(
+        explicit cloudProjectId: String?,
+        workspaceUri: String
+    ) -> String? {
+        if let explicit = cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty,
+           explicit.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame {
+            return explicit
+        }
+        let trimmedUri = workspaceUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedUri.isEmpty,
+              !AntigravityCloudDetector.isGenericContainerURI(trimmedUri),
+              !cachedCloudProjectsById.isEmpty else {
+            return nil
+        }
+        let projects = Array(cachedCloudProjectsById.values)
+        if let exact = projects.first(where: { $0.workspaceUri.caseInsensitiveCompare(trimmedUri) == .orderedSame }) {
+            return exact.cloudProjectId ?? exact.id
+        }
+        if let label = AntigravityCloudDetector.extractCloudLocationLabel(trimmedUri), !label.isEmpty {
+            if let matched = projects.first(where: { cp in
+                cp.name.caseInsensitiveCompare(label) == .orderedSame
+                    || (AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri)?.caseInsensitiveCompare(label) == .orderedSame)
+            }) {
+                return matched.cloudProjectId ?? matched.id
+            }
+        }
+        return nil
+    }
+
+    private func cancelOrphanedThreePVmDirect(_ vmId: String) async {
+        let trimmed = vmId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               channel == .cloudRelay,
               !directOnePlatformCloudUnsupported,
+              !unsupportedDirectOnePlatformMethods.contains("CancelCascade") else {
+            return
+        }
+        let reqBody = ProtobufStepCodec.encodeCancelCascadeRequest(cascadeId: "", aceVmId: trimmed)
+        _ = try? await callDirectOnePlatformUnary(
+            rpcMethod: "CancelCascade",
+            requestBody: reqBody,
+            timeoutInterval: 4.0,
+            allowNotFoundOn400: true,
+            maxRetries: 0
+        )
+    }
+
+    /// Provisions or resumes a 3P ACE microVM via `EnsureEnvironment(ace = { projectId, vmId, cascadeId })`
+    /// and polls until `Environment.ConnectionState == CONNECTED (2)` matching Google's live
+    /// `boq-jetski` client (`ensureThreePVm`). Passing a still-`STARTING` (`1`) `ace_vm_id` into
+    /// `StartCascade` triggers `FAILED_PRECONDITION` (`HTTP 400: Precondition check failed.`).
+    internal func ensureThreePVmDirect(
+        projectId: String? = nil,
+        cascadeId: String? = nil,
+        initialVmId: String? = nil,
+        maxWaitMs: UInt64? = nil
+    ) async throws -> DirectThreePVmOutcome {
+        guard channel == .cloudRelay,
+              !directOnePlatformCloudUnsupported,
               !unsupportedDirectOnePlatformMethods.contains("EnsureEnvironment") else {
-            return nil
+            return DirectThreePVmOutcome(vmId: nil, isConnected: false)
         }
-        let body = DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(projectId: trimmed)
-        guard let res = try? await callDirectOnePlatformUnary(
-            rpcMethod: "EnsureEnvironment",
-            requestBody: body,
-            timeoutInterval: timeoutInterval
-        ), case .ok(let payload) = res else {
-            return nil
+        let trimmedProj: String? = {
+            guard let raw = projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  raw.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame else {
+                return nil
+            }
+            return raw
+        }()
+        let trimmedCid: String? = {
+            guard let raw = cascadeId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            return raw
+        }()
+        var currentVmId: String? = {
+            guard let raw = initialVmId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            return raw
+        }()
+
+        let startDate = Date()
+        let effectiveMaxWaitMs = max(UInt64(500), maxWaitMs ?? directCloudEnsureEnvMaxWaitMs)
+        let deadlineDate = startDate.addingTimeInterval(Double(effectiveMaxWaitMs) / 1000.0)
+        let pollIntervalMs = directCloudEnsureEnvPollIntervalMs
+        let maxPolls = 140
+        var consecutiveTransientErrors = 0
+        var consecutiveDisconnected = 0
+        var lastLoggedStep = -1
+        var lastErrorReason: String? = nil
+
+        for pollIndex in 0..<maxPolls {
+            if Task.isCancelled {
+                if let orphan = currentVmId, trimmedCid == nil {
+                    await cancelOrphanedThreePVmDirect(orphan)
+                }
+                throw CancellationError()
+            }
+            let body = DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(
+                projectId: trimmedProj,
+                vmId: currentVmId,
+                cascadeId: trimmedCid
+            )
+            let remainingBeforeSec = max(1.5, deadlineDate.timeIntervalSinceNow)
+            let res: DirectOnePlatformUnaryResult
+            do {
+                res = try await callDirectOnePlatformUnary(
+                    rpcMethod: "EnsureEnvironment",
+                    requestBody: body,
+                    timeoutInterval: min(10.0, remainingBeforeSec),
+                    allowNotFoundOn400: true,
+                    maxRetries: 1
+                )
+            } catch is CancellationError {
+                if let orphan = currentVmId, trimmedCid == nil {
+                    await cancelOrphanedThreePVmDirect(orphan)
+                }
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    if let orphan = currentVmId, trimmedCid == nil {
+                        await cancelOrphanedThreePVmDirect(orphan)
+                    }
+                    throw CancellationError()
+                }
+                let reason = Self.isDirectCloudTimeoutError(error)
+                    ? "timeout"
+                    : "transport:\(String(error.localizedDescription.prefix(64)))"
+                res = .unavailable(reason)
+            }
+
+            switch res {
+            case .ok(let payload):
+                consecutiveTransientErrors = 0
+                let outcome = DirectOnePlatformCodec.decodeEnsureEnvironmentResponse(payload)
+                if !outcome.vmId.isEmpty {
+                    currentVmId = outcome.vmId
+                }
+                guard let activeVmId = currentVmId, !activeVmId.isEmpty else {
+                    return DirectThreePVmOutcome(vmId: nil, isConnected: false)
+                }
+                if outcome.isConnected {
+                    let ms = Int(Date().timeIntervalSince(startDate) * 1000)
+                    Self.logStepSyncDiagnostic(
+                        "CloudEnsureEnv(directCloud) CONNECTED vm=\(String(activeVmId.prefix(16))) polls=\(pollIndex + 1) t=\(ms)ms"
+                    )
+                    return DirectThreePVmOutcome(vmId: activeVmId, isConnected: true)
+                }
+                if outcome.setupStep != lastLoggedStep || pollIndex == 0 {
+                    lastLoggedStep = outcome.setupStep
+                    let ms = Int(Date().timeIntervalSince(startDate) * 1000)
+                    Self.logStepSyncDiagnostic(
+                        "CloudEnsureEnv(directCloud) state=\(outcome.connectionState) step=\(outcome.setupStepLabel) vm=\(String(activeVmId.prefix(16))) poll=\(pollIndex + 1) t=\(ms)ms"
+                    )
+                }
+                if outcome.connectionState == 3 {
+                    consecutiveDisconnected += 1
+                    if consecutiveDisconnected >= 3 {
+                        lastErrorReason = "vm-disconnected"
+                        break
+                    }
+                } else {
+                    consecutiveDisconnected = 0
+                }
+                let remainingMs = Int64(deadlineDate.timeIntervalSinceNow * 1000.0)
+                if remainingMs <= 0 {
+                    lastErrorReason = "timeout"
+                    break
+                }
+                let sleepMs = min(pollIntervalMs, UInt64(remainingMs))
+                if sleepMs > 0 {
+                    try await Task.sleep(nanoseconds: sleepMs * 1_000_000)
+                }
+                continue
+            case .notFound(let detail):
+                lastErrorReason = detail
+                if currentVmId == nil {
+                    let ms = Int(Date().timeIntervalSince(startDate) * 1000)
+                    Self.logStepSyncDiagnostic("CloudEnsureEnv(directCloud) skip reason=\(detail) t=\(ms)ms")
+                    return DirectThreePVmOutcome(vmId: nil, isConnected: false, lastErrorReason: detail)
+                }
+                let ms = Int(Date().timeIntervalSince(startDate) * 1000)
+                Self.logStepSyncDiagnostic(
+                    "CloudEnsureEnv(directCloud) fail vm=\(String((currentVmId ?? "").prefix(16))) reason=\(detail) t=\(ms)ms"
+                )
+            case .unavailable(let reason):
+                lastErrorReason = reason
+                if reason == "no-cookie" || reason.hasPrefix("auth-401") || reason.hasPrefix("auth-403") {
+                    return DirectThreePVmOutcome(vmId: nil, isConnected: false, lastErrorReason: reason)
+                }
+                let remainingMs = Int64(deadlineDate.timeIntervalSinceNow * 1000.0)
+                if currentVmId != nil && Self.isRetryableDirectOnePlatformReason(reason) && consecutiveTransientErrors < 5 && remainingMs > 0 {
+                    consecutiveTransientErrors += 1
+                    let shift = UInt64(min(4, consecutiveTransientErrors))
+                    let backoffCap = max(pollIntervalMs, pollIntervalMs * 10)
+                    let expDelay = pollIntervalMs * (UInt64(1) << shift)
+                    let sleepMs = min(min(backoffCap, expDelay), UInt64(remainingMs))
+                    if sleepMs > 0 {
+                        try await Task.sleep(nanoseconds: sleepMs * 1_000_000)
+                    }
+                    continue
+                }
+                let ms = Int(Date().timeIntervalSince(startDate) * 1000)
+                Self.logStepSyncDiagnostic("CloudEnsureEnv(directCloud) unavailable reason=\(reason) t=\(ms)ms")
+            }
+            break
         }
-        let outcome = DirectOnePlatformCodec.decodeEnsureEnvironmentResponse(payload)
-        return outcome.vmId.isEmpty ? nil : outcome.vmId
+
+        let failedVmId = currentVmId
+        let timedOut = lastErrorReason == "timeout" || deadlineDate.timeIntervalSinceNow <= 0
+        if let failedVmId, trimmedCid == nil {
+            await cancelOrphanedThreePVmDirect(failedVmId)
+        }
+        return DirectThreePVmOutcome(
+            vmId: failedVmId,
+            isConnected: false,
+            lastErrorReason: lastErrorReason ?? (timedOut ? "timeout" : "unavailable"),
+            timedOut: timedOut
+        )
+    }
+
+    private func dispatchDirectCloudStartOnce(
+        workspaceUri: String,
+        message: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        isModelAlias: Bool,
+        effectivePermission: AgentPermissionPreset,
+        resolvedProjectId: String?,
+        aceVmId: String?
+    ) async throws -> DirectOnePlatformUnaryResult {
+        let protoModel = Self.normalizeProtoModelEnum(modelId)
+        let wsUris: [String] = (resolvedProjectId == nil && aceVmId == nil
+            && !workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri))
+            ? [workspaceUri]
+            : []
+        let bodyWithConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
+            initialPrompt: message,
+            attachments: attachments,
+            modelId: isModelAlias ? modelId : protoModel,
+            isModelAlias: isModelAlias,
+            permissionPreset: effectivePermission,
+            projectId: resolvedProjectId,
+            aceVmId: aceVmId,
+            workspaceUris: wsUris,
+            includeConfigOverrides: true
+        )
+        let bodyWithoutConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
+            initialPrompt: message,
+            attachments: attachments,
+            modelId: nil,
+            isModelAlias: false,
+            permissionPreset: nil,
+            projectId: resolvedProjectId,
+            aceVmId: aceVmId,
+            workspaceUris: wsUris,
+            includeConfigOverrides: false
+        )
+        var res = try await callDirectOnePlatformUnary(
+            rpcMethod: "StartCascade",
+            requestBody: bodyWithConfig,
+            timeoutInterval: 30.0
+        )
+        let initialReason: String? = {
+            switch res {
+            case .ok: return nil
+            case .notFound(let d): return d
+            case .unavailable(let r): return r
+            }
+        }()
+        if let reason = initialReason,
+           Self.isDirectOnePlatformInvalidArgumentReason(reason),
+           bodyWithConfig != bodyWithoutConfig {
+            res = try await callDirectOnePlatformUnary(
+                rpcMethod: "StartCascade",
+                requestBody: bodyWithoutConfig,
+                timeoutInterval: 30.0
+            )
+        }
+        return res
     }
 
     /// Atomic 1-hop Direct OnePlatform `StartCascade` + initial user message + attachments + permission preset.
+    /// Polls `EnsureEnvironment` until `CONNECTED` before dispatching `StartCascade`, matching Chrome Remote Control.
     /// Returns the created server cascade ID when the initial prompt was delivered atomically, or `nil`
     /// to fall back to the standard `startCascade` + `sendUserCascadeMessage` path.
     public func tryStartAndSendDirectCloudCascade(
@@ -1092,59 +1383,135 @@ extension AntigravityRPCClient {
             return nil
         }
         let startTs = Date()
-        let protoModel = Self.normalizeProtoModelEnum(modelId)
         let effectivePermission = (permissionPreset ?? .inheritGlobal).resolvedForRuntime(isRemote: true)
-        var resolvedEnvId: String? = nil
-        if let pid = cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty {
-            resolvedEnvId = await ensureThreePVmDirect(projectId: pid)
+        let resolvedProjectId = resolveCachedCloudProjectId(explicit: cloudProjectId, workspaceUri: workspaceUri)
+        let envOutcome: DirectThreePVmOutcome
+        do {
+            envOutcome = try await ensureThreePVmDirect(
+                projectId: resolvedProjectId,
+                maxWaitMs: directCloudEnsureEnvMaxWaitMs
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            let isTimeout = Self.isDirectCloudTimeoutError(error)
+            envOutcome = DirectThreePVmOutcome(
+                vmId: nil,
+                isConnected: false,
+                lastErrorReason: isTimeout ? "timeout" : String(error.localizedDescription.prefix(80)),
+                timedOut: isTimeout
+            )
         }
-        let wsUris: [String] = (!workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri))
-            ? [workspaceUri]
-            : []
-        let bodyWithConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
-            initialPrompt: message,
-            attachments: attachments,
-            modelId: isModelAlias ? modelId : protoModel,
-            isModelAlias: isModelAlias,
-            permissionPreset: effectivePermission,
-            projectId: cloudProjectId,
-            aceVmId: resolvedEnvId,
-            workspaceUris: wsUris,
-            includeConfigOverrides: true
-        )
-        let bodyWithoutConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
-            initialPrompt: message,
-            attachments: attachments,
-            modelId: nil,
-            isModelAlias: false,
-            permissionPreset: nil,
-            projectId: cloudProjectId,
-            aceVmId: resolvedEnvId,
-            workspaceUris: wsUris,
-            includeConfigOverrides: false
-        )
+        if let envReason = envOutcome.lastErrorReason,
+           envReason == "no-cookie" || envReason.hasPrefix("auth-401") || envReason.hasPrefix("auth-403") {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "start conversation", reason: envReason)
+            }
+            return nil
+        }
+        if envOutcome.vmId != nil && !envOutcome.isConnected {
+            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+            let reason = envOutcome.lastErrorReason ?? "timeout"
+            Self.logStepSyncDiagnostic("CloudStartSend(directCloud) env not ready reason=\(reason) t=\(ms)ms")
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(
+                    operation: "set up cloud environment",
+                    reason: reason,
+                    timedOut: envOutcome.timedOut || reason == "timeout"
+                )
+            }
+            return nil
+        }
+
+        var activeVmId: String? = envOutcome.isConnected ? envOutcome.vmId : nil
         var directFailReason = "failed"
         do {
-            var res = try await callDirectOnePlatformUnary(
-                rpcMethod: "StartCascade",
-                requestBody: bodyWithConfig,
-                timeoutInterval: 20.0
+            var res = try await dispatchDirectCloudStartOnce(
+                workspaceUri: workspaceUri,
+                message: message,
+                attachments: attachments,
+                modelId: modelId,
+                isModelAlias: isModelAlias,
+                effectivePermission: effectivePermission,
+                resolvedProjectId: resolvedProjectId,
+                aceVmId: activeVmId
             )
-            let initialReason: String? = {
+            var failReason: String? = {
                 switch res {
                 case .ok: return nil
                 case .notFound(let d): return d
                 case .unavailable(let r): return r
                 }
             }()
-            if let reason = initialReason,
-               Self.isDirectOnePlatformInvalidArgumentReason(reason),
-               bodyWithConfig != bodyWithoutConfig {
-                res = try await callDirectOnePlatformUnary(
-                    rpcMethod: "StartCascade",
-                    requestBody: bodyWithoutConfig,
-                    timeoutInterval: 20.0
-                )
+            if let reason = failReason, Self.isDirectOnePlatformPreconditionReason(reason) {
+                if let priorVmId = activeVmId {
+                    let settleMs = min(UInt64(1_200), directCloudEnsureEnvPollIntervalMs * 2)
+                    if settleMs > 0 {
+                        try await Task.sleep(nanoseconds: settleMs * 1_000_000)
+                    }
+                    let reverified = try await ensureThreePVmDirect(
+                        projectId: resolvedProjectId,
+                        initialVmId: priorVmId,
+                        maxWaitMs: min(directCloudEnsureEnvMaxWaitMs, 15_000)
+                    )
+                    if reverified.isConnected, let verifiedVmId = reverified.vmId, !verifiedVmId.isEmpty {
+                        activeVmId = verifiedVmId
+                        res = try await dispatchDirectCloudStartOnce(
+                            workspaceUri: workspaceUri,
+                            message: message,
+                            attachments: attachments,
+                            modelId: modelId,
+                            isModelAlias: isModelAlias,
+                            effectivePermission: effectivePermission,
+                            resolvedProjectId: resolvedProjectId,
+                            aceVmId: activeVmId
+                        )
+                        failReason = {
+                            switch res {
+                            case .ok: return nil
+                            case .notFound(let d): return d
+                            case .unavailable(let r): return r
+                            }
+                        }()
+                    }
+                    if let stillPrecond = failReason, Self.isDirectOnePlatformPreconditionReason(stillPrecond) {
+                        if let orphan = activeVmId {
+                            await cancelOrphanedThreePVmDirect(orphan)
+                        }
+                        activeVmId = nil
+                        res = try await dispatchDirectCloudStartOnce(
+                            workspaceUri: workspaceUri,
+                            message: message,
+                            attachments: attachments,
+                            modelId: modelId,
+                            isModelAlias: isModelAlias,
+                            effectivePermission: effectivePermission,
+                            resolvedProjectId: resolvedProjectId,
+                            aceVmId: nil
+                        )
+                    }
+                } else {
+                    let retryEnv = try await ensureThreePVmDirect(
+                        projectId: resolvedProjectId,
+                        maxWaitMs: min(directCloudEnsureEnvMaxWaitMs, 30_000)
+                    )
+                    if retryEnv.isConnected, let freshVmId = retryEnv.vmId, !freshVmId.isEmpty {
+                        activeVmId = freshVmId
+                        res = try await dispatchDirectCloudStartOnce(
+                            workspaceUri: workspaceUri,
+                            message: message,
+                            attachments: attachments,
+                            modelId: modelId,
+                            isModelAlias: isModelAlias,
+                            effectivePermission: effectivePermission,
+                            resolvedProjectId: resolvedProjectId,
+                            aceVmId: activeVmId
+                        )
+                    }
+                }
             }
             switch res {
             case .ok(let payload):
@@ -1152,25 +1519,46 @@ extension AntigravityRPCClient {
                    !returnedId.isEmpty {
                     recordQualifiedCloudConversationId(returnedId)
                     let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                    Self.logStepSyncDiagnostic("CloudStartSend(directCloud) OK cid=\(String(returnedId.prefix(28))) att=\(attachments.count) t=\(ms)ms")
+                    Self.logStepSyncDiagnostic(
+                        "CloudStartSend(directCloud) OK cid=\(String(returnedId.prefix(28))) att=\(attachments.count) vm=\(String((activeVmId ?? "none").prefix(12))) t=\(ms)ms"
+                    )
                     return returnedId
+                }
+                if let orphan = activeVmId {
+                    await cancelOrphanedThreePVmDirect(orphan)
                 }
                 directFailReason = "empty-conversation-id"
             case .notFound(let detail):
+                if let orphan = activeVmId {
+                    await cancelOrphanedThreePVmDirect(orphan)
+                }
                 directFailReason = detail
                 let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudStartSend(directCloud) failed reason=\(detail) t=\(ms)ms")
+                Self.logStepSyncDiagnostic(
+                    "CloudStartSend(directCloud) failed reason=\(detail) proj=\(String((resolvedProjectId ?? "standalone").prefix(12))) vm=\(String((activeVmId ?? "none").prefix(12))) t=\(ms)ms"
+                )
             case .unavailable(let reason):
+                if let orphan = activeVmId {
+                    await cancelOrphanedThreePVmDirect(orphan)
+                }
                 directFailReason = reason
                 let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudStartSend(directCloud) failed reason=\(reason) t=\(ms)ms")
+                Self.logStepSyncDiagnostic(
+                    "CloudStartSend(directCloud) failed reason=\(reason) proj=\(String((resolvedProjectId ?? "standalone").prefix(12))) vm=\(String((activeVmId ?? "none").prefix(12))) t=\(ms)ms"
+                )
             }
         } catch is CancellationError {
+            if let orphan = activeVmId {
+                await cancelOrphanedThreePVmDirect(orphan)
+            }
             throw CancellationError()
         } catch let rpcErr as AntigravityRPCError {
             if !allowDesktopFallback { throw rpcErr }
             return nil
         } catch {
+            if let orphan = activeVmId {
+                await cancelOrphanedThreePVmDirect(orphan)
+            }
             if Task.isCancelled || (error as? URLError)?.code == .cancelled {
                 throw CancellationError()
             }
@@ -4712,87 +5100,16 @@ extension AntigravityRPCClient {
                     throw Self.toDirectCloudRPCError(operation: "start conversation", reason: "disabled")
                 }
             } else {
-                let startTs = Date()
-                let wsUris: [String] = (!workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri))
-                    ? [workspaceUri]
-                    : []
-                let bodyWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
-                    initialPrompt: initialPrompt,
-                    workspaceUris: wsUris,
-                    projectId: cloudProjectId,
-                    modelProtoName: protoModel,
-                    includeConfigOverrides: true
-                )
-                let bodyWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
-                    initialPrompt: initialPrompt,
-                    workspaceUris: wsUris,
-                    projectId: cloudProjectId,
-                    modelProtoName: nil,
-                    includeConfigOverrides: false
-                )
-                var directFailReason = "failed"
-                do {
-                    var res = try await callDirectOnePlatformUnary(
-                        rpcMethod: "StartCascade",
-                        requestBody: bodyWithConfig,
-                        timeoutInterval: 15.0
-                    )
-                    let initialReason: String? = {
-                        switch res {
-                        case .ok: return nil
-                        case .notFound(let d): return d
-                        case .unavailable(let r): return r
-                        }
-                    }()
-                    if let reason = initialReason,
-                       Self.isDirectOnePlatformInvalidArgumentReason(reason),
-                       bodyWithConfig != bodyWithoutConfig {
-                        res = try await callDirectOnePlatformUnary(
-                            rpcMethod: "StartCascade",
-                            requestBody: bodyWithoutConfig,
-                            timeoutInterval: 15.0
-                        )
-                    }
-                    switch res {
-                    case .ok(let payload):
-                        if let returnedId = ProtobufStepCodec.decodeStartCascadeResponse(payload), !returnedId.isEmpty {
-                            recordQualifiedCloudConversationId(returnedId)
-                            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                            Self.logStepSyncDiagnostic("CloudStart(directCloud) OK cid=\(String(returnedId.prefix(28))) t=\(ms)ms")
-                            return returnedId
-                        }
-                        directFailReason = "empty-conversation-id"
-                    case .notFound(let detail):
-                        directFailReason = detail
-                        let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                        Self.logStepSyncDiagnostic("CloudStart(directCloud) failed reason=\(detail) t=\(ms)ms")
-                    case .unavailable(let reason):
-                        directFailReason = reason
-                        let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                        Self.logStepSyncDiagnostic("CloudStart(directCloud) failed reason=\(reason) t=\(ms)ms")
-                    }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch let rpcErr as AntigravityRPCError {
-                    if !allowDesktopFallbackForStart {
-                        throw rpcErr
-                    }
-                } catch {
-                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                        throw CancellationError()
-                    }
-                    directFailReason = (error as? URLError)?.code == .timedOut
-                        ? "timeout"
-                        : String(error.localizedDescription.prefix(80))
-                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                    Self.logStepSyncDiagnostic("CloudStart(directCloud) failed err=\(directFailReason) t=\(ms)ms")
-                }
-                if !allowDesktopFallbackForStart {
-                    throw Self.toDirectCloudRPCError(
-                        operation: "start conversation",
-                        reason: directFailReason,
-                        timedOut: directFailReason == "timeout"
-                    )
+                if let directId = try await tryStartAndSendDirectCloudCascade(
+                    workspaceUri: workspaceUri,
+                    message: initialPrompt,
+                    attachments: [],
+                    modelId: protoModel,
+                    permissionPreset: nil,
+                    cloudProjectId: cloudProjectId,
+                    isModelAlias: false
+                ), !directId.isEmpty {
+                    return directId
                 }
             }
         }
@@ -5269,27 +5586,49 @@ extension AntigravityRPCClient {
                             isModelAlias: false,
                             includeConfigOverrides: false
                         )
+                        var stopCandidateLoop = false
                         do {
                             var res = try await callDirectOnePlatformUnary(
                                 rpcMethod: "SendUserCascadeMessage",
                                 requestBody: bodyWithConfig,
-                                timeoutInterval: 20.0,
+                                timeoutInterval: 30.0,
                                 allowNotFoundOn400: true
                             )
-                            let initialReason: String? = {
+                            var initialReason: String? = {
                                 switch res {
                                 case .ok: return nil
                                 case .notFound(let d): return d
                                 case .unavailable(let r): return r
                                 }
                             }()
+                            if let reason = initialReason, Self.isDirectOnePlatformPreconditionReason(reason) {
+                                let wakeOutcome = try await ensureThreePVmDirect(
+                                    cascadeId: candidate,
+                                    maxWaitMs: directCloudEnsureEnvMaxWaitMs
+                                )
+                                if wakeOutcome.isConnected {
+                                    res = try await callDirectOnePlatformUnary(
+                                        rpcMethod: "SendUserCascadeMessage",
+                                        requestBody: bodyWithConfig,
+                                        timeoutInterval: 30.0,
+                                        allowNotFoundOn400: true
+                                    )
+                                    initialReason = {
+                                        switch res {
+                                        case .ok: return nil
+                                        case .notFound(let d): return d
+                                        case .unavailable(let r): return r
+                                        }
+                                    }()
+                                }
+                            }
                             if let reason = initialReason,
                                Self.isDirectOnePlatformInvalidArgumentReason(reason),
                                bodyWithConfig != bodyWithoutConfig {
                                 res = try await callDirectOnePlatformUnary(
                                     rpcMethod: "SendUserCascadeMessage",
                                     requestBody: bodyWithoutConfig,
-                                    timeoutInterval: 20.0,
+                                    timeoutInterval: 30.0,
                                     allowNotFoundOn400: true
                                 )
                             }
@@ -5302,15 +5641,15 @@ extension AntigravityRPCClient {
                                 return
                             case .notFound(let detail):
                                 lastReason = detail
-                                if Self.isDirectOnePlatformInvalidArgumentReason(detail) {
+                                if Self.isDirectOnePlatformInvalidArgumentReason(detail)
+                                    || Self.isDirectOnePlatformPreconditionReason(detail) {
                                     allNotFound = false
-                                    break
+                                    stopCandidateLoop = true
                                 }
-                                continue
                             case .unavailable(let reason):
                                 allNotFound = false
                                 lastReason = reason
-                                break
+                                stopCandidateLoop = true
                             }
                         } catch is CancellationError {
                             throw CancellationError()
@@ -5322,6 +5661,9 @@ extension AntigravityRPCClient {
                             lastReason = (error as? URLError)?.code == .timedOut
                                 ? "timeout"
                                 : String(error.localizedDescription.prefix(80))
+                            stopCandidateLoop = true
+                        }
+                        if stopCandidateLoop {
                             break
                         }
                         if directOnePlatformCloudUnsupported

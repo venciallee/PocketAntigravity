@@ -170,6 +170,8 @@ public actor AntigravityRPCClient {
     /// a user explicitly selects Desktop Relay in the future (or when running against a `127.0.0.1` loopback mock).
     public var allowCloudDesktopRelayFallback: Bool = false
     internal var directCloudRetryBaseDelayMs: UInt64 = 500
+    internal var directCloudEnsureEnvPollIntervalMs: UInt64 = 1_000
+    internal var directCloudEnsureEnvMaxWaitMs: UInt64 = 120_000
     internal var hasCustomURLSessionOverride: Bool = false
 
     public func setAllowCloudDesktopRelayFallback(_ allow: Bool) {
@@ -178,6 +180,11 @@ public actor AntigravityRPCClient {
 
     internal func setDirectCloudRetryBaseDelayMs(_ ms: UInt64) {
         self.directCloudRetryBaseDelayMs = ms
+    }
+
+    internal func setDirectCloudEnsureEnvTiming(pollIntervalMs: UInt64, maxWaitMs: UInt64) {
+        self.directCloudEnsureEnvPollIntervalMs = pollIntervalMs
+        self.directCloudEnsureEnvMaxWaitMs = maxWaitMs
     }
 
     public func shouldFallbackCloudToDesktopRelay() -> Bool {
@@ -455,6 +462,8 @@ public actor AntigravityRPCClient {
         if let urlSession {
             self.hasCustomURLSessionOverride = true
             self.directCloudRetryBaseDelayMs = 10
+            self.directCloudEnsureEnvPollIntervalMs = 15
+            self.directCloudEnsureEnvMaxWaitMs = 3_000
             self.urlSession = urlSession
             self.streamingURLSession = urlSession
             self.interactiveStreamURLSession = urlSession

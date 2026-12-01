@@ -541,7 +541,8 @@ public enum ProtobufStepCodec {
         return out
     }
 
-    /// Extracts a human-readable error message from a binary `google.rpc.Status` (`message = 2`)
+    /// Extracts a human-readable error message from a binary `google.rpc.Status` (`message = 2`,
+    /// `details = 3` unpacking `google.rpc.ErrorInfo` / `PreconditionFailure` / `BadRequest`)
     /// or JSPB/plain-text error response for safe, zero-secret diagnostics.
     public static func extractGoogleRpcStatusMessage(from data: Data) -> String {
         guard !data.isEmpty else { return "" }
@@ -550,8 +551,10 @@ public enum ProtobufStepCodec {
             let text = String(decoding: data.prefix(512), as: UTF8.self)
             return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        // Binary `google.rpc.Status`: field 1 = code (int32), field 2 = message (string)
+        // Binary `google.rpc.Status`: field 1 = code (int32), field 2 = message (string), field 3 = details (Any)
         var offset = 0
+        var statusMsg = ""
+        var detailTags: [String] = []
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
             let fieldNumber = Int(tag >> 3)
@@ -560,16 +563,72 @@ public enum ProtobufStepCodec {
                 if let msgBytes = readLengthDelimited(from: data, offset: &offset) {
                     let msg = String(decoding: msgBytes.prefix(240), as: UTF8.self)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !msg.isEmpty { return msg }
+                    if !msg.isEmpty && statusMsg.isEmpty { statusMsg = msg }
+                }
+            } else if fieldNumber == 3 && wireType == 2 {
+                if let anyBytes = readLengthDelimited(from: data, offset: &offset),
+                   let tagText = extractGoogleRpcStatusAnyDetail(anyBytes),
+                   !tagText.isEmpty,
+                   !detailTags.contains(tagText) {
+                    detailTags.append(tagText)
                 }
             } else {
                 skipField(wireType: wireType, data: data, offset: &offset)
             }
         }
+        let detailSummary = detailTags.prefix(2).joined(separator: "; ")
+        if !statusMsg.isEmpty {
+            if !detailSummary.isEmpty && !statusMsg.localizedCaseInsensitiveContains(detailSummary) {
+                return String("\(statusMsg) [\(detailSummary)]".prefix(180))
+            }
+            return String(statusMsg.prefix(180))
+        }
+        if !detailSummary.isEmpty {
+            return String(detailSummary.prefix(180))
+        }
         let printable = String(decoding: data.prefix(240), as: UTF8.self)
             .filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0.isPunctuation || $0 == " ") }
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return String(printable.prefix(160))
+    }
+
+    private static func extractGoogleRpcStatusAnyDetail(_ anyBytes: Data) -> String? {
+        let typeUrl = extractStringField(anyBytes, targetField: 1)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let valueBytes = extractMessageField(anyBytes, targetField: 2), !valueBytes.isEmpty else {
+            return nil
+        }
+        if typeUrl.hasSuffix("/google.rpc.ErrorInfo") {
+            let reason = extractStringField(valueBytes, targetField: 1)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return (!reason.isEmpty && isHumanReadableText(reason)) ? String(reason.prefix(80)) : nil
+        }
+        if typeUrl.hasSuffix("/google.rpc.PreconditionFailure") {
+            guard let violation = extractMessageField(valueBytes, targetField: 1) else { return nil }
+            let desc = extractStringField(violation, targetField: 3)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let type = extractStringField(violation, targetField: 1)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let chosen = desc.isEmpty ? type : desc
+            return (!chosen.isEmpty && isHumanReadableText(chosen)) ? String(chosen.prefix(96)) : nil
+        }
+        if typeUrl.hasSuffix("/google.rpc.BadRequest") {
+            guard let fv = extractMessageField(valueBytes, targetField: 1) else { return nil }
+            let field = extractStringField(fv, targetField: 1)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let desc = extractStringField(fv, targetField: 2)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let chosen: String
+            if !field.isEmpty && !desc.isEmpty {
+                chosen = "\(field): \(desc)"
+            } else if !desc.isEmpty {
+                chosen = desc
+            } else {
+                chosen = field
+            }
+            return (!chosen.isEmpty && isHumanReadableText(chosen)) ? String(chosen.prefix(96)) : nil
+        }
+        return nil
     }
 
     /// Encodes `google.gca.aicode.v1alpha.ListConversationsRequest` (`page_token = 1`, `page_size = 2`).
@@ -734,12 +793,21 @@ public enum ProtobufStepCodec {
         decodeStartCascadeResponse(data)
     }
 
-    /// Encodes `google.gca.aicode.v1alpha.CancelCascadeRequest` (`cascade_id = 1`, `reason = 2`).
-    public static func encodeCancelCascadeRequest(cascadeId: String, reason: String? = nil) -> Data {
+    /// Encodes `google.gca.aicode.v1alpha.CancelCascadeRequest` (`cascade_id = 1`, `reason = 2`, `ace_vm_id = 3`).
+    public static func encodeCancelCascadeRequest(
+        cascadeId: String = "",
+        reason: String? = nil,
+        aceVmId: String? = nil
+    ) -> Data {
         var out = Data()
-        appendProtoString(&out, field: 1, value: cascadeId)
+        if !cascadeId.isEmpty {
+            appendProtoString(&out, field: 1, value: cascadeId)
+        }
         if let reason, !reason.isEmpty {
             appendProtoString(&out, field: 2, value: reason)
+        }
+        if let aceVmId, !aceVmId.isEmpty {
+            appendProtoString(&out, field: 3, value: aceVmId)
         }
         return out
     }

@@ -2845,7 +2845,7 @@ class CoreDomainStoreTest {
                         when (rpc) {
                             "ListTriggers" -> respond(pbLen(1, trigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             "UpdateTrigger" -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
-                            "EnsureEnvironment" -> respond(pbLen(1, pbLen(3, pbStr(1, "vm-domain-1"))), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "EnsureEnvironment" -> respond(pbLen(1, pbLen(3, pbStr(1, "vm-domain-1")) + pbVarint(4, 2L)), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             "StartCascade" -> respond(pbStr(1, createdCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                         }

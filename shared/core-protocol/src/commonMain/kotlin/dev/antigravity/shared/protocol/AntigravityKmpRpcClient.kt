@@ -502,6 +502,8 @@ public class AntigravityKmpRpcClient(
      */
     public var allowCloudDesktopRelayFallback: Boolean = false
     internal var directCloudRetryBaseDelayMs: Long = if (!ownsHttpClients) 10L else 500L
+    internal var directCloudEnsureEnvPollIntervalMs: Long = if (!ownsHttpClients) 15L else 1_000L
+    internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
 
     private var directOnePlatformCloudUnsupported: Boolean = false
     private val unsupportedDirectOnePlatformMethods: MutableSet<String> = linkedSetOf()
@@ -4069,8 +4071,18 @@ public class AntigravityKmpRpcClient(
         return !allKnownDesktopsOffline
     }
 
+    private fun isDirectOnePlatformPreconditionReason(reason: String): Boolean {
+        if (!reason.startsWith("http-400")) return false
+        val lower = reason.lowercase()
+        return lower.contains("precondition") ||
+            lower.contains("not ready") ||
+            lower.contains("vm_not_running") ||
+            lower.contains("not running")
+    }
+
     private fun isDirectOnePlatformInvalidArgumentReason(reason: String): Boolean {
         if (!reason.startsWith("http-400")) return false
+        if (isDirectOnePlatformPreconditionReason(reason)) return false
         val lower = reason.lowercase()
         return !lower.contains("not_found") &&
             !lower.contains("not found") &&
@@ -4933,43 +4945,215 @@ public class AntigravityKmpRpcClient(
         }
     }
 
-    private suspend fun ensureThreePVmDirect(
-        projectId: String? = null,
-        cascadeId: String? = null,
-        maxWaitMs: Long = 4_500L,
+    private data class DirectThreePVmOutcome(
+        val vmId: String?,
+        val isConnected: Boolean,
+        val lastErrorReason: String? = null,
+        val timedOut: Boolean = false,
+    )
+
+    private suspend fun resolveCachedCloudProjectId(
+        cloudProjectId: String?,
+        workspaceUri: String,
     ): String? {
-        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return null
-        val trimmedProj = projectId?.trim()
-        if (trimmedProj.isNullOrEmpty() && cascadeId.isNullOrBlank()) return null
-        val disabled = stateMutex.withLock {
-            directOnePlatformCloudUnsupported || "EnsureEnvironment" in unsupportedDirectOnePlatformMethods
+        val explicit = cloudProjectId?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
         }
-        if (disabled) return null
-        val reqBytes = DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(
-            projectId = trimmedProj,
-            vmId = null,
-            cascadeId = cascadeId,
-        )
-        return when (
-            val res = callDirectOnePlatformUnary(
-                rpcMethod = "EnsureEnvironment",
-                requestBody = reqBytes,
-                perCallTimeoutMs = maxWaitMs.coerceIn(1_500L, 6_000L),
-                allowNotFoundOn400 = true,
+        if (explicit != null) return explicit
+        val trimmedUri = workspaceUri.trim()
+        if (trimmedUri.isEmpty() || AntigravityCloudDetector.isGenericContainerUri(trimmedUri)) return null
+        val cloudProjects = stateMutex.withLock { cachedCloudProjectsById.values.toList() }
+        if (cloudProjects.isEmpty()) return null
+        cloudProjects.firstOrNull { cp ->
+            cp.workspaceUri.equals(trimmedUri, ignoreCase = true)
+        }?.let { return it.cloudProjectId ?: it.id }
+        val label = AntigravityCloudDetector.extractCloudLocationLabel(trimmedUri)
+        if (!label.isNullOrEmpty()) {
+            cloudProjects.firstOrNull { cp ->
+                cp.name.equals(label, ignoreCase = true) ||
+                    AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri).equals(label, ignoreCase = true)
+            }?.let { return it.cloudProjectId ?: it.id }
+        }
+        return null
+    }
+
+    private suspend fun cancelOrphanedThreePVmDirect(vmId: String) {
+        val trimmed = vmId.trim()
+        if (trimmed.isEmpty() || channel != RemoteConnectionChannel.CLOUD_RELAY) return
+        val disabled = stateMutex.withLock {
+            directOnePlatformCloudUnsupported || "CancelCascade" in unsupportedDirectOnePlatformMethods
+        }
+        if (disabled) return
+        try {
+            val reqBytes = ProtobufStepCodec.encodeCancelCascadeRequest(
+                cascadeId = "",
+                aceVmId = trimmed,
             )
-        ) {
-            is DirectOnePlatformUnaryResult.Ok -> {
-                val outcome = DirectOnePlatformCodec.decodeEnsureEnvironmentResponse(res.payload)
-                outcome.vmId.takeIf { it.isNotEmpty() }
-            }
-            else -> null
+            callDirectOnePlatformUnary(
+                rpcMethod = "CancelCascade",
+                requestBody = reqBytes,
+                perCallTimeoutMs = 4_000L,
+                allowNotFoundOn400 = true,
+                maxRetries = 0,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort cleanup matching Chrome Remote Control's microVM teardown
         }
     }
 
     /**
+     * Provisions or resumes a 3P ACE microVM via `EnsureEnvironment(ace = { projectId, vmId, cascadeId })`
+     * and polls until `Environment.ConnectionState == CONNECTED (2)` matching Google's live
+     * `boq-jetski` client (`ensureThreePVm`). Passing a still-`STARTING` (`1`) `ace_vm_id` into
+     * `StartCascade` triggers `FAILED_PRECONDITION` (`HTTP 400: Precondition check failed.`).
+     */
+    private suspend fun ensureThreePVmDirect(
+        projectId: String? = null,
+        cascadeId: String? = null,
+        initialVmId: String? = null,
+        maxWaitMs: Long = directCloudEnsureEnvMaxWaitMs,
+    ): DirectThreePVmOutcome {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) {
+            return DirectThreePVmOutcome(vmId = null, isConnected = false)
+        }
+        val disabled = stateMutex.withLock {
+            directOnePlatformCloudUnsupported || "EnsureEnvironment" in unsupportedDirectOnePlatformMethods
+        }
+        if (disabled) {
+            return DirectThreePVmOutcome(vmId = null, isConnected = false)
+        }
+        val trimmedProj = projectId?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+        }
+        val trimmedCid = cascadeId?.trim()?.takeIf { it.isNotEmpty() }
+        var currentVmId = initialVmId?.trim()?.takeIf { it.isNotEmpty() }
+        val startMs = currentTimeMillis()
+        val effectiveMaxWaitMs = maxOf(500L, maxWaitMs)
+        val deadlineMs = startMs + effectiveMaxWaitMs
+        val pollIntervalMs = maxOf(0L, directCloudEnsureEnvPollIntervalMs)
+        val maxPolls = 140
+        var consecutiveTransientErrors = 0
+        var consecutiveDisconnected = 0
+        var lastLoggedStep = -1
+        var lastErrorReason: String? = null
+
+        for (pollIndex in 0 until maxPolls) {
+            val reqBytes = DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(
+                projectId = trimmedProj,
+                vmId = currentVmId,
+                cascadeId = trimmedCid,
+            )
+            val remainingBeforeCallMs = maxOf(1_500L, deadlineMs - currentTimeMillis())
+            val res = try {
+                callDirectOnePlatformUnary(
+                    rpcMethod = "EnsureEnvironment",
+                    requestBody = reqBytes,
+                    perCallTimeoutMs = minOf(10_000L, remainingBeforeCallMs),
+                    allowNotFoundOn400 = true,
+                    maxRetries = 1,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val reason = if (isTransportTimeoutError(e)) {
+                    "timeout"
+                } else {
+                    "transport:${(e.message ?: e::class.simpleName ?: "error").take(64)}"
+                }
+                DirectOnePlatformUnaryResult.Unavailable(reason)
+            }
+
+            when (res) {
+                is DirectOnePlatformUnaryResult.Ok -> {
+                    consecutiveTransientErrors = 0
+                    val outcome = DirectOnePlatformCodec.decodeEnsureEnvironmentResponse(res.payload)
+                    if (outcome.vmId.isNotEmpty()) {
+                        currentVmId = outcome.vmId
+                    }
+                    val activeVmId = currentVmId
+                    if (activeVmId.isNullOrEmpty()) {
+                        return DirectThreePVmOutcome(vmId = null, isConnected = false)
+                    }
+                    if (outcome.isConnected) {
+                        logStepSyncDiag(
+                            "CloudEnsureEnv(directCloud) CONNECTED vm=${activeVmId.take(16)} polls=${pollIndex + 1} t=${currentTimeMillis() - startMs}ms"
+                        )
+                        return DirectThreePVmOutcome(vmId = activeVmId, isConnected = true)
+                    }
+                    if (outcome.setupStep != lastLoggedStep || pollIndex == 0) {
+                        lastLoggedStep = outcome.setupStep
+                        logStepSyncDiag(
+                            "CloudEnsureEnv(directCloud) state=${outcome.connectionState} step=${outcome.setupStepLabel} vm=${activeVmId.take(16)} poll=${pollIndex + 1} t=${currentTimeMillis() - startMs}ms"
+                        )
+                    }
+                    if (outcome.connectionState == 3) {
+                        consecutiveDisconnected += 1
+                        if (consecutiveDisconnected >= 3) {
+                            lastErrorReason = "vm-disconnected"
+                            break
+                        }
+                    } else {
+                        consecutiveDisconnected = 0
+                    }
+                    val remainingMs = deadlineMs - currentTimeMillis()
+                    if (remainingMs <= 0L) {
+                        lastErrorReason = "timeout"
+                        break
+                    }
+                    val sleepMs = minOf(pollIntervalMs, remainingMs)
+                    if (sleepMs > 0L) delay(sleepMs)
+                }
+                is DirectOnePlatformUnaryResult.NotFound -> {
+                    lastErrorReason = res.detail
+                    // Matches Chrome `if (!vmId && code === FAILED_PRECONDITION) break;`:
+                    // when no VM was allocated yet, let StartCascade run without `ace_vm_id`.
+                    if (currentVmId == null) {
+                        logStepSyncDiag("CloudEnsureEnv(directCloud) skip reason=${res.detail} t=${currentTimeMillis() - startMs}ms")
+                        return DirectThreePVmOutcome(vmId = null, isConnected = false, lastErrorReason = res.detail)
+                    }
+                    logStepSyncDiag("CloudEnsureEnv(directCloud) fail vm=${currentVmId.take(16)} reason=${res.detail} t=${currentTimeMillis() - startMs}ms")
+                    break
+                }
+                is DirectOnePlatformUnaryResult.Unavailable -> {
+                    lastErrorReason = res.reason
+                    if (res.reason == "no-cookie" || res.reason.startsWith("auth-401") || res.reason.startsWith("auth-403")) {
+                        return DirectThreePVmOutcome(vmId = null, isConnected = false, lastErrorReason = res.reason)
+                    }
+                    val remainingMs = deadlineMs - currentTimeMillis()
+                    if (currentVmId != null && isRetryableDirectOnePlatformReason(res.reason) && consecutiveTransientErrors < 5 && remainingMs > 0L) {
+                        consecutiveTransientErrors += 1
+                        val backoffCap = maxOf(pollIntervalMs, pollIntervalMs * 10L)
+                        val expDelay = pollIntervalMs * (1L shl consecutiveTransientErrors.coerceAtMost(4))
+                        val sleepMs = minOf(minOf(backoffCap, expDelay), remainingMs)
+                        if (sleepMs > 0L) delay(sleepMs)
+                        continue
+                    }
+                    logStepSyncDiag("CloudEnsureEnv(directCloud) unavailable reason=${res.reason} t=${currentTimeMillis() - startMs}ms")
+                    break
+                }
+            }
+        }
+
+        val failedVmId = currentVmId
+        val timedOut = lastErrorReason == "timeout" || currentTimeMillis() >= deadlineMs
+        if (failedVmId != null && trimmedCid == null) {
+            cancelOrphanedThreePVmDirect(failedVmId)
+        }
+        return DirectThreePVmOutcome(
+            vmId = failedVmId,
+            isConnected = false,
+            lastErrorReason = lastErrorReason ?: if (timedOut) "timeout" else "unavailable",
+            timedOut = timedOut,
+        )
+    }
+
+    /**
      * Atomic 1-hop Direct OnePlatform Cloud start+send matching Chrome Remote Control:
-     * wakes/resolves the 3P devbox VM when needed and dispatches `StartCascade(initialPrompt, attachments, configOverrides, projectId)`
-     * in a single round-trip (eliminating the 2-RTT StartCascade + SendUserCascadeMessage sequence and Mac mini Relay hop).
+     * ensures the 3P devbox microVM reaches `CONNECTED` via `EnsureEnvironment`, then dispatches
+     * `StartCascade(initialPrompt, attachments, configOverrides, projectId, aceVmId)` in a single
+     * round-trip (eliminating the 2-RTT StartCascade + SendUserCascadeMessage sequence and Mac mini Relay hop).
      * Returns the created qualified conversation ID on success, or `null` to fall back cleanly.
      */
     @Throws(Throwable::class)
@@ -4995,47 +5179,85 @@ public class AntigravityKmpRpcClient(
             return null
         }
         val startMs = currentTimeMillis()
-        val aceVmId = try {
-            ensureThreePVmDirect(projectId = cloudProjectId, maxWaitMs = 4_500L)
+        val resolvedProjectId = resolveCachedCloudProjectId(cloudProjectId, workspaceUri)
+        val envOutcome = try {
+            ensureThreePVmDirect(projectId = resolvedProjectId, maxWaitMs = directCloudEnsureEnvMaxWaitMs)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
-            null
+        } catch (e: Throwable) {
+            DirectThreePVmOutcome(
+                vmId = null,
+                isConnected = false,
+                lastErrorReason = if (isTransportTimeoutError(e)) "timeout" else (e.message ?: e::class.simpleName),
+                timedOut = isTransportTimeoutError(e),
+            )
         }
-        val wsUris = if (workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)) {
-            listOf(workspaceUri)
-        } else {
-            emptyList()
+        val envReason = envOutcome.lastErrorReason.orEmpty()
+        if (envReason == "no-cookie" || envReason.startsWith("auth-401") || envReason.startsWith("auth-403")) {
+            if (!allowDesktopFallback) {
+                throw toDirectCloudRpcError("start conversation", envReason)
+            }
+            return null
         }
+        if (envOutcome.vmId != null && !envOutcome.isConnected) {
+            logStepSyncDiag(
+                "CloudStartSend(directCloud) env not ready reason=${envOutcome.lastErrorReason ?: "timeout"} t=${currentTimeMillis() - startMs}ms"
+            )
+            if (!allowDesktopFallback) {
+                throw toDirectCloudRpcError(
+                    operation = "set up cloud environment",
+                    reason = envOutcome.lastErrorReason ?: "timeout",
+                    timedOut = envOutcome.timedOut || envOutcome.lastErrorReason == "timeout",
+                )
+            }
+            return null
+        }
+
+        var activeVmId: String? = if (envOutcome.isConnected) envOutcome.vmId else null
         val effectivePermission = (permissionPreset ?: AgentPermissionPreset.INHERIT_GLOBAL)
             .resolveForRuntime(isRemote = true)
-        val reqWithConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
-            initialPrompt = message,
-            attachments = attachments,
-            modelId = modelId,
-            isModelAlias = isModelAlias,
-            permissionPreset = effectivePermission,
-            projectId = cloudProjectId,
-            aceVmId = aceVmId,
-            workspaceUris = wsUris,
-            includeConfigOverrides = true,
-        )
-        val reqWithoutConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
-            initialPrompt = message,
-            attachments = attachments,
-            modelId = null,
-            isModelAlias = false,
-            permissionPreset = null,
-            projectId = cloudProjectId,
-            aceVmId = aceVmId,
-            workspaceUris = wsUris,
-            includeConfigOverrides = false,
-        )
-        return try {
+
+        fun buildRequestBodies(vmId: String?): Pair<ByteArray, ByteArray> {
+            // Match Chrome `threePOnly`: omit `workspace_uris` when routing via Cloud `project_id` or `ace_vm_id`
+            // so stale local/virtual paths never trigger HTTP 400 on OnePlatform.
+            val wsUris = if (resolvedProjectId == null && vmId == null &&
+                workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)
+            ) {
+                listOf(workspaceUri)
+            } else {
+                emptyList()
+            }
+            val withConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
+                initialPrompt = message,
+                attachments = attachments,
+                modelId = modelId,
+                isModelAlias = isModelAlias,
+                permissionPreset = effectivePermission,
+                projectId = resolvedProjectId,
+                aceVmId = vmId,
+                workspaceUris = wsUris,
+                includeConfigOverrides = true,
+            )
+            val withoutConfig = DirectOnePlatformCodec.encodeStartCascadeRequest(
+                initialPrompt = message,
+                attachments = attachments,
+                modelId = null,
+                isModelAlias = false,
+                permissionPreset = null,
+                projectId = resolvedProjectId,
+                aceVmId = vmId,
+                workspaceUris = wsUris,
+                includeConfigOverrides = false,
+            )
+            return withConfig to withoutConfig
+        }
+
+        suspend fun dispatchStartOnce(vmId: String?): DirectOnePlatformUnaryResult {
+            val (reqWithConfig, reqWithoutConfig) = buildRequestBodies(vmId)
             var res = callDirectOnePlatformUnary(
                 rpcMethod = "StartCascade",
                 requestBody = reqWithConfig,
-                perCallTimeoutMs = 20_000L,
+                perCallTimeoutMs = 30_000L,
             )
             val initialReason = when (val first = res) {
                 is DirectOnePlatformUnaryResult.Ok -> null
@@ -5049,31 +5271,86 @@ public class AntigravityKmpRpcClient(
                 res = callDirectOnePlatformUnary(
                     rpcMethod = "StartCascade",
                     requestBody = reqWithoutConfig,
-                    perCallTimeoutMs = 20_000L,
+                    perCallTimeoutMs = 30_000L,
                 )
+            }
+            return res
+        }
+
+        return try {
+            var res = dispatchStartOnce(activeVmId)
+            var failReason = when (val current = res) {
+                is DirectOnePlatformUnaryResult.Ok -> null
+                is DirectOnePlatformUnaryResult.NotFound -> current.detail
+                is DirectOnePlatformUnaryResult.Unavailable -> current.reason
+            }
+            if (failReason != null && isDirectOnePlatformPreconditionReason(failReason)) {
+                val priorVmId = activeVmId
+                if (priorVmId != null) {
+                    val settleMs = minOf(1_200L, maxOf(0L, directCloudEnsureEnvPollIntervalMs * 2L))
+                    if (settleMs > 0L) delay(settleMs)
+                    val reverified = ensureThreePVmDirect(
+                        projectId = resolvedProjectId,
+                        initialVmId = priorVmId,
+                        maxWaitMs = minOf(directCloudEnsureEnvMaxWaitMs, 15_000L),
+                    )
+                    if (reverified.isConnected && !reverified.vmId.isNullOrEmpty()) {
+                        activeVmId = reverified.vmId
+                        res = dispatchStartOnce(activeVmId)
+                        failReason = when (val retryRes = res) {
+                            is DirectOnePlatformUnaryResult.Ok -> null
+                            is DirectOnePlatformUnaryResult.NotFound -> retryRes.detail
+                            is DirectOnePlatformUnaryResult.Unavailable -> retryRes.reason
+                        }
+                    }
+                    if (failReason != null && isDirectOnePlatformPreconditionReason(failReason)) {
+                        activeVmId?.let { cancelOrphanedThreePVmDirect(it) }
+                        activeVmId = null
+                        res = dispatchStartOnce(null)
+                    }
+                } else {
+                    val retryEnv = ensureThreePVmDirect(
+                        projectId = resolvedProjectId,
+                        maxWaitMs = minOf(directCloudEnsureEnvMaxWaitMs, 30_000L),
+                    )
+                    if (retryEnv.isConnected && !retryEnv.vmId.isNullOrEmpty()) {
+                        activeVmId = retryEnv.vmId
+                        res = dispatchStartOnce(activeVmId)
+                    }
+                }
             }
             when (res) {
                 is DirectOnePlatformUnaryResult.Ok -> {
                     val returnedId = DirectOnePlatformCodec.decodeStartCascadeResponse(res.payload)
                     if (!returnedId.isNullOrEmpty()) {
                         recordQualifiedCloudConversationId(returnedId)
-                        logStepSyncDiag("CloudStartSend(directCloud) OK cid=${returnedId.take(28)} att=${attachments.size} t=${currentTimeMillis() - startMs}ms")
+                        logStepSyncDiag(
+                            "CloudStartSend(directCloud) OK cid=${returnedId.take(28)} att=${attachments.size} vm=${activeVmId?.take(12) ?: "none"} t=${currentTimeMillis() - startMs}ms"
+                        )
                         returnedId
-                    } else if (!allowDesktopFallback) {
-                        throw toDirectCloudRpcError("start conversation", "empty-conversation-id")
                     } else {
+                        activeVmId?.let { cancelOrphanedThreePVmDirect(it) }
+                        if (!allowDesktopFallback) {
+                            throw toDirectCloudRpcError("start conversation", "empty-conversation-id")
+                        }
                         null
                     }
                 }
                 is DirectOnePlatformUnaryResult.NotFound -> {
-                    logStepSyncDiag("CloudStartSend(directCloud) failed reason=${res.detail} t=${currentTimeMillis() - startMs}ms")
+                    activeVmId?.let { cancelOrphanedThreePVmDirect(it) }
+                    logStepSyncDiag(
+                        "CloudStartSend(directCloud) failed reason=${res.detail} proj=${resolvedProjectId?.take(12) ?: "standalone"} vm=${activeVmId?.take(12) ?: "none"} t=${currentTimeMillis() - startMs}ms"
+                    )
                     if (!allowDesktopFallback) {
                         throw toDirectCloudRpcError("start conversation", res.detail)
                     }
                     null
                 }
                 is DirectOnePlatformUnaryResult.Unavailable -> {
-                    logStepSyncDiag("CloudStartSend(directCloud) failed reason=${res.reason} t=${currentTimeMillis() - startMs}ms")
+                    activeVmId?.let { cancelOrphanedThreePVmDirect(it) }
+                    logStepSyncDiag(
+                        "CloudStartSend(directCloud) failed reason=${res.reason} proj=${resolvedProjectId?.take(12) ?: "standalone"} vm=${activeVmId?.take(12) ?: "none"} t=${currentTimeMillis() - startMs}ms"
+                    )
                     if (!allowDesktopFallback) {
                         throw toDirectCloudRpcError("start conversation", res.reason, timedOut = res.reason == "timeout")
                     }
@@ -5086,6 +5363,7 @@ public class AntigravityKmpRpcClient(
             if (!allowDesktopFallback) throw e
             null
         } catch (e: Throwable) {
+            activeVmId?.let { cancelOrphanedThreePVmDirect(it) }
             val detail = (e.message ?: e::class.simpleName ?: "error").take(80)
             logStepSyncDiag("CloudStartSend(directCloud) failed err=$detail t=${currentTimeMillis() - startMs}ms")
             if (!allowDesktopFallback) {
@@ -7732,80 +8010,17 @@ public class AntigravityKmpRpcClient(
                     throw toDirectCloudRpcError("start conversation", "disabled")
                 }
             } else {
-                val wsUris = if (workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)) {
-                    listOf(workspaceUri)
-                } else {
-                    emptyList()
-                }
-                val reqWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
-                    initialPrompt = initialPrompt,
-                    workspaceUris = wsUris,
-                    projectId = cloudProjectId,
-                    modelProtoName = protoModel,
-                    includeConfigOverrides = true,
+                val directId = tryStartAndSendDirectCloudCascade(
+                    workspaceUri = workspaceUri,
+                    message = initialPrompt,
+                    attachments = emptyList(),
+                    modelId = protoModel,
+                    permissionPreset = null,
+                    cloudProjectId = cloudProjectId,
+                    isModelAlias = false,
                 )
-                val reqWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
-                    initialPrompt = initialPrompt,
-                    workspaceUris = wsUris,
-                    projectId = cloudProjectId,
-                    modelProtoName = null,
-                    includeConfigOverrides = false,
-                )
-                var directFailReason = "failed"
-                try {
-                    var res = callDirectOnePlatformUnary(
-                        rpcMethod = "StartCascade",
-                        requestBody = reqWithConfig,
-                        perCallTimeoutMs = 15_000L,
-                    )
-                    val initialReason = when (val first = res) {
-                        is DirectOnePlatformUnaryResult.Ok -> null
-                        is DirectOnePlatformUnaryResult.NotFound -> first.detail
-                        is DirectOnePlatformUnaryResult.Unavailable -> first.reason
-                    }
-                    if (initialReason != null &&
-                        isDirectOnePlatformInvalidArgumentReason(initialReason) &&
-                        !reqWithConfig.contentEquals(reqWithoutConfig)
-                    ) {
-                        res = callDirectOnePlatformUnary(
-                            rpcMethod = "StartCascade",
-                            requestBody = reqWithoutConfig,
-                            perCallTimeoutMs = 15_000L,
-                        )
-                    }
-                    when (res) {
-                        is DirectOnePlatformUnaryResult.Ok -> {
-                            val returnedId = ProtobufStepCodec.decodeStartCascadeResponse(res.payload)
-                            if (!returnedId.isNullOrEmpty()) {
-                                recordQualifiedCloudConversationId(returnedId)
-                                logStepSyncDiag("CloudStart(directCloud) OK cid=${returnedId.take(28)} t=${currentTimeMillis() - startMs}ms")
-                                return returnedId
-                            }
-                            directFailReason = "empty-conversation-id"
-                        }
-                        is DirectOnePlatformUnaryResult.NotFound -> {
-                            directFailReason = res.detail
-                            logStepSyncDiag("CloudStart(directCloud) failed reason=${res.detail} t=${currentTimeMillis() - startMs}ms")
-                        }
-                        is DirectOnePlatformUnaryResult.Unavailable -> {
-                            directFailReason = res.reason
-                            logStepSyncDiag("CloudStart(directCloud) failed reason=${res.reason} t=${currentTimeMillis() - startMs}ms")
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: AntigravityRpcError) {
-                    if (!allowDesktopFallbackForStart) throw e
-                } catch (e: Throwable) {
-                    directFailReason = if (isTransportTimeoutError(e)) {
-                        "timeout"
-                    } else {
-                        (e.message ?: e::class.simpleName ?: "error").take(80)
-                    }
-                    logStepSyncDiag("CloudStart(directCloud) failed err=$directFailReason t=${currentTimeMillis() - startMs}ms")
-                }
-                if (!allowDesktopFallbackForStart) {
-                    throw toDirectCloudRpcError("start conversation", directFailReason, timedOut = directFailReason == "timeout")
+                if (!directId.isNullOrEmpty()) {
+                    return directId
                 }
             }
         }
@@ -8006,13 +8221,34 @@ public class AntigravityKmpRpcClient(
                             var res = callDirectOnePlatformUnary(
                                 rpcMethod = "SendUserCascadeMessage",
                                 requestBody = reqWithConfig,
-                                perCallTimeoutMs = 20_000L,
+                                perCallTimeoutMs = 30_000L,
                                 allowNotFoundOn400 = true,
                             )
-                            val initialReason = when (val first = res) {
+                            var initialReason = when (val first = res) {
                                 is DirectOnePlatformUnaryResult.Ok -> null
                                 is DirectOnePlatformUnaryResult.NotFound -> first.detail
                                 is DirectOnePlatformUnaryResult.Unavailable -> first.reason
+                            }
+                            if (initialReason != null && isDirectOnePlatformPreconditionReason(initialReason)) {
+                                // Existing 3P Cloud conversation's microVM may be dormant/suspended:
+                                // wake via EnsureEnvironment(cascadeId) until CONNECTED and retry once.
+                                val wakeOutcome = ensureThreePVmDirect(
+                                    cascadeId = candidate,
+                                    maxWaitMs = directCloudEnsureEnvMaxWaitMs,
+                                )
+                                if (wakeOutcome.isConnected) {
+                                    res = callDirectOnePlatformUnary(
+                                        rpcMethod = "SendUserCascadeMessage",
+                                        requestBody = reqWithConfig,
+                                        perCallTimeoutMs = 30_000L,
+                                        allowNotFoundOn400 = true,
+                                    )
+                                    initialReason = when (val retried = res) {
+                                        is DirectOnePlatformUnaryResult.Ok -> null
+                                        is DirectOnePlatformUnaryResult.NotFound -> retried.detail
+                                        is DirectOnePlatformUnaryResult.Unavailable -> retried.reason
+                                    }
+                                }
                             }
                             if (initialReason != null &&
                                 isDirectOnePlatformInvalidArgumentReason(initialReason) &&
@@ -8021,7 +8257,7 @@ public class AntigravityKmpRpcClient(
                                 res = callDirectOnePlatformUnary(
                                     rpcMethod = "SendUserCascadeMessage",
                                     requestBody = reqWithoutConfig,
-                                    perCallTimeoutMs = 20_000L,
+                                    perCallTimeoutMs = 30_000L,
                                     allowNotFoundOn400 = true,
                                 )
                             }
@@ -8034,7 +8270,9 @@ public class AntigravityKmpRpcClient(
                                 }
                                 is DirectOnePlatformUnaryResult.NotFound -> {
                                     lastReason = res.detail
-                                    if (isDirectOnePlatformInvalidArgumentReason(res.detail)) {
+                                    if (isDirectOnePlatformInvalidArgumentReason(res.detail) ||
+                                        isDirectOnePlatformPreconditionReason(res.detail)
+                                    ) {
                                         allNotFound = false
                                         break
                                     }
