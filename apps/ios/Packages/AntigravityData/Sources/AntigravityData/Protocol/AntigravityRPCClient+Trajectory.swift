@@ -4696,9 +4696,17 @@ extension AntigravityRPCClient {
         isCloud: Bool = false,
         instanceUuidOverride: String? = nil
     ) async throws -> String {
+        let effectiveCloudProjectId: String? = {
+            guard let raw = cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  !AntigravityCloudDetector.isNoProjectSlug(raw) else {
+                return nil
+            }
+            return raw
+        }()
         let protoModel = Self.normalizeProtoModelEnum(modelId)
         let clientCid = UUID().uuidString.lowercased()
-        let isCloudRequest = isCloud || (cloudProjectId?.isEmpty == false)
+        let isCloudRequest = isCloud || (effectiveCloudProjectId != nil)
 
         // Direct OnePlatform 1-hop `StartCascade` for Antigravity Cloud:
         // completely bypasses the Mac mini Relay tunnel and never falls back to Desktop Relay
@@ -4725,14 +4733,14 @@ extension AntigravityRPCClient {
                 let bodyWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
                     initialPrompt: initialPrompt,
                     workspaceUris: wsUris,
-                    projectId: cloudProjectId,
+                    projectId: effectiveCloudProjectId,
                     modelProtoName: protoModel,
                     includeConfigOverrides: true
                 )
                 let bodyWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
                     initialPrompt: initialPrompt,
                     workspaceUris: wsUris,
-                    projectId: cloudProjectId,
+                    projectId: effectiveCloudProjectId,
                     modelProtoName: nil,
                     includeConfigOverrides: false
                 )
@@ -4814,12 +4822,12 @@ extension AntigravityRPCClient {
             if channel != .cloudRelay {
                 payload["cascadeId"] = .string(clientCid)
             }
-            if let cloudProjectId, !cloudProjectId.isEmpty {
+            if let effectiveCloudProjectId, !effectiveCloudProjectId.isEmpty {
                 if let key = cloudField?.jsonKey {
                     payload[key] = .string("BACKEND_TYPE_REMOTE_AICODE")
                 }
                 payload["projectEnvConfig"] = .object([
-                    "projectId": .string(cloudProjectId),
+                    "projectId": .string(effectiveCloudProjectId),
                     "defaultProjectEnvironment": .object([:])
                 ])
             } else if isCloud {

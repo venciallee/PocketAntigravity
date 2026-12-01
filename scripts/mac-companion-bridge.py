@@ -744,6 +744,8 @@ def parse_local_project_entry(p_obj: dict, is_live_darwin: bool | None = None) -
     if not isinstance(p_obj, dict):
         return None
     proj_id = str(p_obj.get("id") or p_obj.get("projectId") or "").strip()
+    if proj_id.lower() in ("outside-of-project", "outside of project", "outside_of_project"):
+        return None
     name = str(p_obj.get("name") or p_obj.get("displayName") or p_obj.get("title") or "").strip()
     folder_uri = ""
     is_cloud = bool(p_obj.get("isCloud") or p_obj.get("cloud"))
