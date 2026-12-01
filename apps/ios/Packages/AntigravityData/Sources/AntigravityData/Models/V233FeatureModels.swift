@@ -1618,6 +1618,79 @@ public enum VoiceLocaleResolver {
     }
 }
 
+/// Upstream `exa.cortex_pb.MessageDeliveryStrategy` controlling how follow-up messages are delivered
+/// while an agent is actively running a turn.
+/// - `nextInvocation` (`1`): Non-destructive step-boundary steering ("Steer" / "Send Immediately").
+/// - `whenIdle` (`2`): FIFO queue ("Queue") held until the active turn completes.
+public enum MessageDeliveryStrategy: String, ResilientStringEnum, CaseIterable, Hashable {
+    case unspecified = "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED"
+    case nextInvocation = "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"
+    case whenIdle = "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"
+
+    public static var unknownFallback: MessageDeliveryStrategy { .unspecified }
+
+    public var protoInt: Int {
+        switch self {
+        case .unspecified: return 0
+        case .nextInvocation: return 1
+        case .whenIdle: return 2
+        }
+    }
+
+    public var protoWireName: String { rawValue }
+
+    public var isSteer: Bool { self == .nextInvocation }
+
+    public static func fromProtoInt(_ value: Int) -> MessageDeliveryStrategy {
+        switch value {
+        case 1: return .nextInvocation
+        case 2: return .whenIdle
+        default: return .unspecified
+        }
+    }
+
+    public static func fromRawOrWire(_ raw: String?) -> MessageDeliveryStrategy {
+        let cleaned = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !cleaned.isEmpty else { return .unspecified }
+        if let exact = MessageDeliveryStrategy(rawValue: cleaned) { return exact }
+        if cleaned.contains("NEXT_INVOCATION") || cleaned.contains("STEER") || cleaned.contains("IMMEDIATE") {
+            return .nextInvocation
+        }
+        if cleaned.contains("WHEN_IDLE") || cleaned.contains("QUEUE") {
+            return .whenIdle
+        }
+        return .unspecified
+    }
+
+    public func localizedTitle(for lang: AppLanguage) -> String {
+        switch self {
+        case .nextInvocation:
+            return lang.t("Steer (Send Immediately)", "即时引导 (Steer)")
+        case .whenIdle:
+            return lang.t("Queue", "排队等待 (Queue)")
+        case .unspecified:
+            return lang.t("Default", "默认")
+        }
+    }
+
+    public func localizedDescription(for lang: AppLanguage) -> String {
+        switch self {
+        case .nextInvocation:
+            return lang.t(
+                "Inject at the next step boundary without stopping active tools.",
+                "不中断正在执行的工具，在下一步模型推理前即时注入你的引导消息。"
+            )
+        case .whenIdle:
+            return lang.t(
+                "Hold follow-up messages until the current turn completes.",
+                "保留待发消息，等待当前轮次完全结束后按顺序自动发送。"
+            )
+        case .unspecified:
+            return ""
+        }
+    }
+}
+
 public struct AppAppearancePreferences: Codable, Sendable, Equatable {
     public var interfaceLayout: InterfaceLayoutMode
     public var appearanceMode: AppAppearanceMode
@@ -1630,6 +1703,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
     public var liveUpdatesEnabled: Bool
     public var globalPermissionPreset: AgentPermissionPreset
     public var terminalSandboxEnabled: Bool
+    public var queuedMessageDeliveryStrategy: MessageDeliveryStrategy
 
     public init(
         interfaceLayout: InterfaceLayoutMode = .softwareEngineering,
@@ -1642,7 +1716,8 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         suppressManualStopNotification: Bool = true,
         liveUpdatesEnabled: Bool = true,
         globalPermissionPreset: AgentPermissionPreset = .defaultSandbox,
-        terminalSandboxEnabled: Bool = true
+        terminalSandboxEnabled: Bool = true,
+        queuedMessageDeliveryStrategy: MessageDeliveryStrategy = .whenIdle
     ) {
         self.interfaceLayout = interfaceLayout
         self.appearanceMode = appearanceMode
@@ -1655,6 +1730,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         self.liveUpdatesEnabled = liveUpdatesEnabled
         self.globalPermissionPreset = globalPermissionPreset
         self.terminalSandboxEnabled = terminalSandboxEnabled
+        self.queuedMessageDeliveryStrategy = queuedMessageDeliveryStrategy == .unspecified ? .whenIdle : queuedMessageDeliveryStrategy
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1669,6 +1745,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         case liveUpdatesEnabled
         case globalPermissionPreset
         case terminalSandboxEnabled
+        case queuedMessageDeliveryStrategy
     }
 
     public init(from decoder: Decoder) throws {
@@ -1690,6 +1767,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         let decodedLiveUpdates = try container.decodeIfPresent(Bool.self, forKey: .liveUpdatesEnabled) ?? true
         let decodedPermission = try container.decodeIfPresent(AgentPermissionPreset.self, forKey: .globalPermissionPreset) ?? .defaultSandbox
         let decodedSandbox = try container.decodeIfPresent(Bool.self, forKey: .terminalSandboxEnabled) ?? true
+        let decodedDelivery = try container.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .queuedMessageDeliveryStrategy) ?? .whenIdle
 
         self.init(
             interfaceLayout: decodedLayout,
@@ -1702,7 +1780,8 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
             suppressManualStopNotification: decodedSuppressStop,
             liveUpdatesEnabled: decodedLiveUpdates,
             globalPermissionPreset: decodedPermission,
-            terminalSandboxEnabled: decodedSandbox
+            terminalSandboxEnabled: decodedSandbox,
+            queuedMessageDeliveryStrategy: decodedDelivery
         )
     }
 }

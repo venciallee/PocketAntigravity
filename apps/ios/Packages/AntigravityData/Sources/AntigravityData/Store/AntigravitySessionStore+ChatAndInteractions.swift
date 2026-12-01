@@ -59,7 +59,11 @@ extension AntigravitySessionStore {
         composerAttachments.removeAll { $0.id == chipId }
     }
 
-    public func sendCurrentDraft(bypassStreamingQueue: Bool = false, skipUpgradeWait: Bool = false) {
+    public func sendCurrentDraft(
+        bypassStreamingQueue: Bool = false,
+        skipUpgradeWait: Bool = false,
+        deliveryStrategyOverride: MessageDeliveryStrategy? = nil
+    ) {
         let trimmed = composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let workflowPrefix = composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty || !composerAttachments.isEmpty || !workflowPrefix.isEmpty else { return }
@@ -104,12 +108,30 @@ extension AntigravitySessionStore {
             }
         }
 
-        if !bypassStreamingQueue && !activeSteps.isEmpty && pendingDraftConversation == nil && isCascadeStreaming && (hasPairedBackend || isLiveBackendConnected) && !isVerificationMode {
+        let isActivelyStreamingMidTurn = !activeSteps.isEmpty
+            && pendingDraftConversation == nil
+            && isMidTurnStreamingForComposer
+
+        var resolvedDeliveryStrategy: MessageDeliveryStrategy = deliveryStrategyOverride ?? .unspecified
+
+        if !bypassStreamingQueue && isActivelyStreamingMidTurn && (hasPairedBackend || isLiveBackendConnected) && !isVerificationMode {
+            let effectiveMidTurnStrategy = deliveryStrategyOverride ?? appearancePreferences.queuedMessageDeliveryStrategy
+            if effectiveMidTurnStrategy == .whenIdle {
+                enqueueFollowUpMessage(combinedText, attachments: composerAttachments)
+                composerWorkflowCommand = nil
+                composerDraftText = ""
+                composerAttachments.removeAll()
+                return
+            }
+            resolvedDeliveryStrategy = .nextInvocation
+        } else if !bypassStreamingQueue && isActivelyStreamingMidTurn && deliveryStrategyOverride == .whenIdle {
             enqueueFollowUpMessage(combinedText, attachments: composerAttachments)
             composerWorkflowCommand = nil
             composerDraftText = ""
             composerAttachments.removeAll()
             return
+        } else if resolvedDeliveryStrategy == .whenIdle && bypassStreamingQueue {
+            resolvedDeliveryStrategy = .unspecified
         }
 
         let messageBody = combinedText.isEmpty
@@ -215,6 +237,7 @@ extension AntigravitySessionStore {
             userInput: messageBody,
             attachedMentions: mentionLabels,
             isQueuedInOutbox: false,
+            deliveryStrategy: resolvedDeliveryStrategy,
             recordedExecutionMode: selectedModelConfig.mode,
             recordedModelId: selectedModelConfig.modelId
         )
@@ -325,7 +348,8 @@ extension AntigravitySessionStore {
             cloudProjectId: summaryCloudProjId,
             permissionPresetRaw: effectivePreset.rawValue,
             instanceUuidOverride: summaryOriginUuid,
-            isOptimisticDraft: isOptimisticCid
+            isOptimisticDraft: isOptimisticCid,
+            deliveryStrategy: resolvedDeliveryStrategy
         )
 
         Task { [weak self] in
@@ -376,7 +400,8 @@ extension AntigravitySessionStore {
                         cloudProjectId: summaryCloudProjId,
                         permissionPreset: effectivePreset,
                         instanceUuidOverride: summaryOriginUuid,
-                        isOptimisticDraft: isOptimistic
+                        isOptimisticDraft: isOptimistic,
+                        deliveryStrategy: resolvedDeliveryStrategy
                     )
                     let resolvedId = outcome.resolvedCascadeId
                     if let self, !resolvedId.isEmpty && resolvedId != targetCascadeId {
@@ -426,7 +451,8 @@ extension AntigravitySessionStore {
                                 cascadeId: targetCascadeId,
                                 stepIndex: nextIndex,
                                 message: messageBody,
-                                attachments: attachmentsSnapshot
+                                attachments: attachmentsSnapshot,
+                                deliveryStrategy: resolvedDeliveryStrategy
                             )
                             if let sumIdx = self.summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
                                 self.summaries[sumIdx].status = .done
@@ -510,7 +536,8 @@ extension AntigravitySessionStore {
                                 isModelAlias: cfg.isModelAlias,
                                 isCloud: summaryIsCloud,
                                 permissionPreset: effectivePreset,
-                                instanceUuidOverride: summaryOriginUuid
+                                instanceUuidOverride: summaryOriginUuid,
+                                deliveryStrategy: resolvedDeliveryStrategy
                             )
                         } catch {
                             guard ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error) else {
@@ -530,7 +557,8 @@ extension AntigravitySessionStore {
                                     isModelAlias: cfg.isModelAlias,
                                     isCloud: summaryIsCloud,
                                     permissionPreset: effectivePreset,
-                                    instanceUuidOverride: summaryOriginUuid
+                                    instanceUuidOverride: summaryOriginUuid,
+                                    deliveryStrategy: resolvedDeliveryStrategy
                                 )
                             } else if hasNoPriorServerTurns {
                                 // Conversation had 0 prior server-persisted assistant/tool turns (evicted empty draft or prior
@@ -576,7 +604,8 @@ extension AntigravitySessionStore {
                                         isModelAlias: cfg.isModelAlias,
                                         isCloud: summaryIsCloud,
                                         permissionPreset: effectivePreset,
-                                        instanceUuidOverride: summaryOriginUuid
+                                        instanceUuidOverride: summaryOriginUuid,
+                                        deliveryStrategy: resolvedDeliveryStrategy
                                     )
                                 }
                             } else {
@@ -689,7 +718,11 @@ extension AntigravitySessionStore {
         composerWorkflowCommand = nil
         composerDraftText = failed.message
         composerAttachments = failed.attachments
-        sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
+        sendCurrentDraft(
+            bypassStreamingQueue: true,
+            skipUpgradeWait: true,
+            deliveryStrategyOverride: failed.deliveryStrategy == .unspecified ? nil : failed.deliveryStrategy
+        )
         composerDraftText = preservedDraft
         composerAttachments = preservedAttachments
         composerWorkflowCommand = preservedWorkflow
@@ -755,8 +788,12 @@ extension AntigravitySessionStore {
                 cascadeId: newId,
                 stepIndex: failed.stepIndex,
                 message: failed.message,
-                attachments: failed.attachments
+                attachments: failed.attachments,
+                deliveryStrategy: failed.deliveryStrategy
             )
+        }
+        for idx in queuedMessages.indices where queuedMessages[idx].cascadeId == oldId {
+            queuedMessages[idx].cascadeId = newId
         }
         syncedConfigCascadeIds.insert(newId)
         if let idx = summaries.firstIndex(where: { $0.cascadeId == oldId }) {
@@ -911,7 +948,8 @@ extension AntigravitySessionStore {
                         cloudProjectId: summaryCloudProjId,
                         permissionPreset: replayPreset,
                         instanceUuidOverride: summaryOriginUuid,
-                        isOptimisticDraft: isOptimistic
+                        isOptimisticDraft: isOptimistic,
+                        deliveryStrategy: entry.deliveryStrategy
                     )
                     let resolvedId = outcome.resolvedCascadeId
                     if !resolvedId.isEmpty && resolvedId != targetCascadeId {
@@ -997,7 +1035,8 @@ extension AntigravitySessionStore {
                             isModelAlias: cfg.isModelAlias,
                             isCloud: summaryIsCloud,
                             permissionPreset: replayPreset,
-                            instanceUuidOverride: summaryOriginUuid
+                            instanceUuidOverride: summaryOriginUuid,
+                            deliveryStrategy: entry.deliveryStrategy
                         )
                     }
                 }
@@ -1607,14 +1646,26 @@ extension AntigravitySessionStore {
         sideQuestionThread = SideQuestionThread(parentCascadeId: activeCascadeId)
     }
 
-    // MARK: - Message Queueing, Conversation Navigator & Revert to Step
+    // MARK: - Message Queueing, Mid-Turn Steer, Conversation Navigator & Revert to Step
 
     public func enqueueFollowUpMessage(_ text: String, attachments: [ComposerAttachmentChip] = []) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return }
         queuedMessages.append(
             QueuedMessageItem(cascadeId: activeCascadeId, text: trimmed, attachments: attachments)
         )
+    }
+
+    /// Immediately dispatches the current composer draft using step-boundary steering
+    /// (`MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION`), bypassing the client-side streaming queue.
+    public func steerCurrentDraft() {
+        sendCurrentDraft(bypassStreamingQueue: true, deliveryStrategyOverride: .nextInvocation)
+    }
+
+    /// Explicitly queues the current composer draft to run after the active turn finishes,
+    /// even when the user's default mid-turn preference is Steer.
+    public func queueCurrentDraft() {
+        sendCurrentDraft(bypassStreamingQueue: false, deliveryStrategyOverride: .whenIdle)
     }
 
     public func updateQueuedMessage(id: String, newText: String) {
@@ -1627,15 +1678,65 @@ extension AntigravitySessionStore {
         queuedMessages.removeAll { $0.id == id }
     }
 
+    /// Moves a queued follow-up back into the composer for editing when the composer is empty
+    /// (or appends on a new line if the user already has draft text, never silently discarding input).
+    public func restoreQueuedMessageToComposer(id: String) {
+        guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let item = queuedMessages.remove(at: idx)
+        let existingTrimmed = composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if existingTrimmed.isEmpty {
+            composerDraftText = item.text
+        } else if !item.text.isEmpty {
+            composerDraftText = "\(composerDraftText)\n\(item.text)"
+        }
+        for att in item.attachments where !composerAttachments.contains(where: { $0.id == att.id }) {
+            composerAttachments.append(att)
+        }
+    }
+
+    /// Promotes a specific queued follow-up out of the local queue and dispatches it right away:
+    /// uses `MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION` (Steer) if the conversation is streaming,
+    /// or standard immediate delivery if the conversation is already idle.
+    /// Preserves any in-progress draft currently typed in the composer.
+    public func steerOrSendQueuedMessage(id: String) {
+        guard let idx = queuedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let next = queuedMessages.remove(at: idx)
+        let preservedDraft = composerDraftText
+        let preservedAttachments = composerAttachments
+        let preservedWorkflow = composerWorkflowCommand
+        let strategy: MessageDeliveryStrategy = isCascadeStreaming ? .nextInvocation : .unspecified
+        composerWorkflowCommand = nil
+        composerDraftText = next.text
+        composerAttachments = next.attachments
+        sendCurrentDraft(
+            bypassStreamingQueue: true,
+            skipUpgradeWait: true,
+            deliveryStrategyOverride: strategy
+        )
+        composerDraftText = preservedDraft
+        composerAttachments = preservedAttachments
+        composerWorkflowCommand = preservedWorkflow
+    }
+
     public func flushNextQueuedMessageIfIdle() {
-        guard !isCascadeStreaming,
+        guard !activeCascadeId.isEmpty,
+              !isCascadeStreaming,
+              isDeviceNetworkReachable,
+              (!hasPairedBackend || isSummaryHostOnline(activeSummary)),
               let idx = queuedMessages.firstIndex(where: { $0.cascadeId == activeCascadeId }) else {
             return
         }
         let next = queuedMessages.remove(at: idx)
+        let preservedDraft = composerDraftText
+        let preservedAttachments = composerAttachments
+        let preservedWorkflow = composerWorkflowCommand
+        composerWorkflowCommand = nil
         composerDraftText = next.text
         composerAttachments = next.attachments
-        sendCurrentDraft()
+        sendCurrentDraft(bypassStreamingQueue: true, skipUpgradeWait: true)
+        composerDraftText = preservedDraft
+        composerAttachments = preservedAttachments
+        composerWorkflowCommand = preservedWorkflow
     }
 
     public var conversationTurns: [ConversationTurnSummary] {

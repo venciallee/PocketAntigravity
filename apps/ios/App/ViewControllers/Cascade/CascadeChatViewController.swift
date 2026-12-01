@@ -437,6 +437,16 @@ public struct CascadeChatViewController: View {
                                 store.flushNextQueuedMessageIfIdle()
                             }
                         }
+                        .onChange(of: store.isLiveBackendConnected) { _, connected in
+                            if connected && !store.isCascadeStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .onAppear {
+                            if !store.isCascadeStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
                     }
 
                     if let floatingPill {

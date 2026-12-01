@@ -399,6 +399,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     public var userInput: String?
     public var attachedMentions: [String]
     public var isQueuedInOutbox: Bool
+    public var deliveryStrategy: MessageDeliveryStrategy
     public var plannerResponse: PlannerResponsePayload?
     public var taskBoundary: TaskBoundaryPayload?
     public var runCommand: RunCommandPayload?
@@ -428,6 +429,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         userInput: String? = nil,
         attachedMentions: [String] = [],
         isQueuedInOutbox: Bool = false,
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
         plannerResponse: PlannerResponsePayload? = nil,
         taskBoundary: TaskBoundaryPayload? = nil,
         runCommand: RunCommandPayload? = nil,
@@ -454,6 +456,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.userInput = userInput
         self.attachedMentions = attachedMentions
         self.isQueuedInOutbox = isQueuedInOutbox
+        self.deliveryStrategy = deliveryStrategy
         self.plannerResponse = plannerResponse
         self.taskBoundary = taskBoundary
         self.runCommand = runCommand
@@ -474,7 +477,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case cascadeId, stepIndex, type, status, createdAt, userInput, attachedMentions, isQueuedInOutbox
+        case cascadeId, stepIndex, type, status, createdAt, userInput, attachedMentions, isQueuedInOutbox, deliveryStrategy
         case plannerResponse, taskBoundary, runCommand, codeAction, viewFile, search, errorMessage, requestedInteraction
         case recordedExecutionMode, recordedModelId, subagent, dynamicWorkflow, swarmBoard, mcpToolCall
         case voiceSummary, rawTypeName, fallbackSummary
@@ -490,6 +493,7 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         self.userInput = try c.decodeIfPresent(String.self, forKey: .userInput)
         self.attachedMentions = try c.decodeIfPresent([String].self, forKey: .attachedMentions) ?? []
         self.isQueuedInOutbox = try c.decodeIfPresent(Bool.self, forKey: .isQueuedInOutbox) ?? false
+        self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
         self.plannerResponse = try c.decodeIfPresent(PlannerResponsePayload.self, forKey: .plannerResponse)
         self.taskBoundary = try c.decodeIfPresent(TaskBoundaryPayload.self, forKey: .taskBoundary)
         self.runCommand = try c.decodeIfPresent(RunCommandPayload.self, forKey: .runCommand)

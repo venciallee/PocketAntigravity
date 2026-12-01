@@ -24,6 +24,7 @@ import dev.antigravity.shared.model.GitCommitResult
 import dev.antigravity.shared.model.GitHubRepoItem
 import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.LiveUserProfile
+import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.ModelUsageQuota
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.PlanInlineComment
@@ -7936,12 +7937,20 @@ public class AntigravityKmpRpcClient(
         permissionPreset: AgentPermissionPreset? = null,
         instanceUuidOverride: String? = null,
         isModelAlias: Boolean = false,
+        deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+        clientMessageId: String? = null,
     ) {
         val isRemoteCloud = isKnownCloudCascade(cascadeId, isCloud = isCloud)
         val protoModel = JsonStepAndSummaryDecoder.normalizeProtoModelEnum(modelId)
         val effectivePermission = (permissionPreset ?: AgentPermissionPreset.INHERIT_GLOBAL)
             .resolveForRuntime(isRemote = isRemoteCloud)
         val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        val resolvedClientMessageId = clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (deliveryStrategy != MessageDeliveryStrategy.UNSPECIFIED) {
+                "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
+            } else {
+                null
+            }
 
         // Direct OnePlatform 1-hop `SendUserCascadeMessage` for Antigravity Cloud:
         // sends prompt + inline media + @file/@folder/@code scope items + model override directly
@@ -7992,6 +8001,8 @@ public class AntigravityKmpRpcClient(
                             attachments = attachments,
                             modelId = if (isModelAlias) modelId else protoModel,
                             isModelAlias = isModelAlias,
+                            deliveryStrategy = deliveryStrategy.protoInt,
+                            clientMessageId = resolvedClientMessageId,
                             includeConfigOverrides = true,
                         )
                         val reqWithoutConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
@@ -8000,6 +8011,8 @@ public class AntigravityKmpRpcClient(
                             attachments = attachments,
                             modelId = null,
                             isModelAlias = false,
+                            deliveryStrategy = 0,
+                            clientMessageId = null,
                             includeConfigOverrides = false,
                         )
                         try {
@@ -8182,6 +8195,12 @@ public class AntigravityKmpRpcClient(
                 put("media", JsonArray(mediaEntries))
             }
             put("userResponse", message)
+            if (deliveryStrategy != MessageDeliveryStrategy.UNSPECIFIED) {
+                put("deliveryStrategy", deliveryStrategy.protoWireName)
+            }
+            if (!resolvedClientMessageId.isNullOrBlank()) {
+                put("clientMessageId", resolvedClientMessageId)
+            }
             put("metadata", buildJsonObject {
                 put("ideName", "antigravity-kmp")
                 put("ideVersion", "2.33.0")

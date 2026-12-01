@@ -1144,21 +1144,67 @@ extension AntigravitySessionStore {
         incoming: [CascadeStep]
     ) -> [CascadeStep] {
         guard !incoming.isEmpty else { return existing }
-        guard !existing.isEmpty,
-              let firstIncomingIdx = incoming.first?.stepIndex,
-              let firstExistingIdx = existing.first?.stepIndex,
-              firstIncomingIdx > 0,
-              firstExistingIdx < firstIncomingIdx else {
-            return incoming
+        let baseMerged: [CascadeStep] = {
+            guard !existing.isEmpty,
+                  let firstIncomingIdx = incoming.first?.stepIndex,
+                  let firstExistingIdx = existing.first?.stepIndex,
+                  firstIncomingIdx > 0,
+                  firstExistingIdx < firstIncomingIdx else {
+                return incoming
+            }
+            var byIdx = Dictionary(
+                existing.map { ($0.stepIndex, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            for step in incoming {
+                byIdx[step.stepIndex] = step
+            }
+            return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
+        }()
+
+        let steeredExisting = existing.filter {
+            $0.type == .userInput
+                && $0.deliveryStrategy == .nextInvocation
+                && !($0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         }
-        var byIdx = Dictionary(
-            existing.map { ($0.stepIndex, $0) },
-            uniquingKeysWith: { _, latest in latest }
+        guard !steeredExisting.isEmpty else { return baseMerged }
+
+        let steeredTexts = Set(
+            steeredExisting.compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
         )
-        for step in incoming {
-            byIdx[step.stepIndex] = step
+        let tagged: [CascadeStep] = baseMerged.map { step in
+            guard step.type == .userInput,
+                  step.deliveryStrategy == .unspecified,
+                  let text = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  steeredTexts.contains(text) else {
+                return step
+            }
+            var copy = step
+            copy.deliveryStrategy = .nextInvocation
+            return copy
         }
-        return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
+
+        let now = Date()
+        let taggedUserTexts = Set(
+            tagged
+                .filter { $0.type == .userInput }
+                .compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        )
+        let missingRecentSteers = steeredExisting.filter { localSteer in
+            let clean = (localSteer.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let age = now.timeIntervalSince(localSteer.createdAt)
+            return !clean.isEmpty && !taggedUserTexts.contains(clean) && age >= 0 && age <= 90.0
+        }
+        guard !missingRecentSteers.isEmpty else { return tagged }
+        var tailIdx = (tagged.map(\.stepIndex).max() ?? -1) + 1
+        var result = tagged
+        for steerStep in missingRecentSteers {
+            var adjusted = steerStep
+            adjusted.stepIndex = tailIdx
+            tailIdx += 1
+            result.append(adjusted)
+        }
+        return result
     }
 
     internal func isIdleCachedTrajectoryFresh(

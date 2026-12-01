@@ -392,17 +392,20 @@ public final class AntigravitySessionStore {
         public let stepIndex: Int
         public let message: String
         public let attachments: [ComposerAttachmentChip]
+        public let deliveryStrategy: MessageDeliveryStrategy
 
         public init(
             cascadeId: String,
             stepIndex: Int,
             message: String,
-            attachments: [ComposerAttachmentChip] = []
+            attachments: [ComposerAttachmentChip] = [],
+            deliveryStrategy: MessageDeliveryStrategy = .unspecified
         ) {
             self.cascadeId = cascadeId
             self.stepIndex = stepIndex
             self.message = message
             self.attachments = attachments
+            self.deliveryStrategy = deliveryStrategy
         }
     }
 

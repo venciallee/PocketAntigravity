@@ -80,6 +80,7 @@ import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AppAppearanceMode
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.AppThemePreset
+import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.localizedTitle
@@ -1036,6 +1037,65 @@ private fun SettingsMoreSubpage(
             },
             testTag = "switch-notif-live-updates",
         )
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // Mid-Turn Messages (Queue vs Steer)
+        Text(
+            text = tr("Mid-Turn Messages", "运行中消息策略"),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+            color = colors.accentPeriwinkle,
+        )
+        Text(
+            text = tr(
+                "Default action when sending while agent is running",
+                "代理执行过程中发送追问时的默认行为",
+            ),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+            color = colors.inkSecondary,
+            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+        )
+        val deliveryOptions = listOf(
+            MessageDeliveryStrategy.WHEN_IDLE,
+            MessageDeliveryStrategy.NEXT_INVOCATION,
+        )
+        deliveryOptions.forEach { strategy ->
+            val selected = appearance.queuedMessageDeliveryStrategy == strategy
+            val optionTag = if (strategy == MessageDeliveryStrategy.NEXT_INVOCATION) "steer" else "queue"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        coordinator.settingsStore.updateAppearance {
+                            it.copy(queuedMessageDeliveryStrategy = strategy)
+                        }
+                    }
+                    .padding(vertical = 8.dp)
+                    .testTag("option-midturn-$optionTag"),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = if (selected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (selected) colors.accentPeriwinkle else colors.inkMuted,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = strategy.localizedTitle(lang),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                        color = colors.inkReading,
+                    )
+                    Text(
+                        text = strategy.localizedDescription(lang),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(18.dp))
 
