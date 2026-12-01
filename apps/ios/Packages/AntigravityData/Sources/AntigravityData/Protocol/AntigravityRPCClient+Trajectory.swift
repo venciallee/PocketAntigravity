@@ -36,6 +36,20 @@ extension AntigravityRPCClient {
         preferredCloudBackendFieldByHostAndMethod["\(hostKey)|\(method)"] = field
     }
 
+    /// Returns a previously verified Cloud backend routing field (`backend` or `backendType`) for
+    /// `SendUserCascadeMessage` on the target host — reusing either a prior `SendUserCascadeMessage`
+    /// negotiation or the `StartCascade` field that just minted the Cloud conversation on that host.
+    internal func preferredLearnedCloudSendField(targetUuid: String?) -> CloudTrajectoryBackendField? {
+        let hostKey = capabilityHostKey(for: targetUuid)
+        let stripped = capabilityProfilesByHost[hostKey]?.strippedFieldsByMethod["SendUserCascadeMessage"] ?? []
+        let candidate = preferredCloudBackendFieldByHostAndMethod["\(hostKey)|SendUserCascadeMessage"]
+            ?? preferredCloudBackendFieldByHostAndMethod["\(hostKey)|StartCascade"]
+        guard let candidate, let key = candidate.jsonKey, !stripped.contains(key) else {
+            return nil
+        }
+        return candidate
+    }
+
     internal static func buildTrajectoryRequestBody(
         cascadeId: String,
         cloudField: CloudTrajectoryBackendField?,
@@ -57,7 +71,8 @@ extension AntigravityRPCClient {
     public func loadTrajectory(
         cascadeId: String,
         isCloud: Bool = false,
-        instanceUuidOverride: String? = nil
+        instanceUuidOverride: String? = nil,
+        timeoutInterval: TimeInterval = 8.0
     ) async throws {
         let isRemoteCloud = Self.isRemoteCloudCascade(cascadeId: cascadeId, isCloud: isCloud)
         if !isRemoteCloud {
@@ -66,7 +81,7 @@ extension AntigravityRPCClient {
                 body: ["cascadeId": .string(cascadeId)],
                 instanceUuidOverride: instanceUuidOverride,
                 allowCrossHostFailover: false,
-                timeoutInterval: 8.0
+                timeoutInterval: timeoutInterval
             )
             return
         }
@@ -80,7 +95,7 @@ extension AntigravityRPCClient {
                     body: Self.buildTrajectoryRequestBody(cascadeId: cascadeId, cloudField: variant),
                     instanceUuidOverride: instanceUuidOverride,
                     allowCrossHostFailover: true,
-                    timeoutInterval: 8.0,
+                    timeoutInterval: timeoutInterval,
                     allowStripUnknownFields: false
                 )
                 recordPreferredCloudBackendField(variant, for: "LoadTrajectory", targetUuid: instanceUuidOverride)
@@ -4668,6 +4683,7 @@ extension AntigravityRPCClient {
 
         var lastError: Error? = nil
         var res: [String: JSONValue]? = nil
+        var succeededCloudVariant: CloudTrajectoryBackendField? = nil
         for variant in candidates {
             do {
                 res = try await callUnaryJSON(
@@ -4679,6 +4695,7 @@ extension AntigravityRPCClient {
                     allowStripUnknownFields: !isCloudRequest || variant?.jsonKey == nil
                 )
                 if let variant {
+                    succeededCloudVariant = variant
                     recordPreferredCloudBackendField(variant, for: "StartCascade", targetUuid: instanceUuidOverride)
                 }
                 break
@@ -4704,6 +4721,7 @@ extension AntigravityRPCClient {
                             timeoutInterval: 45.0,
                             allowStripUnknownFields: true
                         )
+                        succeededCloudVariant = variant
                         recordPreferredCloudBackendField(variant, for: "StartCascade", targetUuid: instanceUuidOverride)
                         break
                     }
@@ -4718,6 +4736,11 @@ extension AntigravityRPCClient {
             throw lastError ?? AntigravityRPCError.httpError(statusCode: 502, body: "StartCascade failed")
         }
         if let returnedId = Self.extractServerCascadeId(from: responseObj) {
+            if let succeededCloudVariant,
+               let pinnedUuid = pinnedInstance(for: returnedId),
+               pinnedUuid != instanceUuidOverride {
+                recordPreferredCloudBackendField(succeededCloudVariant, for: "StartCascade", targetUuid: pinnedUuid)
+            }
             if channel == .cloudRelay && isCloudRequest && !returnedId.contains("/") {
                 // Bare UUID allocated by Desktop `language_server` Relay fallback does not exist in
                 // OnePlatform's `JetskiRemoteAgentProxyService` table; mark missing so subsequent
@@ -4739,14 +4762,28 @@ extension AntigravityRPCClient {
         targetUuid: String?,
         allowCrossHostFailover: Bool
     ) async throws {
+        let learnedCloudField = isRemoteCloud ? preferredLearnedCloudSendField(targetUuid: targetUuid) : nil
+        let initialBody: [String: JSONValue] = {
+            guard let key = learnedCloudField?.jsonKey else { return baseBody }
+            var tagged = baseBody
+            tagged[key] = .string("BACKEND_TYPE_REMOTE_AICODE")
+            return tagged
+        }()
+        let hasInlineMedia = baseBody["media"] != nil
+
         do {
             _ = try await callUnaryJSON(
                 method: "SendUserCascadeMessage",
-                body: baseBody,
+                body: initialBody,
                 instanceUuidOverride: targetUuid,
                 allowCrossHostFailover: allowCrossHostFailover,
-                timeoutInterval: 300.0
+                timeoutInterval: 60.0
             )
+            if let learnedCloudField,
+               let key = learnedCloudField.jsonKey,
+               !(capabilityProfilesByHost[capabilityHostKey(for: targetUuid)]?.strippedFieldsByMethod["SendUserCascadeMessage"]?.contains(key) ?? false) {
+                recordPreferredCloudBackendField(learnedCloudField, for: "SendUserCascadeMessage", targetUuid: targetUuid)
+            }
             return
         } catch let AntigravityRPCError.unauthorized(msg) {
             throw AntigravityRPCError.unauthorized(msg)
@@ -4759,7 +4796,8 @@ extension AntigravityRPCClient {
                 try await loadTrajectory(
                     cascadeId: cascadeId,
                     isCloud: isRemoteCloud,
-                    instanceUuidOverride: targetUuid
+                    instanceUuidOverride: targetUuid,
+                    timeoutInterval: 5.5
                 )
             } catch let AntigravityRPCError.unauthorized(msg) {
                 throw AntigravityRPCError.unauthorized(msg)
@@ -4769,22 +4807,24 @@ extension AntigravityRPCClient {
             }
 
             var retryError: Error? = nil
-            do {
-                _ = try await callUnaryJSON(
-                    method: "SendUserCascadeMessage",
-                    body: baseBody,
-                    instanceUuidOverride: targetUuid,
-                    allowCrossHostFailover: allowCrossHostFailover,
-                    timeoutInterval: 300.0
-                )
-                return
-            } catch let AntigravityRPCError.unauthorized(msg) {
-                throw AntigravityRPCError.unauthorized(msg)
-            } catch {
-                if error is CancellationError || !ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error) {
-                    throw error
+            if !(isRemoteCloud && hasInlineMedia) {
+                do {
+                    _ = try await callUnaryJSON(
+                        method: "SendUserCascadeMessage",
+                        body: baseBody,
+                        instanceUuidOverride: targetUuid,
+                        allowCrossHostFailover: allowCrossHostFailover,
+                        timeoutInterval: 60.0
+                    )
+                    return
+                } catch let AntigravityRPCError.unauthorized(msg) {
+                    throw AntigravityRPCError.unauthorized(msg)
+                } catch {
+                    if error is CancellationError || !ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error) {
+                        throw error
+                    }
+                    retryError = error
                 }
-                retryError = error
             }
 
             if isRemoteCloud {
@@ -4800,7 +4840,7 @@ extension AntigravityRPCClient {
                             body: taggedBody,
                             instanceUuidOverride: targetUuid,
                             allowCrossHostFailover: allowCrossHostFailover,
-                            timeoutInterval: 300.0,
+                            timeoutInterval: 60.0,
                             allowStripUnknownFields: false
                         )
                         recordPreferredCloudBackendField(variant, for: "SendUserCascadeMessage", targetUuid: targetUuid)
@@ -4822,7 +4862,7 @@ extension AntigravityRPCClient {
                                         body: taggedBody,
                                         instanceUuidOverride: targetUuid,
                                         allowCrossHostFailover: allowCrossHostFailover,
-                                        timeoutInterval: 300.0,
+                                        timeoutInterval: 60.0,
                                         allowStripUnknownFields: true
                                     )
                                     recordPreferredCloudBackendField(variant, for: "SendUserCascadeMessage", targetUuid: targetUuid)
@@ -4845,6 +4885,25 @@ extension AntigravityRPCClient {
                         throw AntigravityRPCError.httpError(statusCode: statusCode, body: errBody)
                     } catch {
                         throw error
+                    }
+                }
+                if hasInlineMedia {
+                    do {
+                        _ = try await callUnaryJSON(
+                            method: "SendUserCascadeMessage",
+                            body: baseBody,
+                            instanceUuidOverride: targetUuid,
+                            allowCrossHostFailover: allowCrossHostFailover,
+                            timeoutInterval: 60.0
+                        )
+                        return
+                    } catch let AntigravityRPCError.unauthorized(msg) {
+                        throw AntigravityRPCError.unauthorized(msg)
+                    } catch {
+                        if error is CancellationError || !ProtocolCompatibilityEngine.isTrajectoryNotFoundError(error) {
+                            throw error
+                        }
+                        retryError = error
                     }
                 }
             }

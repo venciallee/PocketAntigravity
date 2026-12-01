@@ -1049,7 +1049,7 @@ public class CascadeChatDomainStore(
             throw e
         } catch (e: Throwable) {
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
-            val isOffline = isTransportOfflineError(e)
+            val isOffline = shouldQueueSendFailureInOutbox(e, isDeviceNetworkReachable = isDeviceNetworkReachable)
             val formattedError = ProtocolCompatibilityEngine.formatUserFacingSendError(e)
             if (isOffline) {
                 markStepQueued(targetCascadeId, nextStepIndex, queued = true)
@@ -1241,6 +1241,7 @@ public class CascadeChatDomainStore(
         effort: ThinkingEffortLevel = ThinkingEffortLevel.HIGH,
         mode: CascadeExecutionMode = CascadeExecutionMode.PLANNING,
         isModelAlias: Boolean = false,
+        promotePersistentFailureToRetry: Boolean = false,
         onCascadeMigrated: ((oldId: String, newId: String, isCloud: Boolean) -> Unit)? = null,
         onEntryReplayed: ((cascadeId: String, isCloud: Boolean) -> Unit)? = null,
     ): Int {
@@ -1323,7 +1324,9 @@ public class CascadeChatDomainStore(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (isTransportOfflineError(e)) {
+                val shouldKeepQueued = !promotePersistentFailureToRetry &&
+                    shouldQueueSendFailureInOutbox(e, isDeviceNetworkReachable = true)
+                if (shouldKeepQueued) {
                     if (didStart && targetCascadeId != entry.cascadeId) {
                         projectionStorage.removeOutbox(entry.id)
                         projectionStorage.enqueueOutbox(
@@ -1438,14 +1441,69 @@ public class CascadeChatDomainStore(
         _state.update { it.copy(pendingOutboxCount = count) }
     }
 
-    private fun isTransportOfflineError(e: Throwable): Boolean = when (e) {
-        is AntigravityRpcError.HttpError -> e.statusCode in setOf(502, 503, 504) ||
-            ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
-        is AntigravityRpcError.Unauthorized,
-        is AntigravityRpcError.DecodingError,
-        is AntigravityRpcError.InteractionRejected,
-        is AntigravityRpcError.InvalidEndpoint -> false
-        else -> true
+    internal fun shouldQueueSendFailureInOutbox(
+        e: Throwable,
+        isDeviceNetworkReachable: Boolean,
+    ): Boolean {
+        if (!isDeviceNetworkReachable) return true
+        return when (e) {
+            is AntigravityRpcError.HttpError -> {
+                if (e.statusCode == 408 || e.statusCode == 413) {
+                    false
+                } else if (e.statusCode == 504 && isOnlineRequestTimeoutMessage(e.body)) {
+                    false
+                } else {
+                    e.statusCode in setOf(502, 503, 504) ||
+                        ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
+                }
+            }
+            is AntigravityRpcError.Unauthorized,
+            is AntigravityRpcError.DecodingError,
+            is AntigravityRpcError.InteractionRejected,
+            is AntigravityRpcError.InvalidEndpoint -> false
+            else -> !isOnlineRequestTimeoutException(e)
+        }
+    }
+
+    private fun isOnlineRequestTimeoutMessage(raw: String): Boolean {
+        val lower = raw.lowercase()
+        return lower.contains("antigravity cloud timed out") ||
+            lower.contains("the request timed out") ||
+            lower.contains("request timeout") ||
+            lower.contains("deadline exceeded")
+    }
+
+    private fun isOnlineRequestTimeoutException(root: Throwable): Boolean {
+        var cur: Throwable? = root
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val simpleName = cur::class.simpleName.orEmpty()
+            if (simpleName.contains("ConnectTimeout", ignoreCase = true)) {
+                return false
+            }
+            val msgLower = cur.message?.lowercase().orEmpty()
+            if (msgLower.contains("connect timed out") || msgLower.contains("connection timed out")) {
+                return false
+            }
+            if (simpleName == "HttpRequestTimeoutException" ||
+                simpleName == "SocketTimeoutException" ||
+                simpleName == "TimeoutCancellationException"
+            ) {
+                return true
+            }
+            if (msgLower.contains("the request timed out") ||
+                msgLower.contains("request timeout") ||
+                msgLower.contains("request timed out") ||
+                msgLower.contains("read timed out") ||
+                msgLower.contains("write timed out") ||
+                msgLower.contains("code=-1001")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth += 1
+        }
+        return false
     }
 }
 

@@ -92,7 +92,7 @@ public class AntigravityCoreCoordinator(
     networkMonitor: NetworkReachabilityMonitoring = NoopNetworkReachabilityMonitor(),
     private val powerStateProvider: PowerStateProviding = StaticPowerStateProvider(),
     preferencesStore: KeyValuePreferencesStore = InMemoryPreferencesStore(),
-    projectionStorage: ProjectionStoragePort = InMemoryProjectionStorage(),
+    private val projectionStorage: ProjectionStoragePort = InMemoryProjectionStorage(),
     private val scope: CoroutineScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, _ ->
             // Prevent uncaught background coroutine exceptions from aborting Kotlin/Native via propagateExceptionFinalResort.
@@ -130,6 +130,7 @@ public class AntigravityCoreCoordinator(
     private var hostSwitchGeneration: Long = 0L
     private var connectivityHeartbeatJob: Job? = null
     private var streamErrorProbeJob: Job? = null
+    private var outboxAutoReplayJob: Job? = null
     private var summaryStreamEnabled: Boolean = true
     private var lastBackendActivityAtMs: Long = 0L
     private var lastFullSyncAtMs: Long = 0L
@@ -2275,6 +2276,41 @@ public class AntigravityCoreCoordinator(
                 instanceUuid = instanceUuidOverride ?: existingSummary?.originInstanceUuid,
                 errorMessage = outcome.errorMessage,
             )
+        } else if (outcome.queuedInOutbox && !isVerificationMode && connectionStore.state.value.isConnected) {
+            scheduleOutboxAutoReplay()
+        }
+    }
+
+    private fun scheduleOutboxAutoReplay() {
+        if (isVerificationMode || outboxAutoReplayJob?.isActive == true) return
+        outboxAutoReplayJob = scope.launch {
+            try {
+                val backoffDelaysMs = listOf(2_500L, 6_000L, 14_000L)
+                for ((idx, delayMs) in backoffDelaysMs.withIndex()) {
+                    delay(delayMs)
+                    val conn = connectionStore.state.value
+                    if (!conn.isDeviceNetworkReachable || !conn.isConnected || connectionStore.activeClient() == null) {
+                        break
+                    }
+                    if (projectionStorage.loadPendingOutbox().isEmpty()) {
+                        break
+                    }
+                    val cfg = settingsStore.state.value
+                    val isFinalOnlineAttempt = idx == backoffDelaysMs.lastIndex
+                    replayPendingOutboxInternal(
+                        modelId = cfg.selectedModelId,
+                        effort = cfg.selectedEffort,
+                        mode = cfg.selectedMode,
+                        promotePersistentFailureToRetry = isFinalOnlineAttempt,
+                    )
+                    if (projectionStorage.loadPendingOutbox().isEmpty()) {
+                        break
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -2317,6 +2353,30 @@ public class AntigravityCoreCoordinator(
         modelId: String = "MODEL_PLACEHOLDER_M37",
         effort: ThinkingEffortLevel = ThinkingEffortLevel.HIGH,
         mode: CascadeExecutionMode = CascadeExecutionMode.PLANNING,
+    ): OutboxReplayResult = replayPendingOutboxInternal(
+        modelId = modelId,
+        effort = effort,
+        mode = mode,
+        promotePersistentFailureToRetry = false,
+    )
+
+    @Throws(Throwable::class)
+    public suspend fun replayPendingOutboxNow(
+        modelId: String = settingsStore.state.value.selectedModelId,
+        effort: ThinkingEffortLevel = settingsStore.state.value.selectedEffort,
+        mode: CascadeExecutionMode = settingsStore.state.value.selectedMode,
+    ): OutboxReplayResult = replayPendingOutboxInternal(
+        modelId = modelId,
+        effort = effort,
+        mode = mode,
+        promotePersistentFailureToRetry = true,
+    )
+
+    internal suspend fun replayPendingOutboxInternal(
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        promotePersistentFailureToRetry: Boolean,
     ): OutboxReplayResult {
         val client = connectionStore.activeClient() ?: return OutboxReplayResult(0)
         val matchedModel = settingsStore.state.value.models.firstOrNull { it.containsModelId(modelId) }
@@ -2328,6 +2388,7 @@ public class AntigravityCoreCoordinator(
             effort = effort,
             mode = mode,
             isModelAlias = resolvedIsAlias,
+            promotePersistentFailureToRetry = promotePersistentFailureToRetry,
             onCascadeMigrated = { oldId, newId, isCloud ->
                 conversationSyncStore.replaceCascadeId(oldId, newId)
                 if (isCloud || oldId in knownCloudCascadeIds.value) {
@@ -2350,8 +2411,26 @@ public class AntigravityCoreCoordinator(
                         )
                     )
                 }
+                if (!isVerificationMode && chatStore.state.value.activeCascadeId == cid) {
+                    startLiveChatStream(cid)
+                }
             },
         )
+        if (promotePersistentFailureToRetry && replayed == 0) {
+            val activeCid = chatStore.state.value.activeCascadeId
+            if (activeCid.isNotBlank() && chatStore.state.value.lastFailedSendByCascadeId.containsKey(activeCid)) {
+                val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == activeCid }
+                if (existing != null) {
+                    conversationSyncStore.upsertSummary(
+                        existing.copy(
+                            status = CortexStepStatus.DONE,
+                            statusSubtitle = "Send failed · Tap to retry",
+                            updatedAtEpochMs = currentTimeMillis(),
+                        )
+                    )
+                }
+            }
+        }
         return OutboxReplayResult(replayed)
     }
 
@@ -2909,6 +2988,8 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun disconnectAndClearCredentials() {
         hostSwitchGeneration += 1L
+        outboxAutoReplayJob?.cancel()
+        outboxAutoReplayJob = null
         val activeHostSwitch = hostSwitchJob
         hostSwitchJob = null
         activeHostSwitch?.cancelAndJoin()
@@ -2935,6 +3016,8 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun close() {
         hostSwitchGeneration += 1L
+        outboxAutoReplayJob?.cancel()
+        outboxAutoReplayJob = null
         hostSwitchJob?.cancel()
         hostSwitchJob = null
         stopForegroundConnectivityLoop()

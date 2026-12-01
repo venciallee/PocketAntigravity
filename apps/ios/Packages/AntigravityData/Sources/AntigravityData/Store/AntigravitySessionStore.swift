@@ -629,6 +629,7 @@ public final class AntigravitySessionStore {
     internal var lastFullSyncAt: Date = .distantPast
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
+    @ObservationIgnored internal var outboxAutoReplayTask: Task<Void, Never>? = nil
     internal var lowPowerModeOverrideForTesting: Bool? = nil
     internal var hostRefreshExecutorOverrideForTesting: ((AgentsHostFilterScope) async throws -> ScopedWorkspaceSyncResult)? = nil
 

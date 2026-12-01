@@ -54,13 +54,32 @@ public struct UserPromptContextBubbleView: View {
                 }
 
                 if isQueuedInOutbox {
-                    HStack(spacing: 5) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(lang.t("Queued · Waiting for connection", "已排队 · 等待重连"))
+                    let isBackendOnline = store?.isLiveBackendConnected == true && store?.activeHost.isOnline == true
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(
+                                isBackendOnline
+                                    ? lang.t("Queued · Retrying…", "已排队 · 正在重发…")
+                                    : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
+                            )
                             .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(AntigravityTheme.statusWaiting)
+
+                        if isBackendOnline, let store {
+                            Button {
+                                Task { await store.replayPendingOutboxNow() }
+                            } label: {
+                                Text(lang.t("Send now", "立即发送"))
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-user-queued-send-now")
+                        }
                     }
-                    .foregroundStyle(AntigravityTheme.statusWaiting)
                     .accessibilityIdentifier("step-user-queued-badge")
                 }
             }

@@ -409,6 +409,8 @@ extension AntigravitySessionStore {
                                         hostname: currentSummary?.originHostName,
                                         error: AntigravityRPCError.httpError(statusCode: 503, body: detail)
                                     )
+                                } else if self.isLiveBackendConnected && self.activeHost.isOnline {
+                                    self.schedulePendingOutboxAutoReplay()
                                 }
                             }
                             return
@@ -609,7 +611,10 @@ extension AntigravitySessionStore {
                         self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
                         // Turn already started streaming on backend despite unary HTTP timeout; keep polling steps
                         self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
-                    } else if Self.isBackendOfflineError(error) {
+                    } else if Self.shouldQueueSendFailureInOutbox(
+                        error,
+                        isDeviceNetworkReachable: self.isDeviceNetworkReachable
+                    ) {
                         // Keep entry persisted in Durable Outbox so it automatically replays once host reconnects
                         self.optimisticActiveUntilByCascadeId.removeValue(forKey: targetCascadeId)
                         self.markStepQueuedInOutbox(cascadeId: targetCascadeId, stepIndex: nextIndex)
@@ -629,6 +634,8 @@ extension AntigravitySessionStore {
                                 hostname: currentSummary?.originHostName,
                                 error: error
                             )
+                        } else if self.isLiveBackendConnected && self.activeHost.isOnline {
+                            self.schedulePendingOutboxAutoReplay()
                         }
                     } else {
                         await storeRef.removeOutboxEntry(id: outboxEntry.id)
@@ -774,8 +781,48 @@ extension AntigravitySessionStore {
         stepsByCascadeId[cascadeId] = steps
     }
 
+    internal func schedulePendingOutboxAutoReplay() {
+        guard !isVerificationMode, outboxAutoReplayTask == nil else { return }
+        outboxAutoReplayTask = Task { @MainActor [weak self] in
+            defer { self?.outboxAutoReplayTask = nil }
+            let backoffSeconds: [UInt64] = [2_500_000_000, 6_000_000_000, 14_000_000_000]
+            for (idx, delayNs) in backoffSeconds.enumerated() {
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard !Task.isCancelled, let self else { return }
+                guard !self.isNetworkingSuspended,
+                      self.isDeviceNetworkReachable,
+                      self.isLiveBackendConnected,
+                      self.activeHost.isOnline else {
+                    break
+                }
+                let remaining = await self.projectionStore.loadPendingOutbox()
+                if remaining.isEmpty && self.kmpEngine == nil {
+                    break
+                }
+                let isFinalOnlineAttempt = idx == backoffSeconds.count - 1
+                await self.replayPendingOutboxInternal(promotePersistentFailureToRetry: isFinalOnlineAttempt)
+                let after = await self.projectionStore.loadPendingOutbox()
+                if after.isEmpty && !self.stepsByCascadeId.values.contains(where: { $0.contains(where: \.isQueuedInOutbox) }) {
+                    break
+                }
+            }
+        }
+    }
+
     /// Replays persisted offline Durable Outbox user messages in FIFO order once the paired host reconnects.
     public func replayPendingOutbox() async {
+        await replayPendingOutboxInternal(promotePersistentFailureToRetry: false)
+    }
+
+    /// Immediately attempts to flush queued Outbox turns (invoked from the inline "Retry now" badge while connected),
+    /// promoting any persistent online failure into `lastFailedSendByCascadeId` + error banner so it never stays stuck.
+    public func replayPendingOutboxNow() async {
+        outboxAutoReplayTask?.cancel()
+        outboxAutoReplayTask = nil
+        await replayPendingOutboxInternal(promotePersistentFailureToRetry: true)
+    }
+
+    internal func replayPendingOutboxInternal(promotePersistentFailureToRetry: Bool) async {
         guard !isReplayingOutbox,
               !isVerificationMode,
               !isNetworkingSuspended,
@@ -978,7 +1025,9 @@ extension AntigravitySessionStore {
                     syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
                 }
             } catch {
-                if Self.isBackendOfflineError(error) {
+                let shouldKeepQueued = !promotePersistentFailureToRetry
+                    && Self.shouldQueueSendFailureInOutbox(error, isDeviceNetworkReachable: isDeviceNetworkReachable)
+                if shouldKeepQueued {
                     // Host dropped again mid-replay: keep remaining entries persisted for next reconnect
                     break
                 } else {

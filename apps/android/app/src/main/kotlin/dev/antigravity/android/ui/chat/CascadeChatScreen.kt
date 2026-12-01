@@ -1149,6 +1149,17 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
+                                    isBackendOnline = connectionState.isConnected && connectionState.activeHost?.isOnline == true,
+                                    onFlushQueuedOutbox = {
+                                        scope.launch {
+                                            try {
+                                                coordinator.replayPendingOutboxNow()
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (_: Throwable) {
+                                            }
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -1204,6 +1215,8 @@ private fun CascadeStepItemView(
     onStopSubagent: (String) -> Unit,
     canRetryError: Boolean = false,
     onRetryErrorTurn: () -> Unit = {},
+    isBackendOnline: Boolean = false,
+    onFlushQueuedOutbox: () -> Unit = {},
 ) {
     when {
         // 1. Run Command Approval / Output Card (must take precedence over generic fallback gate)
@@ -1282,13 +1295,21 @@ private fun CascadeStepItemView(
 
         // 7. User Input Step (compact mention strip for initial prompt, crisp bubble for follow-ups)
         step.type == CortexStepType.USER_INPUT -> {
-            UserInputStepView(step = step)
+            UserInputStepView(
+                step = step,
+                isBackendOnline = isBackendOnline,
+                onFlushQueuedOutbox = onFlushQueuedOutbox,
+            )
         }
     }
 }
 
 @Composable
-private fun UserInputStepView(step: CascadeStep) {
+private fun UserInputStepView(
+    step: CascadeStep,
+    isBackendOnline: Boolean = false,
+    onFlushQueuedOutbox: () -> Unit = {},
+) {
     val colors = LocalAntigravityColors.current
     val text = step.userInput?.takeIf { it.isNotBlank() }
         ?: "Add a token-bucket limiter to POST /transfers. Per tenant, configurable."
@@ -1316,11 +1337,30 @@ private fun UserInputStepView(step: CascadeStep) {
                     color = colors.pillActiveForeground,
                 )
                 if (step.isQueuedInOutbox) {
-                    Text(
-                        text = tr("Queued offline · will sync automatically", "已离线排队 · 连网后自动同步"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.statusWaiting,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (isBackendOnline) {
+                                tr("Queued · Retrying…", "已排队 · 正在重发…")
+                            } else {
+                                tr("Queued offline · will sync automatically", "已离线排队 · 连网后自动同步")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.statusWaiting,
+                        )
+                        if (isBackendOnline) {
+                            Text(
+                                text = tr("Send now", "立即发送"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier
+                                    .clickable(onClick = onFlushQueuedOutbox)
+                                    .testTag("btn-user-queued-send-now"),
+                            )
+                        }
+                    }
                 }
             }
         }

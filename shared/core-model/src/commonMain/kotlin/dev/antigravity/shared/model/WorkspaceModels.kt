@@ -1647,3 +1647,41 @@ public sealed interface AgentsHostFilterScope {
         public val name: String,
     ) : AgentsHostFilterScope
 }
+
+/**
+ * Shared multi-photo payload budget keeping combined inline image bytes strictly under `1,536 KB` raw
+ * (`~2.73 MB` after double Base64 encoding inside JSON `media[].inlineData` + JSPB `ProxyCommand`),
+ * safely below gRPC's 4 MB (`4,194,304` B) message ceiling across both 1-hop Cloud and 2-hop Desktop Relay.
+ */
+public object InlineMediaBudget {
+    public const val MAX_SINGLE_IMAGE_BYTES: Int = 560 * 1024
+    public const val MAX_TOTAL_TURN_IMAGE_BYTES: Int = 1536 * 1024
+    public const val MIN_PER_IMAGE_FLOOR_BYTES: Int = 180 * 1024
+
+    public fun perImageByteBudget(totalImageCount: Int): Int {
+        val count = maxOf(1, totalImageCount)
+        return maxOf(
+            MIN_PER_IMAGE_FLOOR_BYTES,
+            minOf(MAX_SINGLE_IMAGE_BYTES, MAX_TOTAL_TURN_IMAGE_BYTES / count),
+        )
+    }
+
+    public fun maxDimensionPx(byteBudget: Int): Int = when {
+        byteBudget >= 480 * 1024 -> 1440
+        byteBudget >= 340 * 1024 -> 1280
+        else -> 1080
+    }
+
+    public fun estimatedRawBytesFromBase64(base64Length: Int): Int =
+        (maxOf(0, base64Length) * 3) / 4
+
+    public fun totalInlineImageRawBytes(attachments: List<ComposerAttachmentChip>): Int =
+        attachments.sumOf { chip ->
+            if (chip.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT && !chip.inlinePayload.isNullOrEmpty()) {
+                estimatedRawBytesFromBase64(chip.inlinePayload.length)
+            } else {
+                0
+            }
+        }
+}
+

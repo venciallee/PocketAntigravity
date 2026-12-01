@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.shared.model.ComposerAttachmentChip
+import dev.antigravity.shared.model.InlineMediaBudget
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlin.math.max
@@ -53,11 +54,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// Keep raw image bytes <= 560 KB (1440px max edge) so multi-photo turns stay fast over
-// mobile cellular/Wi-Fi uplinks and well under gRPC's 4 MB message ceiling after Base64 framing.
-private const val MAX_IMAGE_DIMENSION_PX = 1440
-private const val MAX_PASSTHROUGH_IMAGE_BYTES = 560 * 1024
-private const val MAX_ENCODED_IMAGE_BYTES = 560 * 1024
 private const val MAX_GENERIC_FILE_BYTES = 8 * 1024 * 1024
 
 private val MODEL_EFFORT_SUFFIXES = listOf(
@@ -90,14 +86,16 @@ internal fun formatComposerModelPillName(rawName: String?): String {
 
 /**
  * Reads an image or document from an Android `content://` URI on [Dispatchers.IO],
- * downscales/compresses large images safely (max 2048px, JPEG fallback) to avoid OOM or
- * oversized RPC payloads, and returns a ready-to-send [ComposerAttachmentChip].
+ * downscales/compresses large images within the shared [InlineMediaBudget] so multi-photo turns
+ * stay strictly below gRPC's 4 MB ceiling even over 2-hop Base64 Cloud Relay, and returns a
+ * ready-to-send [ComposerAttachmentChip].
  */
 internal suspend fun loadMediaAttachmentFromUri(
     context: Context,
     uri: Uri,
     existingLabels: Set<String>,
     preferImageKind: Boolean = false,
+    expectedTotalImages: Int = 1,
 ): ComposerAttachmentChip? = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
     val resolvedMime = resolver.getType(uri)?.lowercase()
@@ -114,7 +112,14 @@ internal suspend fun loadMediaAttachmentFromUri(
     if (rawBytes.isEmpty()) return@withContext null
 
     if (isImage) {
-        val prepared = prepareImageBytes(rawBytes, resolvedMime) ?: return@withContext null
+        val byteBudget = InlineMediaBudget.perImageByteBudget(expectedTotalImages)
+        val maxDim = InlineMediaBudget.maxDimensionPx(byteBudget)
+        val prepared = prepareImageBytes(
+            rawBytes = rawBytes,
+            preferredMime = resolvedMime,
+            maxBytesBudget = byteBudget,
+            maxDimensionPx = maxDim,
+        ) ?: return@withContext null
         val stem = rawFileName?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "photo"
         val baseLabel = if (rawFileName != null && ext in setOf("png", "jpg", "jpeg") && prepared.ext == ext) {
             rawFileName
@@ -155,13 +160,56 @@ internal suspend fun loadMediaAttachmentFromUri(
     }
 }
 
+/**
+ * Re-compresses existing inline image chips if adding a second batch of photos pushed combined raw
+ * inline image bytes past [InlineMediaBudget.MAX_TOTAL_TURN_IMAGE_BYTES].
+ */
+internal suspend fun rebalanceInlineImageChipsIfNeeded(
+    chips: List<ComposerAttachmentChip>,
+): List<ComposerAttachmentChip> = withContext(Dispatchers.IO) {
+    if (InlineMediaBudget.totalInlineImageRawBytes(chips) <= InlineMediaBudget.MAX_TOTAL_TURN_IMAGE_BYTES) {
+        return@withContext chips
+    }
+    val imageCount = chips.count {
+        it.kind == ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT && !it.inlinePayload.isNullOrEmpty()
+    }
+    if (imageCount <= 0) return@withContext chips
+    val perChipBudget = InlineMediaBudget.perImageByteBudget(imageCount)
+    val maxDim = InlineMediaBudget.maxDimensionPx(perChipBudget)
+    chips.map { chip ->
+        val payload = chip.inlinePayload
+        if (chip.kind != ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT || payload.isNullOrEmpty()) {
+            return@map chip
+        }
+        if (InlineMediaBudget.estimatedRawBytesFromBase64(payload.length) <= perChipBudget) {
+            return@map chip
+        }
+        val raw = runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull() ?: return@map chip
+        val recompressed = prepareImageBytes(
+            rawBytes = raw,
+            preferredMime = chip.mimeType,
+            maxBytesBudget = perChipBudget,
+            maxDimensionPx = maxDim,
+        ) ?: return@map chip
+        chip.copy(
+            mimeType = recompressed.mimeType,
+            inlinePayload = Base64.encodeToString(recompressed.bytes, Base64.NO_WRAP),
+        )
+    }
+}
+
 private data class PreparedImageBytes(
     val bytes: ByteArray,
     val mimeType: String,
     val ext: String,
 )
 
-private fun prepareImageBytes(rawBytes: ByteArray, preferredMime: String?): PreparedImageBytes? {
+private fun prepareImageBytes(
+    rawBytes: ByteArray,
+    preferredMime: String?,
+    maxBytesBudget: Int = InlineMediaBudget.MAX_SINGLE_IMAGE_BYTES,
+    maxDimensionPx: Int = InlineMediaBudget.maxDimensionPx(maxBytesBudget),
+): PreparedImageBytes? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
     val srcW = bounds.outWidth
@@ -174,21 +222,21 @@ private fun prepareImageBytes(rawBytes: ByteArray, preferredMime: String?): Prep
 
     val largest = max(srcW, srcH)
     val isStandardWeb = preferredMime == "image/png" || preferredMime == "image/jpeg" || preferredMime == "image/jpg"
-    if (isStandardWeb && largest <= MAX_IMAGE_DIMENSION_PX && rawBytes.size <= MAX_PASSTHROUGH_IMAGE_BYTES) {
+    if (isStandardWeb && largest <= maxDimensionPx && rawBytes.size <= maxBytesBudget) {
         val mime = if (preferredMime == "image/png") "image/png" else "image/jpeg"
         val ext = if (mime == "image/png") "png" else "jpg"
         return PreparedImageBytes(rawBytes, mime, ext)
     }
 
     var sampleSize = 1
-    while ((srcW / sampleSize) > MAX_IMAGE_DIMENSION_PX * 2 || (srcH / sampleSize) > MAX_IMAGE_DIMENSION_PX * 2) {
+    while ((srcW / sampleSize) > maxDimensionPx * 2 || (srcH / sampleSize) > maxDimensionPx * 2) {
         sampleSize *= 2
     }
     val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
     val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
 
-    val scaled = if (max(decoded.width, decoded.height) > MAX_IMAGE_DIMENSION_PX) {
-        val scale = MAX_IMAGE_DIMENSION_PX.toFloat() / max(decoded.width, decoded.height).toFloat()
+    var baseScaled: Bitmap = if (max(decoded.width, decoded.height) > maxDimensionPx) {
+        val scale = maxDimensionPx.toFloat() / max(decoded.width, decoded.height).toFloat()
         val dstW = max(1, (decoded.width * scale).roundToInt())
         val dstH = max(1, (decoded.height * scale).roundToInt())
         Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
@@ -200,18 +248,37 @@ private fun prepareImageBytes(rawBytes: ByteArray, preferredMime: String?): Prep
 
     try {
         var bestBytes: ByteArray? = null
-        for (quality in listOf(76, 64, 52, 40)) {
-            val out = ByteArrayOutputStream()
-            if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
-                val candidate = out.toByteArray()
-                bestBytes = candidate
-                if (candidate.size <= MAX_ENCODED_IMAGE_BYTES) break
+        val scaleSteps = listOf(1.0f, 0.75f, 0.55f)
+        for (stepScale in scaleSteps) {
+            val candidateBitmap = if (stepScale < 1.0f) {
+                val dstW = max(1, (baseScaled.width * stepScale).roundToInt())
+                val dstH = max(1, (baseScaled.height * stepScale).roundToInt())
+                Bitmap.createScaledBitmap(baseScaled, dstW, dstH, true)
+            } else {
+                baseScaled
+            }
+            try {
+                val qualities = if (stepScale == 1.0f) listOf(76, 64, 52, 40) else listOf(42, 34)
+                for (quality in qualities) {
+                    val out = ByteArrayOutputStream()
+                    if (candidateBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) {
+                        val candidate = out.toByteArray()
+                        bestBytes = candidate
+                        if (candidate.size <= maxBytesBudget) {
+                            return PreparedImageBytes(candidate, "image/jpeg", "jpg")
+                        }
+                    }
+                }
+            } finally {
+                if (candidateBitmap !== baseScaled) {
+                    candidateBitmap.recycle()
+                }
             }
         }
         val finalBytes = bestBytes ?: return null
         return PreparedImageBytes(finalBytes, "image/jpeg", "jpg")
     } finally {
-        scaled.recycle()
+        baseScaled.recycle()
     }
 }
 
