@@ -434,15 +434,21 @@ public struct CascadeChatViewController: View {
                                   hasSettledInitialScroll,
                                   store.isAutoScrollPinnedToBottom,
                                   !isUserScrolling else { return }
+                            let targetCascadeId = store.activeCascadeId
                             streamingFollowSettleTask?.cancel()
                             withAnimation(.easeOut(duration: 0.2)) {
                                 scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                             }
                             streamingFollowSettleTask = Task { @MainActor in
-                                for attempt in 0..<2 {
-                                    let delayMs: Int = attempt == 0 ? 240 : 180
+                                // Newly appended variable-height LazyVStack Markdown cells can expand
+                                // contentSize.height across 1-3 layout passes after scrollTo. Live
+                                // cancellation is driven by `.onChange(of: isContentOccludedBelowComposer)`
+                                // and `.onChange(of: isUserScrolling)` rather than stale struct captures.
+                                for (attempt, delayMs) in [240, 180].enumerated() {
                                     try? await Task.sleep(for: .milliseconds(delayMs))
-                                    guard !Task.isCancelled, store.isAutoScrollPinnedToBottom else {
+                                    guard !Task.isCancelled,
+                                          store.activeCascadeId == targetCascadeId,
+                                          store.isAutoScrollPinnedToBottom else {
                                         return
                                     }
                                     if attempt == 0 && shouldAnimateLive {
@@ -450,9 +456,9 @@ public struct CascadeChatViewController: View {
                                             scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                                         }
                                     } else {
-                                        var tx = Transaction()
-                                        tx.disablesAnimations = true
-                                        withTransaction(tx) {
+                                        var transaction = Transaction()
+                                        transaction.disablesAnimations = true
+                                        withTransaction(transaction) {
                                             scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                                         }
                                     }

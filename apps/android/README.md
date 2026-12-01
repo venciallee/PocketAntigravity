@@ -1,4 +1,4 @@
-# AG Pocket — Android Client (Kotlin + Jetpack Compose + Material 3)
+# Pocket AGY — Android Client (Kotlin + Jetpack Compose + Material 3)
 
 Native Android client for **PocketAntigravity** (`minSdk = 29`, `compileSdk = 36`, `targetSdk = 36`), built with **Kotlin 2.1.21**, **Jetpack Compose** (`compose-bom 2025.10.00`), and **Material 3** (Expressive dark Matte Obsidian `#090A0D` / Periwinkle `#8EB4FF` / Amber Approval `#EBB365`, plus optional Material You Dynamic Color).
 
