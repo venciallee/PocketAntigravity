@@ -5,6 +5,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -1892,6 +1893,76 @@ class AndroidInteractiveE2eTest {
             "Assistant reply #23 with multi-line details so the conversation spans multiple viewport heights cleanly.",
             useUnmergedTree = true,
         ).assertIsDisplayed()
+    }
+
+    @Test
+    fun atc41_newConversationDraftNeverShowsLoadingConversationPill() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 28ms",
+        )
+        coordinator.isVerificationMode = false
+
+        // 1. Start from a historical conversation actively loading steps
+        coordinator.chatStore.setActiveCascade("hist-slow-1", markLoadingIfEmpty = true)
+        assertTrue(coordinator.chatState.value.isLoadingSteps)
+
+        // 2. Open a brand-new Cloud conversation draft
+        val draftId = coordinator.createLocalDraftConversation(
+            projectSlug = "cloud:venciallee/PocketAntigravity",
+            title = "New Conversation",
+            isCloud = true,
+            originHostName = "Antigravity",
+        )
+        assertTrue(coordinator.isUnsentLocalNewConversation(draftId))
+        assertFalse(coordinator.chatState.value.isLoadingSteps)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 3. New Conversation must never display the floating "Loading conversation..." pill
+        assertEquals(
+            "New Conversation draft must never render chat-loading-steps pill",
+            0,
+            composeRule.onAllNodesWithTag("chat-loading-steps").fetchSemanticsNodes().size,
+        )
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("Loading conversation...", useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .size,
+        )
+
+        // 4. Even if setLoadingSteps(draftId, true) is triggered (e.g. lifecycle resume), pill stays hidden
+        coordinator.chatStore.setLoadingSteps(draftId, true)
+        composeRule.waitForIdle()
+        assertFalse(coordinator.chatState.value.isLoadingSteps)
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithTag("chat-loading-steps").fetchSemanticsNodes().size,
+        )
     }
 }
 
