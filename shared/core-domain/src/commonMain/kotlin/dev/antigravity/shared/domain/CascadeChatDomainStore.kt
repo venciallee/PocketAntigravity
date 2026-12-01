@@ -821,10 +821,17 @@ public class CascadeChatDomainStore(
             val formatted = ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
             _state.update {
                 if (it.activeCascadeId == cascadeId && activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
-                    val hasExistingSteps = !it.stepsByCascadeId[cascadeId].isNullOrEmpty()
+                    val existingForChat = it.stepsByCascadeId[cascadeId].orEmpty()
+                    val hasServerSteps = existingForChat.any { s -> s.type != CortexStepType.USER_INPUT }
+                    val keepFailedSendError = it.lastFailedSendByCascadeId.containsKey(cascadeId) && !it.stepLoadErrorText.isNullOrBlank()
+                    val nextErrorText = when {
+                        keepFailedSendError -> it.stepLoadErrorText
+                        forceRefresh || !hasServerSteps -> formatted
+                        else -> it.stepLoadErrorText
+                    }
                     it.copy(
                         isLoadingSteps = false,
-                        stepLoadErrorText = if (hasExistingSteps) it.stepLoadErrorText else formatted,
+                        stepLoadErrorText = nextErrorText,
                     )
                 } else {
                     it
@@ -961,6 +968,7 @@ public class CascadeChatDomainStore(
         refreshOutboxCount()
 
         var didCallStartCascade = false
+        var didAllocateServerCascade = false
         var directCloudAtomicSent = false
         return try {
             if (targetCascadeId.isEmpty() || isOptimisticDraft) {
@@ -990,6 +998,9 @@ public class CascadeChatDomainStore(
                         isCloud = isCloud,
                         instanceUuidOverride = instanceUuidOverride,
                     )
+                }
+                if (createdId.isNotEmpty()) {
+                    didAllocateServerCascade = true
                 }
                 if (createdId.isNotEmpty() && createdId != targetCascadeId) {
                     migrateLocalSteps(targetCascadeId, createdId)
@@ -1077,6 +1088,9 @@ public class CascadeChatDomainStore(
                                 instanceUuidOverride = instanceUuidOverride,
                             )
                         }
+                        if (freshId.isNotEmpty()) {
+                            didAllocateServerCascade = true
+                        }
                         if (freshId.isNotEmpty() && freshId != targetCascadeId) {
                             migrateLocalSteps(targetCascadeId, freshId)
                             targetCascadeId = freshId
@@ -1110,7 +1124,11 @@ public class CascadeChatDomainStore(
             throw e
         } catch (e: Throwable) {
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
-            val isOffline = isTransportOfflineError(e)
+            val isOffline = if (isCloud && isDeviceNetworkReachable) {
+                false
+            } else {
+                isTransportOfflineError(e)
+            }
             val formattedError = ProtocolCompatibilityEngine.formatUserFacingSendError(e)
             if (isOffline) {
                 markStepQueued(targetCascadeId, nextStepIndex, queued = true)
@@ -1140,7 +1158,7 @@ public class CascadeChatDomainStore(
                     cloudProjectId = cloudProjectId,
                     permissionPreset = permissionPreset,
                     instanceUuidOverride = instanceUuidOverride,
-                    isOptimisticDraft = isOptimisticDraft && !didCallStartCascade,
+                    isOptimisticDraft = (isOptimisticDraft || isOptimisticLocalDraftId(targetCascadeId)) && !didAllocateServerCascade,
                     isModelAlias = isModelAlias,
                 )
                 _state.update { prev ->
