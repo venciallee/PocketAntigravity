@@ -316,11 +316,9 @@ fun AntigravityAppRoot(
         }
         val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
         val resolvedIsCloud = isCloudConversation(cid, summary)
-        val hasExistingSteps = !chatState.stepsByCascadeId[cid].isNullOrEmpty()
         runCatching {
-            if (isManualRetry || !hasExistingSteps) {
-                if (isManualRetry &&
-                    !resolvedIsCloud &&
+            if (isManualRetry) {
+                if (!resolvedIsCloud &&
                     !connectionState.isConnected &&
                     !hasAnyReachableRelayHost &&
                     connectionState.hasPairedBackend
@@ -354,7 +352,9 @@ fun AntigravityAppRoot(
         if (coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) return@LaunchedEffect
         if (!connectionState.isConnected && !hasAnyReachableRelayHost && !canSyncCloudDirectly) return@LaunchedEffect
         val summary = activeChatSummary ?: return@LaunchedEffect
-        if (coordinator.chatState.value.isLoadingSteps) return@LaunchedEffect
+        if (coordinator.chatState.value.isLoadingSteps ||
+            cid in coordinator.chatState.value.inFlightForegroundSyncCascadeIds
+        ) return@LaunchedEffect
         val loadedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
         val loadedCount = loadedSteps.size
         val summaryIsActiveOrTerminalFailure = summary.status == CortexStepStatus.IN_PROGRESS ||
@@ -382,11 +382,14 @@ fun AntigravityAppRoot(
 
     val hasLoadedStepsForActiveChat = activeChatRouteId != null &&
         !chatState.stepsByCascadeId[activeChatRouteId].isNullOrEmpty()
+    val isForegroundSyncInFlight = activeChatRouteId != null &&
+        activeChatRouteId in chatState.inFlightForegroundSyncCascadeIds
     val isInitialUncachedChatLoad = activeChatRouteId != null &&
-        !hasLoadedStepsForActiveChat &&
-        (chatState.isLoadingSteps ||
-            chatState.activeCascadeId != activeChatRouteId ||
-            chatState.stepLoadErrorText != null)
+        (isForegroundSyncInFlight ||
+            (!hasLoadedStepsForActiveChat &&
+                (chatState.isLoadingSteps ||
+                    chatState.activeCascadeId != activeChatRouteId ||
+                    chatState.stepLoadErrorText != null)))
     val shouldRunLiveChatStream = !coordinator.isVerificationMode &&
         !activeChatRouteId.isNullOrBlank() &&
         !activeChatRouteId.startsWith("cascade-new-") &&

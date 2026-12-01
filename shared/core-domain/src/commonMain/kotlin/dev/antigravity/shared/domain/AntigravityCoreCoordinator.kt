@@ -921,12 +921,16 @@ public class AntigravityCoreCoordinator(
                                         consecutiveStreamFailures = 0
                                         lastBackendActivityAtMs = nowMs
                                         val prevSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
-                                        val stepsChanged = update.steps.isNotEmpty() && update.steps != prevSteps
+                                        val prevSummary = conversationSyncStore.state.value.summaries
+                                            .firstOrNull { it.cascadeId == cascadeId }
+                                        val prevSummaryStatus = prevSummary?.status
+                                        val prevSummaryStepCount = prevSummary?.stepCount ?: 0
                                         if (update.steps.isNotEmpty()) {
                                             chatStore.applyLiveSteps(cascadeId, update.steps)
                                         }
                                         val effectiveSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
                                             .ifEmpty { update.steps }
+                                        val stepsChanged = effectiveSteps.isNotEmpty() && effectiveSteps != prevSteps
                                         val stillRunningAfterFrame = reconcileLiveRunStatusAndOptimisticWindow(
                                             cascadeId = cascadeId,
                                             steps = effectiveSteps,
@@ -935,7 +939,19 @@ public class AntigravityCoreCoordinator(
                                         if (stepsChanged || !stillRunningAfterFrame) {
                                             monitor.lastMeaningfulUpdateMs = nowMs
                                         }
-                                        _liveChatUpdates.tryEmit(update)
+                                        val nextSummary = conversationSyncStore.state.value.summaries
+                                            .firstOrNull { it.cascadeId == cascadeId }
+                                        val statusChanged = nextSummary?.status != prevSummaryStatus
+                                        val totalAdvanced = (update.totalLength ?: 0) > maxOf(prevSteps.size, prevSummaryStepCount)
+                                        if (stepsChanged || statusChanged || totalAdvanced) {
+                                            _liveChatUpdates.tryEmit(
+                                                if (effectiveSteps !== update.steps && effectiveSteps.isNotEmpty()) {
+                                                    update.copy(steps = effectiveSteps)
+                                                } else {
+                                                    update
+                                                }
+                                            )
+                                        }
 
                                         if (update.steps.isNotEmpty() &&
                                             (update.isSnapshotComplete ||
@@ -1446,6 +1462,7 @@ public class AntigravityCoreCoordinator(
             )
             var latestPageRunStatus: String? = null
             var latestPageTotalLength: Int? = null
+            var lastEmittedPartialSteps: List<CascadeStep>? = null
             val steps = chatStore.syncSteps(
                 client = client,
                 cascadeId = cascadeId,
@@ -1456,7 +1473,8 @@ public class AntigravityCoreCoordinator(
                 summaryUpdatedAtEpochMs = summary?.updatedAtEpochMs ?: 0L,
                 forceRefresh = forceRefresh || preemptedTarget,
                 onPartialSteps = { partial ->
-                    if (partial.isNotEmpty()) {
+                    if (partial.isNotEmpty() && partial != lastEmittedPartialSteps) {
+                        lastEmittedPartialSteps = partial
                         val effectiveRun = derivedTerminalRunStatus(partial) ?: latestPageRunStatus
                         val effectiveTotal = maxOf(effectiveKnownCount, maxOf(partial.size, latestPageTotalLength ?: 0))
                         reconcileLiveRunStatusAndOptimisticWindow(
