@@ -384,7 +384,7 @@ extension AntigravitySessionStore {
                         targetCascadeId = resolvedId
                     }
                     if !outcome.dispatchedLive {
-                        if outcome.queuedInOutbox {
+                        if outcome.queuedInOutbox && !(summaryIsCloud && (self?.isDeviceNetworkReachable ?? true)) {
                             // KMP CascadeChatDomainStore already persisted the full DurableOutboxEntry
                             // (with attachments & Cloud routing); remove the duplicate Swift entry so
                             // reconnect never dispatches the same turn twice.
@@ -611,10 +611,11 @@ extension AntigravitySessionStore {
                         self.lastFailedSendByCascadeId.removeValue(forKey: targetCascadeId)
                         // Turn already started streaming on backend despite unary HTTP timeout; keep polling steps
                         self.syncStepsForCascade(targetCascadeId, pollUntilIdle: true, forceRefresh: true)
-                    } else if Self.shouldQueueSendFailureInOutbox(
-                        error,
-                        isDeviceNetworkReachable: self.isDeviceNetworkReachable
-                    ) {
+                    } else if !(summaryIsCloud && self.isDeviceNetworkReachable)
+                        && Self.shouldQueueSendFailureInOutbox(
+                            error,
+                            isDeviceNetworkReachable: self.isDeviceNetworkReachable
+                        ) {
                         // Keep entry persisted in Durable Outbox so it automatically replays once host reconnects
                         self.optimisticActiveUntilByCascadeId.removeValue(forKey: targetCascadeId)
                         self.markStepQueuedInOutbox(cascadeId: targetCascadeId, stepIndex: nextIndex)

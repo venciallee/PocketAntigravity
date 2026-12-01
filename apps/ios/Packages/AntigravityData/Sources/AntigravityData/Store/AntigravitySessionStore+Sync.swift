@@ -121,11 +121,15 @@ extension AntigravitySessionStore {
             // through a Desktop Relay `StreamProxyCommand` tunnel.
             if !isRelayChannel || hasReachableRelayMac {
                 cloudSummaryStreamTask = Task { [weak self] in
-                    if isRelayChannel, await client.canUseDirectOnePlatformCloud() {
-                        if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
-                            self.cloudSummaryStreamTask = nil
+                    if isRelayChannel {
+                        let shouldFallback = await client.shouldFallbackCloudToDesktopRelay()
+                        let canUseDirectCloud = await client.canUseDirectOnePlatformCloud()
+                        if !shouldFallback || canUseDirectCloud {
+                            if let self, self.summaryStreamGeneration == generation && self.hostSwitchGeneration == boundHostGen {
+                                self.cloudSummaryStreamTask = nil
+                            }
+                            return
                         }
-                        return
                     }
                     let cloudTargetUuid: String? = {
                         guard let self else { return nil }
@@ -1135,6 +1139,28 @@ extension AntigravitySessionStore {
         !cascadeId.isEmpty && stepPollingTask != nil && activeStepSyncCascadeId == cascadeId
     }
 
+    nonisolated internal static func mergeIncomingStepsPreservingCachedPrefix(
+        existing: [CascadeStep],
+        incoming: [CascadeStep]
+    ) -> [CascadeStep] {
+        guard !incoming.isEmpty else { return existing }
+        guard !existing.isEmpty,
+              let firstIncomingIdx = incoming.first?.stepIndex,
+              let firstExistingIdx = existing.first?.stepIndex,
+              firstIncomingIdx > 0,
+              firstExistingIdx < firstIncomingIdx else {
+            return incoming
+        }
+        var byIdx = Dictionary(
+            existing.map { ($0.stepIndex, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        for step in incoming {
+            byIdx[step.stepIndex] = step
+        }
+        return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
+    }
+
     internal func isIdleCachedTrajectoryFresh(
         cascadeId: String,
         cachedSteps: [CascadeStep],
@@ -1143,7 +1169,11 @@ extension AntigravitySessionStore {
         guard !cachedSteps.isEmpty, let summary else { return false }
         guard !summary.needsTitleHydration else { return false }
         let knownCount = summary.stepCount
-        guard knownCount > 0, cachedSteps.count >= knownCount else { return false }
+        let marker = syncedStepsMarkerByCascadeId[cascadeId]
+        let satisfiesKnownCountOrSyncedMarker =
+            (knownCount > 0 && cachedSteps.count >= knownCount)
+            || (knownCount == 0 && marker != nil && marker!.updatedAt >= summary.updatedAt)
+        guard satisfiesKnownCountOrSyncedMarker else { return false }
         let hasActiveSteps = cachedSteps.contains {
             $0.status == .inProgress
                 || $0.status == .pending
@@ -1161,7 +1191,7 @@ extension AntigravitySessionStore {
             || summary.status == .waiting
             || summary.status == .blocked
         guard !isActiveSummary else { return false }
-        if let marker = syncedStepsMarkerByCascadeId[cascadeId] {
+        if let marker {
             return marker.updatedAt >= summary.updatedAt && marker.stepCount >= knownCount
         }
         return true
@@ -1514,6 +1544,7 @@ extension AntigravitySessionStore {
                 let existingStepsSnapshot = self.stepsByCascadeId[cascadeId] ?? []
                 let useForceOnThisAttempt = forceRefresh && attempts == 1
                 var stillActive = false
+                var didFailFetch = false
                 do {
                     let remoteSteps: [CascadeStep]
                     if let engine = self.kmpEngine {
@@ -1628,14 +1659,19 @@ extension AntigravitySessionStore {
                     var stepsToPersist: [CascadeStep]? = nil
                     if !remoteSteps.isEmpty {
                         self.locallyCreatedEmptyCascadeIds.remove(cascadeId)
-                        let stepsChanged = (self.stepsByCascadeId[cascadeId] ?? []) != remoteSteps
+                        let currentCached = self.stepsByCascadeId[cascadeId] ?? []
+                        let mergedRemoteSteps = Self.mergeIncomingStepsPreservingCachedPrefix(
+                            existing: currentCached,
+                            incoming: remoteSteps
+                        )
+                        let stepsChanged = currentCached != mergedRemoteSteps
                         if stepsChanged {
-                            self.stepsByCascadeId[cascadeId] = remoteSteps
-                            self.harvestEmbedResources(from: remoteSteps)
-                            stepsToPersist = remoteSteps
+                            self.stepsByCascadeId[cascadeId] = mergedRemoteSteps
+                            self.harvestEmbedResources(from: mergedRemoteSteps)
+                            stepsToPersist = mergedRemoteSteps
                         }
                         if !self.syncedConfigCascadeIds.contains(cascadeId),
-                           let latestCfgStep = remoteSteps.last(where: {
+                           let latestCfgStep = mergedRemoteSteps.last(where: {
                                $0.type == .userInput && ($0.recordedExecutionMode != nil || $0.recordedModelId != nil)
                            }) {
                             self.syncedConfigCascadeIds.insert(cascadeId)
@@ -1648,7 +1684,7 @@ extension AntigravitySessionStore {
                         }) {
                             var summaryDidMutate = false
                             let prevStepCount = self.summaries[sumIdx].stepCount
-                            let nextStepCount = max(prevStepCount, remoteSteps.count)
+                            let nextStepCount = max(prevStepCount, mergedRemoteSteps.count)
                             if nextStepCount != prevStepCount {
                                 self.summaries[sumIdx].stepCount = nextStepCount
                                 self.summaries[sumIdx].currentStepIndex = max(1, nextStepCount)
@@ -1656,7 +1692,7 @@ extension AntigravitySessionStore {
                                 summaryDidMutate = true
                             }
                             if self.summaries[sumIdx].needsTitleHydration,
-                               let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: remoteSteps) {
+                               let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: mergedRemoteSteps) {
                                 self.summaries[sumIdx].title = derivedTitle
                                 self.summaries[sumIdx].hasResolvedTitle = true
                                 self.hydratingCascadeIds.remove(cascadeId)
@@ -1665,7 +1701,7 @@ extension AntigravitySessionStore {
                             }
                             let reconciled = Self.reconcileSummaryStreamingStatus(
                                 currentStatus: self.summaries[sumIdx].status,
-                                remoteSteps: remoteSteps,
+                                remoteSteps: mergedRemoteSteps,
                                 withinOptimisticSendWindow: withinOptimisticWindow
                             )
                             self.summaries[sumIdx].status = reconciled.status
@@ -1742,6 +1778,7 @@ extension AntigravitySessionStore {
                         await storeRef.saveProjectedSteps(stepsToPersist, for: cascadeId)
                     }
                 } catch {
+                    didFailFetch = true
                     if !Task.isCancelled {
                         if case let AntigravityRPCError.unauthorized(reason) = error,
                            self.activeHost.channel == .cloudRelay {
@@ -1763,10 +1800,17 @@ extension AntigravitySessionStore {
                         }
                         if self.stepSyncGeneration == generation && self.activeCascadeId == cascadeId {
                             self.isLoadingSteps = false
-                            if (self.stepsByCascadeId[cascadeId] ?? []).isEmpty && !isEmptyNewSessionNow {
+                            let currentSteps = self.stepsByCascadeId[cascadeId] ?? []
+                            let hasServerSteps = currentSteps.contains(where: { $0.type != .userInput })
+                            if self.lastFailedSendByCascadeId[cascadeId] == nil
+                                && (forceRefresh || !hasServerSteps)
+                                && !isEmptyNewSessionNow {
                                 self.stepLoadErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                             }
                         }
+                    }
+                    if didFailFetch && summaryIsCloud && self.activeHost.channel == .cloudRelay {
+                        break
                     }
                     if !self.activeStepSyncPollsUntilIdle { break }
                 }

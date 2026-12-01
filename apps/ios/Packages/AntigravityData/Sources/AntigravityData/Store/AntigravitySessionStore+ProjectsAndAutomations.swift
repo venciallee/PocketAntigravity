@@ -572,8 +572,12 @@ extension AntigravitySessionStore {
                     }
                 }
             } else if isRelay && federated.succeededInstanceUuids.isEmpty && !federated.cloudSucceeded {
-                if !federated.availableRelayInstances.isEmpty
-                    && federated.availableRelayInstances.allSatisfy({ !$0.status.isReachable }) {
+                if effectiveScope == .antigravityCloud || (!federated.cloudWarmingUp && isDeviceNetworkReachable) {
+                    connectionErrorText = "Antigravity Cloud state sync failed after retrying. Pull to refresh to retry."
+                }
+                if effectiveScope != .antigravityCloud,
+                   !federated.availableRelayInstances.isEmpty,
+                   federated.availableRelayInstances.allSatisfy({ !$0.status.isReachable }) {
                     markBackendOffline(
                         error: AntigravityRPCError.httpError(
                             statusCode: 503,
@@ -588,6 +592,9 @@ extension AntigravitySessionStore {
             lastBackendActivityAt = Date()
             lastFullSyncAt = Date()
             cloudAgentWarmingUp = federated.cloudWarmingUp
+            if isRelay && federated.cloudSucceeded && connectionErrorText == "Antigravity Cloud state sync failed after retrying. Pull to refresh to retry." {
+                connectionErrorText = nil
+            }
 
             if isRelay && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
                 let latestInstances = await client.currentCachedRelayInstances()

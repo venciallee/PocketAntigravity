@@ -357,6 +357,12 @@ public struct AgentsHomeViewController: View {
                 googleSessionExpiredBanner
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
+            } else if usesLiveStoreData,
+                      let syncErr = store.connectionErrorText,
+                      syncErr.contains("Cloud state sync failed") {
+                cloudSyncErrorBanner(syncErr)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
             }
 
             Spacer(minLength: 24)
@@ -835,6 +841,48 @@ public struct AgentsHomeViewController: View {
                 .strokeBorder(AntigravityTheme.statusWaiting.opacity(0.32), lineWidth: 1)
         )
         .accessibilityIdentifier("home-google-auth-expired-banner")
+    }
+
+    private func cloudSyncErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(AntigravityTheme.statusError)
+                .frame(width: 7, height: 7)
+            Text(
+                lang.t(
+                    message,
+                    "Antigravity 云端状态同步重试 3 次后失败，请点击重试或下拉刷新。"
+                )
+            )
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(AntigravityTheme.textPrimary)
+            .lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                store.connectionErrorText = nil
+                Task {
+                    _ = await store.refreshConversationsForHostScope(selectedHost, forceFullSync: true)
+                }
+            } label: {
+                Text(lang.t("Retry", "重试"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("btn-home-cloud-sync-retry")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AntigravityTheme.surfaceCard)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(AntigravityTheme.statusError.opacity(0.35), lineWidth: 1)
+        )
+        .accessibilityIdentifier("home-cloud-sync-error-banner")
     }
 
     private func triggerOpenConversation(_ id: String) {

@@ -203,7 +203,12 @@ public class ConversationSyncStore(
                     }
                 }
             }
-            _state.update { it.copy(isRefreshing = false, lastSyncedAtEpochMs = currentTimeMillis()) }
+            val cloudSyncError = if (isRelay && includeCloud && !result.cloudSucceeded && !result.cloudWarmingUp && (!includeLocal || result.succeededInstanceUuids.isEmpty())) {
+                "Antigravity Cloud state sync failed after retrying. Pull to refresh to retry."
+            } else {
+                null
+            }
+            _state.update { it.copy(isRefreshing = false, errorText = cloudSyncError, lastSyncedAtEpochMs = currentTimeMillis()) }
             result
         } catch (e: Throwable) {
             _state.update { it.copy(isRefreshing = false, errorText = e.message ?: "Sync failed") }
