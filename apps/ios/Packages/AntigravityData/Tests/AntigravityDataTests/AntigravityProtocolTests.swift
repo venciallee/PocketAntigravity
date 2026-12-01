@@ -5216,6 +5216,110 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertFalse(store.isCloudReauthRequired)
         XCTAssertFalse(store.isPresentingCloudReauthSheet)
     }
+
+    @MainActor
+    func testNewConversationClearsPreviousLoadingAndNeverShowsLoadingOnForceRefreshOrForeground() async {
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.activeHost = RemoteHostInstance(
+            instanceId: "relay-host-new-chat-guard",
+            hostname: "MacBook Pro",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/relay-host-new-chat-guard")!,
+            isOnline: true
+        )
+        store.projects = [
+            ProjectWorkspace(
+                id: "cloud:venciallee/PocketAntigravity",
+                name: "venciallee/PocketAntigravity",
+                workspaceUri: "cloud://venciallee/PocketAntigravity",
+                activeBranch: "main",
+                hostName: "Antigravity",
+                runtime: .cloud,
+                cloudProjectId: "venciallee/PocketAntigravity"
+            ),
+            ProjectWorkspace(
+                id: "local-repo",
+                name: "local-repo",
+                workspaceUri: "file:///Users/test/local-repo",
+                activeBranch: "main",
+                hostName: "MacBook Pro",
+                runtime: .localHost,
+                originInstanceUuid: "relay-host-new-chat-guard"
+            )
+        ]
+
+        // 1. Simulate entering an unhydrated historical conversation that leaves isLoadingSteps = true
+        let historyId = "v1/default/jetski_remote_agents_3p_devbox/history-slow-1"
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: historyId,
+                title: CascadeSummaryTitleResolver.placeholderTitle,
+                projectSlug: "cloud:venciallee/PocketAntigravity",
+                workspaceUri: "cloud://venciallee/PocketAntigravity",
+                status: .done,
+                stepCount: 0,
+                isCloud: true,
+                originHostName: "Antigravity",
+                hasResolvedTitle: false
+            )
+        ]
+        XCTAssertFalse(
+            store.isUnsentLocalNewConversation(historyId),
+            "Unhydrated historical Cloud conversation with stepCount=0 must NOT be treated as an unsent local draft"
+        )
+        store.activeCascadeId = historyId
+        store.activeRoute = .cascadeChat(historyId)
+        store.isLoadingSteps = true
+        store.stepLoadErrorText = "Previous transient error"
+
+        // 2. Creating a new Cloud conversation must immediately clear stale isLoadingSteps & stepLoadErrorText
+        let cloudDraftId = store.createConversationInProject("cloud:venciallee/PocketAntigravity")
+        XCTAssertTrue(cloudDraftId.hasPrefix("cas-"))
+        XCTAssertTrue(store.isUnsentLocalNewConversation(cloudDraftId))
+        XCTAssertFalse(
+            store.isLoadingSteps,
+            "createConversationInProject must immediately reset stale isLoadingSteps from a previous conversation"
+        )
+        XCTAssertNil(store.stepLoadErrorText)
+
+        // 3. Force-refreshing or foreground-resuming on the new Cloud draft must never trigger isLoadingSteps
+        store.syncStepsForCascade(cloudDraftId, pollUntilIdle: true, forceRefresh: true)
+        XCTAssertFalse(store.isLoadingSteps)
+        store.suspendNetworkingForBackground()
+        await store.resumeNetworkingFromForeground()
+        XCTAssertFalse(
+            store.isLoadingSteps,
+            "Foreground resume on a brand-new Cloud draft must never re-enable Loading conversation..."
+        )
+
+        // 4. Local newly created empty conversation upgraded to a real server UUID must ALSO stay non-loading
+        let localServerId = "local-empty-uuid-1234"
+        store.locallyCreatedEmptyCascadeIds.insert(localServerId)
+        store.stepsByCascadeId[localServerId] = []
+        store.activeCascadeId = localServerId
+        store.activeRoute = .cascadeChat(localServerId)
+        XCTAssertTrue(store.isUnsentLocalNewConversation(localServerId))
+
+        store.syncStepsForCascade(localServerId, pollUntilIdle: true, forceRefresh: false)
+        XCTAssertFalse(store.isLoadingSteps)
+
+        store.syncStepsForCascade(localServerId, pollUntilIdle: true, forceRefresh: true)
+        XCTAssertFalse(
+            store.isLoadingSteps,
+            "forceRefresh on a locally created empty conversation must never trigger stuck Loading conversation..."
+        )
+
+        store.suspendNetworkingForBackground()
+        await store.resumeNetworkingFromForeground()
+        XCTAssertFalse(
+            store.isLoadingSteps,
+            "Foreground resume on a locally created empty conversation must never trigger Loading conversation..."
+        )
+        store.disconnectStepSyncForTestingIfNeeded()
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {

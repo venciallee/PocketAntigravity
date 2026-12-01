@@ -308,7 +308,11 @@ fun AntigravityAppRoot(
         stepSyncRetryNonce,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
-        if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
+        if (coordinator.isVerificationMode) return@LaunchedEffect
+        if (coordinator.isUnsentLocalNewConversation(cid)) {
+            coordinator.chatStore.clearLoadingState(cid)
+            return@LaunchedEffect
+        }
         val isManualRetry = stepSyncRetryNonce != lastHandledStepRetryNonce
         lastHandledStepRetryNonce = stepSyncRetryNonce
         if (!isManualRetry && coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) {
