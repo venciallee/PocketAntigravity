@@ -434,7 +434,7 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
             </button>
 
             <div style="background:#141416; border:1px solid rgba(255,255,255,0.08); border-radius:26px; padding:10px 8px 8px 8px;">
-              <div style="display:flex; align-items:center; justify-content:space-between; padding:0 8px 10px 8px;">
+              <div style="display:flex; align-items:center; justify-content:flex-start; padding:0 8px 10px 8px;">
                 <div style="display:flex; align-items:center; gap:14px;">
                   <button data-testid="composer-project-pill" style="display:inline-flex; align-items:center; gap:6px; font-size:13.5px; color:#D5D8E2; cursor:pointer;">
                     {ICONS['folder']}<span>ledger-svc</span>{ICONS['chev_down']}
@@ -443,7 +443,6 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
                     <span>Repo default</span>{ICONS['chev_down']}
                   </button>
                 </div>
-                <button data-testid="composer-cloud-toggle" data-cloud="false" data-runtime-icon="laptop" style="width:32px; height:32px; display:inline-flex; align-items:center; justify-content:center; color:#8E929B; cursor:pointer;">{ICONS['laptop']}</button>
               </div>
 
               <div style="background:#1B1B1F; border:1px solid rgba(255,255,255,0.07); border-radius:20px; padding:12px;">
@@ -469,29 +468,14 @@ def render_scene_html(state_id: str, selectors: list, rpc_port: int = 0) -> str:
           </div>
         </div>
         """
-        js = (
-            """
-        const CLOUD_RUNTIME_ICON = __CLOUD_ICON__;
-        const LAPTOP_RUNTIME_ICON = __LAPTOP_ICON__;
+        js = """
         document.querySelector("[data-testid='btn-open-sidebar']").addEventListener('click', () => {
           document.body.dataset.sidebarOpened = 'true';
         });
         document.querySelector("[data-testid='banner-needs-approval']").addEventListener('click', () => {
           document.body.dataset.openedApprovalCascade = 'cas-rate-limiter';
         });
-        document.querySelector("[data-testid='composer-cloud-toggle']").addEventListener('click', (e) => {
-          const btn = e.currentTarget;
-          const next = btn.dataset.cloud !== 'true';
-          btn.dataset.cloud = String(next);
-          btn.dataset.runtimeIcon = next ? 'cloud' : 'laptop';
-          btn.innerHTML = next ? CLOUD_RUNTIME_ICON : LAPTOP_RUNTIME_ICON;
-          btn.style.color = next ? '#8EB4FF' : '#8E929B';
-          document.body.dataset.cloudTarget = String(next);
-        });
         """
-            .replace("__CLOUD_ICON__", json.dumps(ICONS["cloud"]))
-            .replace("__LAPTOP_ICON__", json.dumps(ICONS["laptop"]))
-        )
         return _wrap_mobile_page(state_id, body, js, selectors, rpc_port)
 
     if state_id == "UE02_DISPLAY_OPTIONS":
