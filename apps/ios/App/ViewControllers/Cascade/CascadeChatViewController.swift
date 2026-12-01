@@ -279,34 +279,36 @@ public struct CascadeChatViewController: View {
             isLoadingOlderMessages = false
             store.isAutoScrollPinnedToBottom = true
         }
-        autoScrollSettleTask?.cancel()
-        autoScrollSettleTask = Task { @MainActor in
-            func scrollAnchor(animate: Bool, duration: Double) {
-                if animate {
-                    withAnimation(.easeOut(duration: duration)) {
-                        scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                    }
-                } else {
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                    }
+
+        func scrollAnchor(animate: Bool, duration: Double) {
+            if animate {
+                withAnimation(.easeOut(duration: duration)) {
+                    scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+            } else {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                 }
             }
+        }
 
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            scrollAnchor(animate: animated, duration: 0.22)
-            guard forceSettle else { return }
+        scrollAnchor(animate: animated, duration: 0.20)
 
-            let settleDelaysMs = shouldAnimateLive ? [55, 220] : [15]
+        autoScrollSettleTask?.cancel()
+        autoScrollSettleTask = Task { @MainActor in
+            let settleDelaysMs = shouldAnimateLive ? [60, 180, 340] : [20, 80]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled, !isUserScrolling else { return }
-                store.isAutoScrollPinnedToBottom = true
-                if idx == 0 || isContentOccludedBelowComposer {
-                    scrollAnchor(animate: animated && idx == 0, duration: 0.16)
+                if forceSettle {
+                    store.isAutoScrollPinnedToBottom = true
+                } else {
+                    guard store.isAutoScrollPinnedToBottom else { return }
+                }
+                if (forceSettle && idx == 0) || isContentOccludedBelowComposer {
+                    scrollAnchor(animate: animated && forceSettle && idx == 0, duration: 0.16)
                 }
             }
         }

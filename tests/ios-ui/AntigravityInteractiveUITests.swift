@@ -788,16 +788,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
             "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
         )
-        let latestReplyAfterTap = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "第 4 轮回复完成")
-        ).firstMatch
+        let replyMatchPredicate = NSPredicate(
+            format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
+            "第 4 轮回复完成",
+            "第 4 轮回复完成"
+        )
+        let latestReplyAfterTap = app.descendants(matching: .any).matching(replyMatchPredicate).firstMatch
+        let latestReplyExists = latestReplyAfterTap.waitForExistence(timeout: 3)
+        let latestReplyFrame = latestReplyExists ? latestReplyAfterTap.frame : .zero
         XCTAssertTrue(
-            latestReplyAfterTap.exists && latestReplyAfterTap.frame.height > 0 && latestReplyAfterTap.frame.maxY > 0 && latestReplyAfterTap.frame.minY < app.frame.height,
-            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (got \(latestReplyAfterTap.frame))"
+            latestReplyExists && latestReplyFrame.height > 0 && latestReplyFrame.maxY > 0 && latestReplyFrame.minY < app.frame.height,
+            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (got \(latestReplyFrame))"
         )
 
-        // Also reproduce scrolling up + tapping btn-scroll-to-bottom while the composer text field is focused (keyboard up)
-        let composerInput = app.descendants(matching: .any)["chat-composer-input"].firstMatch
+        // Also reproduce scrolling up + tapping btn-scroll-to-bottom AND sending a message while scrolled up in history
+        let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
         if composerInput.waitForExistence(timeout: 3) {
             composerInput.tap()
             RunLoop.current.run(until: Date().addingTimeInterval(0.35))
@@ -817,6 +822,26 @@ final class AntigravityInteractiveUITests: XCTestCase {
                 XCTAssertTrue(
                     waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
                     "Latest history reply MUST remain visibly rendered with keyboard up after tapping btn-scroll-to-bottom"
+                )
+            }
+
+            // Scroll up in history again, send a follow-up prompt, and verify optimistic bubble renders + auto-scrolls to bottom
+            for _ in 0..<2 {
+                kbScrollStart.press(forDuration: 0.02, thenDragTo: kbScrollEnd)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                if scrollToBottomButton.exists { break }
+            }
+            composerInput.typeText("历史会话追问自动滚底验证")
+            let chatSendBtn = app.buttons["composer-btn-send"]
+            if chatSendBtn.waitForExistence(timeout: 3), chatSendBtn.isEnabled {
+                chatSendBtn.tap()
+                XCTAssertTrue(
+                    waitForTextContaining("历史会话追问自动滚底验证", in: app, timeout: 6),
+                    "Newly sent message in historical chat must appear immediately without manual pull-to-refresh"
+                )
+                XCTAssertTrue(
+                    waitForNonExistence(scrollToBottomButton, timeout: 5),
+                    "Sending a message in historical chat must automatically scroll to bottom and hide btn-scroll-to-bottom"
                 )
             }
         }
