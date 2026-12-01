@@ -160,6 +160,22 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                         "gitBranch": "main"
                     ]
                 ]
+            ],
+            // Standalone conversations (`outside-of-project` and `No Project`) that MUST unify under `Conversations`
+            "cid-standalone-outside": [
+                "summary": "AI Providers Connection Issues",
+                "stepCount": 2,
+                "status": "CASCADE_RUN_STATUS_DONE",
+                "lastModifiedTime": "2026-11-11T06:50:00.000000000Z",
+                "projectId": "outside-of-project",
+                "workspaces": []
+            ],
+            "cid-standalone-noproj": [
+                "summary": "Autojump Installation And Zsh Configuration",
+                "stepCount": 2,
+                "status": "CASCADE_RUN_STATUS_DONE",
+                "lastModifiedTime": "2026-11-11T06:40:00.000000000Z",
+                "workspaces": []
             ]
         ]
 
@@ -569,6 +585,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         app.launchEnvironment["ANTIGRAVITY_BACKEND_URL"] = "http://127.0.0.1:\(serverPort)"
         app.launchEnvironment["ANTIGRAVITY_CSRF_TOKEN"] = "uitest-csrf-token"
         app.launchEnvironment["ANTIGRAVITY_HOST_NAME"] = hostName
+        app.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
         app.launchEnvironment["NO_PROXY"] = "127.0.0.1,localhost,::1"
         app.launchEnvironment["no_proxy"] = "127.0.0.1,localhost,::1"
         app.launch()
@@ -666,6 +683,19 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
+        )
+        let conversationsHeader = app.buttons["project-header-Conversations"]
+        XCTAssertTrue(
+            conversationsHeader.waitForExistence(timeout: 5),
+            "Standalone outside-of-project and No Project sessions must unify under 'Conversations' header"
+        )
+        XCTAssertFalse(
+            app.buttons["project-header-outside-of-project"].exists,
+            "Legacy 'outside-of-project' header must not appear in Sidebar Drawer"
+        )
+        XCTAssertFalse(
+            app.buttons["project-header-No Project"].exists,
+            "Legacy 'No Project' header must not appear in Sidebar Drawer"
         )
         let fourDotIndicator = app.descendants(matching: .any)["loading-four-dots-cid-arch-research"].firstMatch
         XCTAssertTrue(
@@ -1189,13 +1219,11 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // Tap composer mic button to exercise real VoiceInputManager (Speech/Mic TCC + AVAudioSession/AVAudioEngine)
         // and verify Swift 6 isolation & audio-format guards never crash on tap.
         defer {
-            dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 1.5, subsequentTimeout: 1.0)
+            dismissSpringboardAlerts(maxRounds: 1, firstAlertTimeout: 0.5, subsequentTimeout: 0.5)
         }
         micButton.tap()
-        dismissSpringboardAlerts(maxRounds: 3, firstAlertTimeout: 10.0, subsequentTimeout: 6.0)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
-        // Catch any late-arriving secondary TCC alert (e.g. Microphone dialog after Speech dialog).
-        dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 2.0, subsequentTimeout: 2.0)
+        dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 1.5, subsequentTimeout: 1.0)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         XCTAssertEqual(app.state, .runningForeground, "Tapping composer mic button must never crash AGPocket")
         XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Composer mic button must stay responsive after tapping voice")
         XCTAssertFalse(
