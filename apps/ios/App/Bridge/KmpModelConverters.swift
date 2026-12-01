@@ -224,7 +224,7 @@ enum KmpModelConverters {
         let stepStatus = AntigravityData.CortexStepStatus(rawValue: Int(kmp.status.rawValue)) ?? .unspecified
         let createdDate = kmp.createdAtEpochMs > 0
             ? Date(timeIntervalSince1970: Double(kmp.createdAtEpochMs) / 1000.0)
-            : Date()
+            : Date(timeIntervalSince1970: 0)
 
         let planner = kmp.plannerResponse.map { pr in
             AntigravityData.PlannerResponsePayload(
@@ -611,6 +611,38 @@ enum KmpModelConverters {
             workflowPhases: req?.workflowScript?.phaseNames ?? [],
             mcpServerName: req?.mcpServerName,
             mcpToolName: req?.mcpToolName
+        )
+    }
+
+    // MARK: - GitHub Pull Request Info
+
+    static func toKmpPullRequest(
+        _ swift: AntigravityData.GitHubPullRequestInfo
+    ) -> AntigravityShared.GitHubPullRequestInfo {
+        KmpBridgeHelpers.shared.makeGitHubPullRequestInfo(
+            ownerRepo: swift.ownerRepo,
+            number: Int32(swift.number),
+            title: swift.title,
+            url: swift.url,
+            state: swift.state.rawValue.uppercased(),
+            checksStatus: swift.checksSummary,
+            additions: Int32(swift.additions),
+            deletions: Int32(swift.deletions)
+        )
+    }
+
+    static func toSwiftPullRequest(
+        _ kmp: AntigravityShared.GitHubPullRequestInfo
+    ) -> AntigravityData.GitHubPullRequestInfo {
+        AntigravityData.GitHubPullRequestInfo(
+            ownerRepo: kmp.resolvedOwnerRepo,
+            number: Int(kmp.number),
+            title: kmp.title,
+            state: AntigravityData.GitHubPullRequestInfo.PRState.normalized(rawState: kmp.normalizedState),
+            checksSummary: kmp.checksStatus,
+            url: kmp.url,
+            additions: Int(kmp.additions),
+            deletions: Int(kmp.deletions)
         )
     }
 }

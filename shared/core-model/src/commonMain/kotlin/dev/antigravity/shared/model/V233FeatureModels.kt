@@ -158,8 +158,48 @@ public data class GitHubPullRequestInfo(
     public val url: String,
     public val state: String = "OPEN",
     public val checksStatus: String = "PASSING",
+    public val ownerRepo: String = "",
+    public val additions: Int = 0,
+    public val deletions: Int = 0,
 ) {
+    public val resolvedOwnerRepo: String
+        get() = ownerRepo.ifBlank { extractOwnerRepoFromUrl(url) }
+
+    public val canonicalKey: String
+        get() = resolvedOwnerRepo.takeIf { it.isNotEmpty() }?.let { "${it.lowercase()}#$number" }
+            ?: "$number-${url.lowercase()}"
+
+    public val normalizedState: String
+        get() = normalizeState(rawState = state)
+
     public val id: String get() = "$number-$url"
+
+    public companion object {
+        private val prUrlRegex = Regex(
+            pattern = """https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)""",
+            option = RegexOption.IGNORE_CASE,
+        )
+
+        public fun extractOwnerRepoFromUrl(url: String): String {
+            val match = prUrlRegex.find(url) ?: return ""
+            return match.groupValues.getOrNull(1).orEmpty()
+        }
+
+        public fun normalizeState(
+            rawState: String?,
+            merged: Boolean = false,
+            draft: Boolean = false,
+        ): String {
+            if (merged) return "MERGED"
+            return when (rawState?.trim()?.uppercase()) {
+                "MERGED" -> "MERGED"
+                "CLOSED" -> "CLOSED"
+                "DRAFT" -> "DRAFT"
+                "OPEN" -> if (draft) "DRAFT" else "OPEN"
+                else -> if (draft) "DRAFT" else "UNKNOWN"
+            }
+        }
+    }
 }
 
 @Serializable

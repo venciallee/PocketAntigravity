@@ -190,21 +190,12 @@ fun AgentsHomeScreen(
         !coordinator.isVerificationMode -> tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "未选项目")
         else -> "ledger-svc"
     }
-    var cloudModeEnabled by rememberSaveable {
-        mutableStateOf(
-            selectedProject?.let { it.runtime == ProjectRuntimeTarget.CLOUD }
-                ?: (hostScope is AgentsHostFilterScope.AntigravityCloud),
-        )
-    }
-    LaunchedEffect(selectedProject?.id, selectedProject?.runtime, hostScope) {
+    val isSelectedProjectCloud = selectedProject?.let { it.runtime == ProjectRuntimeTarget.CLOUD }
+        ?: (hostScope is AgentsHostFilterScope.AntigravityCloud)
+    LaunchedEffect(selectedProject?.id, hostScope) {
         val targetProject = selectedProject
-        if (targetProject != null) {
-            cloudModeEnabled = targetProject.runtime == ProjectRuntimeTarget.CLOUD
-            if (workspaceState.selectedProjectId != targetProject.id) {
-                coordinator.workspaceStore.selectProject(targetProject.id)
-            }
-        } else {
-            cloudModeEnabled = hostScope is AgentsHostFilterScope.AntigravityCloud
+        if (targetProject != null && workspaceState.selectedProjectId != targetProject.id) {
+            coordinator.workspaceStore.selectProject(targetProject.id)
         }
     }
 
@@ -283,7 +274,7 @@ fun AgentsHomeScreen(
 
     val voiceController = rememberVoiceDictationController()
     val selectedModelName = formatComposerModelPillName(settingsState.selectedModel?.displayName)
-    val activePermissionPreset = settingsState.permissionPresetFor(isRemote = cloudModeEnabled)
+    val activePermissionPreset = settingsState.permissionPresetFor(isRemote = isSelectedProjectCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
 
     fun submitHomePrompt() {
@@ -302,7 +293,7 @@ fun AgentsHomeScreen(
                     effort = settingsState.selectedEffort,
                     mode = settingsState.selectedMode,
                     agentPersona = settingsState.selectedAgentPersona,
-                    isCloud = cloudModeEnabled,
+                    isCloud = isSelectedProjectCloud,
                     permissionPreset = activePermissionPreset,
                     isOptimisticDraft = false,
                 )
@@ -317,10 +308,10 @@ fun AgentsHomeScreen(
             workspaceUri = selectedProject?.workspaceUri.orEmpty(),
             projectSlug = selectedProject?.id.orEmpty(),
             title = titleCandidate,
-            isCloud = cloudModeEnabled,
+            isCloud = isSelectedProjectCloud,
             cloudProjectId = selectedProject?.cloudProjectId,
             originInstanceUuid = selectedProject?.originInstanceUuid,
-            originHostName = if (cloudModeEnabled) "Antigravity" else selectedProject?.hostName,
+            originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
             branchName = selectedProject?.activeBranch,
         )
         scope.launch {
@@ -334,7 +325,7 @@ fun AgentsHomeScreen(
                     effort = settingsState.selectedEffort,
                     mode = settingsState.selectedMode,
                     agentPersona = settingsState.selectedAgentPersona,
-                    isCloud = cloudModeEnabled,
+                    isCloud = isSelectedProjectCloud,
                     cloudProjectId = selectedProject?.cloudProjectId,
                     permissionPreset = activePermissionPreset,
                     instanceUuidOverride = selectedProject?.originInstanceUuid,
@@ -808,197 +799,180 @@ fun AgentsHomeScreen(
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        // Top project + branch + cloud row
+                        // Top project + branch row
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                Box(modifier = Modifier.weight(1f, fill = false)) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { projectMenuExpanded = true }
-                                            .padding(vertical = 2.dp)
-                                            .testTag("home-project-picker"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (cloudModeEnabled) Icons.Rounded.Cloud else Icons.Rounded.Folder,
-                                            contentDescription = null,
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = selectedProjectName,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                            color = colors.inkLabel,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = null,
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
+                            Box(modifier = Modifier.weight(1f, fill = false)) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { projectMenuExpanded = true }
+                                        .padding(vertical = 2.dp)
+                                        .testTag("home-project-picker"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSelectedProjectCloud) Icons.Rounded.Cloud else Icons.Rounded.Folder,
+                                        contentDescription = if (isSelectedProjectCloud) {
+                                            tr("Cloud project", "云端项目")
+                                        } else {
+                                            tr("Local project", "本地项目")
+                                        },
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = selectedProjectName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                        color = colors.inkLabel,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
 
-                                    DropdownMenu(
-                                        expanded = projectMenuExpanded,
-                                        onDismissRequest = { projectMenuExpanded = false },
-                                        containerColor = colors.surfacePopover,
-                                    ) {
-                                        if (allProjects.isEmpty() && !coordinator.isVerificationMode) {
+                                DropdownMenu(
+                                    expanded = projectMenuExpanded,
+                                    onDismissRequest = { projectMenuExpanded = false },
+                                    containerColor = colors.surfacePopover,
+                                ) {
+                                    if (allProjects.isEmpty() && !coordinator.isVerificationMode) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (syncState.isRefreshing) {
+                                                        tr("Syncing repositories...", "正在同步仓库…")
+                                                    } else {
+                                                        tr(
+                                                            "No repositories on $hostDisplayName",
+                                                            "$hostDisplayName 上暂无仓库",
+                                                        )
+                                                    },
+                                                    color = colors.inkSecondary,
+                                                )
+                                            },
+                                            enabled = false,
+                                            onClick = {},
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(tr("Sync Repositories", "同步仓库"), color = colors.inkReading) },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.accentPeriwinkle)
+                                            },
+                                            onClick = {
+                                                projectMenuExpanded = false
+                                                scope.launch {
+                                                    try {
+                                                        coordinator.refreshWorkspacesAndSummaries(
+                                                            hostScope = hostScope,
+                                                            skipRelayListRefresh = false,
+                                                        )
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (_: Throwable) {
+                                                        // Best-effort manual refresh; error state is tracked in syncStore.
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        allProjects.forEach { project ->
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
-                                                        text = if (syncState.isRefreshing) {
-                                                            tr("Syncing repositories...", "正在同步仓库…")
-                                                        } else {
-                                                            tr(
-                                                                "No repositories on $hostDisplayName",
-                                                                "$hostDisplayName 上暂无仓库",
-                                                            )
-                                                        },
-                                                        color = colors.inkSecondary,
+                                                        project.name,
+                                                        color = colors.inkReading,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                 },
-                                                enabled = false,
-                                                onClick = {},
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text(tr("Sync Repositories", "同步仓库"), color = colors.inkReading) },
-                                                leadingIcon = {
-                                                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.accentPeriwinkle)
+                                                trailingIcon = {
+                                                    if (project.id == selectedProject?.id) {
+                                                        Icon(
+                                                            Icons.Rounded.Check,
+                                                            contentDescription = null,
+                                                            tint = colors.accentPeriwinkle,
+                                                        )
+                                                    }
                                                 },
                                                 onClick = {
                                                     projectMenuExpanded = false
-                                                    scope.launch {
-                                                        try {
-                                                            coordinator.refreshWorkspacesAndSummaries(
-                                                                hostScope = hostScope,
-                                                                skipRelayListRefresh = false,
-                                                            )
-                                                        } catch (e: CancellationException) {
-                                                            throw e
-                                                        } catch (_: Throwable) {
-                                                            // Best-effort manual refresh; error state is tracked in syncStore.
-                                                        }
-                                                    }
+                                                    coordinator.workspaceStore.selectProject(project.id)
                                                 },
-                                            )
-                                        } else {
-                                            allProjects.forEach { project ->
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            project.name,
-                                                            color = colors.inkReading,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                    },
-                                                    trailingIcon = {
-                                                        if (project.id == selectedProject?.id) {
-                                                            Icon(
-                                                                Icons.Rounded.Check,
-                                                                contentDescription = null,
-                                                                tint = colors.accentPeriwinkle,
-                                                            )
-                                                        }
-                                                    },
-                                                    onClick = {
-                                                        projectMenuExpanded = false
-                                                        coordinator.workspaceStore.selectProject(project.id)
-                                                        cloudModeEnabled = project.runtime == ProjectRuntimeTarget.CLOUD
-                                                    },
-                                                    modifier = Modifier.testTag("home-project-option-${project.id}"),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Box {
-                                    val localizedBranchLabel = when (selectedBranchLabel) {
-                                        "Repo default" -> tr("Repo default", "仓库默认")
-                                        "New worktree" -> tr("New worktree", "新建工作树")
-                                        else -> selectedBranchLabel
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { branchMenuExpanded = true }
-                                            .padding(vertical = 2.dp)
-                                            .testTag("home-branch-picker"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AccountTree,
-                                            contentDescription = null,
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Text(
-                                            text = localizedBranchLabel,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                            color = colors.inkLabel,
-                                            maxLines = 1,
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = null,
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-
-                                    DropdownMenu(
-                                        expanded = branchMenuExpanded,
-                                        onDismissRequest = { branchMenuExpanded = false },
-                                        containerColor = colors.surfacePopover,
-                                    ) {
-                                        listOf(
-                                            "Repo default" to tr("Repo default", "仓库默认"),
-                                            "main" to "main",
-                                            "New worktree" to tr("New worktree", "新建工作树"),
-                                        ).forEach { (branchKey, branchDisplay) ->
-                                            DropdownMenuItem(
-                                                text = { Text(branchDisplay, color = colors.inkReading) },
-                                                onClick = {
-                                                    branchMenuExpanded = false
-                                                    selectedBranchLabel = branchKey
-                                                },
+                                                modifier = Modifier.testTag("home-project-option-${project.id}"),
                                             )
                                         }
                                     }
                                 }
                             }
 
-                            Icon(
-                                imageVector = if (cloudModeEnabled) Icons.Rounded.Cloud else Icons.Rounded.Computer,
-                                contentDescription = if (cloudModeEnabled) {
-                                    tr("Cloud runtime selected", "已选择云端运行环境")
-                                } else {
-                                    tr("Local runtime selected", "已选择本地运行环境")
-                                },
-                                tint = if (cloudModeEnabled) colors.accentPeriwinkle else colors.inkSecondary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clickable { cloudModeEnabled = !cloudModeEnabled }
-                                    .testTag("home-cloud-toggle"),
-                            )
+                            Box {
+                                val localizedBranchLabel = when (selectedBranchLabel) {
+                                    "Repo default" -> tr("Repo default", "仓库默认")
+                                    "New worktree" -> tr("New worktree", "新建工作树")
+                                    else -> selectedBranchLabel
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { branchMenuExpanded = true }
+                                        .padding(vertical = 2.dp)
+                                        .testTag("home-branch-picker"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountTree,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = localizedBranchLabel,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                                        color = colors.inkLabel,
+                                        maxLines = 1,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = branchMenuExpanded,
+                                    onDismissRequest = { branchMenuExpanded = false },
+                                    containerColor = colors.surfacePopover,
+                                ) {
+                                    listOf(
+                                        "Repo default" to tr("Repo default", "仓库默认"),
+                                        "main" to "main",
+                                        "New worktree" to tr("New worktree", "新建工作树"),
+                                    ).forEach { (branchKey, branchDisplay) ->
+                                        DropdownMenuItem(
+                                            text = { Text(branchDisplay, color = colors.inkReading) },
+                                            onClick = {
+                                                branchMenuExpanded = false
+                                                selectedBranchLabel = branchKey
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         // Inner text input + bottom toolbar container
@@ -1124,7 +1098,7 @@ fun AgentsHomeScreen(
 
                                     // Permissions preset pill (`🛡 Default ⌄`)
                                     Surface(
-                                        onClick = { onOpenPermissionsPreset(cloudModeEnabled) },
+                                        onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
                                         modifier = Modifier.testTag("btn-permissions-preset"),
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,

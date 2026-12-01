@@ -62,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -97,11 +98,18 @@ fun ConversationOverviewSheet(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
+    val uriHandler = LocalUriHandler.current
     val orchState by coordinator.orchestrationStore.state.collectAsState()
     val chatState by coordinator.chatState.collectAsState()
     val scope = rememberCoroutineScope()
     val overview = orchState.overview
     val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
+
+    LaunchedEffect(activeCascadeId) {
+        if (!coordinator.isVerificationMode && chatState.activeCascadeId.isNotBlank()) {
+            runCatching { coordinator.refreshConversationOverview(activeCascadeId) }
+        }
+    }
 
     Surface(
         modifier = modifier
@@ -475,8 +483,29 @@ fun ConversationOverviewSheet(
                         SectionHeaderLabel(title = tr("PULL REQUESTS", "拉取请求"), count = overview.linkedPullRequests.size)
                         Spacer(modifier = Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            overview.linkedPullRequests.forEach { pr ->
+                            overview.linkedPullRequests.forEach { rawPr ->
+                                val pr = orchState.resolvedPullRequest(rawPr)
+                                val state = pr.normalizedState
+                                val dotColor = githubPrStateAccentColor(
+                                    normalizedState = state,
+                                    statusDone = colors.statusDone,
+                                    statusError = colors.statusError,
+                                    inkSecondary = colors.inkSecondary,
+                                )
+                                val subtitle = buildList {
+                                    if (state != "UNKNOWN") add(state)
+                                    if (pr.checksStatus.isNotBlank()) {
+                                        add(tr("Checks: ${pr.checksStatus}", "检查：${pr.checksStatus}"))
+                                    }
+                                }.joinToString(" · ")
                                 Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            coordinator.markPullRequestOpenedExternally(pr)
+                                            runCatching { uriHandler.openUri(pr.url) }
+                                        },
                                     shape = RoundedCornerShape(12.dp),
                                     color = colors.surfaceElevated,
                                 ) {
@@ -488,11 +517,7 @@ fun ConversationOverviewSheet(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         StatusDot(
-                                            color = if (pr.state.equals("OPEN", ignoreCase = true)) {
-                                                colors.statusDone
-                                            } else {
-                                                colors.accentPeriwinkle
-                                            },
+                                            color = dotColor,
                                             size = 8.dp,
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
@@ -503,11 +528,13 @@ fun ConversationOverviewSheet(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
-                                            Text(
-                                                text = tr("${pr.state} · Checks: ${pr.checksStatus}", "${pr.state} · 检查：${pr.checksStatus}"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.inkSecondary,
-                                            )
+                                            if (subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.inkSecondary,
+                                                )
+                                            }
                                         }
                                     }
                                 }

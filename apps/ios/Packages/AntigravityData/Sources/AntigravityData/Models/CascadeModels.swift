@@ -903,7 +903,11 @@ public extension Array where Element == CascadeStep {
         let thinkSec = compactMap { $0.plannerResponse?.thinkingDurationSeconds }.reduce(0, +)
         let sumSec = (totalMs / 1000) + Int(thinkSec)
         let timeDiffSec: Int
-        if count >= 2, let first = first?.createdAt, let last = last?.createdAt {
+        if count >= 2,
+           let first = first?.createdAt,
+           let last = last?.createdAt,
+           first.timeIntervalSince1970 > 1.0,
+           last.timeIntervalSince1970 > 1.0 {
             timeDiffSec = Swift.max(0, Int(last.timeIntervalSince(first)))
         } else {
             timeDiffSec = 0

@@ -9,7 +9,7 @@ import UIKit
 ///   right Global Search trigger (`btn-global-search`).
 /// - Center: Dynamic hero greeting (`Welcome back, <name>. Where should we pick up?`, or nameless fallback).
 /// - Bottom: Compact amber `Needs approval` banner (when an agent awaits approval) + docked outer
-///   project/branch/runtime selector wrapping `ChatComposerView`.
+///   project/branch selector wrapping `ChatComposerView`.
 public struct AgentsHomeViewController: View {
     @Bindable public var store: AntigravitySessionStore
     @Environment(\.displayScale) private var displayScale
@@ -27,7 +27,6 @@ public struct AgentsHomeViewController: View {
 
     @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
-    @State private var isCloudTargetSelected: Bool = false
     @State private var activeHomeSheet: HomeModalSheet?
 
     private enum HomeModalSheet: String, Identifiable {
@@ -274,18 +273,23 @@ public struct AgentsHomeViewController: View {
         return "ledger-svc"
     }
 
+    private var isSelectedProjectCloud: Bool {
+        if let project = resolvedSelectedProject {
+            return project.runtime == .cloud
+        }
+        return selectedHost == .antigravityCloud
+    }
+
     private func syncSelectedProjectWithLiveStore() {
         let scoped = selectableProjects
         guard !scoped.isEmpty else {
             selectedProjectSlug = ""
-            isCloudTargetSelected = (selectedHost == .antigravityCloud)
             store.selectedWorkspaceUri = ""
             return
         }
         if let current = scoped.first(where: { $0.id == selectedProjectSlug })
             ?? scoped.first(where: { $0.name == selectedProjectSlug }) {
             selectedProjectSlug = current.id
-            isCloudTargetSelected = (current.runtime == .cloud)
             if store.selectedProjectId != current.id {
                 store.selectedProjectId = current.id
             }
@@ -305,7 +309,6 @@ public struct AgentsHomeViewController: View {
         }()
         if let preferred {
             selectedProjectSlug = preferred.id
-            isCloudTargetSelected = (preferred.runtime == .cloud)
             if store.selectedProjectId != preferred.id {
                 store.selectedProjectId = preferred.id
             }
@@ -406,7 +409,6 @@ public struct AgentsHomeViewController: View {
         .onChange(of: store.selectedProjectId) { _, newProjectId in
             if let matched = selectableProjects.first(where: { $0.id == newProjectId }) {
                 selectedProjectSlug = matched.id
-                isCloudTargetSelected = (matched.runtime == .cloud)
             } else {
                 syncSelectedProjectWithLiveStore()
             }
@@ -688,7 +690,6 @@ public struct AgentsHomeViewController: View {
                         ForEach(selectableProjects) { proj in
                             Button {
                                 selectedProjectSlug = proj.id
-                                isCloudTargetSelected = (proj.runtime == .cloud)
                                 store.selectedProjectId = proj.id
                                 store.selectedWorkspaceUri = proj.workspaceUri
                             } label: {
@@ -712,7 +713,7 @@ public struct AgentsHomeViewController: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: isCloudTargetSelected ? "cloud" : "folder")
+                        Image(systemName: isSelectedProjectCloud ? "cloud" : "folder")
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(AntigravityTheme.textSecondary)
                             .fixedSize()
@@ -730,6 +731,7 @@ public struct AgentsHomeViewController: View {
                     .frame(minHeight: 34)
                     .contentShape(Rectangle())
                 }
+                .accessibilityValue(isSelectedProjectCloud ? "cloud" : "local")
                 .accessibilityIdentifier("home-project-selector")
 
                 Menu {
@@ -764,23 +766,7 @@ public struct AgentsHomeViewController: View {
                 .layoutPriority(1)
                 .accessibilityIdentifier("home-branch-selector")
 
-                Spacer(minLength: 4)
-
-                Button {
-                    isCloudTargetSelected.toggle()
-                } label: {
-                    Image(systemName: isCloudTargetSelected ? "cloud.fill" : "laptopcomputer")
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(isCloudTargetSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.textSecondary)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .layoutPriority(1)
-                .accessibilityLabel(isCloudTargetSelected ? lang.t("Cloud runtime selected", "已选择云端运行环境") : lang.t("Local runtime selected", "已选择本地运行环境"))
-                .accessibilityValue(isCloudTargetSelected ? "cloud" : "computer")
-                .accessibilityIdentifier("home-runtime-toggle")
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
@@ -789,7 +775,7 @@ public struct AgentsHomeViewController: View {
                 store: store,
                 placeholderOverride: lang.t("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
                 isHomeComposer: true,
-                isRemoteSessionOverride: isCloudTargetSelected,
+                isRemoteSessionOverride: isSelectedProjectCloud,
                 onSubmitDraft: { promptText in
                     let slug = resolvedSelectedProject?.id
                         ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")
@@ -801,7 +787,7 @@ public struct AgentsHomeViewController: View {
                         title: cleanTitle.isEmpty ? fallbackTitle : cleanTitle,
                         initialPrompt: promptText,
                         initialAttachments: attachments,
-                        isCloudOverride: isCloudTargetSelected
+                        isCloudOverride: isSelectedProjectCloud
                     )
                 }
             )

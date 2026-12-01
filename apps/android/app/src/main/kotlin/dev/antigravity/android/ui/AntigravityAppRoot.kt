@@ -308,7 +308,11 @@ fun AntigravityAppRoot(
         stepSyncRetryNonce,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
-        if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
+        if (coordinator.isVerificationMode) return@LaunchedEffect
+        if (coordinator.isUnsentLocalNewConversation(cid)) {
+            coordinator.chatStore.clearLoadingState(cid)
+            return@LaunchedEffect
+        }
         val isManualRetry = stepSyncRetryNonce != lastHandledStepRetryNonce
         lastHandledStepRetryNonce = stepSyncRetryNonce
         if (!isManualRetry && coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) {
@@ -316,11 +320,9 @@ fun AntigravityAppRoot(
         }
         val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
         val resolvedIsCloud = isCloudConversation(cid, summary)
-        val hasExistingSteps = !chatState.stepsByCascadeId[cid].isNullOrEmpty()
         runCatching {
-            if (isManualRetry || !hasExistingSteps) {
-                if (isManualRetry &&
-                    !resolvedIsCloud &&
+            if (isManualRetry) {
+                if (!resolvedIsCloud &&
                     !connectionState.isConnected &&
                     !hasAnyReachableRelayHost &&
                     connectionState.hasPairedBackend
@@ -348,45 +350,56 @@ fun AntigravityAppRoot(
         activeChatSummary?.stepCount,
         activeChatSummary?.status,
         activeChatSummary?.updatedAtEpochMs,
+        connectionState.isConnected,
+        hasAnyReachableRelayHost,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
         if (coordinator.isVerificationMode || cid.startsWith("cascade-new-")) return@LaunchedEffect
         if (coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) return@LaunchedEffect
         if (!connectionState.isConnected && !hasAnyReachableRelayHost && !canSyncCloudDirectly) return@LaunchedEffect
-        val summary = activeChatSummary ?: return@LaunchedEffect
-        if (coordinator.chatState.value.isLoadingSteps) return@LaunchedEffect
+        val summary = activeChatSummary
+        if (cid in coordinator.chatState.value.inFlightForegroundSyncCascadeIds) {
+            return@LaunchedEffect
+        }
         val loadedSteps = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
         val loadedCount = loadedSteps.size
-        val summaryIsActiveOrTerminalFailure = summary.status == CortexStepStatus.IN_PROGRESS ||
-            summary.status == CortexStepStatus.PENDING ||
-            summary.status == CortexStepStatus.WAITING ||
-            summary.status == CortexStepStatus.BLOCKED ||
-            summary.status == CortexStepStatus.ERROR ||
-            summary.status == CortexStepStatus.CANCELLED
+        val summaryIsActiveOrTerminalFailure = summary?.status == CortexStepStatus.IN_PROGRESS ||
+            summary?.status == CortexStepStatus.PENDING ||
+            summary?.status == CortexStepStatus.WAITING ||
+            summary?.status == CortexStepStatus.BLOCKED ||
+            summary?.status == CortexStepStatus.ERROR ||
+            summary?.status == CortexStepStatus.CANCELLED
         val pendingTurnWithoutOutcome = loadedSteps.isNotEmpty() &&
             !CascadeStep.hasTerminalTurnOutcome(loadedSteps) &&
             loadedSteps.any { it.type == CortexStepType.USER_INPUT }
-        if (summary.stepCount <= loadedCount && !summaryIsActiveOrTerminalFailure && !pendingTurnWithoutOutcome) {
+        val needsInitialLoad = loadedCount == 0
+        if (!needsInitialLoad && coordinator.chatState.value.isLoadingSteps) {
+            return@LaunchedEffect
+        }
+        if (!needsInitialLoad && (summary == null || summary.stepCount <= loadedCount) && !summaryIsActiveOrTerminalFailure && !pendingTurnWithoutOutcome) {
             return@LaunchedEffect
         }
         val resolvedIsCloud = isCloudConversation(cid, summary)
         runCatching {
             coordinator.syncSteps(
                 cascadeId = cid,
-                knownStepCount = summary.stepCount,
+                knownStepCount = summary?.stepCount ?: 0,
                 isCloud = resolvedIsCloud,
-                instanceUuidOverride = summary.originInstanceUuid,
+                instanceUuidOverride = summary?.originInstanceUuid,
             )
         }
     }
 
     val hasLoadedStepsForActiveChat = activeChatRouteId != null &&
         !chatState.stepsByCascadeId[activeChatRouteId].isNullOrEmpty()
+    val isForegroundSyncInFlight = activeChatRouteId != null &&
+        activeChatRouteId in chatState.inFlightForegroundSyncCascadeIds
     val isInitialUncachedChatLoad = activeChatRouteId != null &&
-        !hasLoadedStepsForActiveChat &&
-        (chatState.isLoadingSteps ||
-            chatState.activeCascadeId != activeChatRouteId ||
-            chatState.stepLoadErrorText != null)
+        (isForegroundSyncInFlight ||
+            (!hasLoadedStepsForActiveChat &&
+                (chatState.isLoadingSteps ||
+                    chatState.activeCascadeId != activeChatRouteId ||
+                    chatState.stepLoadErrorText != null)))
     val shouldRunLiveChatStream = !coordinator.isVerificationMode &&
         !activeChatRouteId.isNullOrBlank() &&
         !activeChatRouteId.startsWith("cascade-new-") &&
@@ -467,6 +480,9 @@ fun AntigravityAppRoot(
     }
 
     fun openConversation(cascadeId: String) {
+        if (isDrawerOpen) {
+            closeDrawer()
+        }
         val targetSummary = syncState.summaries.firstOrNull {
             it.cascadeId == cascadeId || dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }

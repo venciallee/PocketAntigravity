@@ -3607,10 +3607,10 @@ public class AntigravityKmpRpcClient(
             val unwrapped = unwrapConnectFramedPayloadIfNeeded(rawBytes)
             extractProxyProtobufError(unwrapped, respHeaders, "GetCascadeTrajectorySteps")?.let { throw it }
             val decoded = ProtobufStepCodec.decodeStepsResponse(unwrapped, cascadeId, startingIndex = startIndex)
-            if (decoded.isNotEmpty() && onDecodedBeforeRepair != null) {
+            if (!repairUnknownSteps) return decoded
+            if (decoded.isNotEmpty() && onDecodedBeforeRepair != null && hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair)) {
                 onDecodedBeforeRepair(decoded)
             }
-            if (!repairUnknownSteps) return decoded
             return repairUnrecognizedWireStepsIfNeeded(
                 steps = decoded,
                 cascadeId = cascadeId,
@@ -3637,10 +3637,10 @@ public class AntigravityKmpRpcClient(
         }
         val unwrapped = unwrapConnectFramedPayloadIfNeeded(data)
         val decoded = ProtobufStepCodec.decodeStepsResponse(unwrapped, cascadeId, startingIndex = startIndex)
-        if (decoded.isNotEmpty() && onDecodedBeforeRepair != null) {
+        if (!repairUnknownSteps) return decoded
+        if (decoded.isNotEmpty() && onDecodedBeforeRepair != null && hasStepsNeedingWireRepair(decoded, allowNonCriticalRepair)) {
             onDecodedBeforeRepair(decoded)
         }
-        if (!repairUnknownSteps) return decoded
         return repairUnrecognizedWireStepsIfNeeded(
             steps = decoded,
             cascadeId = cascadeId,
@@ -3648,6 +3648,31 @@ public class AntigravityKmpRpcClient(
             allowCrossHostFailover = allowCrossHostFailover,
             allowNonCriticalRepair = allowNonCriticalRepair,
         )
+    }
+
+    private fun hasStepsNeedingWireRepair(
+        steps: List<CascadeStep>,
+        allowNonCriticalRepair: Boolean,
+    ): Boolean {
+        val totalStepCount = steps.size
+        for (idx in steps.indices) {
+            val step = steps[idx]
+            val needsInteractionRepair =
+                (step.status == CortexStepStatus.WAITING || step.status == CortexStepStatus.BLOCKED) &&
+                    step.requestedInteraction?.isUnrecognizedWireMember == true
+            val needsErrorRepair =
+                step.type == CortexStepType.ERROR_MESSAGE && step.errorMessage?.message.isNullOrBlank()
+            val tailSpan = totalStepCount - idx
+            val needsStepTypeRepair =
+                allowNonCriticalRepair &&
+                    tailSpan <= 24 &&
+                    step.type == CortexStepType.UNSPECIFIED &&
+                    !step.rawTypeName.isNullOrBlank()
+            if (needsInteractionRepair || (needsErrorRepair && (allowNonCriticalRepair || tailSpan <= 16)) || needsStepTypeRepair) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isHousekeepingStepType(type: CortexStepType): Boolean = when (type) {
@@ -4822,7 +4847,9 @@ public class AntigravityKmpRpcClient(
         }
         if (nextToken.isNotEmpty() && onPartialSteps != null) {
             val page0Sorted = stepsByIndex.values.sortedBy { it.stepIndex }
-            onPartialSteps(page0Sorted)
+            if (page0Sorted.any { it.hasRenderableChatContent }) {
+                onPartialSteps(page0Sorted)
+            }
         }
 
         if (nextToken.isNotEmpty() && !isBackgroundPreload) {
@@ -4850,18 +4877,13 @@ public class AntigravityKmpRpcClient(
                     if (nextRes !is DirectOnePlatformUnaryResult.Ok) break
                     val olderPage = ProtobufStepCodec.decodeGetConversationResponse(nextRes.payload, cascadeId)
                     pagesFetched += 1
-                    var addedAny = false
                     for (step in olderPage.steps) {
                         if (!stepsByIndex.containsKey(step.stepIndex)) {
                             stepsByIndex[step.stepIndex] = step
-                            addedAny = true
                         }
                     }
                     if (olderPage.nextPageToken == nextToken) break
                     nextToken = olderPage.nextPageToken
-                    if (addedAny && nextToken.isNotEmpty() && onPartialSteps != null) {
-                        onPartialSteps(stepsByIndex.values.sortedBy { it.stepIndex })
-                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -5267,11 +5289,13 @@ public class AntigravityKmpRpcClient(
         val stepsByIndex = LinkedHashMap<Int, CascadeStep>(initialSteps.size + 16)
         for (s in initialSteps) stepsByIndex[s.stepIndex] = s
         var reportedTotalLength: Int? = null
-        val startIndex = if (initialSteps.size >= 60 &&
-            initialSteps.firstOrNull()?.stepIndex == 0 &&
-            initialSteps.lastOrNull()?.stepIndex == initialSteps.size - 1
-        ) {
-            max(0, initialSteps.size - 16)
+        val firstInitialIdx = initialSteps.firstOrNull()?.stepIndex ?: -1
+        val lastInitialIdx = initialSteps.lastOrNull()?.stepIndex ?: -1
+        val hasContiguousInitialSlice = initialSteps.size >= 16 &&
+            firstInitialIdx >= 0 &&
+            lastInitialIdx == firstInitialIdx + initialSteps.size - 1
+        val startIndex = if (hasContiguousInitialSlice) {
+            max(firstInitialIdx, lastInitialIdx - 15)
         } else {
             null
         }
@@ -5420,7 +5444,14 @@ public class AntigravityKmpRpcClient(
                                     )
                                     val upd = resp.update ?: continue
                                     if (upd.totalLength != null) reportedTotalLength = upd.totalLength
-                                    for (s in upd.steps) stepsByIndex[s.stepIndex] = s
+                                    for (s in upd.steps) {
+                                        val prev = stepsByIndex[s.stepIndex]
+                                        stepsByIndex[s.stepIndex] = if (s.createdAtEpochMs <= 0L && prev != null && prev.createdAtEpochMs > 0L) {
+                                            s.copy(createdAtEpochMs = prev.createdAtEpochMs)
+                                        } else {
+                                            s
+                                        }
+                                    }
                                     val totalLen = reportedTotalLength
                                     if (totalLen != null && totalLen >= 0) {
                                         stepsByIndex.keys.removeAll { it >= totalLen }
@@ -6673,7 +6704,12 @@ public class AntigravityKmpRpcClient(
                             reportedTotalLength = decoded.totalLength
                         }
                         for (step in decoded.steps) {
-                            stepsByIndex[step.stepIndex] = step
+                            val prev = stepsByIndex[step.stepIndex]
+                            stepsByIndex[step.stepIndex] = if (step.createdAtEpochMs <= 0L && prev != null && prev.createdAtEpochMs > 0L) {
+                                step.copy(createdAtEpochMs = prev.createdAtEpochMs)
+                            } else {
+                                step
+                            }
                         }
                         val totalLen = reportedTotalLength
                         if (totalLen != null && totalLen >= 0) {
