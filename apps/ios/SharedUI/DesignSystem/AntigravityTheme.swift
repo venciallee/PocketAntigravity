@@ -102,6 +102,8 @@ public enum AntigravityTheme {
     public static let statusWaiting = dynamicColor(dark: RGB(0xF2B866), light: RGB(0xB86E00))
     /// Done / Diff Additions (`完成`) — Emerald (`#6FD8A6` dark / `#198754` light)
     public static let statusDone = dynamicColor(dark: RGB(0x6FD8A6), light: RGB(0x198754))
+    /// Merged Pull Request (`已合入`) — GitHub Purple (`#A371F7` dark / `#8250DF` light)
+    public static let statusMerged = dynamicColor(dark: RGB(0xA371F7), light: RGB(0x8250DF))
     /// Deletions / Destructive — Coral Red (`#F07167` dark / `#CF372E` light)
     public static let statusError = dynamicColor(dark: RGB(0xF07167), light: RGB(0xCF372E))
 

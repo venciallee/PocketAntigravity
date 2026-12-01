@@ -410,6 +410,27 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func resolveGitHubPullRequests(
+        _ pullRequests: [AntigravityData.GitHubPullRequestInfo],
+        forceRefresh: Bool
+    ) async -> [AntigravityData.GitHubPullRequestInfo] {
+        guard !pullRequests.isEmpty else { return [] }
+        do {
+            let kmpList = pullRequests.map(KmpModelConverters.toKmpPullRequest)
+            let resolved = try await coordinator.resolveGitHubPullRequests(
+                pullRequests: kmpList,
+                forceRefresh: forceRefresh
+            )
+            return resolved.map(KmpModelConverters.toSwiftPullRequest)
+        } catch {
+            return []
+        }
+    }
+
+    public func markPullRequestOpenedExternally(_ pullRequest: AntigravityData.GitHubPullRequestInfo) {
+        coordinator.markPullRequestOpenedExternally(pr: KmpModelConverters.toKmpPullRequest(pullRequest))
+    }
+
     public var lastHandshakeDiagnostic: String {
         coordinator.lastHandshakeDiagnostic()
     }
@@ -435,5 +456,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func onForeground() async {}
     public func disconnectAndClearCredentials() async {}
     public func fetchUserDisplayName() async -> String? { nil }
+    public func resolveGitHubPullRequests(_ pullRequests: [AntigravityData.GitHubPullRequestInfo], forceRefresh: Bool) async -> [AntigravityData.GitHubPullRequestInfo] { [] }
+    public func markPullRequestOpenedExternally(_ pullRequest: AntigravityData.GitHubPullRequestInfo) {}
     #endif
 }

@@ -1180,14 +1180,28 @@ final class AntigravityInteractiveUITests: XCTestCase {
         let sendButton = app.buttons["composer-btn-send"]
         XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
         XCTAssertFalse(sendButton.isEnabled, "Send button must stay disabled when draft text is empty")
-        let runtimeToggle = app.buttons["home-runtime-toggle"]
-        XCTAssertTrue(runtimeToggle.waitForExistence(timeout: 5))
-        XCTAssertTrue(
-            waitForRuntimeToggleState(runtimeToggle, label: "Cloud runtime selected", value: "cloud"),
-            "Initial cloud project must show cloud runtime state (got label=\(runtimeToggle.label), value=\(String(describing: runtimeToggle.value)))"
+        XCTAssertFalse(
+            app.buttons["home-runtime-toggle"].exists,
+            "Redundant top-right cloud/local toggle button must not appear in Home composer"
         )
 
-        // Switching to local project `slardar_app_ai` must switch the right-hand cloud icon to the local computer icon
+        // Initial cloud project (`venciallee/iOSAntigravity`) must open Remote Permissions without local-only Auto mode
+        let homePermPill = app.buttons["composer-pill-permissions"]
+        XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
+        homePermPill.tap()
+        XCTAssertTrue(
+            app.buttons["permission-row-turbo"].waitForExistence(timeout: 5),
+            "Initial cloud project must display Remote Permissions presets"
+        )
+        XCTAssertFalse(
+            app.buttons["permission-row-auto"].exists,
+            "Cloud project Remote Permissions must not expose local-only Auto mode"
+        )
+        let homePermDone = app.buttons["btn-permissions-done"]
+        XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
+        homePermDone.tap()
+
+        // Switching to local project `slardar_app_ai` must switch Home composer to local runtime & expose Auto permission mode
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
         projectSelector.tap()
@@ -1195,13 +1209,6 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project slardar_app_ai must appear in project selector menu")
         localProjectOption.tap()
 
-        XCTAssertTrue(
-            waitForRuntimeToggleState(runtimeToggle, label: "Local runtime selected", value: "computer"),
-            "Selecting local project must switch runtime toggle to computer icon (got label=\(runtimeToggle.label), value=\(String(describing: runtimeToggle.value)))"
-        )
-
-        // Local project must expose Auto permission mode in Home composer Permissions sheet
-        let homePermPill = app.buttons["composer-pill-permissions"]
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
         homePermPill.tap()
         let homeAutoRow = app.buttons["permission-row-auto"]
@@ -1214,38 +1221,11 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForAppearanceOptionSelected(homeAutoRow, timeout: 4),
             "Tapping permission-row-auto on a local project must select Auto mode"
         )
-        let homePermDone = app.buttons["btn-permissions-done"]
         XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
         homePermDone.tap()
         XCTAssertTrue(
             homePermPill.waitForExistence(timeout: 5),
             "Composer permissions pill must remain visible after closing local Permissions sheet"
-        )
-
-        // Direct toggle switches between cloud and local computer states
-        runtimeToggle.tap()
-        XCTAssertTrue(
-            waitForRuntimeToggleState(runtimeToggle, label: "Cloud runtime selected", value: "cloud"),
-            "Tapping runtime toggle must switch to cloud state (got label=\(runtimeToggle.label), value=\(String(describing: runtimeToggle.value)))"
-        )
-
-        // Cloud runtime must open Remote Permissions without local-only Auto mode
-        homePermPill.tap()
-        XCTAssertTrue(
-            app.buttons["permission-row-turbo"].waitForExistence(timeout: 5),
-            "Cloud runtime must display Remote Permissions presets"
-        )
-        XCTAssertFalse(
-            app.buttons["permission-row-auto"].exists,
-            "Cloud runtime Remote Permissions must not expose local-only Auto mode"
-        )
-        XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
-        homePermDone.tap()
-
-        runtimeToggle.tap()
-        XCTAssertTrue(
-            waitForRuntimeToggleState(runtimeToggle, label: "Local runtime selected", value: "computer"),
-            "Tapping runtime toggle again must restore local computer state (got label=\(runtimeToggle.label), value=\(String(describing: runtimeToggle.value)))"
         )
         attachScreenshot(named: "04a_Live_Composer_Idle_Claude_Style")
 
@@ -1550,22 +1530,6 @@ final class AntigravityInteractiveUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         return element.exists && isAppearanceOptionSelected(element)
-    }
-
-    private func waitForRuntimeToggleState(
-        _ element: XCUIElement,
-        label: String,
-        value: String,
-        timeout: TimeInterval = 5
-    ) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if element.exists && element.label == label && (element.value as? String) == value {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        }
-        return element.exists && element.label == label && (element.value as? String) == value
     }
 
     private func scrollUntilHittable(

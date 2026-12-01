@@ -499,8 +499,10 @@ public sealed interface CascadeDisplayItem {
             val totalMs = steps.sumOf { it.runCommand?.durationMs?.toLong() ?: 0L }
             val thinkSec = steps.sumOf { (it.plannerResponse?.thinkingDurationSeconds ?: 0.0).toLong() }
             val sumSec = ((totalMs / 1000L) + thinkSec).toInt()
-            val timeDiffSec = if (steps.size >= 2) {
-                ((steps.last().createdAtEpochMs - steps.first().createdAtEpochMs) / 1000L).toInt()
+            val firstMs = steps.firstOrNull()?.createdAtEpochMs ?: 0L
+            val lastMs = steps.lastOrNull()?.createdAtEpochMs ?: 0L
+            val timeDiffSec = if (steps.size >= 2 && firstMs > 0L && lastMs > 0L) {
+                ((lastMs - firstMs) / 1000L).toInt().coerceAtLeast(0)
             } else 0
             return maxOf(1, maxOf(sumSec, timeDiffSec))
         }

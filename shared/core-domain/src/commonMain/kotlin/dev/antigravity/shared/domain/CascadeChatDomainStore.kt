@@ -70,6 +70,7 @@ public data class CascadeChatState(
     public val expandedEvidenceGroupIds: Set<String> = emptySet(),
     public val draftInputText: String = "",
     public val lastFailedSendByCascadeId: Map<String, FailedSendRequest> = emptyMap(),
+    public val inFlightForegroundSyncCascadeIds: Set<String> = emptySet(),
 ) {
     public val activeSteps: List<CascadeStep>
         get() = stepsByCascadeId[activeCascadeId].orEmpty()
@@ -574,15 +575,37 @@ public class CascadeChatDomainStore(
     ) {
         if (cascadeId.isEmpty() || steps.isEmpty()) return
         val existing = _state.value.stepsByCascadeId[cascadeId].orEmpty()
-        if (existing != steps) {
-            putSteps(cascadeId, steps)
+        val existingTimestampByIdx = if (existing.isNotEmpty()) {
+            existing.associate { it.stepIndex to it.createdAtEpochMs }
+        } else {
+            emptyMap()
+        }
+        val normalized = if (existingTimestampByIdx.isNotEmpty()) {
+            steps.map { step ->
+                if (step.createdAtEpochMs <= 0L) {
+                    val prevTs = existingTimestampByIdx[step.stepIndex] ?: 0L
+                    if (prevTs > 0L) step.copy(createdAtEpochMs = prevTs) else step
+                } else {
+                    step
+                }
+            }
+        } else {
+            steps
+        }
+        if (existing != normalized) {
+            putSteps(cascadeId, normalized)
         }
         _state.update {
             if (it.activeCascadeId == cascadeId) {
-                it.copy(
-                    isLoadingSteps = if (keepLoadingWhileBackfillingOlder) it.isLoadingSteps else false,
-                    stepLoadErrorText = null,
-                )
+                val nextLoading = if (keepLoadingWhileBackfillingOlder) it.isLoadingSteps else false
+                if (it.isLoadingSteps == nextLoading && it.stepLoadErrorText == null) {
+                    it
+                } else {
+                    it.copy(
+                        isLoadingSteps = nextLoading,
+                        stepLoadErrorText = null,
+                    )
+                }
             } else {
                 it
             }
@@ -701,6 +724,8 @@ public class CascadeChatDomainStore(
             }
         }
 
+        _state.update { it.copy(inFlightForegroundSyncCascadeIds = it.inFlightForegroundSyncCascadeIds + cascadeId) }
+
         return try {
             val remoteSteps = executeCoalescedStepFetch(
                 cascadeId = cascadeId,
@@ -792,6 +817,16 @@ public class CascadeChatDomainStore(
                 }
             }
             throw e
+        } finally {
+            if (activeSyncGenerationByCascadeId.value[cascadeId] == generation) {
+                _state.update { prev ->
+                    if (cascadeId in prev.inFlightForegroundSyncCascadeIds) {
+                        prev.copy(inFlightForegroundSyncCascadeIds = prev.inFlightForegroundSyncCascadeIds - cascadeId)
+                    } else {
+                        prev
+                    }
+                }
+            }
         }
     }
 

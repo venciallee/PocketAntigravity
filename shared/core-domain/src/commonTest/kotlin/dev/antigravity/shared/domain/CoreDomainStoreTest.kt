@@ -3252,6 +3252,101 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testInFlightForegroundSyncTrackingAndLiveTimestampPreservation() = runTest {
+        withContext(Dispatchers.Default) {
+            val storage = InMemoryProjectionStorage()
+            val chatStore = CascadeChatDomainStore(projectionStorage = storage)
+            val cid = "cas-inflight-1"
+            chatStore.setActiveCascade(cid, markLoadingIfEmpty = true)
+
+            // 1. Seed a step with a real server timestamp, then apply a live update with 0L timestamp:
+            // applyLiveSteps must preserve the valid timestamp so equality avoids redundant state writes.
+            val existingStep = CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                createdAtEpochMs = 1_740_000_000_000L,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "Done."),
+            )
+            chatStore.applyLiveSteps(cid, listOf(existingStep))
+            val streamEchoNoTs = existingStep.copy(createdAtEpochMs = 0L)
+            chatStore.applyLiveSteps(cid, listOf(streamEchoNoTs))
+            val stored = chatStore.state.value.stepsByCascadeId[cid].orEmpty()
+            assertEquals(1, stored.size)
+            assertEquals(
+                1_740_000_000_000L,
+                stored[0].createdAtEpochMs,
+                "applyLiveSteps must preserve existing valid timestamp when a live frame omits createdAtEpochMs",
+            )
+
+            // 2. EvidenceGroup duration calculation must guard against 0L timestamps.
+            val group = dev.antigravity.shared.model.CascadeDisplayItem.EvidenceGroup(
+                id = "g-1",
+                steps = listOf(
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 1,
+                        type = CortexStepType.VIEW_FILE,
+                        status = CortexStepStatus.DONE,
+                        createdAtEpochMs = 0L,
+                        viewFile = dev.antigravity.shared.model.ViewFilePayload(fileUri = "file:///a.kt"),
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 2,
+                        type = CortexStepType.VIEW_FILE,
+                        status = CortexStepStatus.DONE,
+                        createdAtEpochMs = 1_740_000_005_000L,
+                        viewFile = dev.antigravity.shared.model.ViewFilePayload(fileUri = "file:///b.kt"),
+                    ),
+                ),
+            )
+            assertEquals(1, group.resolveWorkedDurationSeconds(), "Mixed 0L and epoch timestamps must not yield multi-year durations")
+
+            // 3. syncSteps must add cid to inFlightForegroundSyncCascadeIds while executing and clear it on completion.
+            val releaseGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val startedGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val engine = MockEngine {
+                startedGate.complete(Unit)
+                releaseGate.await()
+                respond(
+                    content = """{"steps":[{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Synced"}}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "h-sync",
+                    hostname = "MacBook Pro",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42100",
+                    isOnline = true,
+                ),
+                csrfToken = "csrf-1",
+                httpClientOverride = HttpClient(engine),
+            )
+            val syncCid = "cas-inflight-2"
+            chatStore.setActiveCascade(syncCid, markLoadingIfEmpty = true)
+            val job = async {
+                chatStore.syncSteps(client = client, cascadeId = syncCid, knownStepCount = 1)
+            }
+            startedGate.await()
+            assertTrue(
+                syncCid in chatStore.state.value.inFlightForegroundSyncCascadeIds,
+                "inFlightForegroundSyncCascadeIds must contain cascadeId while syncSteps is executing",
+            )
+            releaseGate.complete(Unit)
+            job.await()
+            assertFalse(
+                syncCid in chatStore.state.value.inFlightForegroundSyncCascadeIds,
+                "inFlightForegroundSyncCascadeIds must clear cascadeId once syncSteps finishes",
+            )
+        }
+    }
+
+    @Test
     fun testOnlineRequestTimeoutSurfacesRetryAndCloudOutboxAutoReplays() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyOUTBOXDEADLOCK0000000000000000000"

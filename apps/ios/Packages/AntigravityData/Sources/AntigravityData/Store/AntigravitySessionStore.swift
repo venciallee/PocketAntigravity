@@ -324,6 +324,8 @@ public final class AntigravitySessionStore {
         PermissionRuleEntry(list: .deny, action: .readFile, target: "~/.ssh/**")
     ]
     public var conversationOverview: ConversationOverviewSnapshot = ConversationOverviewSnapshot()
+    public var resolvedPullRequestsByKey: [String: GitHubPullRequestInfo] = [:]
+    internal var externallyOpenedPullRequestKeys: Set<String> = []
     public var sideQuestionThread: SideQuestionThread = SideQuestionThread()
     public var queuedMessages: [QueuedMessageItem] = []
     public var voiceModeState: VoiceModeState = VoiceModeState()
@@ -725,13 +727,35 @@ public final class AntigravitySessionStore {
                 mergedSteps = incomingSteps
             }
 
-            if existing != mergedSteps {
-                self.stepsByCascadeId[cid] = mergedSteps
-                self.harvestEmbedResources(from: mergedSteps)
-                scheduleDebouncedStepsPersist(mergedSteps, for: cid, immediate: update.isSnapshotComplete)
+            let existingTimestampsByIdx: [Int: Date] = existing.isEmpty
+                ? [:]
+                : Dictionary(
+                    existing.map { ($0.stepIndex, $0.createdAt) },
+                    uniquingKeysWith: { _, latest in latest }
+                )
+            let normalizedMergedSteps: [CascadeStep]
+            if existingTimestampsByIdx.isEmpty {
+                normalizedMergedSteps = mergedSteps
+            } else {
+                normalizedMergedSteps = mergedSteps.map { step in
+                    if step.createdAt.timeIntervalSince1970 <= 1.0,
+                       let prevTs = existingTimestampsByIdx[step.stepIndex],
+                       prevTs.timeIntervalSince1970 > 1.0 {
+                        var copy = step
+                        copy.createdAt = prevTs
+                        return copy
+                    }
+                    return step
+                }
+            }
+
+            if existing != normalizedMergedSteps {
+                self.stepsByCascadeId[cid] = normalizedMergedSteps
+                self.harvestEmbedResources(from: normalizedMergedSteps)
+                scheduleDebouncedStepsPersist(normalizedMergedSteps, for: cid, immediate: update.isSnapshotComplete)
             }
             if !self.syncedConfigCascadeIds.contains(cid),
-               let latestCfgStep = mergedSteps.last(where: {
+               let latestCfgStep = normalizedMergedSteps.last(where: {
                    $0.type == .userInput && ($0.recordedExecutionMode != nil || $0.recordedModelId != nil)
                }) {
                 self.syncedConfigCascadeIds.insert(cid)
@@ -740,15 +764,15 @@ public final class AntigravitySessionStore {
                 }
             }
             if self.activeCascadeId == cid {
-                let hasUserTurnOrOrigin = (mergedSteps.first?.stepIndex ?? 0) == 0
-                    || mergedSteps.contains(where: { $0.type == .userInput })
-                let hasRenderable = mergedSteps.contains(where: \.hasRenderableChatContent)
+                let hasUserTurnOrOrigin = (normalizedMergedSteps.first?.stepIndex ?? 0) == 0
+                    || normalizedMergedSteps.contains(where: { $0.type == .userInput })
+                let hasRenderable = normalizedMergedSteps.contains(where: \.hasRenderableChatContent)
                 let isTailFirstPartialSlice = !update.isSnapshotComplete
                     && (!hasRenderable || !hasUserTurnOrOrigin)
-                if !isTailFirstPartialSlice {
+                if !isTailFirstPartialSlice && self.isLoadingSteps {
                     self.isLoadingSteps = false
                 }
-                let remoteAdvanced = mergedSteps.count > existing.count
+                let remoteAdvanced = normalizedMergedSteps.count > existing.count
                 if remoteAdvanced {
                     self.lastFailedSendByCascadeId.removeValue(forKey: cid)
                     self.stepLoadErrorText = nil
@@ -853,7 +877,7 @@ public final class AntigravitySessionStore {
                 stepCount: stepCount,
                 currentStepIndex: max(1, stepCount),
                 totalSteps: max(1, stepCount),
-                updatedAt: currentSteps.last?.createdAt ?? Date(),
+                updatedAt: currentSteps.last(where: { $0.createdAt.timeIntervalSince1970 > 1.0 })?.createdAt ?? Date(),
                 relativeTimeLabel: "now",
                 statusSubtitle: AntigravityRPCClient.buildLiveStatusSubtitle(
                     status: reconciled.status,
