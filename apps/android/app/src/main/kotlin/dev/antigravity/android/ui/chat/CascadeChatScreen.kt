@@ -293,8 +293,11 @@ fun CascadeChatScreen(
 
         val isDraft = activeCascadeId.startsWith("cascade-new-")
         if (isMidTurnStreaming && !isDraft) {
-            val effectiveStrategy = strategyOverride ?: defaultMidTurnStrategy
-            if (effectiveStrategy == MessageDeliveryStrategy.WHEN_IDLE) {
+            val shouldQueueMidTurn = strategyOverride == MessageDeliveryStrategy.WHEN_IDLE ||
+                (strategyOverride == null && isLiveOrPaired && defaultMidTurnStrategy == MessageDeliveryStrategy.WHEN_IDLE)
+            val shouldSteerMidTurn = strategyOverride == MessageDeliveryStrategy.NEXT_INVOCATION ||
+                (strategyOverride == null && isLiveOrPaired && defaultMidTurnStrategy == MessageDeliveryStrategy.NEXT_INVOCATION)
+            if (shouldQueueMidTurn) {
                 coordinator.enqueueFollowUpMessage(
                     cascadeId = activeCascadeId,
                     text = text,
@@ -304,30 +307,32 @@ fun CascadeChatScreen(
                 coordinator.workspaceStore.clearComposerChips()
                 return
             }
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                try {
-                    coordinator.steerMessage(
-                        cascadeId = activeCascadeId,
-                        message = text,
-                        workspaceUri = activeSummary?.workspaceUri.orEmpty(),
-                        attachments = attachments,
-                        modelId = settingsState.selectedModelId,
-                        effort = settingsState.selectedEffort,
-                        mode = settingsState.selectedMode,
-                        agentPersona = settingsState.selectedAgentPersona,
-                        isCloud = resolvedIsCloud,
-                        cloudProjectId = activeSummary?.cloudProjectId,
-                        permissionPreset = activePermissionPreset,
-                        instanceUuidOverride = activeSummary?.originInstanceUuid,
-                    )
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Surfaced via chatStore.stepLoadErrorText
+            if (shouldSteerMidTurn) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        coordinator.steerMessage(
+                            cascadeId = activeCascadeId,
+                            message = text,
+                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                            attachments = attachments,
+                            modelId = settingsState.selectedModelId,
+                            effort = settingsState.selectedEffort,
+                            mode = settingsState.selectedMode,
+                            agentPersona = settingsState.selectedAgentPersona,
+                            isCloud = resolvedIsCloud,
+                            cloudProjectId = activeSummary?.cloudProjectId,
+                            permissionPreset = activePermissionPreset,
+                            instanceUuidOverride = activeSummary?.originInstanceUuid,
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Surfaced via chatStore.stepLoadErrorText
+                    }
                 }
+                coordinator.workspaceStore.clearComposerChips()
+                return
             }
-            coordinator.workspaceStore.clearComposerChips()
-            return
         }
 
         val resolvedStrategy = if (strategyOverride == MessageDeliveryStrategy.NEXT_INVOCATION) {

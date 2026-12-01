@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -653,7 +654,12 @@ class AndroidInteractiveE2eTest {
         // Open Permissions, notifications & about subpage
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
-        composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
+        composeRule.onNodeWithTag("option-midturn-steer").performScrollTo().performClick()
+        assertEquals(
+            dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+            coordinator.settingsStore.state.value.appearance.queuedMessageDeliveryStrategy,
+        )
+        composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -1046,8 +1052,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithText("权限").assertIsDisplayed()
-        composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-settings-more-back").performClick()
+        composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-settings-more-back").performScrollTo().performClick()
 
         // 4. Switch back to English -> UI immediately restores English labels
         composeRule.onNodeWithTag("row-settings-language").performClick()
@@ -1990,6 +1996,7 @@ class AndroidInteractiveE2eTest {
             ),
         )
         coordinator.chatStore.setDraftInputText("")
+        coordinator.workspaceStore.clearComposerChips()
 
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {
