@@ -5754,6 +5754,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         try await client.sendUserCascadeMessage(
             cascadeId: createdCid,
             message: "Follow-up after VM sleep",
+            modelId: "MODEL_PLACEHOLDER_M37",
             isCloud: true
         )
         let snapE = state.snapshot()
