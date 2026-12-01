@@ -1123,7 +1123,7 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("chat-offline-status-pill").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("Ready for Prompt", substring = true, useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("No Project · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Conversations · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. When host goes offline with 1 queued message, header shows Offline prefix and canvas shows only a compact pill
         coordinator.connectionStore.markInstanceOffline(
@@ -1132,7 +1132,7 @@ class AndroidInteractiveE2eTest {
         )
         val queuedDraftId = coordinator.createLocalDraftConversation(
             workspaceUri = "",
-            projectSlug = "No Project",
+            projectSlug = "outside-of-project",
             title = "Queued follow-up",
         )
         kotlinx.coroutines.runBlocking {
@@ -1149,7 +1149,7 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("chat-offline-status-pill").assertIsDisplayed()
         composeRule.onNodeWithText("Host offline · 1 queued", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("No Project · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Conversations · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
 
@@ -2050,6 +2050,99 @@ class AndroidInteractiveE2eTest {
                     it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
             },
         )
+    }
+
+    @Test
+    fun atc42_outsideOfProjectAndNoProjectUnifyUnderConversationsHeaderInSidebarDrawer() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val cloudHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "mac-mini-1",
+            hostname = "Mac Mini",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/mac-mini-1",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = cloudHost,
+            knownHosts = listOf(cloudHost),
+            statusText = "Connected · Cloud",
+        )
+        coordinator.connectionStore.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
+        kotlinx.coroutines.runBlocking {
+            coordinator.conversationSyncStore.applyHandshake(
+                host = cloudHost,
+                handshake = dev.antigravity.shared.protocol.BackendHandshakeResult(
+                    latencyMs = 30,
+                    workspaces = emptyList(),
+                    summaries = listOf(
+                        dev.antigravity.shared.model.CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-outside",
+                            title = "AI Providers Connection Issues",
+                            projectSlug = "outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                            stepCount = 4,
+                            isCloud = true,
+                            cloudProjectId = "outside-of-project",
+                            originHostName = "Antigravity",
+                        ),
+                        dev.antigravity.shared.model.CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-noproj",
+                            title = "Autojump Installation And Zsh Configuration",
+                            projectSlug = "No Project",
+                            workspaceUri = "",
+                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                            stepCount = 3,
+                            isCloud = true,
+                            originHostName = "Antigravity",
+                        ),
+                    ),
+                    cloudProjects = listOf(
+                        dev.antigravity.shared.model.ProjectWorkspace(
+                            id = "outside-of-project",
+                            name = "outside-of-project",
+                            pathDisplay = "cloud://outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+                            hostName = "Antigravity",
+                            cloudProjectId = "outside-of-project",
+                        ),
+                    ),
+                    resolvedHostname = "Mac Mini",
+                    resolvedInstanceUuid = "mac-mini-1",
+                    isSelectedHostOnline = true,
+                    succeededInstanceUuids = listOf("mac-mini-1"),
+                    initialSyncCompleted = true,
+                ),
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("project-header-Conversations").assertIsDisplayed()
+        composeRule.onNodeWithText("Conversations", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("outside-of-project", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("No Project", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("AI Providers Connection Issues", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Autojump Installation And Zsh Configuration", useUnmergedTree = true).assertIsDisplayed()
     }
 }
 

@@ -3801,10 +3801,13 @@ class AdaptiveTrajectorySyncTest {
         )
         assertEquals("", ProtobufStepCodec.extractGoogleRpcStatusMessage(ByteArray(0)))
 
-        // 2. ListProjects filters archived=true
+        // 2. ListProjects filters archived=true and standalone `outside-of-project`
         val activeProj = pbLen(1, "proj-active".encodeToByteArray()) + pbLen(2, "Active Project".encodeToByteArray())
         val archivedProj = pbLen(1, "proj-old".encodeToByteArray()) + pbLen(2, "Archived".encodeToByteArray()) + pbVarint(4, 1L)
-        val decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(pbLen(1, activeProj) + pbLen(1, archivedProj))
+        val standaloneProj = pbLen(1, "outside-of-project".encodeToByteArray()) + pbLen(2, "outside-of-project".encodeToByteArray())
+        val decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(
+            pbLen(1, activeProj) + pbLen(1, archivedProj) + pbLen(1, standaloneProj),
+        )
         assertEquals(listOf("proj-active"), decodedProjects.map { it.id })
         assertEquals("Active Project", decodedProjects.first().name)
 
