@@ -418,7 +418,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                         activeHostName: connState.activeHost?.hostname,
                         activeHostOnline: connState.activeHost?.isOnline ?? false,
                         availableRelayInstances: connState.availableRelayInstances.map(KmpModelConverters.toSwiftRelayInstance),
-                        lastPingLatencyMs: connState.lastPingLatencyMs?.intValue
+                        lastPingLatencyMs: connState.lastPingLatencyMs.map { Int($0.int32Value) }
                     )
                     if snapshot != previous {
                         previous = snapshot

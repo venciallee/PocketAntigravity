@@ -1547,13 +1547,7 @@ final class KmpEnginePortTests: XCTestCase {
             probeInstances: updatedInstances,
             cascadeId: cascadeId
         )
-        let store = AntigravitySessionStore.makeLiveStore(
-            secretStore: InMemorySecretStore(),
-            networkMonitor: StaticNetworkMonitor(),
-            powerStateProvider: StaticPowerStateProvider(),
-            preferencesStore: InMemoryPreferencesStore()
-        )
-        store.kmpEngine = double
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: double)
 
         let ok = await store.connectCloudRelay(
             relayURLString: "https://antigravity.google.com/r/\(darkRayUuid)",
@@ -1613,13 +1607,7 @@ final class KmpEnginePortTests: XCTestCase {
             probeInstances: initialInstances,
             cascadeId: "cas-stream-health"
         )
-        let store = AntigravitySessionStore.makeLiveStore(
-            secretStore: InMemorySecretStore(),
-            networkMonitor: StaticNetworkMonitor(),
-            powerStateProvider: StaticPowerStateProvider(),
-            preferencesStore: InMemoryPreferencesStore()
-        )
-        store.kmpEngine = double
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: double)
 
         let ok = await store.connectCloudRelay(
             relayURLString: "https://antigravity.google.com/r/\(darkRayUuid)",
@@ -3004,15 +2992,15 @@ private actor RelayStatusSyncKmpEngineDouble: AntigravityKmpEnginePort {
     ) async throws -> [CascadeStep] {
         [
             CascadeStep(
-                stepIndex: 0,
                 cascadeId: cascadeId,
+                stepIndex: 0,
                 type: .userInput,
                 status: .done,
-                userInput: UserInputPayload(text: "Check host status")
+                userInput: "Check host status"
             ),
             CascadeStep(
-                stepIndex: 1,
                 cascadeId: cascadeId,
+                stepIndex: 1,
                 type: .plannerResponse,
                 status: .done,
                 plannerResponse: PlannerResponsePayload(response: "Hosts synced")
