@@ -959,7 +959,15 @@ final class KmpEnginePortTests: XCTestCase {
     @MainActor
     func testIdleUnspecifiedCachedConversationUsesZeroRttAndOfflineHandshakeClearsLoadingSpinner() async throws {
         let engine = SlowStepKmpEngineDouble()
-        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: engine)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-idle-zero-rtt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
         let connected = await store.connectDirectLAN(
             endpointURLString: "http://127.0.0.1:18794",
             csrfToken: "csrf-idle-test",
@@ -986,10 +994,10 @@ final class KmpEnginePortTests: XCTestCase {
         ]
         store.syncedStepsMarkerByCascadeId.removeValue(forKey: cid)
 
-        let beforeCalls = await engine.syncStepsCalls.count
+        let beforeCalls = await engine.syncStepsCalls.filter { $0 == cid }.count
         store.syncStepsForCascade(cid, pollUntilIdle: false)
         try? await Task.sleep(nanoseconds: 80_000_000)
-        let afterCalls = await engine.syncStepsCalls.count
+        let afterCalls = await engine.syncStepsCalls.filter { $0 == cid }.count
         XCTAssertEqual(afterCalls, beforeCalls, "Settled IDLE (.unspecified) cached conversation must render in 0 RTT after cold restart")
         XCTAssertFalse(store.isLoadingSteps)
 
