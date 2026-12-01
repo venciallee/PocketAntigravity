@@ -1382,6 +1382,7 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(afterRefresh.first?.stepCount, 3)
     }
 
+    @MainActor
     func testPartialTailSlicePreservesCachedPrefixAndZeroStepCountCloudCacheHitsZeroRtt() async throws {
         let cid = "v1/default/jetski_remote_agents_3p_devbox/cloud-cache-ios"
         let cachedPrefix: [CascadeStep] = [
@@ -1410,7 +1411,7 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(reverted.map(\.stepIndex), [0, 1])
 
         // Cloud summary with stepCount == 0 reuses 0-RTT cache when updatedAt matches synced marker
-        let store = AntigravitySessionStore(isVerificationMode: false)
+        let store = AntigravitySessionStore.makeLiveStore()
         let syncedAt = Date(timeIntervalSince1970: 1_740_000_500)
         let cloudSummary = CascadeSummary(
             cascadeId: cid,
@@ -1420,7 +1421,8 @@ final class KmpEnginePortTests: XCTestCase {
             status: .done,
             stepCount: 0,
             updatedAt: syncedAt,
-            isCloud: true
+            isCloud: true,
+            hasResolvedTitle: true
         )
         XCTAssertFalse(
             store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: merged, summary: cloudSummary),
@@ -1439,7 +1441,8 @@ final class KmpEnginePortTests: XCTestCase {
             status: .done,
             stepCount: 0,
             updatedAt: syncedAt.addingTimeInterval(60),
-            isCloud: true
+            isCloud: true,
+            hasResolvedTitle: true
         )
         XCTAssertFalse(
             store.isIdleCachedTrajectoryFresh(cascadeId: cid, cachedSteps: merged, summary: newerSummary),

@@ -1135,7 +1135,7 @@ extension AntigravitySessionStore {
         !cascadeId.isEmpty && stepPollingTask != nil && activeStepSyncCascadeId == cascadeId
     }
 
-    internal static func mergeIncomingStepsPreservingCachedPrefix(
+    nonisolated internal static func mergeIncomingStepsPreservingCachedPrefix(
         existing: [CascadeStep],
         incoming: [CascadeStep]
     ) -> [CascadeStep] {
