@@ -1367,6 +1367,9 @@ public class AntigravityCoreCoordinator(
         return false
     }
 
+    public fun isUnsentLocalNewConversation(cascadeId: String): Boolean =
+        chatStore.isUnsentLocalNewConversation(cascadeId)
+
     private suspend fun syncStepsInternal(
         cascadeId: String,
         knownStepCount: Int,
@@ -1375,6 +1378,10 @@ public class AntigravityCoreCoordinator(
         forceRefresh: Boolean,
     ): List<CascadeStep> {
         chatStore.setActiveCascade(cascadeId)
+        if (cascadeId.isBlank() || isOptimisticLocalDraftId(cascadeId)) {
+            chatStore.clearLoadingState(cascadeId)
+            return chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+        }
         val client = connectionStore.activeClient()
         if (client == null) {
             val cached = chatStore.loadCachedSteps(cascadeId)
@@ -2884,7 +2891,7 @@ public class AntigravityCoreCoordinator(
             }
             scheduleConversationPreload()
             val activeCid = chatStore.state.value.activeCascadeId
-            if (activeCid.isNotBlank()) {
+            if (activeCid.isNotBlank() && !isOptimisticLocalDraftId(activeCid)) {
                 val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == activeCid }
                 val resolvedIsCloud = isSummaryCloudRuntime(activeCid, summary)
                 val hasCachedSteps = !chatStore.state.value.stepsByCascadeId[activeCid].isNullOrEmpty()
@@ -2899,6 +2906,8 @@ public class AntigravityCoreCoordinator(
                 } catch (_: Throwable) {
                     // Handled within chatStore state
                 }
+            } else if (activeCid.isNotBlank()) {
+                chatStore.clearLoadingState(activeCid)
             }
         } else {
             conversationSyncStore.stopSummarySubscriptionStream()
