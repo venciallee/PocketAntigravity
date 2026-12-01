@@ -941,7 +941,7 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
             return nil
         }
 
-        // 4. Custom AG Pocket / Antigravity deep-link schemes (`agpocket://`, `antigravity://`, `agy://`, `google-antigravity://`)
+        // 4. Custom Pocket AGY / Antigravity deep-link schemes (`agpocket://`, `antigravity://`, `agy://`, `google-antigravity://`)
         if scheme == "agpocket" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity" {
             let hostLower = comps.host?.lowercased() ?? ""
             if (scheme == "agpocket" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share") {

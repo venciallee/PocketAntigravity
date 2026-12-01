@@ -1,4 +1,4 @@
-# AG Pocket Android — Unit Test, Interactive E2E & Visual Screenshot Comparison Plan (v2.1)
+# Pocket AGY Android — Unit Test, Interactive E2E & Visual Screenshot Comparison Plan (v2.1)
 
 ## 1. Four-Layer Verification Strategy
 

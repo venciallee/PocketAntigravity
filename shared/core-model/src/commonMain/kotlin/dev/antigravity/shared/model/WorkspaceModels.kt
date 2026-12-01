@@ -632,7 +632,7 @@ public data class RemoteHostInstance(
             val uri = SimpleUriParts.parse(trimmed) ?: return null
             val scheme = uri.scheme.lowercase()
 
-            // 3. Custom AG Pocket / Antigravity deep-link schemes
+            // 3. Custom Pocket AGY / Antigravity deep-link schemes
             if (scheme == "agpocket" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity") {
                 val hostLower = uri.host.lowercase()
                 if ((scheme == "agpocket" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share")) return null

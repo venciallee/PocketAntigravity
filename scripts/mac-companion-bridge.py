@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Antigravity iOS — Mac Companion Bridge (`scripts/mac-companion-bridge.py`).
 
-Bridges `PocketAntigravity` (`AG Pocket`, on iPhone / iPad / Xcode Simulator over LAN or Tailscale)
+Bridges `PocketAntigravity` (`Pocket AGY`, on iPhone / iPad / Xcode Simulator over LAN or Tailscale)
 to all live running Antigravity Desktop `language_server` / `agy --hub` processes
 (`exa.language_server_pb.LanguageServerService`).
 
@@ -2001,7 +2001,7 @@ def create_bridge_server(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pair AG Pocket · {html.escape(hostname)}</title>
+<title>Pair Pocket AGY · {html.escape(hostname)}</title>
 <style>
   body {{
     margin: 0; padding: 28px 18px; background: #090A0D; color: #F5F7FA;
@@ -2033,8 +2033,8 @@ def create_bridge_server(
   <div class="card">
     <div class="badge"><span class="dot"></span>{html.escape(mode_badge)}</div>
     <h1>Pair with {html.escape(hostname)}</h1>
-    <p>Install <strong>Antigravity</strong> on this iPhone via Xcode, then tap the button below to connect over Wi-Fi and sync your Mac workspaces.</p>
-    <a class="cta" href="{html.escape(pair_uri)}">Open &amp; Pair in Antigravity iOS</a>
+    <p>Install <strong>Pocket AGY</strong> on this iPhone via Xcode, then tap the button below to connect over Wi-Fi and sync your Mac workspaces.</p>
+    <a class="cta" href="{html.escape(pair_uri)}">Open &amp; Pair in Pocket AGY</a>
     <div class="field"><div class="label">Host Endpoint</div>{html.escape(endpoint)}</div>
     <div class="field"><div class="label">x-codeium-csrf-token</div>{html.escape(bridge_csrf)}</div>
   </div>
@@ -3328,7 +3328,7 @@ def main():
 
     total_upstreams = (1 if upstream_url else 0) + len(extra_backends)
     print("\n" + "=" * 74, flush=True)
-    print("  PocketAntigravity (AG Pocket) — Connect-RPC Backend Bridge Ready", flush=True)
+    print("  PocketAntigravity (Pocket AGY) — Connect-RPC Backend Bridge Ready", flush=True)
     print("=" * 74, flush=True)
     print(
         f"  Mode          : {'LIVE DESKTOP PROXY (' + str(total_upstreams) + ' backend(s), primary -> ' + upstream_url + ')' if upstream_url else 'STATEFUL SANDBOX'}",
