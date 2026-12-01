@@ -223,4 +223,32 @@ class CoreModelParityTest {
         assertEquals("Welcome back, Vencial.", UserGreetingFormatter.compactBackdropGreeting("Vencial Lee"))
         assertEquals("Welcome back.", UserGreetingFormatter.compactBackdropGreeting(null))
     }
+
+    @Test
+    fun testInlineMediaBudgetScalesMultiPhotoBytesUnderGrpc4MbCeiling() {
+        assertEquals(560 * 1024, InlineMediaBudget.perImageByteBudget(1))
+        assertEquals(560 * 1024, InlineMediaBudget.perImageByteBudget(2))
+        assertEquals(512 * 1024, InlineMediaBudget.perImageByteBudget(3))
+        assertEquals(384 * 1024, InlineMediaBudget.perImageByteBudget(4))
+        assertTrue(InlineMediaBudget.perImageByteBudget(5) * 5 <= InlineMediaBudget.MAX_TOTAL_TURN_IMAGE_BYTES)
+        assertEquals(1440, InlineMediaBudget.maxDimensionPx(InlineMediaBudget.perImageByteBudget(3)))
+        assertEquals(1280, InlineMediaBudget.maxDimensionPx(InlineMediaBudget.perImageByteBudget(4)))
+        assertEquals(1080, InlineMediaBudget.maxDimensionPx(InlineMediaBudget.perImageByteBudget(6)))
+
+        val threePhotos = (1..3).map { idx ->
+            ComposerAttachmentChip(
+                id = "p-$idx",
+                kind = ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+                label = "photo-$idx.jpg",
+                targetUri = "attachment://photo/$idx",
+                mimeType = "image/jpeg",
+                inlinePayload = "A".repeat(680 * 1024), // ~510 KB raw each
+            )
+        }
+        val rawTotal = InlineMediaBudget.totalInlineImageRawBytes(threePhotos)
+        assertTrue(rawTotal <= InlineMediaBudget.MAX_TOTAL_TURN_IMAGE_BYTES)
+        val doubleBase64Estimate = (rawTotal.toLong() * 16L) / 9L
+        assertTrue(doubleBase64Estimate < 3_000_000L, "Double Base64 payload must stay well under gRPC 4 MB ceiling")
+    }
 }
+

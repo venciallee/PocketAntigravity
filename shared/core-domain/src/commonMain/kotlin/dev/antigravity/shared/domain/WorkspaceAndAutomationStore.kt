@@ -599,6 +599,10 @@ public class WorkspaceAndAutomationStore(
         _state.update { it.copy(attachedComposerChips = emptyList()) }
     }
 
+    public fun setComposerChips(chips: List<ComposerAttachmentChip>) {
+        _state.update { it.copy(attachedComposerChips = chips) }
+    }
+
     public fun clearCapabilityError() {
         _state.update { it.copy(lastCapabilityError = null) }
     }

@@ -5138,5 +5138,146 @@ class AdaptiveTrajectorySyncTest {
             assertEquals(0, lock.withLock { relayTunnelHits }, "Online Desktop Mac Relay must NEVER be called for any Cloud operation")
         }
     }
+
+    @Test
+    fun testRelayStartedCloudCascadeSendsFirstMultiPhotoTurnWithLearnedBackendFieldInOneRpc() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "d25a1fd8-86d5-4478-b0c1-2155382cd6c7-v2"
+            val peerUuid = "a1b2c3d4-0002-4000-8000-000000000002-v2"
+            val mintedBareUuid = "d2f5d693-b602-40bb-b27e-539e00000001"
+            val mutex = kotlinx.coroutines.sync.Mutex()
+            var loadTrajectoryCalls = 0
+            val sendPayloads = mutableListOf<String>()
+            val sendTargets = mutableListOf<String>()
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        // Simulate geo-IP 403 ("Detected location: CN") with explicit opt-in Desktop Cloud Relay fallback
+                        val status403 = byteArrayOf(0x08, 0x07) + "Your location is not eligible. Detected location: CN.".let { msg ->
+                            val b = msg.encodeToByteArray()
+                            byteArrayOf(0x12, b.size.toByte()) + b
+                        }
+                        respond(status403, HttpStatusCode.Forbidden, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                    }
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["mbp01a2b3c-dark-ray","2.36.0",true],1,[1740000000,0]],["$peerUuid",["mac-mini-peer","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val jspbArr = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                        val targetInst = (jspbArr[0] as JsonPrimitive).content
+                        val rpcPath = (jspbArr[1] as JsonPrimitive).content
+                        val innerB64 = (jspbArr[2] as JsonPrimitive).content
+                        val innerJson = CloudRelayJspbCodec.decodeBase64Flexible(innerB64)?.decodeToString().orEmpty()
+                        when {
+                            rpcPath.endsWith("/StartCascade") -> {
+                                if (!innerJson.contains(""""backend":"BACKEND_TYPE_REMOTE_AICODE"""")) {
+                                    respond(
+                                        content = encodeJspbProxyResponse("""{"code":"invalid_argument","message":"missing backend"}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                } else {
+                                    respond(
+                                        content = encodeJspbProxyResponse("""{"cascadeId":"$mintedBareUuid"}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            rpcPath.endsWith("/LoadTrajectory") -> {
+                                mutex.withLock { loadTrajectoryCalls += 1 }
+                                respond(
+                                    content = encodeJspbProxyResponse("""{}"""),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                            }
+                            rpcPath.endsWith("/SendUserCascadeMessage") -> {
+                                mutex.withLock {
+                                    sendPayloads.add(innerJson)
+                                    sendTargets.add(targetInst)
+                                }
+                                if (targetInst != hostUuid || !innerJson.contains(""""backend":"BACKEND_TYPE_REMOTE_AICODE"""")) {
+                                    respond(
+                                        content = encodeJspbProxyResponse("""{"code":"not_found","message":"trajectory not found"}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                } else {
+                                    respond(
+                                        content = encodeJspbProxyResponse("""{}"""),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                    )
+                                }
+                            }
+                            else -> respond(
+                                content = encodeJspbProxyResponse("""{}"""),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = hostUuid,
+                    hostname = "mbp01a2b3c-dark-ray",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.allowCloudDesktopRelayFallback = true
+            client.resolveCloudRelayInstance()
+
+            val startedId = client.startCascade(
+                workspaceUri = "cloud://sample_app_ai",
+                initialPrompt = "Test geo fallback",
+                modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                cloudProjectId = "proj-sample-cloud",
+                isCloud = true,
+            )
+            assertEquals(mintedBareUuid, startedId)
+
+            val photos = (1..3).map { i ->
+                ComposerAttachmentChip(
+                    id = "p-$i",
+                    kind = ComposerAttachmentChip.Kind.IMAGE_SCREENSHOT,
+                    label = "photo-$i.jpg",
+                    targetUri = "attachment://photo/$i/photo-$i.jpg",
+                    mimeType = "image/jpeg",
+                    inlinePayload = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=",
+                )
+            }
+            client.sendUserCascadeMessage(
+                cascadeId = startedId,
+                message = "为什么移动端会话页要显示这么多细节啊？",
+                attachments = photos,
+                modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                isCloud = true,
+            )
+
+            val (observedLoads, observedPayloads, observedTargets) = mutex.withLock {
+                Triple(loadTrajectoryCalls, sendPayloads.toList(), sendTargets.toList())
+            }
+            assertEquals(0, observedLoads, "First send on Relay-started Cloud cascade must NOT trigger LoadTrajectory")
+            assertEquals(1, observedPayloads.size, "Multi-photo Cloud turn must succeed on Attempt 1 without 3x re-uploads")
+            assertEquals(listOf(hostUuid), observedTargets, "SendUserCascadeMessage must hit pinned StartCascade instance")
+            assertTrue(observedPayloads.single().contains(""""backend":"BACKEND_TYPE_REMOTE_AICODE""""))
+        }
+    }
 }
+
 
