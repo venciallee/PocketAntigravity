@@ -208,6 +208,15 @@ public protocol AntigravityKmpEnginePort: Sendable {
     /// Fetches the real signed-in user's greeting display name via KMP `GetUserStatus` (`refreshUserProfile`).
     func fetchUserDisplayName() async -> String?
 
+    /// Resolves live GitHub Pull Request states (`OPEN` / `DRAFT` / `MERGED` / `CLOSED`) via KMP.
+    func resolveGitHubPullRequests(
+        _ pullRequests: [GitHubPullRequestInfo],
+        forceRefresh: Bool
+    ) async -> [GitHubPullRequestInfo]
+
+    /// Marks a Pull Request as opened externally so foreground return forces a fresh status check.
+    func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo)
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
@@ -215,6 +224,11 @@ public protocol AntigravityKmpEnginePort: Sendable {
 public extension AntigravityKmpEnginePort {
     var lastHandshakeDiagnostic: String { "" }
     func fetchUserDisplayName() async -> String? { nil }
+    func resolveGitHubPullRequests(
+        _ pullRequests: [GitHubPullRequestInfo],
+        forceRefresh: Bool
+    ) async -> [GitHubPullRequestInfo] { [] }
+    func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
 
     func probeHostReachability(
         allowCrossHostFallback: Bool,

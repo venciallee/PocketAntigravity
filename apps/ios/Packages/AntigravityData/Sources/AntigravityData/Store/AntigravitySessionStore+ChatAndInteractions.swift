@@ -1277,7 +1277,106 @@ extension AntigravitySessionStore {
     }
 
 
-    // MARK: - Conversation Overview, Subagents & Background Tasks
+    // MARK: - Conversation Overview, Live GitHub PR Status, Subagents & Background Tasks
+
+    public func resolvedPullRequest(_ pr: GitHubPullRequestInfo) -> GitHubPullRequestInfo {
+        if let live = resolvedPullRequestsByKey[pr.canonicalKey], live.state != .unknown {
+            return live
+        }
+        if let fromOverview = conversationOverview.pullRequests.first(where: { $0.canonicalKey == pr.canonicalKey }),
+           fromOverview.state != .unknown {
+            return fromOverview
+        }
+        return pr
+    }
+
+    public func markPullRequestOpenedExternally(_ pr: GitHubPullRequestInfo) {
+        externallyOpenedPullRequestKeys.insert(pr.canonicalKey)
+        kmpEngine?.markPullRequestOpenedExternally(pr)
+    }
+
+    public func resolveGitHubPullRequests(
+        _ pullRequests: [GitHubPullRequestInfo],
+        forceRefresh: Bool = false
+    ) {
+        guard !isVerificationMode, !pullRequests.isEmpty else { return }
+        let engine = kmpEngine
+        Task { [weak self] in
+            let resolved: [GitHubPullRequestInfo]
+            if let engine {
+                let kmpResolved = await engine.resolveGitHubPullRequests(pullRequests, forceRefresh: forceRefresh)
+                if !kmpResolved.isEmpty {
+                    resolved = kmpResolved
+                } else {
+                    resolved = await GitHubPullRequestStatusResolver.shared.resolve(pullRequests, forceRefresh: forceRefresh)
+                }
+            } else {
+                resolved = await GitHubPullRequestStatusResolver.shared.resolve(pullRequests, forceRefresh: forceRefresh)
+            }
+            guard let self else { return }
+            self.applyResolvedPullRequests(resolved)
+        }
+    }
+
+    public func applyResolvedPullRequests(_ resolved: [GitHubPullRequestInfo]) {
+        var didChange = false
+        for pr in resolved where pr.state != .unknown {
+            if resolvedPullRequestsByKey[pr.canonicalKey] != pr {
+                resolvedPullRequestsByKey[pr.canonicalKey] = pr
+                didChange = true
+            }
+        }
+        guard didChange else { return }
+        if !conversationOverview.pullRequests.isEmpty {
+            conversationOverview.pullRequests = conversationOverview.pullRequests.map { existing in
+                resolvedPullRequestsByKey[existing.canonicalKey] ?? existing
+            }
+        }
+    }
+
+    public func refreshTrackedPullRequestStatuses(forceRefresh: Bool = false) {
+        guard !isVerificationMode else { return }
+        let openedKeys = externallyOpenedPullRequestKeys
+        externallyOpenedPullRequestKeys.removeAll()
+
+        var seen: Set<String> = []
+        var tracked: [GitHubPullRequestInfo] = []
+        func appendUnique(_ pr: GitHubPullRequestInfo) {
+            if seen.insert(pr.canonicalKey).inserted {
+                tracked.append(pr)
+            }
+        }
+
+        for pr in resolvedPullRequestsByKey.values {
+            appendUnique(pr)
+        }
+        for pr in conversationOverview.pullRequests {
+            appendUnique(pr)
+        }
+        for step in activeSteps {
+            if let resp = step.plannerResponse?.response {
+                for pr in AntigravityMarkdownParser.extractGitHubPRLinks(from: resp) {
+                    appendUnique(resolvedPullRequest(pr))
+                }
+            }
+        }
+
+        let candidates: [GitHubPullRequestInfo]
+        if forceRefresh {
+            candidates = tracked
+        } else {
+            candidates = tracked.filter { pr in
+                pr.state == .open || pr.state == .draft || pr.state == .unknown || openedKeys.contains(pr.canonicalKey)
+            }
+        }
+        guard !candidates.isEmpty else { return }
+
+        let shouldForce = forceRefresh || !openedKeys.isEmpty
+        Task { [weak self] in
+            await GitHubPullRequestStatusResolver.shared.invalidateMutableEntries(extraKeys: openedKeys)
+            self?.resolveGitHubPullRequests(candidates, forceRefresh: shouldForce)
+        }
+    }
 
     public func refreshConversationOverview() async {
         let cid = activeCascadeId
@@ -1287,14 +1386,14 @@ extension AntigravitySessionStore {
         var extractedSubagents: [SubagentPayload] = []
         var extractedPRs: [GitHubPullRequestInfo] = []
         var extractedDocs: [String] = []
-        var seenPrIds: Set<String> = []
+        var seenPrKeys: Set<String> = []
         for step in steps {
             if let sub = step.subagent {
                 extractedSubagents.append(sub)
             }
             if let resp = step.plannerResponse?.response {
-                for pr in AntigravityMarkdownParser.extractGitHubPRLinks(from: resp) where seenPrIds.insert(pr.id).inserted {
-                    extractedPRs.append(pr)
+                for pr in AntigravityMarkdownParser.extractGitHubPRLinks(from: resp) where seenPrKeys.insert(pr.canonicalKey).inserted {
+                    extractedPRs.append(resolvedPullRequest(pr))
                 }
             }
             for ref in step.plannerResponse?.referencedFiles ?? [] {
@@ -1307,11 +1406,16 @@ extension AntigravitySessionStore {
                 var merged = remote
                 merged.artifacts = activeArtifacts
                 if merged.subagents.isEmpty { merged.subagents = extractedSubagents }
-                if merged.pullRequests.isEmpty { merged.pullRequests = extractedPRs }
+                if merged.pullRequests.isEmpty {
+                    merged.pullRequests = extractedPRs
+                } else {
+                    merged.pullRequests = merged.pullRequests.map { resolvedPullRequest($0) }
+                }
                 if merged.modifiedFiles.isEmpty { merged.modifiedFiles = activeTurnDiffs.map(\.filePath) }
                 if merged.reviewAdditions == 0 { merged.reviewAdditions = activeTurnDiffs.reduce(0) { $0 + $1.additions } }
                 if merged.reviewDeletions == 0 { merged.reviewDeletions = activeTurnDiffs.reduce(0) { $0 + $1.deletions } }
                 conversationOverview = merged
+                resolveGitHubPullRequests(merged.pullRequests, forceRefresh: true)
                 return
             }
         }
@@ -1327,6 +1431,7 @@ extension AntigravitySessionStore {
             documentLinks: extractedDocs,
             pullRequests: extractedPRs
         )
+        resolveGitHubPullRequests(extractedPRs, forceRefresh: true)
     }
 
     public func cancelBackgroundTask(_ taskId: String) {

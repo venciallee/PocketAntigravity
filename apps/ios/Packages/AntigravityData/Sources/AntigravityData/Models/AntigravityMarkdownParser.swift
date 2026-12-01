@@ -355,10 +355,12 @@ public enum AntigravityMarkdownParser: Sendable {
     }
 
     /// Extracts deduplicated GitHub Pull Request links (`https://github.com/<owner>/<repo>/pull/<number>`) from markdown text.
+    /// Extracted links start with `state: .unknown` until live status is resolved from GitHub API or backend Overview.
     public static func extractGitHubPRLinks(from text: String) -> [GitHubPullRequestInfo] {
-        guard text.contains("github.com/") && text.contains("/pull/") else { return [] }
+        guard text.range(of: "github.com/", options: .caseInsensitive) != nil,
+              text.range(of: "/pull/", options: .caseInsensitive) != nil else { return [] }
         let pattern = #"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         let nsText = text as NSString
         let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: nsText.length))
         var seen: Set<String> = []
@@ -367,7 +369,7 @@ public enum AntigravityMarkdownParser: Sendable {
             let fullUrl = nsText.substring(with: match.range(at: 0))
             let repo = nsText.substring(with: match.range(at: 1))
             let numStr = nsText.substring(with: match.range(at: 2))
-            let key = "\(repo)#\(numStr)"
+            let key = "\(repo.lowercased())#\(numStr)"
             guard !seen.contains(key), let number = Int(numStr) else { continue }
             seen.insert(key)
             results.append(
@@ -375,8 +377,8 @@ public enum AntigravityMarkdownParser: Sendable {
                     ownerRepo: repo,
                     number: number,
                     title: "Pull Request #\(number)",
-                    state: .open,
-                    checksSummary: "Checks pending",
+                    state: .unknown,
+                    checksSummary: "",
                     url: fullUrl
                 )
             )

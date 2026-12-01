@@ -1449,6 +1449,7 @@ extension AntigravitySessionStore {
         }
 
         await kmpEngine?.onForeground()
+        refreshTrackedPullRequestStatuses(forceRefresh: false)
         if kmpEngine != nil && (hasPairedBackend || isLiveBackendConnected) {
             startKmpSummarySubscriptionIfNeeded()
         }

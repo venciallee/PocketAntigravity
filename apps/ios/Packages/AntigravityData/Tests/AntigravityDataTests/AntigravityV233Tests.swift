@@ -376,6 +376,7 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(prs.count, 1)
         XCTAssertEqual(prs[0].ownerRepo, "venciallee/iOSAntigravity")
         XCTAssertEqual(prs[0].number, 42)
+        XCTAssertEqual(prs[0].state, .unknown, "Extracted PR links must start as .unknown until live status is verified")
 
         let ipynb = """
         {
@@ -399,6 +400,65 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(doc.cells.count, 2)
         XCTAssertEqual(doc.cells[1].executionCount, 3)
         XCTAssertEqual(doc.cells[1].outputs.first?.text, "42\n")
+    }
+
+    @MainActor
+    func testLiveGitHubPullRequestStatusParsingAndStoreResolution() throws {
+        let fallback = GitHubPullRequestInfo(
+            ownerRepo: "venciallee/PocketAntigravity",
+            number: 111,
+            title: "Pull Request #111",
+            state: .unknown,
+            checksSummary: "",
+            url: "https://github.com/venciallee/PocketAntigravity/pull/111"
+        )
+
+        let mergedJSON = Data("""
+        {"state":"closed","merged":true,"merged_at":"2026-11-30T16:06:11Z","draft":false,"title":"fix(voice): remove bar","html_url":"https://github.com/venciallee/PocketAntigravity/pull/111","additions":8,"deletions":24}
+        """.utf8)
+        let merged = try XCTUnwrap(
+            GitHubPullRequestStatusResolver.parseGitHubPullRequestJSON(
+                data: mergedJSON,
+                ownerRepo: fallback.ownerRepo,
+                fallback: fallback
+            )
+        )
+        XCTAssertEqual(merged.state, .merged)
+        XCTAssertEqual(merged.title, "fix(voice): remove bar")
+        XCTAssertEqual(merged.additions, 8)
+        XCTAssertEqual(merged.deletions, 24)
+
+        let draftJSON = Data("""
+        {"state":"open","merged":false,"draft":true,"title":"WIP draft"}
+        """.utf8)
+        let draft = try XCTUnwrap(
+            GitHubPullRequestStatusResolver.parseGitHubPullRequestJSON(
+                data: draftJSON,
+                ownerRepo: fallback.ownerRepo,
+                fallback: fallback
+            )
+        )
+        XCTAssertEqual(draft.state, .draft)
+
+        let closedJSON = Data("""
+        {"state":"closed","merged":false,"merged_at":null,"draft":false,"title":"Closed PR"}
+        """.utf8)
+        let closed = try XCTUnwrap(
+            GitHubPullRequestStatusResolver.parseGitHubPullRequestJSON(
+                data: closedJSON,
+                ownerRepo: fallback.ownerRepo,
+                fallback: fallback
+            )
+        )
+        XCTAssertEqual(closed.state, .closed)
+
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.conversationOverview.pullRequests = [fallback]
+        XCTAssertEqual(store.resolvedPullRequest(fallback).state, .unknown)
+
+        store.applyResolvedPullRequests([merged])
+        XCTAssertEqual(store.resolvedPullRequest(fallback).state, .merged)
+        XCTAssertEqual(store.conversationOverview.pullRequests.first?.state, .merged)
     }
 
     // MARK: - TC-23: Slash Commands, Typo-Tolerant Mentions & Persisted Preferences

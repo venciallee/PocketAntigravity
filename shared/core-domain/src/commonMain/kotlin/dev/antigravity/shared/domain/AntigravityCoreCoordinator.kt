@@ -1,5 +1,6 @@
 package dev.antigravity.shared.domain
 
+import dev.antigravity.shared.markdown.AntigravityMarkdownParser
 import dev.antigravity.shared.markdown.MarkdownBlock
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
@@ -11,8 +12,10 @@ import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CascadeSummaryTitleResolver
 import dev.antigravity.shared.model.CascadeUserInteractionPayload
 import dev.antigravity.shared.model.ComposerAttachmentChip
+import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
+import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.LiveProgressAgentSummary
@@ -38,6 +41,7 @@ import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.BackendHandshakeResult
 import dev.antigravity.shared.protocol.ConnectionPowerPolicy
 import dev.antigravity.shared.protocol.FederatedWorkspaceSyncResult
+import dev.antigravity.shared.protocol.GitHubPullRequestStatusClient
 import dev.antigravity.shared.protocol.HostCapability
 import dev.antigravity.shared.protocol.HostReachabilityProbeResult
 import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
@@ -157,6 +161,12 @@ public class AntigravityCoreCoordinator(
     private val activePreloadJobsByCascadeId = linkedMapOf<String, Job>()
     private var preloadWorkerJob: Job? = null
     private val activeForegroundSyncCount = MutableStateFlow(0)
+    private val githubPrStatusClient = GitHubPullRequestStatusClient()
+    internal var githubPrStatusClientOverride: GitHubPullRequestStatusClient? = null
+    private val externallyOpenedPrKeys = MutableStateFlow<Set<String>>(emptySet())
+
+    private val effectiveGithubPrStatusClient: GitHubPullRequestStatusClient
+        get() = githubPrStatusClientOverride ?: githubPrStatusClient
 
     public val connectionStore: ConnectionDomainStore = ConnectionDomainStore(
         secretStore = secretStore,
@@ -2833,6 +2843,118 @@ public class AntigravityCoreCoordinator(
     public fun parseMarkdown(markdown: String): List<MarkdownBlock> =
         chatStore.parseMarkdown(markdown)
 
+    public fun markPullRequestOpenedExternally(pr: GitHubPullRequestInfo) {
+        externallyOpenedPrKeys.update { it + pr.canonicalKey }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun resolveGitHubPullRequests(
+        pullRequests: List<GitHubPullRequestInfo>,
+        forceRefresh: Boolean = false,
+    ): List<GitHubPullRequestInfo> {
+        if (pullRequests.isEmpty()) return emptyList()
+        if (isVerificationMode) {
+            return pullRequests.map { orchestrationStore.state.value.resolvedPullRequest(it) }
+        }
+        val resolved = effectiveGithubPrStatusClient.resolveAll(
+            pullRequests = pullRequests,
+            forceRefresh = forceRefresh,
+        )
+        orchestrationStore.recordResolvedPullRequests(resolved)
+        return resolved.map { orchestrationStore.state.value.resolvedPullRequest(it) }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun refreshConversationOverview(
+        cascadeId: String,
+        forceRefreshPullRequests: Boolean = true,
+    ): ConversationOverviewSnapshot {
+        val activeSteps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+        val extractedFromSteps = extractPullRequestsFromSteps(activeSteps)
+        val snapshot = if (!isVerificationMode) {
+            val remote = orchestrationStore.refreshOverview(
+                client = connectionStore.activeClient(),
+                cascadeId = cascadeId,
+            )
+            orchestrationStore.mergeFallbackOverviewPullRequests(extractedFromSteps)
+            remote
+        } else {
+            orchestrationStore.state.value.overview
+        }
+        if (!isVerificationMode) {
+            val allPrs = collectUniquePullRequests(
+                orchestrationStore.state.value.overview.linkedPullRequests,
+                extractedFromSteps,
+            )
+            if (allPrs.isNotEmpty()) {
+                resolveGitHubPullRequests(allPrs, forceRefresh = forceRefreshPullRequests)
+            }
+        }
+        return orchestrationStore.state.value.overview
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun refreshTrackedPullRequestStatuses(forceRefresh: Boolean = false) {
+        if (isVerificationMode) return
+        val opened = externallyOpenedPrKeys.value
+        if (opened.isNotEmpty()) {
+            externallyOpenedPrKeys.value = emptySet()
+        }
+        effectiveGithubPrStatusClient.invalidateMutableEntries(extraKeys = opened)
+
+        val activeCid = chatStore.state.value.activeCascadeId
+        val activeSteps = if (activeCid.isNotEmpty()) {
+            chatStore.state.value.stepsByCascadeId[activeCid].orEmpty()
+        } else {
+            emptyList()
+        }
+        val tracked = collectUniquePullRequests(
+            orchestrationStore.state.value.resolvedPullRequests.values.toList(),
+            orchestrationStore.state.value.overview.linkedPullRequests,
+            extractPullRequestsFromSteps(activeSteps),
+        )
+        if (tracked.isEmpty()) return
+        val candidates = if (forceRefresh) {
+            tracked
+        } else {
+            tracked.filter { pr ->
+                val state = pr.normalizedState
+                state == "OPEN" || state == "DRAFT" || state == "UNKNOWN" || pr.canonicalKey in opened
+            }
+        }
+        if (candidates.isEmpty()) return
+        resolveGitHubPullRequests(candidates, forceRefresh = forceRefresh)
+    }
+
+    private fun extractPullRequestsFromSteps(steps: List<CascadeStep>): List<GitHubPullRequestInfo> {
+        if (steps.isEmpty()) return emptyList()
+        val seen = linkedSetOf<String>()
+        val results = mutableListOf<GitHubPullRequestInfo>()
+        for (step in steps) {
+            val prose = step.plannerResponse?.response.orEmpty()
+            if (prose.isBlank()) continue
+            for (pr in AntigravityMarkdownParser.extractGitHubPRLinks(prose)) {
+                if (seen.add(pr.canonicalKey)) {
+                    results.add(pr)
+                }
+            }
+        }
+        return results
+    }
+
+    private fun collectUniquePullRequests(vararg lists: List<GitHubPullRequestInfo>): List<GitHubPullRequestInfo> {
+        val seen = linkedSetOf<String>()
+        val out = mutableListOf<GitHubPullRequestInfo>()
+        for (list in lists) {
+            for (pr in list) {
+                if (seen.add(pr.canonicalKey)) {
+                    out.add(pr)
+                }
+            }
+        }
+        return out
+    }
+
     public fun onBackground() {
         stopForegroundConnectivityLoop()
         stopConversationPreload()
@@ -2846,6 +2968,21 @@ public class AntigravityCoreCoordinator(
         markLiveTasksAcknowledged()
         connectionStore.onForeground()
         if (isVerificationMode) return
+
+        val openedPrs = externallyOpenedPrKeys.value
+        if (openedPrs.isNotEmpty()) {
+            externallyOpenedPrKeys.value = emptySet()
+        }
+        effectiveGithubPrStatusClient.invalidateMutableEntries(extraKeys = openedPrs)
+        scope.launch {
+            try {
+                refreshTrackedPullRequestStatuses(forceRefresh = openedPrs.isNotEmpty())
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                // Non-fatal background refresh of GitHub PR pills.
+            }
+        }
 
         val conn = connectionStore.state.value
         val client = connectionStore.activeClient()
