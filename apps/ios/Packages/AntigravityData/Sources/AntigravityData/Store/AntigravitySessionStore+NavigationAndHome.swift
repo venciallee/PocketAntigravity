@@ -626,6 +626,22 @@ extension AntigravitySessionStore {
 
     // MARK: - Navigation & Display Options Actions (`UE01`, `UE02`)
 
+    /// Lightweight, throttled Cloud Relay `ListInstances` refresh for UI entry points
+    /// (sidebar open, `.inactive` -> `.active` foreground return, host switcher) so peer online/offline
+    /// states stay fresh without issuing duplicate probes during rapid navigation.
+    public func refreshAvailableRelayHostsIfStale(
+        minIntervalSeconds: TimeInterval = 5.0,
+        verifyEndToEnd: Bool = false
+    ) async {
+        guard !isVerificationMode, !isNetworkingSuspended, isDeviceNetworkReachable else { return }
+        guard hasPairedBackend, !isConnectingToBackend, !isSwitchingHost, !isRefreshingRelayHosts else { return }
+        guard activeHost.channel == .cloudRelay, (kmpEngine != nil || rpcClient != nil) else { return }
+        if Date().timeIntervalSince(lastRelayTopologyProbeAt) < minIntervalSeconds {
+            return
+        }
+        await refreshAvailableRelayHosts(verifyEndToEnd: verifyEndToEnd)
+    }
+
     /// Refreshes the Cloud Relay host roster (`AVAILABLE HOSTS`) and optionally probes every reported-online
     /// instance end-to-end via `GetWorkspaceInfos` (`allowCrossHostFailover: false`) so stale/zombie Relay entries
     /// (such as a Mac that recently closed or slept) are truthfully marked Offline.
@@ -711,7 +727,7 @@ extension AntigravitySessionStore {
                     shouldMarkOffline = consecutiveSyncFailures >= threshold
                 }
                 if shouldMarkOffline {
-                    if let client = rpcClient {
+                    if kmpEngine == nil, let client = rpcClient {
                         let latestInstances = await client.currentCachedRelayInstances()
                         if !latestInstances.isEmpty {
                             let downgraded = latestInstances.map { $0.withStatus(.disconnected) }

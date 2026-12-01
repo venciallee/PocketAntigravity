@@ -201,6 +201,14 @@ public protocol AntigravityKmpEnginePort: Sendable {
 
     func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]>
 
+    /// Stream of live KMP `ConnectionState` snapshots (authoritative `availableRelayInstances`,
+    /// active host reachability, and ping latency) so iOS never drifts out of sync with KMP.
+    func connectionUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot>
+
+    /// Authoritative push-stream health reported by KMP `ConversationSyncState.isStreamHealthy`
+    /// (`nil` when not supported by a test double).
+    var reportedSummaryStreamHealthy: Bool? { get }
+
     func onBackground()
     func onForeground() async
     func disconnectAndClearCredentials() async
@@ -221,8 +229,44 @@ public protocol AntigravityKmpEnginePort: Sendable {
     var lastHandshakeDiagnostic: String { get }
 }
 
+/// Authoritative connection & Cloud Relay host-roster snapshot bridged from KMP `ConnectionDomainStore`.
+public struct KmpConnectionStateSnapshot: Sendable, Equatable {
+    public let hasPairedBackend: Bool
+    public let isConnected: Bool
+    public let isConnecting: Bool
+    public let activeHostInstanceId: String?
+    public let activeHostName: String?
+    public let activeHostOnline: Bool
+    public let availableRelayInstances: [RelayInstanceInfo]
+    public let lastPingLatencyMs: Int?
+
+    public init(
+        hasPairedBackend: Bool,
+        isConnected: Bool,
+        isConnecting: Bool,
+        activeHostInstanceId: String? = nil,
+        activeHostName: String? = nil,
+        activeHostOnline: Bool = false,
+        availableRelayInstances: [RelayInstanceInfo] = [],
+        lastPingLatencyMs: Int? = nil
+    ) {
+        self.hasPairedBackend = hasPairedBackend
+        self.isConnected = isConnected
+        self.isConnecting = isConnecting
+        self.activeHostInstanceId = activeHostInstanceId
+        self.activeHostName = activeHostName
+        self.activeHostOnline = activeHostOnline
+        self.availableRelayInstances = availableRelayInstances
+        self.lastPingLatencyMs = lastPingLatencyMs
+    }
+}
+
 public extension AntigravityKmpEnginePort {
     var lastHandshakeDiagnostic: String { "" }
+    var reportedSummaryStreamHealthy: Bool? { nil }
+    func connectionUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot> {
+        AsyncStream { $0.finish() }
+    }
     func fetchUserDisplayName() async -> String? { nil }
     func resolveGitHubPullRequests(
         _ pullRequests: [GitHubPullRequestInfo],

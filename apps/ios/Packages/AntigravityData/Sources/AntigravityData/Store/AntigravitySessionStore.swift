@@ -569,6 +569,7 @@ public final class AntigravitySessionStore {
     @ObservationIgnored public var liveCookieSeeder: (@Sendable (String, String) async -> Void)? = nil
     @ObservationIgnored public var liveCookieCleaner: (@Sendable () async -> Void)? = nil
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
+    internal var kmpConnectionStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
     internal var rpcClient: AntigravityRPCClient?
@@ -628,6 +629,7 @@ public final class AntigravitySessionStore {
     internal var lastNetworkStatus: NetworkReachabilityStatus? = nil
     internal var isNetworkExpensiveOrConstrained: Bool = false
     internal var lastBackendActivityAt: Date = .distantPast
+    internal var lastRelayTopologyProbeAt: Date = .distantPast
     internal var lastFullSyncAt: Date = .distantPast
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
@@ -638,8 +640,13 @@ public final class AntigravitySessionStore {
     internal var summaryStreamGeneration: UInt64 = 0
 
     internal var isSummaryStreamHealthy: Bool {
-        if kmpSummaryStreamTask != nil && hasReceivedLocalStreamEvent {
-            return true
+        if let engine = kmpEngine {
+            if let authoritativeHealth = engine.reportedSummaryStreamHealthy {
+                return kmpSummaryStreamTask != nil && authoritativeHealth
+            }
+            if kmpSummaryStreamTask != nil && hasReceivedLocalStreamEvent {
+                return true
+            }
         }
         if activeHost.channel == .cloudRelay {
             return (!localSummaryStreamTasks.isEmpty && hasReceivedLocalStreamEvent)
@@ -652,6 +659,8 @@ public final class AntigravitySessionStore {
         summaryStreamGeneration &+= 1
         kmpSummaryStreamTask?.cancel()
         kmpSummaryStreamTask = nil
+        kmpConnectionStreamTask?.cancel()
+        kmpConnectionStreamTask = nil
         kmpLiveChatStreamTask?.cancel()
         kmpLiveChatStreamTask = nil
         kmpEngine?.stopLiveChatStream()
@@ -911,9 +920,81 @@ public final class AntigravitySessionStore {
         }
     }
 
+    internal func startKmpConnectionSubscriptionIfNeeded() {
+        guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
+        if kmpConnectionStreamTask != nil { return }
+        let generation = summaryStreamGeneration
+        let stream = engine.connectionUpdatesStream()
+        kmpConnectionStreamTask = Task { [weak self] in
+            defer {
+                if let self, self.summaryStreamGeneration == generation {
+                    self.kmpConnectionStreamTask = nil
+                }
+            }
+            for await snapshot in stream {
+                guard let self, !Task.isCancelled, self.summaryStreamGeneration == generation else { break }
+                self.applyKmpConnectionStateSnapshot(snapshot)
+            }
+        }
+    }
+
+    internal func applyKmpConnectionStateSnapshot(_ snapshot: KmpConnectionStateSnapshot) {
+        guard !isVerificationMode,
+              !isNetworkingSuspended,
+              isDeviceNetworkReachable,
+              !isConnectingToBackend,
+              !isSwitchingHost,
+              snapshot.hasPairedBackend,
+              !snapshot.isConnecting else {
+            return
+        }
+
+        if activeHost.channel == .cloudRelay && !snapshot.availableRelayInstances.isEmpty {
+            lastRelayTopologyProbeAt = Date()
+            if snapshot.availableRelayInstances != availableRelayInstances {
+                syncRelayInstancesToHosts(
+                    snapshot.availableRelayInstances,
+                    latencyMs: snapshot.lastPingLatencyMs,
+                    preferredActiveInstance: nil,
+                    persistKeychainIfChanged: false
+                )
+            }
+        }
+
+        if let kmpLatency = snapshot.lastPingLatencyMs, kmpLatency > 0 {
+            lastPingLatencyMs = kmpLatency
+        }
+
+        guard let kmpHostId = snapshot.activeHostInstanceId,
+              !kmpHostId.isEmpty,
+              kmpHostId == activeHost.instanceId else {
+            return
+        }
+
+        let kmpActiveOnline = snapshot.isConnected && snapshot.activeHostOnline
+        if !kmpActiveOnline && (isLiveBackendConnected || activeHost.isOnline) {
+            var offlineActive = activeHost
+            offlineActive.isOnline = false
+            activeHost = offlineActive
+            if let idx = hosts.firstIndex(where: { $0.instanceId == offlineActive.instanceId }) {
+                hosts[idx].isOnline = false
+            }
+            isLiveBackendConnected = false
+            connectionStatusText = "Offline · \(activeHost.hostname)"
+            let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
+                attempt: reconnectAttemptCount,
+                isLowPowerMode: isLowPowerModeEnabled
+            )
+            connectionLifecyclePhase = .offlineBackoff(attempt: reconnectAttemptCount, nextRetrySeconds: nextDelay)
+        } else if kmpActiveOnline && hasPairedBackend && (!isLiveBackendConnected || !activeHost.isOnline) {
+            markBackendReconnected(forceReconnectedActions: false)
+        }
+    }
+
     internal func startKmpSummarySubscriptionIfNeeded() {
         guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
         startKmpLiveChatSubscriptionIfNeeded()
+        startKmpConnectionSubscriptionIfNeeded()
         kmpSummaryStreamTask?.cancel()
         let generation = summaryStreamGeneration
         let stream = engine.summaryUpdatesStream()

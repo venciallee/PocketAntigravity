@@ -424,23 +424,48 @@ extension AntigravitySessionStore {
 
         var didRefreshRelayList = skipRelayMetadataProbe
         if isRelay && !skipRelayMetadataProbe {
-            let probeResult: HostReachabilityProbeResult?
-            if let kmpEngine {
-                probeResult = try? await kmpEngine.probeHostReachability(
-                    allowCrossHostFallback: allowCrossHostFallback,
-                    verifyEndToEnd: verifyRelayEndToEnd
-                )
-            } else {
-                probeResult = try? await client.probeHostReachability(
-                    timeoutInterval: min(syncTimeout, 10.0),
-                    allowCrossHostFallback: allowCrossHostFallback,
-                    verifyEndToEnd: verifyRelayEndToEnd
-                )
-            }
-            if let probe = probeResult {
+            do {
+                let probe: HostReachabilityProbeResult
+                if let kmpEngine {
+                    probe = try await kmpEngine.probeHostReachability(
+                        allowCrossHostFallback: allowCrossHostFallback,
+                        verifyEndToEnd: verifyRelayEndToEnd
+                    )
+                } else {
+                    probe = try await client.probeHostReachability(
+                        timeoutInterval: min(syncTimeout, 10.0),
+                        allowCrossHostFallback: allowCrossHostFallback,
+                        verifyEndToEnd: verifyRelayEndToEnd
+                    )
+                }
                 guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
                 applyRelayProbeMetadata(probe, allowCrossHostFallback: allowCrossHostFallback)
                 didRefreshRelayList = true
+            } catch is CancellationError {
+                return
+            } catch let authErr as AntigravityRPCError {
+                guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
+                if case .unauthorized = authErr {
+                    markBackendOffline(error: authErr)
+                    connectionStatusText = "Google Sign-In Expired"
+                    return
+                }
+                if ProtocolCompatibilityEngine.isInstanceNotRegisteredError(authErr) {
+                    markLocalHostOffline(
+                        instanceUuid: activeHost.instanceId,
+                        hostname: activeHost.hostname,
+                        error: authErr
+                    )
+                }
+            } catch {
+                guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
+                if ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error) {
+                    markLocalHostOffline(
+                        instanceUuid: activeHost.instanceId,
+                        hostname: activeHost.hostname,
+                        error: error
+                    )
+                }
             }
         }
 
@@ -596,7 +621,7 @@ extension AntigravitySessionStore {
                 connectionErrorText = nil
             }
 
-            if isRelay && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
+            if isRelay && kmpEngine == nil && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
                 let latestInstances = await client.currentCachedRelayInstances()
                 if !latestInstances.isEmpty {
                     syncRelayInstancesToHosts(latestInstances)

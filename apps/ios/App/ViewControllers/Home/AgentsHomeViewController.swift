@@ -1632,6 +1632,9 @@ public struct AgentsSidebarDrawerPanelView: View {
         .onChange(of: store.isSidebarPresented) { _, presented in
             if presented {
                 store.scheduleConversationPreload()
+                Task {
+                    await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                }
             }
         }
     }

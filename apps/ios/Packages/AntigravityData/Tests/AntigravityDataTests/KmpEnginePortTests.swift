@@ -1523,6 +1523,165 @@ final class KmpEnginePortTests: XCTestCase {
             "When Cloud summary updatedAt advances, cache must refresh"
         )
     }
+
+    @MainActor
+    func testSyncStepsWithKmpEngineNeverRevertsLiveRelayStatusesToStaleSwiftRpcClientSnapshot() async throws {
+        let darkRayUuid = "dark-ray-uuid-v2"
+        let macMiniUuid = "mac-mini-uuid-v2"
+        let vencialUuid = "venciallee-uuid-v2"
+        let cascadeId = "cas-live-status-check"
+
+        let initialInstances = [
+            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: macMiniUuid, name: "huangjiafandemac-mini", version: "2.36.0", status: .disconnected),
+            RelayInstanceInfo(uuid: vencialUuid, name: "Venciallee", version: "2.36.0", status: .connected)
+        ]
+        let updatedInstances = [
+            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: macMiniUuid, name: "huangjiafandemac-mini", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: vencialUuid, name: "Venciallee", version: "2.36.0", status: .disconnected)
+        ]
+
+        let double = RelayStatusSyncKmpEngineDouble(
+            initialInstances: initialInstances,
+            probeInstances: updatedInstances,
+            cascadeId: cascadeId
+        )
+        let store = AntigravitySessionStore.makeLiveStore(
+            secretStore: InMemorySecretStore(),
+            networkMonitor: StaticNetworkMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        store.kmpEngine = double
+
+        let ok = await store.connectCloudRelay(
+            relayURLString: "https://antigravity.google.com/r/\(darkRayUuid)",
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            resolvedInstanceUuid: darkRayUuid,
+            hostName: "fvtj1w3x2h-dark-ray"
+        )
+        XCTAssertTrue(ok)
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini"))
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: vencialUuid, hostname: "Venciallee"))
+
+        // 1. Live KMP probe updates relay roster (macMini -> Online, Venciallee -> Offline),
+        //    while the unused Swift rpcClient still holds the launch-time seeded snapshot.
+        await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini"))
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: vencialUuid, hostname: "Venciallee"))
+
+        // 2. Syncing steps for a conversation via KMP MUST NOT overwrite availableRelayInstances
+        //    with the stale launch-time Swift rpcClient snapshot!
+        store.selectCascade(cascadeId)
+        store.syncStepsForCascade(cascadeId, pollUntilIdle: false, forceRefresh: true)
+        for _ in 0..<40 {
+            if !(store.stepsByCascadeId[cascadeId] ?? []).isEmpty { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertFalse((store.stepsByCascadeId[cascadeId] ?? []).isEmpty)
+        XCTAssertTrue(
+            store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini"),
+            "syncStepsForCascade must not revert live KMP Online status back to stale launch-time rpcClient cache"
+        )
+        XCTAssertFalse(
+            store.isLocalHostOnline(instanceId: vencialUuid, hostname: "Venciallee"),
+            "syncStepsForCascade must not resurrect offline peer from stale launch-time rpcClient cache"
+        )
+
+        // 3. Throttled refreshAvailableRelayHostsIfStale skips duplicate probes within minIntervalSeconds
+        let countBeforeThrottle = await double.probeCount
+        await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 60.0, verifyEndToEnd: false)
+        let countAfterThrottle = await double.probeCount
+        XCTAssertEqual(countAfterThrottle, countBeforeThrottle)
+        await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 0.0, verifyEndToEnd: false)
+        let countAfterStale = await double.probeCount
+        XCTAssertEqual(countAfterStale, countBeforeThrottle + 1)
+    }
+
+    @MainActor
+    func testKmpConnectionUpdatesStreamAndAuthoritativeStreamHealthPropagateToStore() async throws {
+        let darkRayUuid = "dark-ray-stream-v2"
+        let macMiniUuid = "mac-mini-stream-v2"
+        let initialInstances = [
+            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: macMiniUuid, name: "huangjiafandemac-mini", version: "2.36.0", status: .disconnected)
+        ]
+
+        let double = RelayStatusSyncKmpEngineDouble(
+            initialInstances: initialInstances,
+            probeInstances: initialInstances,
+            cascadeId: "cas-stream-health"
+        )
+        let store = AntigravitySessionStore.makeLiveStore(
+            secretStore: InMemorySecretStore(),
+            networkMonitor: StaticNetworkMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        store.kmpEngine = double
+
+        let ok = await store.connectCloudRelay(
+            relayURLString: "https://antigravity.google.com/r/\(darkRayUuid)",
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            resolvedInstanceUuid: darkRayUuid,
+            hostName: "fvtj1w3x2h-dark-ray"
+        )
+        XCTAssertTrue(ok)
+
+        // 1. Authoritative KMP stream health overrides sticky `hasReceivedLocalStreamEvent = true`
+        double.setReportedStreamHealthy(false)
+        store.hasReceivedLocalStreamEvent = true
+        XCTAssertFalse(
+            store.isSummaryStreamHealthy,
+            "Dead KMP summary stream must report unhealthy even after initial StateFlow cache emission"
+        )
+        double.setReportedStreamHealthy(true)
+        XCTAssertTrue(store.isSummaryStreamHealthy)
+
+        // 2. Live KMP connectionState updates propagate immediately to iOS host reachability
+        let flippedInstances = [
+            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .disconnected),
+            RelayInstanceInfo(uuid: macMiniUuid, name: "huangjiafandemac-mini", version: "2.36.0", status: .connected)
+        ]
+        double.emitConnectionSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: false,
+                isConnecting: false,
+                activeHostInstanceId: darkRayUuid,
+                activeHostName: "fvtj1w3x2h-dark-ray",
+                activeHostOnline: false,
+                availableRelayInstances: flippedInstances,
+                lastPingLatencyMs: 24
+            )
+        )
+        for _ in 0..<40 {
+            if !store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray")
+                && store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini") {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray"))
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini"))
+        XCTAssertFalse(store.isLiveBackendConnected)
+        XCTAssertFalse(store.activeHost.isOnline)
+
+        // 3. Dedicated Cloud Relay topology heartbeat interval policy matches KMP
+        XCTAssertEqual(
+            ConnectionPowerPolicy.relayTopologyHeartbeatInterval(isLowPowerMode: false, isExpensiveNetwork: false),
+            15.0
+        )
+        XCTAssertEqual(
+            ConnectionPowerPolicy.relayTopologyHeartbeatInterval(isLowPowerMode: false, isExpensiveNetwork: true),
+            25.0
+        )
+        XCTAssertEqual(
+            ConnectionPowerPolicy.relayTopologyHeartbeatInterval(isLowPowerMode: true, isExpensiveNetwork: false),
+            30.0
+        )
+    }
 }
 
 private actor DeltaAndLiveStreamKmpEngineDouble: AntigravityKmpEnginePort {
@@ -2683,6 +2842,227 @@ private actor EchoingSlowStepKmpEngineDouble: AntigravityKmpEnginePort {
     func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
     func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
     nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { hub.makeStream() }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
+}
+
+private final class ConnectionStreamHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<KmpConnectionStateSnapshot>.Continuation?
+    private var streamHealthy: Bool = true
+
+    func makeStream() -> AsyncStream<KmpConnectionStateSnapshot> {
+        AsyncStream { cont in
+            self.lock.lock()
+            self.continuation = cont
+            self.lock.unlock()
+        }
+    }
+
+    func yield(_ snapshot: KmpConnectionStateSnapshot) {
+        lock.lock()
+        let cont = continuation
+        lock.unlock()
+        cont?.yield(snapshot)
+    }
+
+    func setStreamHealthy(_ healthy: Bool) {
+        lock.lock()
+        streamHealthy = healthy
+        lock.unlock()
+    }
+
+    func isStreamHealthy() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return streamHealthy
+    }
+}
+
+private actor RelayStatusSyncKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "RelayStatusSyncKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=RelayStatusSyncKmpEngineDouble" }
+
+    private let initialInstances: [RelayInstanceInfo]
+    private var probeInstances: [RelayInstanceInfo]
+    private let cascadeId: String
+    private let summaryHub = StreamHub()
+    private let connectionHub = ConnectionStreamHub()
+    var probeCount: Int = 0
+
+    init(
+        initialInstances: [RelayInstanceInfo],
+        probeInstances: [RelayInstanceInfo],
+        cascadeId: String
+    ) {
+        self.initialInstances = initialInstances
+        self.probeInstances = probeInstances
+        self.cascadeId = cascadeId
+    }
+
+    nonisolated var reportedSummaryStreamHealthy: Bool? {
+        connectionHub.isStreamHealthy()
+    }
+
+    nonisolated func setReportedStreamHealthy(_ healthy: Bool) {
+        connectionHub.setStreamHealthy(healthy)
+    }
+
+    nonisolated func emitConnectionSnapshot(_ snapshot: KmpConnectionStateSnapshot) {
+        connectionHub.yield(snapshot)
+    }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 10, workspaces: [], summaries: [])
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        let primary = initialInstances.first(where: { $0.uuid == resolvedInstanceUuid })
+            ?? initialInstances.first
+            ?? RelayInstanceInfo(uuid: "host-default", name: hostName, status: .connected)
+        let summary = CascadeSummary(
+            cascadeId: cascadeId,
+            title: "Live status check",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .done,
+            stepCount: 2,
+            originInstanceUuid: primary.uuid,
+            originHostName: primary.name,
+            hasResolvedTitle: true
+        )
+        return BackendHandshakeResult(
+            latencyMs: 12,
+            workspaces: [],
+            summaries: [summary],
+            serverVersion: "2.36.0",
+            resolvedHostname: primary.name,
+            resolvedInstanceUuid: primary.uuid,
+            resolvedAuthUser: authUser ?? "0",
+            availableRelayInstances: initialInstances,
+            isSelectedHostOnline: primary.status.isReachable,
+            succeededInstanceUuids: initialInstances.filter(\.status.isReachable).map(\.uuid),
+            initialSyncCompleted: true
+        )
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        try await probeHostReachability(allowCrossHostFallback: allowCrossHostFallback, verifyEndToEnd: false)
+    }
+
+    func probeHostReachability(
+        allowCrossHostFallback: Bool,
+        verifyEndToEnd: Bool
+    ) async throws -> HostReachabilityProbeResult {
+        probeCount += 1
+        let active = probeInstances.first(where: \.status.isReachable) ?? probeInstances.first
+        return HostReachabilityProbeResult(
+            latencyMs: 14,
+            availableRelayInstances: probeInstances,
+            activeRelayInstance: active,
+            relayTopologyChanged: true,
+            relayMetadataChanged: false,
+            isSelectedHostOnline: active?.status.isReachable ?? false
+        )
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        KmpFederatedSyncResult(
+            workspaces: [],
+            summaries: [],
+            availableRelayInstances: probeInstances,
+            succeededInstanceUuids: probeInstances.filter(\.status.isReachable).map(\.uuid),
+            cloudSucceeded: true,
+            latencyMs: 14
+        )
+    }
+
+    func syncSteps(
+        cascadeId: String,
+        knownStepCount: Int,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> [CascadeStep] {
+        [
+            CascadeStep(
+                stepIndex: 0,
+                cascadeId: cascadeId,
+                type: .userInput,
+                status: .done,
+                userInput: UserInputPayload(text: "Check host status")
+            ),
+            CascadeStep(
+                stepIndex: 1,
+                cascadeId: cascadeId,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(response: "Hosts synced")
+            )
+        ]
+    }
+
+    func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> String {
+        cascadeId
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool
+    ) async throws -> KmpSendMessageResult {
+        KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+
+    func resolveWaitingInteraction(
+        step: CascadeStep,
+        decision: InteractionDecision,
+        workspaceUri: String?,
+        instanceUuidOverride: String?
+    ) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
+
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { summaryHub.makeStream() }
+    nonisolated func connectionUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot> { connectionHub.makeStream() }
     nonisolated func onBackground() {}
     func onForeground() async {}
     func disconnectAndClearCredentials() async {}

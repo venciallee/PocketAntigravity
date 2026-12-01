@@ -277,13 +277,20 @@ extension AntigravitySessionStore {
                     }
                     let isLowPower = self.isLowPowerModeEnabled
                     if self.isLiveBackendConnected && self.activeHost.isOnline {
-                        let heartbeatInterval = ConnectionPowerPolicy.onlineHeartbeatInterval(
-                            channel: self.activeHost.channel,
-                            isLowPowerMode: isLowPower,
-                            isExpensiveNetwork: self.isNetworkExpensiveOrConstrained,
-                            isStreamHealthy: self.isSummaryStreamHealthy
-                        )
-                        let elapsedSinceActivity = Date().timeIntervalSince(self.lastBackendActivityAt)
+                        let isRelay = (self.activeHost.channel == .cloudRelay)
+                        let heartbeatInterval = isRelay
+                            ? ConnectionPowerPolicy.relayTopologyHeartbeatInterval(
+                                isLowPowerMode: isLowPower,
+                                isExpensiveNetwork: self.isNetworkExpensiveOrConstrained
+                            )
+                            : ConnectionPowerPolicy.onlineHeartbeatInterval(
+                                channel: self.activeHost.channel,
+                                isLowPowerMode: isLowPower,
+                                isExpensiveNetwork: self.isNetworkExpensiveOrConstrained,
+                                isStreamHealthy: self.isSummaryStreamHealthy
+                            )
+                        let referenceActivity = isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt
+                        let elapsedSinceActivity = Date().timeIntervalSince(referenceActivity)
                         return max(2.0, heartbeatInterval - elapsedSinceActivity)
                     } else {
                         let attempt = self.reconnectAttemptCount
@@ -314,21 +321,28 @@ extension AntigravitySessionStore {
 
                 if self.isLiveBackendConnected && self.activeHost.isOnline {
                     let streamHealthy = self.isSummaryStreamHealthy
-                    let heartbeatInterval = ConnectionPowerPolicy.onlineHeartbeatInterval(
-                        channel: self.activeHost.channel,
-                        isLowPowerMode: self.isLowPowerModeEnabled,
-                        isExpensiveNetwork: self.isNetworkExpensiveOrConstrained,
-                        isStreamHealthy: streamHealthy
-                    )
+                    let isRelay = (self.activeHost.channel == .cloudRelay)
+                    let heartbeatInterval = isRelay
+                        ? ConnectionPowerPolicy.relayTopologyHeartbeatInterval(
+                            isLowPowerMode: self.isLowPowerModeEnabled,
+                            isExpensiveNetwork: self.isNetworkExpensiveOrConstrained
+                        )
+                        : ConnectionPowerPolicy.onlineHeartbeatInterval(
+                            channel: self.activeHost.channel,
+                            isLowPowerMode: self.isLowPowerModeEnabled,
+                            isExpensiveNetwork: self.isNetworkExpensiveOrConstrained,
+                            isStreamHealthy: streamHealthy
+                        )
                     let fullSyncInterval = ConnectionPowerPolicy.onlineFullSyncInterval(
                         channel: self.activeHost.channel,
                         isLowPowerMode: self.isLowPowerModeEnabled
                     )
                     let needsFullSync = Date().timeIntervalSince(self.lastFullSyncAt) >= fullSyncInterval
                         || !streamHealthy
-                    let refreshedElapsed = Date().timeIntervalSince(self.lastBackendActivityAt)
+                    let referenceActivity = isRelay ? self.lastRelayTopologyProbeAt : self.lastBackendActivityAt
+                    let refreshedElapsed = Date().timeIntervalSince(referenceActivity)
 
-                    // Skip redundant heartbeat if push events or user RPCs already proved liveness recently
+                    // Skip redundant heartbeat if topology probe (Relay) or push/RPC activity (LAN) already proved freshness recently
                     if refreshedElapsed < heartbeatInterval * 0.8 && !needsFullSync {
                         continue
                     }
@@ -380,6 +394,7 @@ extension AntigravitySessionStore {
         persistKeychainIfChanged: Bool = true
     ) {
         guard !relayInstances.isEmpty else { return }
+        lastRelayTopologyProbeAt = Date()
         let previousActiveId = activeHost.instanceId
         let previousActiveHostname = activeHost.hostname
         availableRelayInstances = relayInstances
@@ -738,6 +753,8 @@ extension AntigravitySessionStore {
                 if kmpEngine != nil {
                     if kmpSummaryStreamTask == nil {
                         startKmpSummarySubscriptionIfNeeded()
+                    } else if kmpConnectionStreamTask == nil {
+                        startKmpConnectionSubscriptionIfNeeded()
                     }
                 } else {
                     let missingLocalStream: Bool = {
@@ -1612,7 +1629,7 @@ extension AntigravitySessionStore {
                         break
                     }
                     let liveRelaySnapshot: (instances: [RelayInstanceInfo], active: RelayInstanceInfo?)? =
-                        (self.activeHost.channel == .cloudRelay && clientRef != nil)
+                        (self.activeHost.channel == .cloudRelay && self.kmpEngine == nil && clientRef != nil)
                             ? await clientRef?.currentRelayInstancesSnapshot()
                             : nil
                     guard !Task.isCancelled, !self.isNetworkingSuspended else { return }
