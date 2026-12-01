@@ -139,6 +139,7 @@ extension AntigravitySessionStore {
         transform(&updated)
         guard updated != displayOptions else { return }
         displayOptions = updated
+        kmpEngine?.setAutoPinOnMessage(updated.autoPinOnMessage)
         hasModifiedDisplayOptionsInSession = true
         guard !isVerificationMode else { return }
         let opts = displayOptions
@@ -150,6 +151,7 @@ extension AntigravitySessionStore {
 
     public func resetDisplayOptions() {
         displayOptions = AgentDisplayOptions()
+        kmpEngine?.setAutoPinOnMessage(displayOptions.autoPinOnMessage)
         hasModifiedDisplayOptionsInSession = true
         guard !isVerificationMode else { return }
         let opts = displayOptions
@@ -582,6 +584,7 @@ extension AntigravitySessionStore {
         if !isVerificationMode, !hasModifiedDisplayOptionsInSession,
            let savedDisplayOptions = await projectionStore.loadDisplayOptions() {
             displayOptions = savedDisplayOptions
+            kmpEngine?.setAutoPinOnMessage(savedDisplayOptions.autoPinOnMessage)
         }
         if let quota = await projectionStore.loadUsageQuota() {
             usageQuota = quota

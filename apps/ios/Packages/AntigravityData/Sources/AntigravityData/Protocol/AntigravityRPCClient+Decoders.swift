@@ -1027,7 +1027,8 @@ extension AntigravityRPCClient {
         cascadeId: String,
         value: JSONValue,
         now: Date = Date(),
-        forceCloud: Bool = false
+        forceCloud: Bool = false,
+        authoritativeAnnotations: Bool = false
     ) -> CascadeSummary? {
         guard let obj = value.objectValue else { return nil }
         let annotations = obj["annotations"]?.objectValue ?? obj["conversationAnnotations"]?.objectValue
@@ -1285,6 +1286,11 @@ extension AntigravityRPCClient {
             explicitSubtitle: explicitSubtitle
         )
 
+        let hasAuthoritativeAnnotations = authoritativeAnnotations
+            || annotations != nil
+            || obj["isPinned"] != nil
+            || obj["isArchived"] != nil
+
         return CascadeSummary(
             cascadeId: cascadeId,
             title: title,
@@ -1305,7 +1311,8 @@ extension AntigravityRPCClient {
             cloudProjectId: cloudProjectId,
             originHostName: isCloud ? "Antigravity" : nil,
             lastUserViewTime: lastViewedDate,
-            hasResolvedTitle: hasResolvedTitle
+            hasResolvedTitle: hasResolvedTitle,
+            hasAuthoritativeAnnotations: hasAuthoritativeAnnotations
         )
     }
 

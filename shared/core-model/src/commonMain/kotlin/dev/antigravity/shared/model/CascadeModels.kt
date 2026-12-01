@@ -1,6 +1,7 @@
 package dev.antigravity.shared.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * Maps to `exa.cortex_pb.CortexStepStatus` (binary field 4 on `gemini_coder.Step`).
@@ -641,6 +642,7 @@ public data class CascadeSummary(
     public val originHostName: String? = null,
     public val lastUserViewTimeEpochMs: Long? = null,
     public val hasResolvedTitle: Boolean = !CascadeSummaryTitleResolver.isPlaceholderTitle(title),
+    @Transient public val hasAuthoritativeAnnotations: Boolean = false,
 ) {
     public val id: String get() = cascadeId
 

@@ -217,12 +217,32 @@ public protocol AntigravityKmpEnginePort: Sendable {
     /// Marks a Pull Request as opened externally so foreground return forces a fresh status check.
     func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo)
 
+    /// Indicates whether the KMP engine natively synchronizes conversation pin state to Cloud/Desktop.
+    var supportsNativePinSync: Bool { get }
+
+    /// Synchronizes `autoPinOnMessage` preference into the shared KMP coordinator.
+    func setAutoPinOnMessage(_ enabled: Bool)
+
+    /// Updates and synchronizes conversation pin state via the shared KMP coordinator.
+    func pinConversation(
+        cascadeId: String,
+        isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
 
 public extension AntigravityKmpEnginePort {
     var lastHandshakeDiagnostic: String { "" }
+    var supportsNativePinSync: Bool { false }
+    func setAutoPinOnMessage(_ enabled: Bool) {}
+    func pinConversation(
+        cascadeId: String,
+        isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
     func fetchUserDisplayName() async -> String? { nil }
     func resolveGitHubPullRequests(
         _ pullRequests: [GitHubPullRequestInfo],

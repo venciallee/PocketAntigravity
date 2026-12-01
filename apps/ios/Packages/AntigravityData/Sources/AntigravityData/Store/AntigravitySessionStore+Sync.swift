@@ -884,8 +884,17 @@ extension AntigravitySessionStore {
                         merged.isCloud = true
                         merged.originHostName = "Antigravity"
                     }
-                    merged.isPinned = existing.isPinned || decoded.isPinned
-                    merged.isArchived = existing.isArchived || decoded.isArchived
+                    merged.isPinned = resolveMergedPinState(
+                        cascadeId: cid,
+                        existingPinned: existing.isPinned,
+                        incoming: decoded,
+                        now: now
+                    )
+                    merged.isArchived = resolveMergedArchiveState(
+                        existingArchived: existing.isArchived,
+                        incoming: decoded
+                    )
+                    merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || decoded.hasAuthoritativeAnnotations
                     merged.stepCount = max(prevStepCount, decoded.stepCount)
                     merged.currentStepIndex = max(1, merged.stepCount)
                     merged.totalSteps = max(1, merged.stepCount)

@@ -165,7 +165,8 @@ enum KmpModelConverters {
             originInstanceUuid: kmp.originInstanceUuid,
             originHostName: kmp.originHostName,
             lastUserViewTime: lastViewed,
-            hasResolvedTitle: kmp.hasResolvedTitle
+            hasResolvedTitle: kmp.hasResolvedTitle,
+            hasAuthoritativeAnnotations: kmp.hasAuthoritativeAnnotations
         )
     }
 

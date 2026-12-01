@@ -431,6 +431,28 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         coordinator.markPullRequestOpenedExternally(pr: KmpModelConverters.toKmpPullRequest(pullRequest))
     }
 
+    public var supportsNativePinSync: Bool { true }
+
+    public func setAutoPinOnMessage(_ enabled: Bool) {
+        coordinator.setAutoPinOnMessage(enabled: enabled)
+    }
+
+    public func pinConversation(
+        cascadeId: String,
+        isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.setConversationPinned(
+                cascadeId: cascadeId,
+                isPinned: isPinned,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var lastHandshakeDiagnostic: String {
         coordinator.lastHandshakeDiagnostic()
     }

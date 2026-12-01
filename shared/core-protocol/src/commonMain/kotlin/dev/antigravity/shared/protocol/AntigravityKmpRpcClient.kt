@@ -2601,6 +2601,7 @@ public class AntigravityKmpRpcClient(
                     nowEpochMs = nowMs,
                     originInstanceUuid = effectiveUuid,
                     originHostName = effectiveHost,
+                    authoritativeAnnotations = true,
                 )
             }.sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
         }
@@ -2615,6 +2616,7 @@ public class AntigravityKmpRpcClient(
                 nowEpochMs = nowMs,
                 originInstanceUuid = effectiveUuid,
                 originHostName = effectiveHost,
+                authoritativeAnnotations = true,
             )
         }.sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
     }
@@ -3075,6 +3077,18 @@ public class AntigravityKmpRpcClient(
         val resolvedHasTitle = existing.hasResolvedTitle || resolvedIncoming.hasResolvedTitle
         val preferIncomingProj = resolvedIncoming.projectSlug.isNotBlank() &&
             !resolvedIncoming.projectSlug.equals(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, ignoreCase = true)
+        val resolvedPinned = when {
+            resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.isPinned
+            existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.isPinned
+            resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isPinned
+            else -> existing.isPinned || resolvedIncoming.isPinned
+        }
+        val resolvedArchived = when {
+            resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.isArchived
+            existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.isArchived
+            resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isArchived
+            else -> existing.isArchived || resolvedIncoming.isArchived
+        }
         map[existingKey] = base.copy(
             cascadeId = existingKey,
             title = resolvedTitle,
@@ -3084,10 +3098,11 @@ public class AntigravityKmpRpcClient(
             stepCount = maxOf(existing.stepCount, resolvedIncoming.stepCount),
             totalSteps = maxOf(existing.totalSteps, resolvedIncoming.totalSteps),
             updatedAtEpochMs = maxOf(existing.updatedAtEpochMs, resolvedIncoming.updatedAtEpochMs),
-            isPinned = existing.isPinned || resolvedIncoming.isPinned,
-            isArchived = existing.isArchived || resolvedIncoming.isArchived,
+            isPinned = resolvedPinned,
+            isArchived = resolvedArchived,
             isCloud = existing.isCloud || resolvedIncoming.isCloud,
             cloudProjectId = resolvedIncoming.cloudProjectId ?: existing.cloudProjectId,
+            hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolvedIncoming.hasAuthoritativeAnnotations,
         )
     }
 
@@ -3181,6 +3196,7 @@ public class AntigravityKmpRpcClient(
                     forceCloud = true,
                     originInstanceUuid = instanceUuidOverride,
                     originHostName = "Antigravity",
+                    authoritativeAnnotations = true,
                 )
             }
         }
@@ -3195,6 +3211,7 @@ public class AntigravityKmpRpcClient(
                 forceCloud = true,
                 originInstanceUuid = instanceUuidOverride,
                 originHostName = "Antigravity",
+                authoritativeAnnotations = true,
             )
         }
     }
