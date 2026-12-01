@@ -5488,20 +5488,20 @@ final class AntigravityCompatibilityTests: XCTestCase {
     }
 
     func testDirectCloudEnsureEnvironmentPollsUntilConnectedPreconditionRecoveryAndErrorDetails() async throws {
-        func pbLen(_ field: Int, _ payload: Data) -> Data {
+        @Sendable func pbLen(_ field: Int, _ payload: Data) -> Data {
             var out = Data()
             out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
             out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
             out.append(payload)
             return out
         }
-        func pbVarint(_ field: Int, _ value: Int) -> Data {
+        @Sendable func pbVarint(_ field: Int, _ value: Int) -> Data {
             var out = Data()
             out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
             out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, value))))
             return out
         }
-        func pbStr(_ field: Int, _ value: String) -> Data { pbLen(field, Data(value.utf8)) }
+        @Sendable func pbStr(_ field: Int, _ value: String) -> Data { pbLen(field, Data(value.utf8)) }
 
         // 1. google.rpc.Status ErrorInfo & PreconditionFailure detail extraction
         let errInfoAny = pbStr(1, "type.googleapis.com/google.rpc.ErrorInfo")
