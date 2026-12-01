@@ -660,6 +660,7 @@ class AndroidInteractiveE2eTest {
             coordinator.settingsStore.state.value.appearance.queuedMessageDeliveryStrategy,
         )
         composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -673,6 +674,7 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-welcome-scan-qr").performClick()
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()

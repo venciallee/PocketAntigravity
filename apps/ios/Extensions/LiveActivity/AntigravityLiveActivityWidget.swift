@@ -242,6 +242,14 @@ public struct AntigravityLiveActivityWidget: Widget {
             .widgetURL(URL(string: "agpocket://cascade/\(context.attributes.cascadeId)"))
         } dynamicIsland: { context in
             let isZh = LiveActivityLocale.isChinese
+            let focusCascadeId = context.state.focusCascadeId ?? context.attributes.cascadeId
+            let focusTitle = context.state.focusTitle ?? context.attributes.cascadeTitle
+            let runningTint = context.state.hasCompletedAndActiveBatch
+                ? LiveActivityPalette.emeraldDone
+                : LiveActivityPalette.periwinkle
+            let ringProgress: Double? = context.state.hasDeterminateProgress
+                ? context.state.ringProgressFraction
+                : nil
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     if context.state.phase == .waitingApproval {
@@ -264,8 +272,8 @@ public struct AntigravityLiveActivityWidget: Widget {
                         }
                     } else {
                         AntigravityProgressRingGlyph(
-                            progress: context.state.ringProgressFraction,
-                            tint: LiveActivityPalette.periwinkle,
+                            progress: ringProgress,
+                            tint: runningTint,
                             size: 26
                         )
                     }
@@ -290,12 +298,12 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(LiveActivityPalette.warmAmber)
                                 .lineLimit(1)
-                            Text("\(context.attributes.cascadeTitle) · \(context.state.expandedProgressSubtitle(isChinese: isZh))")
+                            Text("\(focusTitle) · \(context.state.expandedProgressSubtitle(isChinese: isZh))")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.white.opacity(0.65))
                                 .lineLimit(1)
                         } else {
-                            Text(context.attributes.cascadeTitle)
+                            Text(focusTitle)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
@@ -344,7 +352,7 @@ public struct AntigravityLiveActivityWidget: Widget {
 
                                 HStack(spacing: 8) {
                                     Button(intent: DenyWaitingStepIntent(
-                                        cascadeId: context.attributes.cascadeId,
+                                        cascadeId: focusCascadeId,
                                         stepIndex: context.state.currentStepIndex
                                     )) {
                                         Text(LiveActivityLocale.t("Deny", "拒绝"))
@@ -357,7 +365,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     .buttonStyle(.plain)
 
                                     Button(intent: ApproveWaitingStepIntent(
-                                        cascadeId: context.attributes.cascadeId,
+                                        cascadeId: focusCascadeId,
                                         stepIndex: context.state.currentStepIndex
                                     )) {
                                         HStack(spacing: 5) {
@@ -376,14 +384,12 @@ public struct AntigravityLiveActivityWidget: Widget {
                             }
                         } else {
                             VStack(alignment: .leading, spacing: 10) {
-                                Text(context.state.activeToolAction.isEmpty
-                                    ? LiveActivityLocale.t("Tap to review and confirm", "点击进入查看并确认")
-                                    : context.state.activeToolAction)
+                                Text(context.state.localizedToolAction(isChinese: isZh))
                                     .font(.system(size: 12))
                                     .foregroundStyle(.white.opacity(0.88))
                                     .lineLimit(2)
 
-                                Link(destination: URL(string: "agpocket://cascade/\(context.attributes.cascadeId)")!) {
+                                Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Review & Confirm", "进入确认"))
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -395,27 +401,33 @@ public struct AntigravityLiveActivityWidget: Widget {
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(context.state.activeToolAction)
+                            Text(context.state.localizedToolAction(isChinese: isZh))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(Color.white.opacity(0.8))
                                 .lineLimit(1)
 
-                            HStack(spacing: 4) {
-                                ForEach(0..<context.state.displaySegmentCount, id: \.self) { idx in
-                                    Capsule()
-                                        .fill(
-                                            idx < context.state.displayFilledSegments
-                                                ? ((context.state.phase == .completed || context.state.hasCompletedAndActiveBatch)
-                                                    ? LiveActivityPalette.emeraldDone
-                                                    : LiveActivityPalette.periwinkle)
-                                                : Color.white.opacity(0.16)
-                                        )
-                                        .frame(height: 3.5)
+                            if context.state.hasDeterminateProgress {
+                                HStack(spacing: 4) {
+                                    ForEach(0..<context.state.displaySegmentCount, id: \.self) { idx in
+                                        Capsule()
+                                            .fill(
+                                                idx < context.state.displayFilledSegments
+                                                    ? ((context.state.phase == .completed || context.state.hasCompletedAndActiveBatch)
+                                                        ? LiveActivityPalette.emeraldDone
+                                                        : LiveActivityPalette.periwinkle)
+                                                    : Color.white.opacity(0.16)
+                                            )
+                                            .frame(height: 3.5)
+                                    }
                                 }
+                            } else {
+                                Capsule()
+                                    .fill(LiveActivityPalette.periwinkle.opacity(0.32))
+                                    .frame(height: 3.5)
                             }
 
                             if context.state.phase == .completed {
-                                Link(destination: URL(string: "agpocket://cascade/\(context.attributes.cascadeId)")!) {
+                                Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Open Result", "查看结果"))
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -425,7 +437,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                 }
                             } else {
                                 HStack(spacing: 8) {
-                                    Button(intent: StopCascadeTurnIntent(cascadeId: context.attributes.cascadeId)) {
+                                    Button(intent: StopCascadeTurnIntent(cascadeId: focusCascadeId)) {
                                         Text(LiveActivityLocale.t("Stop", "停止"))
                                             .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(.white)
@@ -435,7 +447,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     }
                                     .buttonStyle(.plain)
 
-                                    Link(destination: URL(string: "agpocket://cascade/\(context.attributes.cascadeId)")!) {
+                                    Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
                                         Text(LiveActivityLocale.t("Open", "进入"))
                                             .font(.system(size: 13, weight: .bold))
                                             .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -452,8 +464,8 @@ public struct AntigravityLiveActivityWidget: Widget {
                 switch context.state.phase {
                 case .running:
                     AntigravityProgressRingGlyph(
-                        progress: context.state.ringProgressFraction,
-                        tint: LiveActivityPalette.periwinkle,
+                        progress: ringProgress,
+                        tint: runningTint,
                         size: 18
                     )
                     .padding(.leading, 2)
@@ -462,9 +474,9 @@ public struct AntigravityLiveActivityWidget: Widget {
                         Circle()
                             .fill(LiveActivityPalette.warmAmber.opacity(0.24))
                             .frame(width: 18, height: 18)
-                        Circle()
-                            .fill(LiveActivityPalette.warmAmber)
-                            .frame(width: 8, height: 8)
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(LiveActivityPalette.warmAmber)
                     }
                     .padding(.leading, 2)
                 case .completed:
@@ -481,58 +493,26 @@ public struct AntigravityLiveActivityWidget: Widget {
             } compactTrailing: {
                 switch context.state.phase {
                 case .waitingApproval:
-                    let label = context.state.effectiveWaitingCount > 1
-                        ? LiveActivityLocale.t("\(context.state.effectiveWaitingCount) Approve", "待确认\(context.state.effectiveWaitingCount)")
-                        : LiveActivityLocale.t("Approve", "待确认")
-                    Text(label)
+                    Text(context.state.compactTrailingText(isChinese: isZh) ?? LiveActivityLocale.t("Approve", "待确认"))
                         .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
                         .foregroundStyle(LiveActivityPalette.warmAmber)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .padding(.trailing, 2)
                 case .running:
-                    if context.state.effectiveCompletedCount > 0 {
-                        // Show both completed count (emerald ✓) and in-progress count (periwinkle •)
-                        HStack(spacing: 4) {
-                            HStack(spacing: 1.5) {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 8, weight: .bold))
-                                Text("\(context.state.effectiveCompletedCount)")
-                            }
-                            .foregroundStyle(LiveActivityPalette.emeraldDone)
-
-                            HStack(spacing: 2) {
-                                Circle()
-                                    .fill(LiveActivityPalette.periwinkle)
-                                    .frame(width: 5, height: 5)
-                                Text("\(context.state.effectiveRunningCount)")
-                            }
-                            .foregroundStyle(LiveActivityPalette.periwinkle)
-                        }
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .padding(.trailing, 2)
-                    } else if context.state.hasDeterminateTotal {
-                        Text("\(context.state.currentStepIndex)/\(context.state.totalSteps)")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(LiveActivityPalette.periwinkle)
+                    if let label = context.state.compactTrailingText(isChinese: isZh) {
+                        Text(label)
+                            .font(
+                                context.state.hasDeterminateTotal && !context.state.hasCompletedAndActiveBatch
+                                    ? .system(size: 12, weight: .semibold, design: .monospaced)
+                                    : .system(size: 11.5, weight: .semibold, design: .rounded)
+                            )
+                            .monospacedDigit()
+                            .foregroundStyle(runningTint)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .padding(.trailing, 2)
-                    } else if context.state.effectiveRunningCount > 1 {
-                        HStack(spacing: 2.5) {
-                            Circle()
-                                .fill(LiveActivityPalette.periwinkle)
-                                .frame(width: 5.5, height: 5.5)
-                            Text("\(context.state.effectiveRunningCount)")
-                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                        }
-                        .foregroundStyle(LiveActivityPalette.periwinkle)
-                        .lineLimit(1)
-                        .padding(.trailing, 2)
                     } else if let startedAt = context.state.startedAt {
                         Text(startedAt, style: .timer)
                             .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
@@ -544,30 +524,21 @@ public struct AntigravityLiveActivityWidget: Widget {
                             .minimumScaleFactor(0.75)
                             .padding(.trailing, 2)
                     } else {
-                        Text(context.state.formattedElapsed)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        Text(LiveActivityLocale.t("Running", "运行中"))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(LiveActivityPalette.periwinkle)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                             .padding(.trailing, 2)
                     }
                 case .completed:
-                    if context.state.effectiveCompletedCount > 1 {
-                        HStack(spacing: 1.5) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 8.5, weight: .bold))
-                            Text("\(context.state.effectiveCompletedCount)")
-                        }
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(LiveActivityPalette.emeraldDone)
-                        .lineLimit(1)
-                        .padding(.trailing, 2)
-                    } else if context.state.additions == 0 && context.state.deletions == 0 {
-                        Text(LiveActivityLocale.t("Done", "已完成"))
-                            .font(.system(size: 11.5, weight: .semibold))
+                    if let label = context.state.compactTrailingText(isChinese: isZh) {
+                        Text(label)
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
                             .foregroundStyle(LiveActivityPalette.emeraldDone)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                             .padding(.trailing, 2)
                     } else {
                         HStack(spacing: 3) {
@@ -583,24 +554,43 @@ public struct AntigravityLiveActivityWidget: Widget {
                     }
                 }
             } minimal: {
-                AntigravityProgressRingGlyph(
-                    progress: context.state.ringProgressFraction,
-                    tint: context.state.phase == .waitingApproval
-                        ? LiveActivityPalette.warmAmber
-                        : (context.state.phase == .completed
-                            ? LiveActivityPalette.emeraldDone
-                            : LiveActivityPalette.periwinkle),
-                    size: 18
-                )
-                .padding(1)
+                switch context.state.phase {
+                case .waitingApproval:
+                    ZStack {
+                        Circle()
+                            .fill(LiveActivityPalette.warmAmber.opacity(0.24))
+                            .frame(width: 18, height: 18)
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(LiveActivityPalette.warmAmber)
+                    }
+                    .padding(1)
+                case .completed:
+                    ZStack {
+                        Circle()
+                            .fill(LiveActivityPalette.emeraldDone.opacity(0.2))
+                            .frame(width: 18, height: 18)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(LiveActivityPalette.emeraldDone)
+                    }
+                    .padding(1)
+                case .running:
+                    AntigravityProgressRingGlyph(
+                        progress: ringProgress,
+                        tint: runningTint,
+                        size: 18
+                    )
+                    .padding(1)
+                }
             }
-            .widgetURL(URL(string: "agpocket://cascade/\(context.attributes.cascadeId)"))
+            .widgetURL(URL(string: "agpocket://cascade/\(focusCascadeId)"))
             .keylineTint(
                 context.state.phase == .waitingApproval
                     ? LiveActivityPalette.warmAmber
                     : (context.state.phase == .completed
                         ? LiveActivityPalette.emeraldDone
-                        : LiveActivityPalette.periwinkle)
+                        : runningTint)
             )
         }
     }
@@ -623,11 +613,11 @@ public struct AntigravityLiveActivityView: View {
 
     public var body: some View {
         let isZh = LiveActivityLocale.isChinese
+        let focusTitle = state.focusTitle ?? attributes.cascadeTitle
+        let focusCascadeId = state.focusCascadeId ?? attributes.cascadeId
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "eye")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                AntigravityPromptGlyph(tint: AntigravityTheme.inkSecondary, size: 11)
                 Text(state.portfolioSummaryLabel(isChinese: isZh) ?? "\(attributes.workspaceName) · \(attributes.hostName)")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
@@ -657,7 +647,7 @@ public struct AntigravityLiveActivityView: View {
                     .frame(width: 8, height: 8)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(attributes.cascadeTitle)
+                    Text(focusTitle)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(1)
@@ -684,7 +674,7 @@ public struct AntigravityLiveActivityView: View {
                 if state.phase == .waitingApproval {
                     if state.pendingApprovalCommand != nil {
                         Button(intent: ApproveWaitingStepIntent(
-                            cascadeId: attributes.cascadeId,
+                            cascadeId: focusCascadeId,
                             stepIndex: state.currentStepIndex
                         )) {
                             Text(LiveActivityLocale.t("Review", "确认"))
@@ -697,7 +687,7 @@ public struct AntigravityLiveActivityView: View {
                         }
                         .buttonStyle(.plain)
                     } else {
-                        Link(destination: URL(string: "agpocket://cascade/\(attributes.cascadeId)")!) {
+                        Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
                             Text(LiveActivityLocale.t("Review", "确认"))
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(AntigravityTheme.inkOnAmberCTA)
@@ -715,10 +705,41 @@ public struct AntigravityLiveActivityView: View {
     }
 }
 
-// MARK: - Progress Ring Glyph
+// MARK: - Brand Prompt Glyph (`>_`) & Progress Ring Glyph
 
+/// Crisp vector `>_` prompt glyph matching PocketAntigravity's app icon.
+private struct AntigravityPromptGlyph: View {
+    let tint: Color
+    let size: CGFloat
+
+    var body: some View {
+        Path { path in
+            let w = size
+            let h = size
+            // `>` chevron
+            path.move(to: CGPoint(x: w * 0.14, y: h * 0.24))
+            path.addLine(to: CGPoint(x: w * 0.46, y: h * 0.50))
+            path.addLine(to: CGPoint(x: w * 0.14, y: h * 0.76))
+            // `_` prompt cursor
+            path.move(to: CGPoint(x: w * 0.54, y: h * 0.76))
+            path.addLine(to: CGPoint(x: w * 0.88, y: h * 0.76))
+        }
+        .stroke(
+            tint,
+            style: StrokeStyle(
+                lineWidth: max(1.25, size * 0.16),
+                lineCap: .round,
+                lineJoin: .round
+            )
+        )
+        .frame(width: size, height: size)
+    }
+}
+
+/// Brand badge for Dynamic Island: renders a real progress arc when `progress` is determinate,
+/// or a clean tinted `>_` brand badge when execution is open-ended (never fabricating a partial arc).
 private struct AntigravityProgressRingGlyph: View {
-    let progress: Double
+    let progress: Double?
     let tint: Color
     let size: CGFloat
 
@@ -729,19 +750,23 @@ private struct AntigravityProgressRingGlyph: View {
     var body: some View {
         let strokeInset = lineWidth / 2
         ZStack {
-            Circle()
-                .stroke(tint.opacity(0.22), lineWidth: lineWidth)
-                .padding(strokeInset)
-            Circle()
-                .trim(from: 0, to: min(1.0, max(0.08, progress)))
-                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .padding(strokeInset)
-            Image(systemName: "eye")
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: size * 0.46, height: size * 0.46)
-                .foregroundStyle(tint)
+            if let progress {
+                Circle()
+                    .stroke(tint.opacity(0.22), lineWidth: lineWidth)
+                    .padding(strokeInset)
+                Circle()
+                    .trim(from: 0, to: min(1.0, max(0.08, progress)))
+                    .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .padding(strokeInset)
+            } else {
+                Circle()
+                    .fill(tint.opacity(0.18))
+                Circle()
+                    .stroke(tint.opacity(0.72), lineWidth: max(1.2, lineWidth * 0.78))
+                    .padding(strokeInset)
+            }
+            AntigravityPromptGlyph(tint: tint, size: size * 0.50)
         }
         .frame(width: size, height: size)
     }
@@ -907,9 +932,9 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                         Circle()
                             .fill(LiveActivityPalette.warmAmber.opacity(0.25))
                             .frame(width: 17, height: 17)
-                        Circle()
-                            .fill(LiveActivityPalette.warmAmber)
-                            .frame(width: 7.5, height: 7.5)
+                        Image(systemName: "exclamationmark")
+                            .font(.system(size: 9.5, weight: .heavy))
+                            .foregroundStyle(LiveActivityPalette.warmAmber)
                     }
                     Spacer()
                     Text("Approve")
@@ -1036,9 +1061,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
                             Circle()
                                 .fill(LiveActivityPalette.periwinkle.opacity(0.18))
                                 .frame(width: 24, height: 24)
-                            Image(systemName: "eye")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(LiveActivityPalette.periwinkle)
+                            AntigravityPromptGlyph(tint: LiveActivityPalette.periwinkle, size: 11.5)
                         }
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Add rate limiter to /transfers")
@@ -1212,9 +1235,7 @@ public struct AntigravityLiveActivitySpecShowcaseView: View {
 
                 VStack(alignment: .leading, spacing: compactMode ? 6 : 8) {
                     HStack(spacing: 5) {
-                        Image(systemName: "eye")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.6))
+                        AntigravityPromptGlyph(tint: Color.white.opacity(0.6), size: 10)
                         Text("Agents · 2 running · 1 needs you")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Color.white.opacity(0.65))

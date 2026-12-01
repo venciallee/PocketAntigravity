@@ -1107,7 +1107,7 @@ public struct RemotePairingViewController: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text("AG Pocket")
+                            Text("Pocket AGY")
                                 .font(.system(size: 15.5, weight: .semibold))
                                 .foregroundStyle(AntigravityTheme.textPrimary)
                             Text(appVersionLabel)
@@ -1132,7 +1132,7 @@ public struct RemotePairingViewController: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.textPrimary)
 
-                    Text("AG Pocket is an independent, unofficial third-party companion client and is not affiliated with, endorsed by, or sponsored by Google LLC. \"Google\" and \"Antigravity\" are trademarks of Google LLC, referenced solely to describe compatibility with user-hosted Antigravity Desktop and Cloud instances.")
+                    Text("Pocket AGY is an independent, unofficial third-party companion client and is not affiliated with, endorsed by, or sponsored by Google LLC. \"Google\" and \"Antigravity\" are trademarks of Google LLC, referenced solely to describe compatibility with user-hosted Antigravity Desktop and Cloud instances.")
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(AntigravityTheme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
