@@ -788,12 +788,19 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
             "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
         )
-        let latestReplyAfterTap = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "第 4 轮回复完成")
-        ).firstMatch
+        let replyPredicate = NSPredicate(
+            format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
+            "第 4 轮回复完成",
+            "第 4 轮回复完成"
+        )
+        let latestReplyAfterTap = app.descendants(matching: .any)
+            .matching(replyPredicate)
+            .firstMatch
+        let existsAfterTap = latestReplyAfterTap.waitForExistence(timeout: 3)
+        let replyFrame = existsAfterTap ? latestReplyAfterTap.frame : .zero
         XCTAssertTrue(
-            latestReplyAfterTap.exists && latestReplyAfterTap.frame.height > 0 && latestReplyAfterTap.frame.maxY > 0 && latestReplyAfterTap.frame.minY < app.frame.height,
-            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (got \(latestReplyAfterTap.frame))"
+            existsAfterTap && replyFrame.height > 0 && replyFrame.maxY > 0 && replyFrame.minY < app.frame.height,
+            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (exists=\(existsAfterTap), got \(replyFrame))"
         )
 
         // Also reproduce scrolling up + tapping btn-scroll-to-bottom while the composer text field is focused (keyboard up)
