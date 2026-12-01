@@ -5234,19 +5234,21 @@ final class AntigravityProtocolTests: XCTestCase {
             ProjectWorkspace(
                 id: "cloud:venciallee/PocketAntigravity",
                 name: "venciallee/PocketAntigravity",
+                pathDisplay: "cloud://venciallee/PocketAntigravity",
                 workspaceUri: "cloud://venciallee/PocketAntigravity",
-                activeBranch: "main",
-                hostName: "Antigravity",
                 runtime: .cloud,
+                hostName: "Antigravity",
+                activeBranch: "main",
                 cloudProjectId: "venciallee/PocketAntigravity"
             ),
             ProjectWorkspace(
                 id: "local-repo",
                 name: "local-repo",
+                pathDisplay: "/Users/test/local-repo",
                 workspaceUri: "file:///Users/test/local-repo",
-                activeBranch: "main",
+                runtime: .macBookPro,
                 hostName: "MacBook Pro",
-                runtime: .localHost,
+                activeBranch: "main",
                 originInstanceUuid: "relay-host-new-chat-guard"
             )
         ]
