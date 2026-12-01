@@ -638,140 +638,140 @@ class ExtendedDomainStoresTest {
 
     @Test
     fun displayOptionsPersistsAcrossStoreInstancesAndAutoPinSyncsToBackendWithRemoteUnpin() = runTest {
-        val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
-        val store1 = WorkspaceAndAutomationStore(preferencesStore = prefs)
-        assertFalse(store1.state.value.displayOptions.autoPinOnMessage)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+            val store1 = WorkspaceAndAutomationStore(preferencesStore = prefs)
+            assertFalse(store1.state.value.displayOptions.autoPinOnMessage)
 
-        store1.updateDisplayOptions {
-            it.copy(
-                sortBy = ConversationSortField.TITLE,
-                filterScopeLabel = "Active only",
-                autoPinOnMessage = true,
-            )
-        }
-
-        val store2 = WorkspaceAndAutomationStore(preferencesStore = prefs)
-        assertTrue(store2.state.value.displayOptions.autoPinOnMessage)
-        assertEquals(ConversationSortField.TITLE, store2.state.value.displayOptions.sortBy)
-        assertEquals("Active only", store2.state.value.filterScopeLabelOrDefault())
-
-        store2.resetDisplayOptions()
-        val store3 = WorkspaceAndAutomationStore(preferencesStore = prefs)
-        assertFalse(store3.state.value.displayOptions.autoPinOnMessage)
-
-        // End-to-end Auto-Pin remote writeback + stream delta safety + remote unpin reconciliation
-        val pinWritePayloads = mutableListOf<String>()
-        var serverPinned = false
-        val serverCascadeId = "cas-live-autopin-1"
-        val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
-            val path = request.url.encodedPath
-            val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
-            val payload = when {
-                path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/test/repo","displayName":"repo","activeBranch":"main"}]}"""
-                path.endsWith("/GetAllCascadeTrajectories") -> {
-                    val pinnedJson = if (serverPinned) "true" else "false"
-                    """{"trajectorySummaries":{"$serverCascadeId":{"summary":"Auto-pinned task","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/test/repo"}],"annotations":{"pinned":$pinnedJson}}}}"""
-                }
-                path.endsWith("/StartCascade") -> """{"cascadeId":"$serverCascadeId"}"""
-                path.endsWith("/SendUserCascadeMessage") -> """{}"""
-                path.endsWith("/PinCascade") || path.endsWith("/UpdateConversationAnnotations") -> {
-                    pinWritePayloads.add("$path:$bodyText")
-                    serverPinned = bodyText.contains("true")
-                    """{}"""
-                }
-                else -> """{}"""
-            }
-            respond(
-                content = payload,
-                status = io.ktor.http.HttpStatusCode.OK,
-                headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
-            )
-        }
-        val coordinator = AntigravityCoreCoordinator(
-            autoPreloadConversations = false,
-            enableForegroundHeartbeatLoop = false,
-            clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
-                dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
-                    host = host,
-                    csrfToken = csrf,
-                    sessionCookie = cookie,
-                    authUser = authUser,
-                    resolvedInstanceUuid = resolvedUuid,
-                    relayApiKey = relayApiKey,
-                    tlsConfig = tlsConfig,
-                    httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+            store1.updateDisplayOptions {
+                it.copy(
+                    sortBy = ConversationSortField.TITLE,
+                    filterScopeLabel = "Active only",
+                    autoPinOnMessage = true,
                 )
-            },
-        )
-        try {
-            coordinator.connectDirectLan(
-                endpointUrlString = "https://127.0.0.1:42100",
-                csrfToken = "csrf-test",
-                hostName = "Test Mac",
-                startSummaryStream = false,
-            )
-            coordinator.setAutoPinOnMessage(true)
-            assertTrue(coordinator.workspaceStore.state.value.displayOptions.autoPinOnMessage)
+            }
 
-            val draftId = coordinator.createLocalDraftConversation(
-                workspaceUri = "file:///Users/test/repo",
-                projectSlug = "repo",
-                title = "Auto-pinned task",
-                isCloud = false,
-            )
-            assertTrue(
-                coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned,
-                "New draft created while autoPinOnMessage=true must immediately be pinned locally",
-            )
+            val store2 = WorkspaceAndAutomationStore(preferencesStore = prefs)
+            assertTrue(store2.state.value.displayOptions.autoPinOnMessage)
+            assertEquals(ConversationSortField.TITLE, store2.state.value.displayOptions.sortBy)
+            assertEquals("Active only", store2.state.value.filterScopeLabelOrDefault())
 
-            val sendOutcome = coordinator.sendMessage(
-                cascadeId = draftId,
-                message = "Ship auto-pin remote sync",
-                workspaceUri = "file:///Users/test/repo",
-                isCloud = false,
-                isOptimisticDraft = true,
-            )
-            assertEquals(serverCascadeId, sendOutcome.resolvedCascadeId)
+            store2.resetDisplayOptions()
+            val store3 = WorkspaceAndAutomationStore(preferencesStore = prefs)
+            assertFalse(store3.state.value.displayOptions.autoPinOnMessage)
 
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                repeat(60) {
-                    if (pinWritePayloads.isNotEmpty()) return@withContext
+            // End-to-end Auto-Pin remote writeback + stream delta safety + remote unpin reconciliation
+            val pinWritePayloads = mutableListOf<String>()
+            var serverPinned = false
+            val serverCascadeId = "cas-live-autopin-1"
+            val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                val payload = when {
+                    path.endsWith("/GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/test/repo","displayName":"repo","activeBranch":"main"}]}"""
+                    path.endsWith("/GetAllCascadeTrajectories") -> {
+                        val pinnedJson = if (serverPinned) "true" else "false"
+                        """{"trajectorySummaries":{"$serverCascadeId":{"summary":"Auto-pinned task","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/test/repo"}],"annotations":{"pinned":$pinnedJson}}}}"""
+                    }
+                    path.endsWith("/StartCascade") -> """{"cascadeId":"$serverCascadeId"}"""
+                    path.endsWith("/SendUserCascadeMessage") -> """{}"""
+                    path.endsWith("/PinCascade") || path.endsWith("/UpdateConversationAnnotations") -> {
+                        pinWritePayloads.add("$path:$bodyText")
+                        serverPinned = bodyText.contains("true")
+                        """{}"""
+                    }
+                    else -> """{}"""
+                }
+                respond(
+                    content = payload,
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+                    )
+                },
+            )
+            try {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:42100",
+                    csrfToken = "csrf-test",
+                    hostName = "Test Mac",
+                    startSummaryStream = false,
+                )
+                coordinator.setAutoPinOnMessage(true)
+                assertTrue(coordinator.workspaceStore.state.value.displayOptions.autoPinOnMessage)
+
+                val draftId = coordinator.createLocalDraftConversation(
+                    workspaceUri = "file:///Users/test/repo",
+                    projectSlug = "repo",
+                    title = "Auto-pinned task",
+                    isCloud = false,
+                )
+                assertTrue(
+                    coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned,
+                    "New draft created while autoPinOnMessage=true must immediately be pinned locally",
+                )
+
+                val sendOutcome = coordinator.sendMessage(
+                    cascadeId = draftId,
+                    message = "Ship auto-pin remote sync",
+                    workspaceUri = "file:///Users/test/repo",
+                    isCloud = false,
+                    isOptimisticDraft = true,
+                )
+                assertEquals(serverCascadeId, sendOutcome.resolvedCascadeId)
+
+                for (i in 0 until 60) {
+                    if (pinWritePayloads.isNotEmpty()) break
                     kotlinx.coroutines.delay(25)
                 }
+
+                assertTrue(
+                    pinWritePayloads.any { it.contains("true") },
+                    "Auto-pin must dispatch PinCascade / UpdateConversationAnnotations(true) to backend: $pinWritePayloads",
+                )
+                assertTrue(serverPinned)
+                assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned)
+
+                // Refresh once while serverPinned == true (clears short in-flight override now that server caught up)
+                coordinator.refreshWorkspacesAndSummaries()
+                assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned)
+
+                // Status-only JetboxSubscribeToSummaries frame WITHOUT annotations must NOT wipe isPinned
+                val statusOnlyEvent = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
+                    kotlinx.serialization.json.Json.parseToJsonElement(
+                        """{"updates":{"$serverCascadeId":{"summary":"Auto-pinned task","stepCount":3,"status":"CASCADE_RUN_STATUS_RUNNING"}}}""",
+                    ) as kotlinx.serialization.json.JsonObject,
+                )
+                coordinator.conversationSyncStore.applyStreamEvent(statusOnlyEvent)
+                assertTrue(
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned,
+                    "Status-only stream ticks without annotations must preserve isPinned=true",
+                )
+
+                // Simulate user unpinning the conversation on Desktop/Web -> next refresh must unpin locally!
+                serverPinned = false
+                coordinator.refreshWorkspacesAndSummaries()
+                assertFalse(
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned,
+                    "Remote unpin in authoritative server snapshot must reconcile back to false on mobile",
+                )
+            } finally {
+                coordinator.stopLiveChatStream()
             }
-
-            assertTrue(
-                pinWritePayloads.any { it.contains("true") },
-                "Auto-pin must dispatch PinCascade / UpdateConversationAnnotations(true) to backend: $pinWritePayloads",
-            )
-            assertTrue(serverPinned)
-            assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned)
-
-            // Refresh once while serverPinned == true (clears short in-flight override now that server caught up)
-            coordinator.refreshWorkspacesAndSummaries()
-            assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned)
-
-            // Status-only JetboxSubscribeToSummaries frame WITHOUT annotations must NOT wipe isPinned
-            val statusOnlyEvent = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
-                kotlinx.serialization.json.Json.parseToJsonElement(
-                    """{"updates":{"$serverCascadeId":{"summary":"Auto-pinned task","stepCount":3,"status":"CASCADE_RUN_STATUS_RUNNING"}}}""",
-                ) as kotlinx.serialization.json.JsonObject,
-            )
-            coordinator.conversationSyncStore.applyStreamEvent(statusOnlyEvent)
-            assertTrue(
-                coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned,
-                "Status-only stream ticks without annotations must preserve isPinned=true",
-            )
-
-            // Simulate user unpinning the conversation on Desktop/Web -> next refresh must unpin locally!
-            serverPinned = false
-            coordinator.refreshWorkspacesAndSummaries()
-            assertFalse(
-                coordinator.syncState.value.summaries.first { it.cascadeId == serverCascadeId }.isPinned,
-                "Remote unpin in authoritative server snapshot must reconcile back to false on mobile",
-            )
-        } finally {
-            coordinator.stopLiveChatStream()
         }
     }
 
