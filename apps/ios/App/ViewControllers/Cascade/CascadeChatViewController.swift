@@ -297,90 +297,86 @@ public struct CascadeChatViewController: View {
                                             .id("chat-bottom-anchor")
                                     }
                                 } else {
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        LazyVStack(alignment: .leading, spacing: 9) {
-                                            if hiddenPrefixCount > 0 {
-                                                Button {
+                                    LazyVStack(alignment: .leading, spacing: 9) {
+                                        if hiddenPrefixCount > 0 {
+                                            Button {
+                                                loadOlderMessages(
+                                                    scrollProxy: scrollProxy,
+                                                    anchorItemId: renderedItems.first?.id
+                                                )
+                                            } label: {
+                                                Color.clear
+                                                    .frame(maxWidth: .infinity)
+                                                    .frame(height: 12)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
+                                            .accessibilityIdentifier("btn-load-earlier-messages")
+                                            .onAppear {
+                                                if hasSettledInitialScroll && !isLoadingOlderMessages {
                                                     loadOlderMessages(
                                                         scrollProxy: scrollProxy,
                                                         anchorItemId: renderedItems.first?.id
                                                     )
-                                                } label: {
-                                                    Color.clear
-                                                        .frame(maxWidth: .infinity)
-                                                        .frame(height: 12)
-                                                        .contentShape(Rectangle())
                                                 }
-                                                .buttonStyle(.plain)
-                                                .accessibilityLabel(lang.t("Load earlier messages", "加载更早消息"))
-                                                .accessibilityIdentifier("btn-load-earlier-messages")
-                                                .onAppear {
-                                                    if hasSettledInitialScroll && !isLoadingOlderMessages {
-                                                        loadOlderMessages(
-                                                            scrollProxy: scrollProxy,
-                                                            anchorItemId: renderedItems.first?.id
-                                                        )
-                                                    }
-                                                }
-                                            }
-
-                                            ForEach(renderedItems) { item in
-                                                Group {
-                                                    switch item {
-                                                    case .single(let step):
-                                                        CascadeStepCellView(store: store, step: step)
-                                                            .contextMenu {
-                                                                if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
-                                                                    Button {
-                                                                        store.composerDraftText += (store.composerDraftText.isEmpty ? "" : "\n") + "> \(String(text.prefix(240)))\n"
-                                                                    } label: {
-                                                                        Label(lang.t("Quote in Reply", "引用回复"), systemImage: "text.quote")
-                                                                    }
-                                                                }
-                                                                Button(role: .destructive) {
-                                                                    store.revertConversationToStep(step.stepIndex)
-                                                                } label: {
-                                                                    Label(lang.t("Revert to This Step", "回退到此步骤"), systemImage: "arrow.uturn.backward")
-                                                                }
-                                                            }
-                                                    case .evidenceGroup(let groupId, let groupedSteps):
-                                                        CascadeEvidenceGroupCardView(
-                                                            store: store,
-                                                            groupId: groupId,
-                                                            steps: groupedSteps
-                                                        )
-                                                    }
-                                                }
-                                                .id(item.id)
-                                            }
-
-                                            if store.isCascadeStreaming {
-                                                HStack(spacing: 10) {
-                                                    AntigravityFourDotLoadingView(
-                                                        isAnimated: shouldAnimateLive,
-                                                        dotSize: 4.5,
-                                                        spacing: 3.5,
-                                                        tint: AntigravityTheme.accentPeriwinkle
-                                                    )
-                                                    Text(lang.t("Agent is thinking and executing steps...", "Agent 正在思考并执行步骤..."))
-                                                        .font(.system(size: 13.5, weight: .medium))
-                                                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                                                    Spacer()
-                                                }
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 10)
-                                                .background(AntigravityTheme.surfaceCard)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                                                )
-                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                                .accessibilityIdentifier("chat-inline-four-dot-loading")
                                             }
                                         }
 
-                                        // Keep the bottom anchor eager (outside LazyVStack) so ScrollViewProxy.scrollTo
-                                        // can always resolve it even when scrolled far up in long conversation history.
+                                        ForEach(renderedItems) { item in
+                                            Group {
+                                                switch item {
+                                                case .single(let step):
+                                                    CascadeStepCellView(store: store, step: step)
+                                                        .contextMenu {
+                                                            if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
+                                                                Button {
+                                                                    store.composerDraftText += (store.composerDraftText.isEmpty ? "" : "\n") + "> \(String(text.prefix(240)))\n"
+                                                                } label: {
+                                                                    Label(lang.t("Quote in Reply", "引用回复"), systemImage: "text.quote")
+                                                                }
+                                                            }
+                                                            Button(role: .destructive) {
+                                                                store.revertConversationToStep(step.stepIndex)
+                                                            } label: {
+                                                                Label(lang.t("Revert to This Step", "回退到此步骤"), systemImage: "arrow.uturn.backward")
+                                                            }
+                                                        }
+                                                case .evidenceGroup(let groupId, let groupedSteps):
+                                                    CascadeEvidenceGroupCardView(
+                                                        store: store,
+                                                        groupId: groupId,
+                                                        steps: groupedSteps
+                                                    )
+                                                }
+                                            }
+                                            .id(item.id)
+                                        }
+
+                                        if store.isCascadeStreaming {
+                                            HStack(spacing: 10) {
+                                                AntigravityFourDotLoadingView(
+                                                    isAnimated: shouldAnimateLive,
+                                                    dotSize: 4.5,
+                                                    spacing: 3.5,
+                                                    tint: AntigravityTheme.accentPeriwinkle
+                                                )
+                                                Text(lang.t("Agent is thinking and executing steps...", "Agent 正在思考并执行步骤..."))
+                                                    .font(.system(size: 13.5, weight: .medium))
+                                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                                Spacer()
+                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 10)
+                                            .background(AntigravityTheme.surfaceCard)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                            )
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .accessibilityIdentifier("chat-inline-four-dot-loading")
+                                        }
+
                                         Color.clear
                                             .frame(maxWidth: .infinity)
                                             .frame(height: 1)
@@ -432,37 +428,34 @@ public struct CascadeChatViewController: View {
                         .onChange(of: streamingFollowSignature) { _, _ in
                             guard !isStaticESDDFixtureView,
                                   hasSettledInitialScroll,
-                                  store.isAutoScrollPinnedToBottom,
-                                  !isUserScrolling else { return }
-                            streamingFollowSettleTask?.cancel()
+                                  !isUserScrolling,
+                                  store.isAutoScrollPinnedToBottom else { return }
+                            let targetCascadeId = store.activeCascadeId
                             withAnimation(.easeOut(duration: 0.2)) {
                                 scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                             }
+                            streamingFollowSettleTask?.cancel()
                             streamingFollowSettleTask = Task { @MainActor in
-                                for attempt in 0..<2 {
-                                    let delayMs: Int = attempt == 0 ? 240 : 180
+                                // Newly appended variable-height LazyVStack Markdown cells can expand
+                                // contentSize.height across 1-3 layout passes after scrollTo. Re-snap
+                                // without animation while still occluded and pinned, yielding immediately
+                                // if the user starts scrolling.
+                                for delayMs in [80, 200, 400, 700] {
                                     try? await Task.sleep(for: .milliseconds(delayMs))
-                                    guard !Task.isCancelled, store.isAutoScrollPinnedToBottom else {
+                                    guard !Task.isCancelled,
+                                          store.activeCascadeId == targetCascadeId,
+                                          !isUserScrolling,
+                                          store.isAutoScrollPinnedToBottom else {
                                         return
                                     }
-                                    if attempt == 0 && shouldAnimateLive {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                                        }
-                                    } else {
-                                        var tx = Transaction()
-                                        tx.disablesAnimations = true
-                                        withTransaction(tx) {
+                                    if isContentOccludedBelowComposer {
+                                        var transaction = Transaction()
+                                        transaction.disablesAnimations = true
+                                        withTransaction(transaction) {
                                             scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
                                         }
                                     }
                                 }
-                            }
-                        }
-                        .onChange(of: isContentOccludedBelowComposer) { _, occluded in
-                            if !occluded {
-                                streamingFollowSettleTask?.cancel()
-                                streamingFollowSettleTask = nil
                             }
                         }
                         .onChange(of: isUserScrolling) { _, userDriving in

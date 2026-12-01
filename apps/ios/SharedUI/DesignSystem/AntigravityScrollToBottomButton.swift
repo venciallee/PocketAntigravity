@@ -227,10 +227,9 @@ public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
                 let userDriven = newPhase == .tracking
                     || newPhase == .interacting
                     || newPhase == .decelerating
-                let activeFingerTouch = newPhase == .tracking || newPhase == .interacting
                 isUserDrivingScroll = userDriven
-                if let isUserScrolling, isUserScrolling.wrappedValue != activeFingerTouch {
-                    isUserScrolling.wrappedValue = activeFingerTouch
+                if let isUserScrolling, isUserScrolling.wrappedValue != userDriven {
+                    isUserScrolling.wrappedValue = userDriven
                 }
                 if userDriven && isOccluded {
                     onUserScrollPinChange?(false)
@@ -379,14 +378,13 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
         settleTask = Task { @MainActor in
             scrollToAnchor(animated: isAnimated, duration: 0.24)
 
-            // If the ScrollView was still decelerating when tapped or variable-height LazyVStack
-            // rows expanded mid-scroll, run up to 3 bounded settle passes. Live cancellation is
-            // driven by `.onChange(of: isVisible)` (once at bottom) and `.onChange(of: isUserScrolling)`
-            // (if the user touches the scroll view) rather than stale struct-captured booleans.
-            let delaysMs = [260, 180, 160]
-            for (attempt, delayMs) in delaysMs.enumerated() {
+            // If variable-height LazyVStack cells expanded mid-scroll and content remains occluded
+            // below the composer, perform up to 2 bounded settle passes while yielding immediately
+            // if the user touches/drags the scroll view.
+            for attempt in 0..<2 {
+                let delayMs: Int = attempt == 0 ? 280 : 180
                 try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, isVisible, !isUserScrolling else {
                     return
                 }
                 scrollToAnchor(animated: isAnimated && attempt == 0, duration: 0.16)
