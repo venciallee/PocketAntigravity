@@ -14,6 +14,7 @@ public struct CascadeChatViewController: View {
     @State private var hasSettledInitialScroll: Bool = false
     @State private var anchoredCascadeId: String? = nil
     @State private var olderMessagesLoadTask: Task<Void, Never>?
+    @State private var streamingFollowSettleTask: Task<Void, Never>?
     @State private var isContentOccludedBelowComposer: Bool = false
     @State private var isUserScrolling: Bool = false
 
@@ -427,9 +428,40 @@ public struct CascadeChatViewController: View {
                         .onChange(of: streamingFollowSignature) { _, _ in
                             guard !isStaticESDDFixtureView,
                                   hasSettledInitialScroll,
-                                  store.isAutoScrollPinnedToBottom else { return }
+                                  store.isAutoScrollPinnedToBottom,
+                                  !isUserScrolling else { return }
+                            streamingFollowSettleTask?.cancel()
                             withAnimation(.easeOut(duration: 0.2)) {
                                 scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                            }
+                            streamingFollowSettleTask = Task { @MainActor in
+                                for attempt in 0..<2 {
+                                    let delayMs: Int = attempt == 0 ? 240 : 180
+                                    try? await Task.sleep(for: .milliseconds(delayMs))
+                                    guard !Task.isCancelled,
+                                          !isUserScrolling,
+                                          store.isAutoScrollPinnedToBottom,
+                                          isContentOccludedBelowComposer else {
+                                        return
+                                    }
+                                    if attempt == 0 && shouldAnimateLive {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                                        }
+                                    } else {
+                                        var tx = Transaction()
+                                        tx.disablesAnimations = true
+                                        withTransaction(tx) {
+                                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .onChange(of: isUserScrolling) { _, userDriving in
+                            if userDriving {
+                                streamingFollowSettleTask?.cancel()
+                                streamingFollowSettleTask = nil
                             }
                         }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
@@ -568,6 +600,8 @@ public struct CascadeChatViewController: View {
             isTurnStopped = false
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
+            streamingFollowSettleTask?.cancel()
+            streamingFollowSettleTask = nil
             isLoadingOlderMessages = false
             visibleTailLimit = 60
             isUserScrolling = false
@@ -594,6 +628,8 @@ public struct CascadeChatViewController: View {
         .onDisappear {
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
+            streamingFollowSettleTask?.cancel()
+            streamingFollowSettleTask = nil
             isLoadingOlderMessages = false
             if case .cascadeChat = store.activeRoute {
                 return
