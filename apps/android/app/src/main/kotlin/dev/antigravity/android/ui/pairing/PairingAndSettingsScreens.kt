@@ -106,7 +106,7 @@ fun WelcomeAndPairingScreen(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Rounded.Terminal,
-                    contentDescription = "AG Pocket",
+                    contentDescription = "Pocket AGY",
                     tint = colors.accentPeriwinkle,
                     modifier = Modifier.size(36.dp),
                 )
@@ -118,7 +118,7 @@ fun WelcomeAndPairingScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = "AG Pocket",
+                text = "Pocket AGY",
                 style = MaterialTheme.typography.displaySmall,
                 color = colors.inkReading,
             )

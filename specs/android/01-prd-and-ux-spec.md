@@ -1,4 +1,4 @@
-# AG Pocket Android — Product Requirements & Material 3 Expressive UX Specification (v2.1)
+# Pocket AGY Android — Product Requirements & Material 3 Expressive UX Specification (v2.1)
 
 - **Status**: Normative Spec (Aligned with Official Google Antigravity `v2.34.0`, `docs/ue/android/`, and KMP Shared Core)
 - **Target Platform**: Android 10+ (`minSdk = 29`), `compileSdk = 36`, `targetSdk = 36` (Android 16)
@@ -58,4 +58,4 @@ The Android client shares 100% information architecture with iOS and Antigravity
 | **`UE12`** | `and-diff.png` | Turn Diff (`Accept all`, `Turn 1..3/All` chips, file dropdown card, `Revert hunk`, single-column line gutter with left active indicator on Line 29, inline comment card `Add to review` / `Send to agent`, `Viewed` / `Revert file` / `Accept file`) |
 | **`UE13`** | `and-live-update.png` | Dark Android 16 Live Update Notification Shade (`412×915dp`: Running 7-segment `ProgressStyle` + `Stop`/`Open`, Amber `Run this command?` + `Deny`/`Allow`/`Reply`, Cloud `step 2 of 5`, Done `+42 -31` + `Review`, bottom `Manage`/`Clear all`) |
 | **`UE14`** | `and-customizations.png` | Project `Rules & skills` (`Loaded every turn · 6.2k tokens`, `Skills 5 | Rules 4 | Plugins 2 | Agents 1` tabs, `Global`/`Workspace`/`Plugin` badges, `Plugins in this project` M3 Switches, desktop-editing footer) |
-| **`UE15`** | `and-settings.png`, `and-settings-more.png` | Flattened Material 3 Settings (Connected host card + `Scan New QR`, `Available hosts` radio rows, `Appearance` segmented buttons + `Obsidian`/`Nord`/`Everforest` chips + `Dynamic color` switch, `Language`, `Permissions` radio group, `Notifications` + `Live updates`, `Sign out & disconnect host`, `About AG Pocket`) |
+| **`UE15`** | `and-settings.png`, `and-settings-more.png` | Flattened Material 3 Settings (Connected host card + `Scan New QR`, `Available hosts` radio rows, `Appearance` segmented buttons + `Obsidian`/`Nord`/`Everforest` chips + `Dynamic color` switch, `Language`, `Permissions` radio group, `Notifications` + `Live updates`, `Sign out & disconnect host`, `About Pocket AGY`) |

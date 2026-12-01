@@ -1,4 +1,4 @@
-# AG Pocket Apple Watch — 技术架构、数据同步与安全审批方案 (v1.1)
+# Pocket AGY Apple Watch — 技术架构、数据同步与安全审批方案 (v1.1)
 
 - **状态**：Normative Technical Design
 - **核心边界**：Watch 只做三件事——**看状态、批准、语音发任务**；绝不在手表传输或渲染源代码行级 Diff，所有批准动作强制校验腕上解锁。

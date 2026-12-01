@@ -471,7 +471,7 @@ public final class WatchAppStore {
 
     public func advertiseHandoff(cascadeId: String, target: WatchPhoneHandoffTarget) {
         let activity = NSUserActivity(activityType: WatchConnectivityCodec.handoffActivityType)
-        activity.title = "Continue in AG Pocket"
+        activity.title = "Continue in Pocket AGY"
         activity.isEligibleForHandoff = true
         activity.userInfo = [
             "cascadeId": cascadeId,

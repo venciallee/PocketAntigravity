@@ -1075,6 +1075,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Settings screen must render card-about-copyright"
         )
         XCTAssertTrue(
+            waitForTextContaining("Pocket AGY", in: app, timeout: 5),
+            "Settings screen must display Pocket AGY display name in About & Copyright card"
+        )
+        XCTAssertTrue(
             waitForTextContaining("Google LLC", in: app, timeout: 5),
             "Settings screen must display Google LLC App Icon & Trademark copyright attribution"
         )
