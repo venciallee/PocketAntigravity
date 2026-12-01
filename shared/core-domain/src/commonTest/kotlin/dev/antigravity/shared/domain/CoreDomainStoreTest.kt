@@ -3591,19 +3591,8 @@ class CoreDomainStoreTest {
             // 1. Cloud state sync (`AntigravityCloud` scope) retries 3 times (4 total attempts),
             //    makes 0 Desktop Relay calls, surfaces sync error text, and recovers on user pull-to-refresh!
             coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
-            // Let post-connect hydration & selectHostScope's async refresh settle before measuring isolated pull-to-refresh
-            var settledTicks = 0
-            for (i in 0 until 200) {
-                val refreshing = coordinator.syncState.value.isRefreshing
-                val attempts = stateLock.withLock { listAttempts }
-                if (!refreshing && attempts >= 8) {
-                    settledTicks += 1
-                    if (settledTicks >= 3) break
-                } else {
-                    settledTicks = 0
-                }
-                delay(25L)
-            }
+            // Deterministically join post-connect hydration & selectHostScope's async refresh before measuring isolated pull-to-refresh
+            coordinator.awaitBackgroundSyncJobsForTesting()
             stateLock.withLock { listAttempts = 0 }
             coordinator.refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
             assertEquals(4, stateLock.withLock { listAttempts }, "ListConversations must run 1 initial + 3 retries = 4 attempts")
@@ -3819,6 +3808,161 @@ class CoreDomainStoreTest {
             )
             coordinator.close()
         }
+    }
+
+    @Test
+    fun testOutsideOfProjectAndNoProjectUnifyIntoConversationsInCacheAndLiveSync() = runTest {
+        val storage = InMemoryProjectionStorage()
+        storage.saveHostShards(
+            listOf(
+                HostProjectionShard(
+                    hostKey = "cloud",
+                    instanceId = null,
+                    hostname = "Antigravity",
+                    isCloud = true,
+                    projects = listOf(
+                        ProjectWorkspace(
+                            id = "outside-of-project",
+                            name = "outside-of-project",
+                            pathDisplay = "cloud://outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            runtime = ProjectRuntimeTarget.CLOUD,
+                            hostName = "Antigravity",
+                            cloudProjectId = "outside-of-project",
+                        ),
+                        ProjectWorkspace(
+                            id = "No Project",
+                            name = "No Project",
+                            pathDisplay = "Antigravity Cloud",
+                            workspaceUri = "",
+                            runtime = ProjectRuntimeTarget.CLOUD,
+                            hostName = "Antigravity",
+                        ),
+                        ProjectWorkspace(
+                            id = "proj-pocket",
+                            name = "venciallee/PocketAntigravity",
+                            pathDisplay = "cloud://venciallee/PocketAntigravity",
+                            workspaceUri = "cloud://venciallee/PocketAntigravity",
+                            runtime = ProjectRuntimeTarget.CLOUD,
+                            hostName = "Antigravity",
+                            cloudProjectId = "proj-pocket",
+                        ),
+                    ),
+                    summaries = listOf(
+                        CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-outside-1",
+                            title = "AI Providers Connection Issues",
+                            projectSlug = "outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            status = CortexStepStatus.DONE,
+                            stepCount = 4,
+                            isCloud = true,
+                            cloudProjectId = "outside-of-project",
+                            originHostName = "Antigravity",
+                        ),
+                        CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-noproj-1",
+                            title = "Autojump Installation And Zsh Configuration",
+                            projectSlug = "No Project",
+                            workspaceUri = "",
+                            status = CortexStepStatus.DONE,
+                            stepCount = 3,
+                            isCloud = true,
+                            originHostName = "Antigravity",
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val syncStore = ConversationSyncStore(scope = this, projectionStorage = storage)
+        syncStore.hydrateFromCache()
+
+        assertEquals(
+            listOf("proj-pocket", "Conversations"),
+            syncStore.state.value.projects.map { it.id },
+        )
+        assertEquals(
+            listOf("venciallee/PocketAntigravity", "Conversations"),
+            syncStore.state.value.projects.map { it.name },
+        )
+        assertTrue(syncStore.state.value.summaries.all { it.projectSlug == "Conversations" && it.cloudProjectId == null })
+
+        // Verify live handshake also keeps named projects first and unifies standalone sessions under `Conversations`
+        val host = RemoteHostInstance(
+            instanceId = "mac-mini-1",
+            hostname = "Mac Mini",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/mac-mini-1",
+            isOnline = true,
+        )
+        syncStore.applyHandshake(
+            host = host,
+            handshake = BackendHandshakeResult(
+                latencyMs = 45,
+                workspaces = listOf(
+                    dev.antigravity.shared.model.WorkspaceInfo(
+                        workspaceUri = "file:///Users/dev/PocketAntigravity",
+                        displayName = "PocketAntigravity",
+                        activeBranch = "main",
+                        isCloud = false,
+                        originInstanceUuid = "mac-mini-1",
+                        originHostName = "Mac Mini",
+                    ),
+                ),
+                summaries = listOf(
+                    CascadeSummary(
+                        cascadeId = "cas-local-standalone",
+                        title = "Comparing Agent Workspace Products",
+                        projectSlug = "outside-of-project",
+                        workspaceUri = "",
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        isCloud = false,
+                        originInstanceUuid = "mac-mini-1",
+                        originHostName = "Mac Mini",
+                    ),
+                    CascadeSummary(
+                        cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-cloud-standalone",
+                        title = "AI Providers Connection Issues",
+                        projectSlug = "No Project",
+                        workspaceUri = "",
+                        status = CortexStepStatus.DONE,
+                        stepCount = 5,
+                        isCloud = true,
+                        cloudProjectId = "outside-of-project",
+                        originHostName = "Antigravity",
+                    ),
+                ),
+                cloudProjects = listOf(
+                    ProjectWorkspace(
+                        id = "outside-of-project",
+                        name = "outside-of-project",
+                        pathDisplay = "cloud://outside-of-project",
+                        workspaceUri = "cloud://outside-of-project",
+                        runtime = ProjectRuntimeTarget.CLOUD,
+                        hostName = "Antigravity",
+                        cloudProjectId = "outside-of-project",
+                    ),
+                ),
+                resolvedHostname = "Mac Mini",
+                resolvedInstanceUuid = "mac-mini-1",
+                isSelectedHostOnline = true,
+                succeededInstanceUuids = listOf("mac-mini-1"),
+                initialSyncCompleted = true,
+            ),
+        )
+
+        assertEquals(
+            listOf("PocketAntigravity", "Conversations", "cloud:Conversations"),
+            syncStore.state.value.projects.map { it.id },
+        )
+        assertTrue(syncStore.state.value.projects.none { it.name == "outside-of-project" || it.name == "No Project" })
+        val localSummary = syncStore.state.value.summaries.first { it.cascadeId == "cas-local-standalone" }
+        val cloudSummary = syncStore.state.value.summaries.first { it.cascadeId.endsWith("/cas-cloud-standalone") }
+        assertEquals("Conversations", localSummary.projectSlug)
+        assertEquals("cloud:Conversations", cloudSummary.projectSlug)
+        assertEquals(null, cloudSummary.cloudProjectId)
     }
 
     @Test

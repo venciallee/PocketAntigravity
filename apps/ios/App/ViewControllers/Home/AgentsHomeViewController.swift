@@ -268,7 +268,7 @@ public struct AgentsHomeViewController: View {
             if store.isSwitchingHost || store.isRefreshingSelectedHost {
                 return lang.t("Loading...", "加载中...")
             }
-            return lang.t(AntigravityCloudDetector.noProjectDisplayName, "无项目")
+            return AntigravityCloudDetector.noProjectDisplayName
         }
         return "ledger-svc"
     }
@@ -1206,6 +1206,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                 if summary.projectSlug == proj.id {
                     return true
                 }
+                if proj.isNoProject && AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug) && summary.isCloud == projIsCloud {
+                    return true
+                }
                 return summary.projectSlug == proj.name && summary.isCloud == projIsCloud
             }
             for item in matching { consumedIds.insert(item.cascadeId) }
@@ -1214,7 +1217,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 groups.append(
                     DrawerProjectGroup(
                         id: proj.id,
-                        displayName: proj.isNoProject ? lang.t(proj.name, "无项目") : proj.name,
+                        displayName: proj.isNoProject ? AntigravityCloudDetector.noProjectDisplayName : proj.name,
                         isCloud: projIsCloud,
                         conversations: rows
                     )
@@ -1232,8 +1235,10 @@ public struct AgentsSidebarDrawerPanelView: View {
             groups.append(
                 DrawerProjectGroup(
                     id: AntigravityCloudDetector.noProjectDisplayName,
-                    displayName: lang.t(AntigravityCloudDetector.noProjectDisplayName, "无项目"),
-                    isCloud: false,
+                    displayName: AntigravityCloudDetector.noProjectDisplayName,
+                    isCloud: ungrouped.allSatisfy { row in
+                        visibleSummaries.first(where: { $0.cascadeId == row.id })?.isCloud == true
+                    },
                     conversations: ungrouped
                 )
             )
