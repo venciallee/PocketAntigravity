@@ -5026,7 +5026,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 let b64Payload = arr.count > 2 ? (arr[2].stringValue ?? "") : ""
                 let innerData = CloudRelayJSPBCodec.decodeBase64Flexible(b64Payload) ?? Data()
                 let innerObj = (try? JSONDecoder().decode([String: JSONValue].self, from: innerData)) ?? [:]
-                counter.record("/\(method)")
+                counter.record(path: "/\(method)")
 
                 if method == "StartCascade" {
                     let okB64 = Data("{\"cascadeId\":\"\(mintedBareUuid)\"}".utf8).base64EncodedString()
