@@ -1263,6 +1263,7 @@ public class ConversationSyncStore(
                     hostName = resolvedHost,
                     activeBranch = ws.activeBranch,
                     worktrees = ws.worktrees,
+                    localProjectId = if (!isCloud) ws.localProjectId else null,
                     originInstanceUuid = resolvedUuid,
                 )
             }
@@ -1296,12 +1297,20 @@ public class ConversationSyncStore(
                             hostName = resolvedHost,
                             activeBranch = s.branchName,
                             cloudProjectId = s.cloudProjectId,
+                            localProjectId = if (!s.isCloud) s.localProjectId else null,
                             originInstanceUuid = resolvedUuid,
                         )
                     }
                     keyToProjectId[key] = id
                     id
                 }
+
+            if (!s.isCloud && !s.localProjectId.isNullOrBlank()) {
+                val existingProj = byId[matchedProjectId]
+                if (existingProj != null && existingProj.localProjectId.isNullOrBlank()) {
+                    byId[matchedProjectId] = existingProj.copy(localProjectId = s.localProjectId)
+                }
+            }
 
             if (s.projectSlug == matchedProjectId) s else s.copy(projectSlug = matchedProjectId)
         }

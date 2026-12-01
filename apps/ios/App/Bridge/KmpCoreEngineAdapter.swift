@@ -253,6 +253,26 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         isCloud: Bool,
         instanceUuidOverride: String?
     ) async throws -> String {
+        try await startConversation(
+            workspaceUri: workspaceUri,
+            initialPrompt: initialPrompt,
+            modelId: modelId,
+            cloudProjectId: cloudProjectId,
+            isCloud: isCloud,
+            instanceUuidOverride: instanceUuidOverride,
+            localProjectId: nil
+        )
+    }
+
+    public func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        localProjectId: String?
+    ) async throws -> String {
         do {
             return try await coordinator.startConversation(
                 workspaceUri: workspaceUri,
@@ -260,7 +280,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 modelId: modelId,
                 cloudProjectId: cloudProjectId,
                 isCloud: isCloud,
-                instanceUuidOverride: instanceUuidOverride
+                instanceUuidOverride: instanceUuidOverride,
+                localProjectId: localProjectId
             )
         } catch {
             throw KmpModelConverters.mapKmpError(error)
@@ -282,6 +303,40 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool
     ) async throws -> AntigravityData.KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil
+        )
+    }
+
+    public func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [AntigravityData.ComposerAttachmentChip],
+        modelId: String,
+        effort: AntigravityData.ThinkingEffortLevel,
+        mode: AntigravityData.CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AntigravityData.AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?
+    ) async throws -> AntigravityData.KmpSendMessageResult {
         do {
             let kmpAttachments = attachments.map(KmpModelConverters.toKmpAttachment)
             let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
@@ -301,7 +356,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 cloudProjectId: cloudProjectId,
                 permissionPreset: kmpPreset,
                 instanceUuidOverride: instanceUuidOverride,
-                isOptimisticDraft: isOptimisticDraft
+                isOptimisticDraft: isOptimisticDraft,
+                localProjectId: localProjectId
             )
             return AntigravityData.KmpSendMessageResult(
                 resolvedCascadeId: outcome.resolvedCascadeId,

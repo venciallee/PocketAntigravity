@@ -1074,7 +1074,13 @@ extension AntigravityRPCClient {
             obj["projectEnvConfig"]?.objectValue?["projectId"]?.stringValue,
             obj["metadata"]?.objectValue?["projectId"]?.stringValue
         ]
-        let cloudProjectId = projectIdCandidates.compactMap(Self.nonEmptyString).first
+        let rawProjectId: String? = {
+            guard let pid = projectIdCandidates.compactMap(Self.nonEmptyString).first,
+                  pid.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame else {
+                return nil
+            }
+            return pid
+        }()
         let explicitCloudBool = (obj["cloud"]?.boolValue == true)
             || (obj["isCloud"]?.boolValue == true)
             || (trajMeta?["isCloud"]?.boolValue == true)
@@ -1157,7 +1163,10 @@ extension AntigravityRPCClient {
             || AntigravityCloudDetector.isCloudWorkspaceURI(rawUri, cascadeId: cascadeId, sourceHint: sourceHint)
 
         let isScratchPlayground = AntigravityCloudDetector.isPlaygroundScratchURI(rawUri)
-        let isUnassigned = (cloudProjectId ?? "").isEmpty && (rawUri.isEmpty || isScratchPlayground)
+        let hasConcreteLocalUri = !isCloud && !rawUri.isEmpty && !isScratchPlayground
+        let cloudProjectId = (isCloud || (!hasConcreteLocalUri && rawUri.isEmpty)) ? rawProjectId : nil
+        let localProjectId = hasConcreteLocalUri ? rawProjectId : nil
+        let isUnassigned = (cloudProjectId ?? "").isEmpty && (localProjectId ?? "").isEmpty && (rawUri.isEmpty || isScratchPlayground)
 
         let uri: String
         if isUnassigned {
@@ -1303,6 +1312,7 @@ extension AntigravityRPCClient {
             isUnread: isUnread,
             isCloud: isCloud,
             cloudProjectId: cloudProjectId,
+            localProjectId: localProjectId,
             originHostName: isCloud ? "Antigravity" : nil,
             lastUserViewTime: lastViewedDate,
             hasResolvedTitle: hasResolvedTitle

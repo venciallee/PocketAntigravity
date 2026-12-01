@@ -475,6 +475,7 @@ fun AntigravityAppRoot(
             originInstanceUuid = matchedProject?.originInstanceUuid,
             originHostName = if (matchedIsCloud) "Antigravity" else matchedProject?.hostName,
             branchName = matchedProject?.activeBranch,
+            localProjectId = if (matchedIsCloud) null else matchedProject?.localProjectId,
         )
         navigateTo(AppRoute.CascadeChat(draftId))
     }

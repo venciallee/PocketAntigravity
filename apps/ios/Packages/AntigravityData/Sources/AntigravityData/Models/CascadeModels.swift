@@ -1004,6 +1004,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
     public var totalDeletions: Int
     public var isCloud: Bool
     public var cloudProjectId: String?
+    public var localProjectId: String?
     public var originInstanceUuid: String?
     public var originHostName: String?
     public var lastUserViewTime: Date?
@@ -1036,6 +1037,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         totalDeletions: Int = 0,
         isCloud: Bool? = nil,
         cloudProjectId: String? = nil,
+        localProjectId: String? = nil,
         originInstanceUuid: String? = nil,
         originHostName: String? = nil,
         lastUserViewTime: Date? = nil,
@@ -1063,6 +1065,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.totalDeletions = totalDeletions
         self.isCloud = isCloud ?? AntigravityCloudDetector.isCloudWorkspaceURI(workspaceUri, cascadeId: cascadeId)
         self.cloudProjectId = cloudProjectId
+        self.localProjectId = localProjectId
         self.originInstanceUuid = originInstanceUuid
         self.originHostName = originHostName
         self.lastUserViewTime = lastUserViewTime
@@ -1092,6 +1095,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         case totalDeletions
         case isCloud
         case cloudProjectId
+        case localProjectId
         case originInstanceUuid
         case originHostName
         case lastUserViewTime
@@ -1129,6 +1133,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.isCloud = try container.decodeIfPresent(Bool.self, forKey: .isCloud)
             ?? AntigravityCloudDetector.isCloudWorkspaceURI(wsUri, cascadeId: cid)
         self.cloudProjectId = try container.decodeIfPresent(String.self, forKey: .cloudProjectId)
+        self.localProjectId = try container.decodeIfPresent(String.self, forKey: .localProjectId)
         self.originInstanceUuid = try container.decodeIfPresent(String.self, forKey: .originInstanceUuid)
         self.originHostName = try container.decodeIfPresent(String.self, forKey: .originHostName)
         self.lastUserViewTime = try container.decodeIfPresent(Date.self, forKey: .lastUserViewTime)

@@ -5278,6 +5278,246 @@ class AdaptiveTrajectorySyncTest {
             assertTrue(observedPayloads.single().contains(""""backend":"BACKEND_TYPE_REMOTE_AICODE""""))
         }
     }
+
+    @Test
+    fun localProjectIdResolutionStartCascadeBindingAndSelfHealingFallback() = runTest {
+        fun encodeProxyError(payload: String, statusCode: Int): String {
+            val b64 = payload.encodeToByteArray().toByteString().base64()
+            return """[["$b64",[["content-type","application/json"],["x-http-status","$statusCode"]]],null]"""
+        }
+
+        // 1. Decoder separates localProjectId from cloudProjectId and treats `outside-of-project` as unassigned
+        val localSummaryJson = Json.parseToJsonElement(
+            """
+            {
+              "summary": "Fix local project grouping",
+              "stepCount": 4,
+              "status": "CASCADE_RUN_STATUS_IDLE",
+              "trajectoryMetadata": {
+                "projectId": "4cacb7b4-08e9-474d-bc42-4f61dee31321",
+                "workspaceUris": ["file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity"]
+              }
+            }
+            """.trimIndent(),
+        )
+        val decodedLocal = JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+            cascadeId = "local-bound-01",
+            value = localSummaryJson,
+        )
+        assertNotNull(decodedLocal)
+        assertFalse(decodedLocal.isCloud)
+        assertNull(decodedLocal.cloudProjectId, "Local file:// conversation must NOT leak projectId into cloudProjectId")
+        assertEquals("4cacb7b4-08e9-474d-bc42-4f61dee31321", decodedLocal.localProjectId)
+
+        val outsideJson = Json.parseToJsonElement(
+            """
+            {
+              "summary": "AI Providers Connection Issues",
+              "stepCount": 2,
+              "status": "CASCADE_RUN_STATUS_IDLE",
+              "trajectoryMetadata": {
+                "projectId": "outside-of-project"
+              }
+            }
+            """.trimIndent(),
+        )
+        val decodedOutside = JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+            cascadeId = "outside-01",
+            value = outsideJson,
+        )
+        assertNotNull(decodedOutside)
+        assertNull(decodedOutside.cloudProjectId)
+        assertNull(decodedOutside.localProjectId)
+        assertEquals(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, decodedOutside.projectSlug)
+
+        // 2. Local StartCascade resolves exact projectId via ListProjects + ReadProject (disambiguating nested same-name folders)
+        val hostUuid = "mac-local-proj-01"
+        val outerProjId = "ea8a771d-809c-4ea5-9306-ff49b5b3a76d"
+        val innerProjId = "4cacb7b4-08e9-474d-bc42-4f61dee31321"
+        val mutex = Mutex()
+        val startPayloads = mutableListOf<String>()
+        var listProjectsCalls = 0
+        var startBehavior = "ok"
+
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            val bytes = (request.body as? ByteArrayContent)?.bytes() ?: ByteArray(0)
+            when {
+                path.endsWith("/ListInstances") -> respond(
+                    content = """[[["$hostUuid",["MacBook Pro","2.36.0",true],1,[1740000000,0]]],5]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+                path.endsWith("/ProxyCommand") -> {
+                    val parsed = Json.parseToJsonElement(bytes.decodeToString()) as JsonArray
+                    val rpcPath = (parsed[1] as JsonPrimitive).content
+                    val innerJson = CloudRelayJspbCodec.decodeBase64Flexible((parsed[2] as JsonPrimitive).content)?.decodeToString().orEmpty()
+                    val method = rpcPath.substringAfterLast('/')
+                    when (method) {
+                        "ListProjects" -> {
+                            mutex.withLock { listProjectsCalls += 1 }
+                            respond(
+                                content = encodeJspbProxyResponse("""{"projectIds":["$outerProjId","$innerProjId"]}"""),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                        "ReadProject" -> {
+                            val reqObj = Json.parseToJsonElement(innerJson) as JsonObject
+                            val pid = (reqObj["id"] as JsonPrimitive).content
+                            val folderUri = if (pid == innerProjId) {
+                                "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity"
+                            } else {
+                                "file:///Users/dev/workspace/PocketAntigravity"
+                            }
+                            respond(
+                                content = encodeJspbProxyResponse(
+                                    """{"project":{"id":"$pid","name":"PocketAntigravity","projectResources":{"resources":[{"gitFolder":{"folderUri":"$folderUri","gitBranch":"main"}}]}}}""",
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                        "StartCascade" -> {
+                            mutex.withLock { startPayloads.add(innerJson) }
+                            when (startBehavior) {
+                                "ok" -> respond(
+                                    content = encodeJspbProxyResponse("""{"cascadeId":"cas-local-bound-ok"}"""),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                                "unknownProjectEnv" -> {
+                                    if (innerJson.contains("projectEnvConfig")) {
+                                        respond(
+                                            content = encodeProxyError("""{"code":"invalid_argument","message":"unknown field \"projectEnvConfig\""}""", statusCode = 400),
+                                            status = HttpStatusCode.OK,
+                                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                        )
+                                    } else {
+                                        respond(
+                                            content = encodeJspbProxyResponse("""{"cascadeId":"cas-local-fallback-ws"}"""),
+                                            status = HttpStatusCode.OK,
+                                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                        )
+                                    }
+                                }
+                                "staleProject" -> {
+                                    if (innerJson.contains("projectEnvConfig")) {
+                                        respond(
+                                            content = encodeProxyError("""{"code":"not_found","message":"project not found"}""", statusCode = 404),
+                                            status = HttpStatusCode.OK,
+                                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                        )
+                                    } else {
+                                        respond(
+                                            content = encodeJspbProxyResponse("""{"cascadeId":"cas-local-stale-fallback"}"""),
+                                            status = HttpStatusCode.OK,
+                                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                        )
+                                    }
+                                }
+                                "offline" -> respond(
+                                    content = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]""",
+                                    status = HttpStatusCode.BadRequest,
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                                )
+                                else -> respond(encodeJspbProxyResponse("{}"), HttpStatusCode.OK)
+                            }
+                        }
+                        else -> respond(
+                            content = encodeJspbProxyResponse("{}"),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                }
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val client = AntigravityKmpRpcClient(
+            host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "MacBook Pro",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            ),
+            sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey = "AIzaSyTESTKEY000000000000000000000000",
+            httpClientOverride = HttpClient(engine),
+        )
+
+        // 2a. Resolves inner nested folder -> innerProjId (NOT outerProjId!) and sends projectEnvConfig without Cloud backend
+        val cid1 = client.startCascade(
+            workspaceUri = "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity",
+            modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud = false,
+            instanceUuidOverride = hostUuid,
+        )
+        assertEquals("cas-local-bound-ok", cid1)
+        val firstStart = mutex.withLock { startPayloads.last() }
+        assertTrue(firstStart.contains(""""projectId":"$innerProjId""""), "Expected exact inner localProjectId, got: $firstStart")
+        assertTrue(firstStart.contains(""""defaultProjectEnvironment":{}"""))
+        assertFalse(firstStart.contains("BACKEND_TYPE_REMOTE_AICODE"), "Local project StartCascade must never set Cloud backend")
+        assertEquals(1, mutex.withLock { listProjectsCalls })
+
+        // 2b. Second call for outer folder uses cached ReadProject index with 0 extra ListProjects calls
+        val cid2 = client.startCascade(
+            workspaceUri = "file:///Users/dev/workspace/PocketAntigravity",
+            modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud = false,
+            instanceUuidOverride = hostUuid,
+        )
+        assertEquals("cas-local-bound-ok", cid2)
+        val secondStart = mutex.withLock { startPayloads.last() }
+        assertTrue(secondStart.contains(""""projectId":"$outerProjId""""), "Expected exact outer localProjectId, got: $secondStart")
+        assertEquals(1, mutex.withLock { listProjectsCalls }, "Local project index should remain cached within 30s TTL")
+
+        // 2c. Offline host (INSTANCE_NOT_REGISTERED) fails fast in 1 attempt without workspaceUris retry
+        startBehavior = "offline"
+        val countBeforeOffline = mutex.withLock { startPayloads.size }
+        val offlineErr = assertFailsWith<AntigravityRpcError.HttpError> {
+            client.startCascade(
+                workspaceUri = "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity",
+                isCloud = false,
+                instanceUuidOverride = hostUuid,
+            )
+        }
+        assertEquals(400, offlineErr.statusCode)
+        assertEquals(countBeforeOffline + 1, mutex.withLock { startPayloads.size }, "Offline host must not retry StartCascade")
+
+        // 2d. Stale project (HTTP 404) evicts cached projectId and retries cleanly with workspaceUris
+        startBehavior = "staleProject"
+        val cidStale = client.startCascade(
+            workspaceUri = "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity",
+            isCloud = false,
+            instanceUuidOverride = hostUuid,
+        )
+        assertEquals("cas-local-stale-fallback", cidStale)
+        val staleFallbackPayload = mutex.withLock { startPayloads.last() }
+        assertTrue(staleFallbackPayload.contains(""""workspaceUris":["file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity"]"""))
+        assertFalse(staleFallbackPayload.contains("projectEnvConfig"))
+
+        // 2e. Older Desktop rejecting unknown field `projectEnvConfig` falls back to workspaceUris AND remembers stripped field
+        startBehavior = "unknownProjectEnv"
+        val countBeforeCompat = mutex.withLock { startPayloads.size }
+        val cidCompat = client.startCascade(
+            workspaceUri = "file:///Users/dev/workspace/PocketAntigravity",
+            isCloud = false,
+            instanceUuidOverride = hostUuid,
+            localProjectId = outerProjId,
+        )
+        assertEquals("cas-local-fallback-ws", cidCompat)
+        assertEquals(countBeforeCompat + 2, mutex.withLock { startPayloads.size }, "First compat failure probes projectEnvConfig then retries workspaceUris")
+        val cidCompat2 = client.startCascade(
+            workspaceUri = "file:///Users/dev/workspace/PocketAntigravity",
+            isCloud = false,
+            instanceUuidOverride = hostUuid,
+            localProjectId = outerProjId,
+        )
+        assertEquals("cas-local-fallback-ws", cidCompat2)
+        assertEquals(countBeforeCompat + 3, mutex.withLock { startPayloads.size }, "Subsequent call skips unsupported projectEnvConfig in 1 RTT")
+    }
 }
 
 

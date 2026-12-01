@@ -43,12 +43,20 @@ extension AntigravityRPCClient {
             guard !AntigravityCloudDetector.isNoProjectSlug(name) else { return nil }
             let branch = obj["activeBranch"]?.stringValue ?? obj["gitBranch"]?.stringValue ?? "main"
             let files = obj["indexedFiles"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            let rawLocalProjectId: String? = [
+                obj["localProjectId"]?.stringValue,
+                obj["projectId"]?.stringValue,
+                obj["project_id"]?.stringValue
+            ].compactMap(Self.nonEmptyString).first.flatMap { pid in
+                pid.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) == .orderedSame ? nil : pid
+            }
             return WorkspaceInfo(
                 workspaceUri: uri,
                 displayName: name,
                 activeBranch: branch,
                 indexedFiles: files,
                 isCloud: isCloud,
+                localProjectId: isCloud ? nil : rawLocalProjectId,
                 originInstanceUuid: instanceUuidOverride ?? resolvedInstanceUuid,
                 originHostName: isCloud ? "Antigravity" : originHostName
             )
@@ -259,52 +267,300 @@ extension AntigravityRPCClient {
         return "UNSPECIFIED"
     }
 
-    /// Refreshes local Antigravity Desktop `Project.id <-> Project.name` mapping via `ListProjects({})` + bounded-parallel `ReadProject`.
-    internal func ensureLocalProjectIndex(forceRefresh: Bool = false) async {
+    internal static func normalizeLocalWorkspaceUriKey(_ rawUri: String) -> String {
+        let trimmed = rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let withScheme = trimmed.hasPrefix("/") ? "file://\(trimmed)" : trimmed
+        if AntigravityCloudDetector.isCloudWorkspaceURI(withScheme)
+            || AntigravityCloudDetector.isGenericContainerURI(withScheme)
+            || AntigravityCloudDetector.isPlaygroundScratchURI(withScheme) {
+            return ""
+        }
+        let decoded = (withScheme.removingPercentEncoding ?? withScheme)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return decoded.lowercased()
+    }
+
+    internal static func extractLocalWorkspaceBasename(_ normalizedUri: String) -> String {
+        let clean = normalizedUri
+            .replacingOccurrences(of: "file://", with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let base = (clean as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (!base.isEmpty && !AntigravityCloudDetector.isNoProjectSlug(base)) ? base : ""
+    }
+
+    internal static func extractLocalProjectFolderUri(from projObj: [String: JSONValue]) -> String? {
+        if projObj["isCloud"]?.boolValue == true || projObj["cloud"]?.boolValue == true {
+            return nil
+        }
+        for metaKey in ["runtime", "environment", "executionEnvironment", "hostType", "projectType", "target"] {
+            let v = (projObj[metaKey]?.stringValue ?? "").lowercased()
+            if !v.isEmpty && ["cloud", "remote", "jetski", "vm", "github"].contains(where: { v.contains($0) }) {
+                return nil
+            }
+        }
+        let resources: [JSONValue] = projObj["projectResources"]?.objectValue?["resources"]?.arrayValue
+            ?? projObj["projectResources"]?.arrayValue
+            ?? projObj["resources"]?.arrayValue
+            ?? []
+        for entry in resources {
+            guard let resObj = entry.objectValue else { continue }
+            guard let folderObj = resObj["gitFolder"]?.objectValue
+                ?? resObj["localFolder"]?.objectValue
+                ?? resObj["workspaceFolder"]?.objectValue else {
+                continue
+            }
+            let candidate = [
+                folderObj["folderUri"]?.stringValue,
+                folderObj["workspaceUri"]?.stringValue,
+                folderObj["path"]?.stringValue
+            ].compactMap(Self.nonEmptyString).first
+            if let candidate {
+                let normalized = normalizeLocalWorkspaceUriKey(candidate)
+                if !normalized.isEmpty {
+                    return normalized
+                }
+            }
+        }
+        let topLevel = [
+            projObj["folderUri"]?.stringValue,
+            projObj["workspaceUri"]?.stringValue,
+            projObj["path"]?.stringValue
+        ].compactMap(Self.nonEmptyString).first
+        if let topLevel {
+            let normalized = normalizeLocalWorkspaceUriKey(topLevel)
+            if !normalized.isEmpty {
+                return normalized
+            }
+        }
+        return nil
+    }
+
+    internal func recordObservedLocalProjects(
+        workspaces: [WorkspaceInfo],
+        summaries: [CascadeSummary],
+        defaultInstanceUuid: String? = nil
+    ) {
+        for s in summaries where !s.isCloud {
+            guard let pid = Self.nonEmptyString(s.localProjectId),
+                  pid.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame else {
+                continue
+            }
+            let normUri = Self.normalizeLocalWorkspaceUriKey(s.workspaceUri)
+            guard !normUri.isEmpty else { continue }
+            let hostKey = capabilityHostKey(for: s.originInstanceUuid ?? defaultInstanceUuid)
+            let uriKey = "\(hostKey)|\(normUri)"
+            if let prevDate = observedLocalProjectUpdatedAtByHostAndUri[uriKey], s.updatedAt < prevDate {
+                continue
+            }
+            cachedLocalProjectIdByHostAndUri[uriKey] = pid
+            observedLocalProjectUpdatedAtByHostAndUri[uriKey] = s.updatedAt
+            let base = Self.extractLocalWorkspaceBasename(normUri)
+            if !base.isEmpty {
+                cachedLocalProjectIdByHostAndName["\(hostKey)|\(base)"] = pid
+            }
+        }
+        for ws in workspaces where !ws.isCloud {
+            guard let pid = Self.nonEmptyString(ws.localProjectId),
+                  pid.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame else {
+                continue
+            }
+            let normUri = Self.normalizeLocalWorkspaceUriKey(ws.workspaceUri)
+            guard !normUri.isEmpty else { continue }
+            let hostKey = capabilityHostKey(for: ws.originInstanceUuid ?? defaultInstanceUuid)
+            let uriKey = "\(hostKey)|\(normUri)"
+            if cachedLocalProjectIdByHostAndUri[uriKey] == nil {
+                cachedLocalProjectIdByHostAndUri[uriKey] = pid
+            }
+            let base = Self.extractLocalWorkspaceBasename(normUri)
+            if !base.isEmpty && cachedLocalProjectIdByHostAndName["\(hostKey)|\(base)"] == nil {
+                cachedLocalProjectIdByHostAndName["\(hostKey)|\(base)"] = pid
+            }
+        }
+    }
+
+    internal func enrichLocalWorkspacesFromCache(
+        _ workspaces: [WorkspaceInfo],
+        defaultInstanceUuid: String? = nil
+    ) -> [WorkspaceInfo] {
+        workspaces.map { ws in
+            guard !ws.isCloud, (ws.localProjectId ?? "").isEmpty else { return ws }
+            let normUri = Self.normalizeLocalWorkspaceUriKey(ws.workspaceUri)
+            guard !normUri.isEmpty else { return ws }
+            let hostKey = capabilityHostKey(for: ws.originInstanceUuid ?? defaultInstanceUuid)
+            let base = Self.extractLocalWorkspaceBasename(normUri)
+            let lowerName = ws.displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let matched = cachedLocalProjectIdByHostAndUri["\(hostKey)|\(normUri)"]
+                ?? (!base.isEmpty ? cachedLocalProjectIdByHostAndName["\(hostKey)|\(base)"] : nil)
+                ?? (!lowerName.isEmpty ? cachedLocalProjectIdByHostAndName["\(hostKey)|\(lowerName)"] : nil)
+            guard let matched else { return ws }
+            var copy = ws
+            copy.localProjectId = matched
+            return copy
+        }
+    }
+
+    internal func evictLocalProjectId(_ projectId: String, instanceUuidOverride: String? = nil) {
+        let hostKey = capabilityHostKey(for: instanceUuidOverride)
+        let prefix = "\(hostKey)|"
+        cachedLocalProjectIdByHostAndUri = cachedLocalProjectIdByHostAndUri.filter { key, value in
+            !(key.hasPrefix(prefix) && value == projectId)
+        }
+        cachedLocalProjectIdByHostAndName = cachedLocalProjectIdByHostAndName.filter { key, value in
+            !(key.hasPrefix(prefix) && value == projectId)
+        }
+        lastLocalProjectFetchAtByHost.removeValue(forKey: hostKey)
+    }
+
+    internal func resolveLocalProjectIdForWorkspace(
+        _ workspaceUri: String,
+        instanceUuidOverride: String? = nil
+    ) async -> String? {
+        let normUri = Self.normalizeLocalWorkspaceUriKey(workspaceUri)
+        guard !normUri.isEmpty else { return nil }
+        let hostKey = capabilityHostKey(for: instanceUuidOverride)
+        let uriKey = "\(hostKey)|\(normUri)"
+        let base = Self.extractLocalWorkspaceBasename(normUri)
+        let nameKey = !base.isEmpty ? "\(hostKey)|\(base)" : nil
+
+        if let cached = cachedLocalProjectIdByHostAndUri[uriKey]
+            ?? (nameKey.flatMap { cachedLocalProjectIdByHostAndName[$0] }),
+           !cached.isEmpty {
+            return cached
+        }
+
+        await ensureLocalProjectIndex(
+            instanceUuidOverride: instanceUuidOverride,
+            forceRefresh: false,
+            timeoutInterval: 3.5
+        )
+        return cachedLocalProjectIdByHostAndUri[uriKey]
+            ?? (nameKey.flatMap { cachedLocalProjectIdByHostAndName[$0] })
+    }
+
+    /// Refreshes local Antigravity Desktop `Project.id <-> Project.name <-> folderUri` mapping via
+    /// `ListProjects({})` + bounded-parallel `ReadProject`.
+    internal func ensureLocalProjectIndex(
+        instanceUuidOverride: String? = nil,
+        forceRefresh: Bool = false,
+        timeoutInterval: TimeInterval = 5.0
+    ) async {
+        let hostKey = capabilityHostKey(for: instanceUuidOverride)
+        if let profile = capabilityProfilesByHost[hostKey],
+           profile.isMethodKnownUnsupported("ListProjects") {
+            return
+        }
         if !forceRefresh,
+           let lastHost = lastLocalProjectFetchAtByHost[hostKey],
+           Date().timeIntervalSince(lastHost) < 30.0 {
+            return
+        }
+        if !forceRefresh,
+           instanceUuidOverride == nil,
            let last = lastLocalProjectFetchAt,
+           lastLocalProjectFetchAtByHost[hostKey] != nil,
            Date().timeIntervalSince(last) < 30.0,
            !cachedLocalProjectNameById.isEmpty {
             return
         }
-        lastLocalProjectFetchAt = Date()
-        guard let listResp = try? await callUnaryJSON(method: "ListProjects", body: [:], timeoutInterval: 6.0),
-              let ids = (listResp["projectIds"] ?? listResp["project_ids"])?.arrayValue?.compactMap(\.stringValue).filter({ !$0.isEmpty }),
-              !ids.isEmpty else {
+        guard let listResp = try? await callUnaryJSON(
+            method: "ListProjects",
+            body: [:],
+            instanceUuidOverride: instanceUuidOverride,
+            timeoutInterval: timeoutInterval
+        ),
+        let ids = (listResp["projectIds"] ?? listResp["project_ids"])?.arrayValue?.compactMap(\.stringValue).filter({ !$0.isEmpty }),
+        !ids.isEmpty else {
+            lastLocalProjectFetchAtByHost[hostKey] = Date()
             return
         }
+
+        struct ResolvedLocalProject: Sendable {
+            let id: String
+            let name: String
+            let normalizedFolderUri: String?
+            let updatedAt: Date
+        }
+
         let targetIds = Array(ids.prefix(32))
         let batchSize = 4
         var idx = 0
+        var resolvedEntries: [ResolvedLocalProject] = []
         while idx < targetIds.count {
             let batch = Array(targetIds[idx..<min(idx + batchSize, targetIds.count)])
             idx += batchSize
-            let resolvedBatch: [(String, String)] = await withTaskGroup(of: (String, String)?.self) { group in
+            let resolvedBatch: [ResolvedLocalProject] = await withTaskGroup(of: ResolvedLocalProject?.self) { group in
                 for pid in batch {
                     group.addTask {
                         guard let readResp = try? await self.callUnaryJSON(
                             method: "ReadProject",
                             body: ["id": .string(pid)],
-                            timeoutInterval: 5.0
+                            instanceUuidOverride: instanceUuidOverride,
+                            timeoutInterval: timeoutInterval
                         ),
                         let projObj = readResp["project"]?.objectValue else {
                             return nil
                         }
                         let resolvedId = Self.nonEmptyString(projObj["id"]?.stringValue) ?? pid
                         let name = Self.nonEmptyString(projObj["name"]?.stringValue) ?? resolvedId
-                        return (resolvedId, name)
+                        let folderUri = Self.extractLocalProjectFolderUri(from: projObj)
+                        let updatedAt = [
+                            Self.parseProtoTimestamp(projObj["updatedTime"]),
+                            Self.parseProtoTimestamp(projObj["lastModifiedTime"]),
+                            Self.parseProtoTimestamp(projObj["createdTime"])
+                        ].compactMap { $0 }.max() ?? .distantPast
+                        return ResolvedLocalProject(
+                            id: resolvedId,
+                            name: name,
+                            normalizedFolderUri: folderUri,
+                            updatedAt: updatedAt
+                        )
                     }
                 }
-                var out: [(String, String)] = []
-                for await pair in group {
-                    if let pair { out.append(pair) }
+                var out: [ResolvedLocalProject] = []
+                for await item in group {
+                    if let item { out.append(item) }
                 }
                 return out
             }
-            for (resolvedId, name) in resolvedBatch {
-                cachedLocalProjectNameById[resolvedId] = name
-                cachedLocalProjectIdByName[name.lowercased()] = resolvedId
+            resolvedEntries.append(contentsOf: resolvedBatch)
+        }
+        let liveIdSet = Set(targetIds)
+        var bestReadByUri: [String: ResolvedLocalProject] = [:]
+        for entry in resolvedEntries {
+            cachedLocalProjectNameById[entry.id] = entry.name
+            cachedLocalProjectIdByName[entry.name.lowercased()] = entry.id
+            if let normUri = entry.normalizedFolderUri, !normUri.isEmpty {
+                if let existing = bestReadByUri[normUri] {
+                    if entry.updatedAt >= existing.updatedAt {
+                        bestReadByUri[normUri] = entry
+                    }
+                } else {
+                    bestReadByUri[normUri] = entry
+                }
             }
+        }
+        for (normUri, entry) in bestReadByUri {
+            let uriKey = "\(hostKey)|\(normUri)"
+            let existingObservedId = cachedLocalProjectIdByHostAndUri[uriKey]
+            let hasActiveObserved = existingObservedId != nil
+                && liveIdSet.contains(existingObservedId!)
+                && observedLocalProjectUpdatedAtByHostAndUri[uriKey] != nil
+            let chosenId = hasActiveObserved ? existingObservedId! : entry.id
+            cachedLocalProjectIdByHostAndUri[uriKey] = chosenId
+            let base = Self.extractLocalWorkspaceBasename(normUri)
+            if !base.isEmpty && (cachedLocalProjectIdByHostAndName["\(hostKey)|\(base)"] == nil || !hasActiveObserved) {
+                cachedLocalProjectIdByHostAndName["\(hostKey)|\(base)"] = chosenId
+            }
+            let lowerName = entry.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !lowerName.isEmpty && cachedLocalProjectIdByHostAndName["\(hostKey)|\(lowerName)"] == nil {
+                cachedLocalProjectIdByHostAndName["\(hostKey)|\(lowerName)"] = chosenId
+            }
+        }
+        let now = Date()
+        lastLocalProjectFetchAtByHost[hostKey] = now
+        if !resolvedEntries.isEmpty {
+            lastLocalProjectFetchAt = now
         }
     }
 

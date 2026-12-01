@@ -637,6 +637,7 @@ public data class CascadeSummary(
     public val totalDeletions: Int = 0,
     public val isCloud: Boolean = AntigravityCloudDetector.isCloudWorkspaceUri(workspaceUri, cascadeId),
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
     public val originHostName: String? = null,
     public val lastUserViewTimeEpochMs: Long? = null,

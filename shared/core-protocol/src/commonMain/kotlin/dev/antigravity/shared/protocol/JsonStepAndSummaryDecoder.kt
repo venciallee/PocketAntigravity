@@ -102,12 +102,19 @@ public object JsonStepAndSummaryDecoder {
         if (AntigravityCloudDetector.isNoProjectSlug(name)) return null
         val branch = obj.str("activeBranch") ?: obj.str("gitBranch") ?: "main"
         val files = obj.arr("indexedFiles")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+        val rawLocalProjectId = listOf(
+            obj.str("localProjectId"),
+            obj.str("projectId"),
+            obj.str("project_id"),
+        ).firstNotNullOfOrNull { nonEmpty(it) }
+            ?.takeUnless { it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true) }
         return WorkspaceInfo(
             workspaceUri = uri,
             displayName = name,
             activeBranch = branch,
             indexedFiles = files,
             isCloud = isCloud,
+            localProjectId = if (!isCloud) rawLocalProjectId else null,
             originInstanceUuid = originInstanceUuid,
             originHostName = if (isCloud) "Antigravity" else originHostName,
         )
@@ -157,7 +164,7 @@ public object JsonStepAndSummaryDecoder {
         }
 
         val stepCount = obj.int("stepCount") ?: obj.int("stepTotal") ?: 0
-        val cloudProjectId = listOf(
+        val rawProjectId = listOf(
             trajMeta?.str("projectId"),
             trajMeta?.str("project_id"),
             obj.str("projectId"),
@@ -166,6 +173,7 @@ public object JsonStepAndSummaryDecoder {
             obj.obj("projectEnvConfig")?.str("projectId"),
             obj.obj("metadata")?.str("projectId"),
         ).firstNotNullOfOrNull { nonEmpty(it) }
+            ?.takeUnless { it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true) }
 
         val explicitCloudBool = (obj.bool("cloud") == true) ||
             (obj.bool("isCloud") == true) ||
@@ -243,7 +251,10 @@ public object JsonStepAndSummaryDecoder {
             AntigravityCloudDetector.isCloudWorkspaceUri(rawUri, cascadeId = cascadeId, sourceHint = sourceHint)
 
         val isScratch = AntigravityCloudDetector.isPlaygroundScratchUri(rawUri)
-        val isUnassigned = cloudProjectId.isNullOrEmpty() && (rawUri.isEmpty() || isScratch)
+        val hasConcreteLocalUri = !isCloud && rawUri.isNotEmpty() && !isScratch
+        val cloudProjectId = if (isCloud || (!hasConcreteLocalUri && rawUri.isEmpty())) rawProjectId else null
+        val localProjectId = if (hasConcreteLocalUri) rawProjectId else null
+        val isUnassigned = cloudProjectId.isNullOrEmpty() && localProjectId.isNullOrEmpty() && (rawUri.isEmpty() || isScratch)
 
         val uri = when {
             isUnassigned -> if (isScratch) rawUri else ""
@@ -362,6 +373,7 @@ public object JsonStepAndSummaryDecoder {
             totalDeletions = obj.int("diffDeletions") ?: obj.int("totalDeletions") ?: 0,
             isCloud = isCloud,
             cloudProjectId = cloudProjectId,
+            localProjectId = localProjectId,
             originInstanceUuid = originInstanceUuid,
             originHostName = if (isCloud) "Antigravity" else originHostName,
             lastUserViewTimeEpochMs = lastViewedEpochMs,

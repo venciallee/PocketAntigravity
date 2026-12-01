@@ -313,6 +313,7 @@ fun AgentsHomeScreen(
             originInstanceUuid = selectedProject?.originInstanceUuid,
             originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
             branchName = selectedProject?.activeBranch,
+            localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
         scope.launch {
             runCatching {
@@ -330,6 +331,7 @@ fun AgentsHomeScreen(
                     permissionPreset = activePermissionPreset,
                     instanceUuidOverride = selectedProject?.originInstanceUuid,
                     isOptimisticDraft = true,
+                    localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
             }
         }

@@ -32,6 +32,7 @@ public data class DurableOutboxEntry(
     public val attachments: List<ComposerAttachmentChip> = emptyList(),
     public val isCloud: Boolean = false,
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val permissionPreset: AgentPermissionPreset? = null,
     public val instanceUuidOverride: String? = null,
     public val isOptimisticDraft: Boolean = false,

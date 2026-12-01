@@ -2579,7 +2579,13 @@ def create_bridge_server(
                     "metadata": self._build_upstream_metadata(req_obj.get("metadata") or {}),
                     "source": req_obj.get("source") or "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
                 }
-                if req_obj.get("workspaceUris"):
+                if req_obj.get("backend"):
+                    sanitized["backend"] = req_obj["backend"]
+                if req_obj.get("backendType"):
+                    sanitized["backendType"] = req_obj["backendType"]
+                if isinstance(req_obj.get("projectEnvConfig"), dict) and req_obj["projectEnvConfig"].get("projectId"):
+                    sanitized["projectEnvConfig"] = req_obj["projectEnvConfig"]
+                elif req_obj.get("workspaceUris"):
                     sanitized["workspaceUris"] = req_obj["workspaceUris"]
                 return 200, sanitized
 
@@ -2718,27 +2724,38 @@ def create_bridge_server(
                             sc_obj = self._parse_json(resp_bytes)
                             new_cid = sc_obj.get("cascadeId")
                             if new_cid:
+                                proj_env = req_obj.get("projectEnvConfig") if isinstance(req_obj.get("projectEnvConfig"), dict) else {}
+                                proj_id = str(proj_env.get("projectId") or "").strip()
                                 uris = req_obj.get("workspaceUris") or []
-                                ws_uri = uris[0] if uris else state.workspaces[0]["workspaceUri"]
-                                slug = Path(ws_uri.replace("file://", "")).name or "workspace"
+                                proj_entry = state.projects_by_id.get(proj_id) if proj_id else None
+                                ws_uri = (
+                                    uris[0]
+                                    if uris
+                                    else (proj_entry.get("workspaceUri") if isinstance(proj_entry, dict) and proj_entry.get("workspaceUri") else state.workspaces[0]["workspaceUri"])
+                                )
+                                slug = (
+                                    (proj_entry.get("name") if isinstance(proj_entry, dict) and proj_entry.get("name") else "")
+                                    or Path(ws_uri.replace("file://", "")).name
+                                    or "workspace"
+                                )
+                                entry_obj = {
+                                    "cascadeId": new_cid,
+                                    "title": "New iOS Remote Session",
+                                    "projectSlug": slug,
+                                    "workspaceUri": ws_uri,
+                                    "branchName": "main",
+                                    "status": "CORTEX_STEP_STATUS_DONE",
+                                    "stepCount": 0,
+                                    "statusSubtitle": "Ready for instructions",
+                                    "isPinned": False,
+                                    "isArchived": False,
+                                    "isUnread": False,
+                                }
+                                if proj_id:
+                                    entry_obj["trajectoryMetadata"] = {"projectId": proj_id}
                                 with state.lock:
                                     state.cascade_to_backend[new_cid] = chosen_backend
-                                    state.trajectories.setdefault(
-                                        new_cid,
-                                        {
-                                            "cascadeId": new_cid,
-                                            "title": "New iOS Remote Session",
-                                            "projectSlug": slug,
-                                            "workspaceUri": ws_uri,
-                                            "branchName": "main",
-                                            "status": "CORTEX_STEP_STATUS_DONE",
-                                            "stepCount": 0,
-                                            "statusSubtitle": "Ready for instructions",
-                                            "isPinned": False,
-                                            "isArchived": False,
-                                            "isUnread": False,
-                                        },
-                                    )
+                                    state.trajectories.setdefault(new_cid, entry_obj)
                                     state.steps_by_cascade.setdefault(new_cid, [])
                         elif is_json and method == "SendUserCascadeMessage":
                             cid = req_obj.get("cascadeId", "")
@@ -2965,26 +2982,40 @@ def create_bridge_server(
                 return
 
             if method == "StartCascade":
+                proj_env = req_obj.get("projectEnvConfig") if isinstance(req_obj.get("projectEnvConfig"), dict) else {}
+                proj_id = str(proj_env.get("projectId") or "").strip()
                 uris = req_obj.get("workspaceUris") or []
-                ws_uri = uris[0] if uris else state.workspaces[0]["workspaceUri"]
-                slug = Path(ws_uri.replace("file://", "")).name or "workspace"
+                proj_entry = state.projects_by_id.get(proj_id) if proj_id else None
+                ws_uri = (
+                    uris[0]
+                    if uris
+                    else (proj_entry.get("workspaceUri") if isinstance(proj_entry, dict) and proj_entry.get("workspaceUri") else state.workspaces[0]["workspaceUri"])
+                )
+                slug = (
+                    (proj_entry.get("name") if isinstance(proj_entry, dict) and proj_entry.get("name") else "")
+                    or Path(ws_uri.replace("file://", "")).name
+                    or "workspace"
+                )
                 initial_input = req_obj.get("initialUserInput", "").strip()
                 new_cid = f"cas-{uuid.uuid4().hex[:8]}"
                 title = initial_input[:48] if initial_input else "New iOS Remote Session"
+                entry_obj = {
+                    "cascadeId": new_cid,
+                    "title": title,
+                    "projectSlug": slug,
+                    "workspaceUri": ws_uri,
+                    "branchName": "main",
+                    "status": "CORTEX_STEP_STATUS_DONE",
+                    "stepCount": 0,
+                    "statusSubtitle": "Ready for instructions",
+                    "isPinned": False,
+                    "isArchived": False,
+                    "isUnread": False,
+                }
+                if proj_id:
+                    entry_obj["trajectoryMetadata"] = {"projectId": proj_id}
                 with state.lock:
-                    state.trajectories[new_cid] = {
-                        "cascadeId": new_cid,
-                        "title": title,
-                        "projectSlug": slug,
-                        "workspaceUri": ws_uri,
-                        "branchName": "main",
-                        "status": "CORTEX_STEP_STATUS_DONE",
-                        "stepCount": 0,
-                        "statusSubtitle": "Ready for instructions",
-                        "isPinned": False,
-                        "isArchived": False,
-                        "isUnread": False,
-                    }
+                    state.trajectories[new_cid] = entry_obj
                     state.steps_by_cascade[new_cid] = []
                 self._write_json(200, {"cascadeId": new_cid})
                 return
