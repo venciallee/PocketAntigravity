@@ -164,6 +164,105 @@ public actor AntigravityRPCClient {
         }
     }
 
+    /// Controls whether Antigravity Cloud conversations and Cloud sync are allowed to fall back to a
+    /// Desktop `ProxyCommand` Relay host. Disabled (`false`) by default: Cloud conversations stay strictly
+    /// on 1-hop Direct OnePlatform (`aicode.clients6.google.com`) with 3x exponential-backoff retries unless
+    /// a user explicitly selects Desktop Relay in the future (or when running against a `127.0.0.1` loopback mock).
+    public var allowCloudDesktopRelayFallback: Bool = false
+    internal var directCloudRetryBaseDelayMs: UInt64 = 500
+    internal var hasCustomURLSessionOverride: Bool = false
+
+    public func setAllowCloudDesktopRelayFallback(_ allow: Bool) {
+        self.allowCloudDesktopRelayFallback = allow
+    }
+
+    internal func setDirectCloudRetryBaseDelayMs(_ ms: UInt64) {
+        self.directCloudRetryBaseDelayMs = ms
+    }
+
+    public func shouldFallbackCloudToDesktopRelay() -> Bool {
+        if channel != .cloudRelay { return true }
+        if allowCloudDesktopRelayFallback { return true }
+        let relayOrigin = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
+        return SAPISIDHashGenerator.isLoopbackOrigin(relayOrigin)
+    }
+
+    internal static func isRetryableDirectOnePlatformStatusCode(_ statusCode: Int) -> Bool {
+        statusCode == 408 || statusCode == 429 || (500...504).contains(statusCode)
+    }
+
+    internal static func isRetryableDirectOnePlatformReason(_ reason: String) -> Bool {
+        reason == "timeout"
+            || reason == "non-http"
+            || reason.hasPrefix("transport:")
+            || reason.hasPrefix("http-408")
+            || reason.hasPrefix("http-429")
+            || reason.hasPrefix("http-500")
+            || reason.hasPrefix("http-502")
+            || reason.hasPrefix("http-503")
+            || reason.hasPrefix("http-504")
+    }
+
+    internal static func isDirectCloudTimeoutError(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError, urlErr.code == .timedOut {
+            return true
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorTimedOut {
+            return true
+        }
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("timed out") || lower.contains("-1001")
+    }
+
+    internal func delayDirectCloudRetryBackoff(retryAttempt: Int) async throws {
+        let base = directCloudRetryBaseDelayMs
+        guard base > 0 else { return }
+        let shift = UInt64(min(4, max(0, retryAttempt - 1)))
+        let expMs = base * (UInt64(1) << shift)
+        let jitterMs: UInt64 = hasCustomURLSessionOverride ? 0 : UInt64.random(in: 0...max(1, base / 4))
+        try await Task.sleep(nanoseconds: (expMs + jitterMs) * 1_000_000)
+    }
+
+    internal static func toDirectCloudRPCError(
+        operation: String,
+        reason: String,
+        timedOut: Bool = false
+    ) -> AntigravityRPCError {
+        if reason == "no-cookie" || reason.hasPrefix("auth-401") {
+            return .unauthorized(
+                "Google Sign-In session expired while trying to \(operation) on Antigravity Cloud. Please sign in again."
+            )
+        }
+        if reason.hasPrefix("auth-403") {
+            return .unauthorized(
+                "Google Cloud permission denied (403) while trying to \(operation) (\(reason)). Please sign in again."
+            )
+        }
+        if timedOut || reason == "timeout" {
+            return .httpError(
+                statusCode: 504,
+                body: "Antigravity Cloud timed out while trying to \(operation). Tap Retry."
+            )
+        }
+        if reason.hasPrefix("http-404") || reason == "not-found" {
+            return .httpError(
+                statusCode: 404,
+                body: "This Cloud conversation could not be found on Antigravity Cloud (\(reason))."
+            )
+        }
+        if reason.hasPrefix("http-400") {
+            return .httpError(
+                statusCode: 400,
+                body: "Antigravity Cloud rejected the request (\(reason)). Tap Retry."
+            )
+        }
+        return .httpError(
+            statusCode: 502,
+            body: "Antigravity Cloud failed to \(operation) (\(reason)). Tap Retry."
+        )
+    }
+
     internal var preferredCloudBackendFieldByHostAndMethod: [String: CloudTrajectoryBackendField] = [:]
     internal var directOnePlatformCloudUnsupported: Bool = false
     internal var unsupportedDirectOnePlatformMethods: Set<String> = []
@@ -354,6 +453,8 @@ public actor AntigravityRPCClient {
             initialApiKey: effectiveInitialKey
         )
         if let urlSession {
+            self.hasCustomURLSessionOverride = true
+            self.directCloudRetryBaseDelayMs = 10
             self.urlSession = urlSession
             self.streamingURLSession = urlSession
             self.interactiveStreamURLSession = urlSession
@@ -422,6 +523,8 @@ public actor AntigravityRPCClient {
             initialApiKey: effectiveInitialKey
         )
         if let urlSession {
+            self.hasCustomURLSessionOverride = true
+            self.directCloudRetryBaseDelayMs = 10
             self.urlSession = urlSession
             self.streamingURLSession = urlSession
             self.interactiveStreamURLSession = urlSession

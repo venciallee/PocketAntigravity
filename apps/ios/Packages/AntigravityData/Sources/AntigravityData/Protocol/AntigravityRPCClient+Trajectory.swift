@@ -843,7 +843,8 @@ extension AntigravityRPCClient {
         rpcMethod: String,
         requestBody: Data,
         timeoutInterval: TimeInterval = 8.0,
-        allowNotFoundOn400: Bool = false
+        allowNotFoundOn400: Bool = false,
+        maxRetries: Int = 3
     ) async throws -> DirectOnePlatformUnaryResult {
         guard channel == .cloudRelay,
               !directOnePlatformCloudUnsupported,
@@ -864,6 +865,7 @@ extension AntigravityRPCClient {
 
         let capturedAuthUser = authUser
         let isLoopback = SAPISIDHashGenerator.isLoopbackOrigin(aicodeOrigin)
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
 
         var activeApiKey: String?
         if let cachedKey = relayApiKey, !cachedKey.isEmpty {
@@ -893,92 +895,128 @@ extension AntigravityRPCClient {
             return req
         }
 
-        var (data, response) = try await urlSession.data(
-            for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
-        )
-        guard var http = response as? HTTPURLResponse else {
-            return .unavailable("non-http")
-        }
-        await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
+        let effectiveMaxRetries = max(0, maxRetries)
+        var lastResult: DirectOnePlatformUnaryResult = .unavailable("timeout")
 
-        if http.statusCode == 400 || http.statusCode == 403 {
-            let initialErrData: Data = {
-                if Self.hasBase64TransferHeader(http.allHeaderFields),
+        for attempt in 0...effectiveMaxRetries {
+            if Task.isCancelled { throw CancellationError() }
+            var data: Data = Data()
+            var response: URLResponse? = nil
+            do {
+                (data, response) = try await urlSession.data(
+                    for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
+                }
+                let reason = Self.isDirectCloudTimeoutError(error)
+                    ? "timeout"
+                    : "transport:\(String(error.localizedDescription.prefix(64)))"
+                lastResult = .unavailable(reason)
+                if attempt < effectiveMaxRetries && Self.isRetryableDirectOnePlatformReason(reason) {
+                    try await delayDirectCloudRetryBackoff(retryAttempt: attempt + 1)
+                    continue
+                }
+                return lastResult
+            }
+
+            guard let unwrappedResp = response, var http = unwrappedResp as? HTTPURLResponse else {
+                lastResult = .unavailable("non-http")
+                if attempt < effectiveMaxRetries {
+                    try await delayDirectCloudRetryBackoff(retryAttempt: attempt + 1)
+                    continue
+                }
+                return lastResult
+            }
+            await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
+
+            if http.statusCode == 400 || http.statusCode == 403 {
+                let initialErrData: Data = {
+                    if Self.hasBase64TransferHeader(http.allHeaderFields),
+                       let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: data, as: UTF8.self)) {
+                        return decoded
+                    }
+                    return data
+                }()
+                let errText = String(decoding: initialErrData.prefix(2048), as: UTF8.self)
+                if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText),
+                   let refreshedKey = await resolveRelayApiKey(forceRefresh: true),
+                   refreshedKey != activeApiKey {
+                    activeApiKey = refreshedKey
+                    if let retryPair = try? await urlSession.data(
+                        for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
+                    ), let retryHttp = retryPair.1 as? HTTPURLResponse {
+                        data = retryPair.0
+                        http = retryHttp
+                        await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
+                    }
+                }
+            }
+
+            let isBase64SafetyEncoded = Self.hasBase64TransferHeader(http.allHeaderFields)
+            if (200..<300).contains(http.statusCode) {
+                var payload = data
+                if isBase64SafetyEncoded,
+                   let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: payload, as: UTF8.self)) {
+                    payload = decoded
+                }
+                payload = CloudRelayJSPBCodec.decompressPayloadIfNeeded(payload)
+                return .ok(payload)
+            }
+
+            let decodedErrorData: Data = {
+                if isBase64SafetyEncoded,
                    let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: data, as: UTF8.self)) {
                     return decoded
                 }
                 return data
             }()
-            let errText = String(decoding: initialErrData.prefix(2048), as: UTF8.self)
-            if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText),
-               let refreshedKey = await resolveRelayApiKey(forceRefresh: true),
-               refreshedKey != activeApiKey {
-                activeApiKey = refreshedKey
-                (data, response) = try await urlSession.data(
-                    for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
-                )
-                guard let retryHttp = response as? HTTPURLResponse else {
-                    return .unavailable("non-http")
-                }
-                http = retryHttp
-                await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
-            }
-        }
-
-        let isBase64SafetyEncoded = Self.hasBase64TransferHeader(http.allHeaderFields)
-        if (200..<300).contains(http.statusCode) {
-            var payload = data
-            if isBase64SafetyEncoded,
-               let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: payload, as: UTF8.self)) {
-                payload = decoded
-            }
-            payload = CloudRelayJSPBCodec.decompressPayloadIfNeeded(payload)
-            return .ok(payload)
-        }
-
-        let decodedErrorData: Data = {
-            if isBase64SafetyEncoded,
-               let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: data, as: UTF8.self)) {
-                return decoded
-            }
-            return data
-        }()
-        let statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(from: decodedErrorData)
-        let errLower = statusMsg.lowercased()
-        let msgTag = statusMsg.isEmpty ? "" : ":\(String(statusMsg.prefix(96)))"
-        if http.statusCode == 501 || errLower.contains("unimplemented") {
-            unsupportedDirectOnePlatformMethods.insert(rpcMethod)
-            return .unavailable("http-\(http.statusCode)\(msgTag)")
-        }
-        if http.statusCode == 401 {
-            return .unavailable("auth-401\(msgTag)")
-        }
-        if http.statusCode == 403 {
-            if authoritativeCloudIds.isEmpty {
-                directOnePlatformCloudUnsupported = true
-            }
-            return .unavailable("auth-403\(msgTag)")
-        }
-        if http.statusCode == 404 {
-            let ct = (http.value(forHTTPHeaderField: "X-Goog-Safety-Content-Type")
-                ?? http.value(forHTTPHeaderField: "Content-Type"))?.lowercased() ?? ""
-            let isEntityNotFound = errLower.contains("interaction")
-                || errLower.contains("conversation")
-                || errLower.contains("trigger")
-                || errLower.contains("project")
-                || errLower.contains("not_found")
-                || errLower.contains("not found")
-                || ct.contains("protobuf")
-            if !isEntityNotFound && (isLoopback || statusMsg.isEmpty) {
+            let statusMsg = ProtobufStepCodec.extractGoogleRpcStatusMessage(from: decodedErrorData)
+            let errLower = statusMsg.lowercased()
+            let msgTag = statusMsg.isEmpty ? "" : ":\(String(statusMsg.prefix(96)))"
+            if http.statusCode == 501 || errLower.contains("unimplemented") {
                 unsupportedDirectOnePlatformMethods.insert(rpcMethod)
-                return .unavailable("route-404")
+                return .unavailable("http-\(http.statusCode)\(msgTag)")
             }
-            return .notFound("http-404\(msgTag)")
+            if http.statusCode == 401 {
+                return .unavailable("auth-401\(msgTag)")
+            }
+            if http.statusCode == 403 {
+                if allowDesktopFallback && authoritativeCloudIds.isEmpty {
+                    directOnePlatformCloudUnsupported = true
+                }
+                return .unavailable("auth-403\(msgTag)")
+            }
+            if http.statusCode == 404 {
+                let ct = (http.value(forHTTPHeaderField: "X-Goog-Safety-Content-Type")
+                    ?? http.value(forHTTPHeaderField: "Content-Type"))?.lowercased() ?? ""
+                let isEntityNotFound = errLower.contains("interaction")
+                    || errLower.contains("conversation")
+                    || errLower.contains("trigger")
+                    || errLower.contains("project")
+                    || errLower.contains("not_found")
+                    || errLower.contains("not found")
+                    || ct.contains("protobuf")
+                if !isEntityNotFound && (isLoopback || (allowDesktopFallback && statusMsg.isEmpty)) {
+                    unsupportedDirectOnePlatformMethods.insert(rpcMethod)
+                    return .unavailable("route-404")
+                }
+                return .notFound("http-404\(msgTag)")
+            }
+            if http.statusCode == 400 && allowNotFoundOn400 {
+                return .notFound("http-400\(msgTag)")
+            }
+            lastResult = .unavailable("http-\(http.statusCode)\(msgTag)")
+            if Self.isRetryableDirectOnePlatformStatusCode(http.statusCode) && attempt < effectiveMaxRetries {
+                try await delayDirectCloudRetryBackoff(retryAttempt: attempt + 1)
+                continue
+            }
+            return lastResult
         }
-        if http.statusCode == 400 && allowNotFoundOn400 {
-            return .notFound("http-400\(msgTag)")
-        }
-        return .unavailable("http-\(http.statusCode)\(msgTag)")
+        return lastResult
     }
 
     internal func isKnownCloudCascade(_ cascadeId: String, isCloudHint: Bool = false) -> Bool {
@@ -1026,13 +1064,16 @@ extension AntigravityRPCClient {
         cloudProjectId: String? = nil,
         isModelAlias: Bool = false
     ) async throws -> String? {
-        guard channel == .cloudRelay,
-              !directOnePlatformCloudUnsupported,
-              !unsupportedDirectOnePlatformMethods.contains("StartCascade") else {
-            return nil
-        }
+        guard channel == .cloudRelay else { return nil }
         let trimmedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedMsg.isEmpty || !attachments.isEmpty else {
+            return nil
+        }
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("StartCascade") {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "start conversation", reason: "disabled")
+            }
             return nil
         }
         let startTs = Date()
@@ -1067,11 +1108,12 @@ extension AntigravityRPCClient {
             workspaceUris: wsUris,
             includeConfigOverrides: false
         )
+        var directFailReason = "failed"
         do {
             var res = try await callDirectOnePlatformUnary(
                 rpcMethod: "StartCascade",
                 requestBody: bodyWithConfig,
-                timeoutInterval: 25.0
+                timeoutInterval: 20.0
             )
             let initialReason: String? = {
                 switch res {
@@ -1086,7 +1128,7 @@ extension AntigravityRPCClient {
                 res = try await callDirectOnePlatformUnary(
                     rpcMethod: "StartCascade",
                     requestBody: bodyWithoutConfig,
-                    timeoutInterval: 25.0
+                    timeoutInterval: 20.0
                 )
             }
             switch res {
@@ -1098,21 +1140,37 @@ extension AntigravityRPCClient {
                     Self.logStepSyncDiagnostic("CloudStartSend(directCloud) OK cid=\(String(returnedId.prefix(28))) att=\(attachments.count) t=\(ms)ms")
                     return returnedId
                 }
+                directFailReason = "empty-conversation-id"
             case .notFound(let detail):
+                directFailReason = detail
                 let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudStartSend(directCloud) fallback reason=\(detail) t=\(ms)ms")
+                Self.logStepSyncDiagnostic("CloudStartSend(directCloud) failed reason=\(detail) t=\(ms)ms")
             case .unavailable(let reason):
+                directFailReason = reason
                 let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudStartSend(directCloud) fallback reason=\(reason) t=\(ms)ms")
+                Self.logStepSyncDiagnostic("CloudStartSend(directCloud) failed reason=\(reason) t=\(ms)ms")
             }
         } catch is CancellationError {
             throw CancellationError()
+        } catch let rpcErr as AntigravityRPCError {
+            if !allowDesktopFallback { throw rpcErr }
+            return nil
         } catch {
             if Task.isCancelled || (error as? URLError)?.code == .cancelled {
                 throw CancellationError()
             }
+            directFailReason = Self.isDirectCloudTimeoutError(error)
+                ? "timeout"
+                : String(error.localizedDescription.prefix(80))
             let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-            Self.logStepSyncDiagnostic("CloudStartSend(directCloud) fallback err=\(String(error.localizedDescription.prefix(80))) t=\(ms)ms")
+            Self.logStepSyncDiagnostic("CloudStartSend(directCloud) failed err=\(directFailReason) t=\(ms)ms")
+        }
+        if !allowDesktopFallback {
+            throw Self.toDirectCloudRPCError(
+                operation: "start conversation",
+                reason: directFailReason,
+                timedOut: directFailReason == "timeout"
+            )
         }
         return nil
     }
@@ -1121,13 +1179,23 @@ extension AntigravityRPCClient {
         _ payload: CascadeUserInteractionPayload
     ) async throws -> Bool {
         guard channel == .cloudRelay,
-              isKnownCloudCascade(payload.cascadeId),
-              !directOnePlatformCloudUnsupported,
-              !unsupportedDirectOnePlatformMethods.contains("HandleCascadeUserInteraction") else {
+              isKnownCloudCascade(payload.cascadeId) else {
+            return false
+        }
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("HandleCascadeUserInteraction") {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "submit interaction", reason: "disabled")
+            }
             return false
         }
         let candidates = buildDirectCloudConversationCandidates(for: payload.cascadeId)
-        guard !candidates.isEmpty else { return false }
+        guard !candidates.isEmpty else {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "submit interaction", reason: "http-404:conversation-not-found")
+            }
+            return false
+        }
         let startTs = Date()
         var lastReason = "not-found"
         var allNotFound = true
@@ -1165,7 +1233,7 @@ extension AntigravityRPCClient {
                     throw CancellationError()
                 }
                 allNotFound = false
-                lastReason = String(error.localizedDescription.prefix(80))
+                lastReason = Self.isDirectCloudTimeoutError(error) ? "timeout" : String(error.localizedDescription.prefix(80))
                 break
             }
             if directOnePlatformCloudUnsupported
@@ -1179,7 +1247,10 @@ extension AntigravityRPCClient {
             markDirectCloudCascadeMissing(payload.cascadeId)
         }
         let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-        Self.logStepSyncDiagnostic("CloudInteraction(directCloud) fallback cid=\(String(payload.cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+        Self.logStepSyncDiagnostic("CloudInteraction(directCloud) failed cid=\(String(payload.cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+        if !allowDesktopFallback {
+            throw Self.toDirectCloudRPCError(operation: "submit interaction", reason: lastReason, timedOut: lastReason == "timeout")
+        }
         return false
     }
 
@@ -1191,13 +1262,23 @@ extension AntigravityRPCClient {
         lastUserViewTime: Date? = nil
     ) async throws -> Bool {
         guard channel == .cloudRelay,
-              isKnownCloudCascade(cascadeId),
-              !directOnePlatformCloudUnsupported,
-              !unsupportedDirectOnePlatformMethods.contains("UpsertConversationConfig") else {
+              isKnownCloudCascade(cascadeId) else {
+            return false
+        }
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("UpsertConversationConfig") {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "update conversation", reason: "disabled")
+            }
             return false
         }
         let candidates = buildDirectCloudConversationCandidates(for: cascadeId)
-        guard !candidates.isEmpty else { return false }
+        guard !candidates.isEmpty else {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "update conversation", reason: "http-404:conversation-not-found")
+            }
+            return false
+        }
         let startTs = Date()
         var lastReason = "not-found"
         for candidate in candidates {
@@ -1235,7 +1316,7 @@ extension AntigravityRPCClient {
                 if Task.isCancelled || (error as? URLError)?.code == .cancelled {
                     throw CancellationError()
                 }
-                lastReason = String(error.localizedDescription.prefix(80))
+                lastReason = Self.isDirectCloudTimeoutError(error) ? "timeout" : String(error.localizedDescription.prefix(80))
                 break
             }
             if directOnePlatformCloudUnsupported
@@ -1245,19 +1326,32 @@ extension AntigravityRPCClient {
             }
         }
         let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-        Self.logStepSyncDiagnostic("CloudConfig(directCloud) fallback cid=\(String(cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+        Self.logStepSyncDiagnostic("CloudConfig(directCloud) failed cid=\(String(cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+        if !allowDesktopFallback {
+            throw Self.toDirectCloudRPCError(operation: "update conversation", reason: lastReason, timedOut: lastReason == "timeout")
+        }
         return false
     }
 
     internal func tryDeleteConversationDirectCloud(cascadeId: String) async throws -> Bool {
         guard channel == .cloudRelay,
-              isKnownCloudCascade(cascadeId),
-              !directOnePlatformCloudUnsupported,
-              !unsupportedDirectOnePlatformMethods.contains("DeleteConversation") else {
+              isKnownCloudCascade(cascadeId) else {
+            return false
+        }
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("DeleteConversation") {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "delete conversation", reason: "disabled")
+            }
             return false
         }
         let candidates = buildDirectCloudConversationCandidates(for: cascadeId)
-        guard !candidates.isEmpty else { return false }
+        guard !candidates.isEmpty else {
+            if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "delete conversation", reason: "http-404:conversation-not-found")
+            }
+            return false
+        }
         let startTs = Date()
         var lastReason = "not-found"
         for candidate in candidates {
@@ -1288,7 +1382,7 @@ extension AntigravityRPCClient {
                 if Task.isCancelled || (error as? URLError)?.code == .cancelled {
                     throw CancellationError()
                 }
-                lastReason = String(error.localizedDescription.prefix(80))
+                lastReason = Self.isDirectCloudTimeoutError(error) ? "timeout" : String(error.localizedDescription.prefix(80))
                 break
             }
             if directOnePlatformCloudUnsupported
@@ -1298,13 +1392,14 @@ extension AntigravityRPCClient {
             }
         }
         let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-        Self.logStepSyncDiagnostic("CloudDelete(directCloud) fallback cid=\(String(cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+        Self.logStepSyncDiagnostic("CloudDelete(directCloud) failed cid=\(String(cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+        if !allowDesktopFallback {
+            throw Self.toDirectCloudRPCError(operation: "delete conversation", reason: lastReason, timedOut: lastReason == "timeout")
+        }
         return false
     }
 
-    /// 1-hop Direct OnePlatform `StreamAgentStateUpdates` (`aicode.clients6.google.com`) matching Chrome Remote Control
-    /// and KMP `tryStreamAgentStateUpdatesDirectCloud`, so `Swift-URLSession` local Xcode builds stream real-time
-    /// Cloud steps, thinking tokens, and run-status updates even when all paired Desktop Macs are powered off.
+    /// 1-hop Direct OnePlatform `StreamAgentStateUpdates` (`aicode.clients6.google.com`) with 3x exponential-backoff retry.
     public func subscribeAgentStateStreamDirectCloud(
         cascadeId: String,
         initialSteps: [CascadeStep] = [],
@@ -1329,6 +1424,7 @@ extension AntigravityRPCClient {
         guard !candidates.isEmpty else { return false }
 
         let isLoopback = SAPISIDHashGenerator.isLoopbackOrigin(aicodeOrigin)
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         let capturedAuthUser = authUser
         var activeApiKey: String? = (relayApiKey?.isEmpty == false) ? relayApiKey : await resolveRelayApiKey()
 
@@ -1376,6 +1472,8 @@ extension AntigravityRPCClient {
         }
 
         let aicodeOriginURL = URL(string: aicodeOrigin) ?? url
+        let maxStreamRetries = 3
+
         for candidate in candidates {
             if Task.isCancelled { throw CancellationError() }
             let reqBody = DirectOnePlatformCodec.encodeStreamAgentStateUpdatesRequest(
@@ -1383,135 +1481,155 @@ extension AntigravityRPCClient {
                 trajectoryVerbosity: 2,
                 startIndex: startIndex
             )
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            req.timeoutInterval = 120.0
-            req.assumesHTTP3Capable = false
-            SAPISIDHashGenerator.applyRemoteAgentOnePlatformHeaders(
-                to: &req,
-                cookieHeader: sessionCookie ?? capturedCookie,
-                origin: relayOrigin,
-                authUser: capturedAuthUser,
-                apiKey: activeApiKey
-            )
-            req.httpBody = reqBody
-
             var emittedAnyFrame = false
             var tryNextCandidate = false
             var abortDirect = false
 
-            do {
-                let streamHandle = try await AntigravityChunkStream.open(
-                    session: interactiveStreamURLSession,
-                    request: req
-                )
-                defer { streamHandle.cancel() }
-                let http = streamHandle.response
-                await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
-                let statusCode = http.statusCode
-                let isBase64 = Self.hasBase64TransferHeader(http.allHeaderFields)
+            for streamAttempt in 0...maxStreamRetries {
+                if Task.isCancelled { throw CancellationError() }
+                tryNextCandidate = false
+                abortDirect = false
+                var retryableFailure = false
 
-                if statusCode == 401 || statusCode == 403 {
-                    if statusCode == 403, let refreshed = await resolveRelayApiKey(forceRefresh: true), refreshed != activeApiKey {
-                        activeApiKey = refreshed
-                    } else {
-                        if statusCode == 403 {
-                            unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                req.timeoutInterval = 120.0
+                req.assumesHTTP3Capable = false
+                SAPISIDHashGenerator.applyRemoteAgentOnePlatformHeaders(
+                    to: &req,
+                    cookieHeader: sessionCookie ?? capturedCookie,
+                    origin: relayOrigin,
+                    authUser: capturedAuthUser,
+                    apiKey: activeApiKey
+                )
+                req.httpBody = reqBody
+
+                do {
+                    let streamHandle = try await AntigravityChunkStream.open(
+                        session: interactiveStreamURLSession,
+                        request: req
+                    )
+                    defer { streamHandle.cancel() }
+                    let http = streamHandle.response
+                    await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
+                    let statusCode = http.statusCode
+                    let isBase64 = Self.hasBase64TransferHeader(http.allHeaderFields)
+
+                    if statusCode == 401 || statusCode == 403 {
+                        if streamAttempt == 0, statusCode == 403, let refreshed = await resolveRelayApiKey(forceRefresh: true), refreshed != activeApiKey {
+                            activeApiKey = refreshed
+                            retryableFailure = true
+                        } else {
+                            if statusCode == 403 && allowDesktopFallback {
+                                unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
+                            }
+                            return false
                         }
-                        return false
-                    }
-                }
-                if statusCode == 501 {
-                    unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
-                    return false
-                }
-                if statusCode == 400 {
-                    tryNextCandidate = true
-                } else if statusCode == 404 {
-                    let ct = (http.value(forHTTPHeaderField: "X-Goog-Safety-Content-Type")
-                        ?? http.value(forHTTPHeaderField: "Content-Type"))?.lowercased() ?? ""
-                    if !ct.contains("protobuf") && isLoopback {
+                    } else if statusCode == 501 {
                         unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
                         return false
-                    }
-                    tryNextCandidate = true
-                } else if !(200..<300).contains(statusCode) {
-                    return false
-                }
-
-                if !tryNextCandidate {
-                    var b64 = StreamingBase64Buffer()
-                    var pbParser = DirectOnePlatformCodec.PbStreamFrameParser()
-                    var chunkIter = streamHandle.chunks.makeAsyncIterator()
-                    var didFlushTail = false
-
-                    while !pbParser.isInvalid && !abortDirect && !tryNextCandidate {
-                        if Task.isCancelled { throw CancellationError() }
-                        let decodedData: Data
-                        if let rawChunk = try await chunkIter.next() {
-                            if rawChunk.isEmpty { continue }
-                            decodedData = isBase64 ? b64.feed([UInt8](rawChunk)) : rawChunk
-                        } else if isBase64 && !didFlushTail {
-                            didFlushTail = true
-                            decodedData = b64.flush()
-                            if decodedData.isEmpty { break }
-                        } else {
-                            break
+                    } else if statusCode == 400 {
+                        tryNextCandidate = true
+                    } else if statusCode == 404 {
+                        let ct = (http.value(forHTTPHeaderField: "X-Goog-Safety-Content-Type")
+                            ?? http.value(forHTTPHeaderField: "Content-Type"))?.lowercased() ?? ""
+                        if !ct.contains("protobuf") && isLoopback {
+                            unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
+                            return false
                         }
-                        if decodedData.isEmpty { continue }
+                        tryNextCandidate = true
+                    } else if Self.isRetryableDirectOnePlatformStatusCode(statusCode) {
+                        retryableFailure = true
+                    } else if !(200..<300).contains(statusCode) {
+                        return false
+                    }
 
-                        let frames = pbParser.feed(decodedData)
-                        for frame in frames {
-                            switch frame {
-                            case .message(let payload):
-                                let resp = DirectOnePlatformCodec.decodeStreamAgentStateUpdatesResponse(payload, cascadeId: cascadeId)
-                                guard let upd = resp.update else { continue }
-                                if let total = upd.totalLength { reportedTotalLength = total }
-                                for s in upd.steps { stepsByIndex[s.stepIndex] = s }
-                                if let total = reportedTotalLength, total >= 0 {
-                                    stepsByIndex = stepsByIndex.filter { $0.key < total }
-                                }
-                                if !upd.steps.isEmpty || upd.sawMainTrajectory || upd.runStatus != nil {
-                                    if !emittedAnyFrame {
-                                        emittedAnyFrame = true
-                                        recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: candidate)
+                    if !tryNextCandidate && !retryableFailure {
+                        var b64 = StreamingBase64Buffer()
+                        var pbParser = DirectOnePlatformCodec.PbStreamFrameParser()
+                        var chunkIter = streamHandle.chunks.makeAsyncIterator()
+                        var didFlushTail = false
+
+                        while !pbParser.isInvalid && !abortDirect && !tryNextCandidate && !retryableFailure {
+                            if Task.isCancelled { throw CancellationError() }
+                            let decodedData: Data
+                            if let rawChunk = try await chunkIter.next() {
+                                if rawChunk.isEmpty { continue }
+                                decodedData = isBase64 ? b64.feed([UInt8](rawChunk)) : rawChunk
+                            } else if isBase64 && !didFlushTail {
+                                didFlushTail = true
+                                decodedData = b64.flush()
+                                if decodedData.isEmpty { break }
+                            } else {
+                                break
+                            }
+                            if decodedData.isEmpty { continue }
+
+                            let frames = pbParser.feed(decodedData)
+                            for frame in frames {
+                                switch frame {
+                                case .message(let payload):
+                                    let resp = DirectOnePlatformCodec.decodeStreamAgentStateUpdatesResponse(payload, cascadeId: cascadeId)
+                                    guard let upd = resp.update else { continue }
+                                    if let total = upd.totalLength { reportedTotalLength = total }
+                                    for s in upd.steps { stepsByIndex[s.stepIndex] = s }
+                                    if let total = reportedTotalLength, total >= 0 {
+                                        stepsByIndex = stepsByIndex.filter { $0.key < total }
                                     }
-                                    let sorted = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
-                                    let complete = (reportedTotalLength != nil && sorted.count >= (reportedTotalLength ?? 0))
-                                        || (upd.sawMainTrajectory && (reportedTotalLength == 0 || (reportedTotalLength == nil && sorted.isEmpty)))
-                                    await onUpdate(
-                                        KmpLiveChatUpdate(
-                                            cascadeId: cascadeId,
-                                            steps: sorted,
-                                            totalLength: reportedTotalLength,
-                                            runStatus: wireRunStatus(upd.runStatus, fullyIdle: upd.fullyIdle),
-                                            isSnapshotComplete: complete
+                                    if !upd.steps.isEmpty || upd.sawMainTrajectory || upd.runStatus != nil {
+                                        if !emittedAnyFrame {
+                                            emittedAnyFrame = true
+                                            recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: candidate)
+                                        }
+                                        let sorted = stepsByIndex.values.sorted { $0.stepIndex < $1.stepIndex }
+                                        let complete = (reportedTotalLength != nil && sorted.count >= (reportedTotalLength ?? 0))
+                                            || (upd.sawMainTrajectory && (reportedTotalLength == 0 || (reportedTotalLength == nil && sorted.isEmpty)))
+                                        await onUpdate(
+                                            KmpLiveChatUpdate(
+                                                cascadeId: cascadeId,
+                                                steps: sorted,
+                                                totalLength: reportedTotalLength,
+                                                runStatus: wireRunStatus(upd.runStatus, fullyIdle: upd.fullyIdle),
+                                                isSnapshotComplete: complete
+                                            )
                                         )
-                                    )
-                                }
-                            case .status(let status):
-                                if (status.code == 5 || status.code == 3) && !emittedAnyFrame {
-                                    tryNextCandidate = true
-                                } else if (status.code == 12 || status.code == 7) && !emittedAnyFrame {
-                                    unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
-                                    abortDirect = true
-                                } else if status.code == 16 && !emittedAnyFrame {
-                                    abortDirect = true
+                                    }
+                                case .status(let status):
+                                    if (status.code == 5 || status.code == 3) && !emittedAnyFrame {
+                                        tryNextCandidate = true
+                                    } else if [4, 8, 13, 14].contains(status.code) && !emittedAnyFrame {
+                                        retryableFailure = true
+                                    } else if status.code == 12 && !emittedAnyFrame {
+                                        unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
+                                        abortDirect = true
+                                    } else if (status.code == 7 || status.code == 16) && !emittedAnyFrame {
+                                        if status.code == 7 && allowDesktopFallback {
+                                            unsupportedDirectOnePlatformMethods.insert("StreamAgentStateUpdates")
+                                        }
+                                        abortDirect = true
+                                    }
                                 }
                             }
+                            if didFlushTail { break }
                         }
-                        if didFlushTail { break }
                     }
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                } catch is CancellationError {
                     throw CancellationError()
+                } catch {
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                        throw CancellationError()
+                    }
+                    if emittedAnyFrame { return true }
+                    retryableFailure = true
                 }
+
                 if emittedAnyFrame { return true }
-                return false
+                if retryableFailure && streamAttempt < maxStreamRetries {
+                    try await delayDirectCloudRetryBackoff(retryAttempt: streamAttempt + 1)
+                    continue
+                }
+                break
             }
 
             if emittedAnyFrame { return true }
@@ -1542,7 +1660,7 @@ extension AntigravityRPCClient {
         cascadeId: String,
         candidate: String,
         page0Size: Int,
-        maxAttempts: Int,
+        maxRetries: Int,
         timeout: TimeInterval
     ) async throws -> DirectCloudSinglePage0Outcome {
         let bodyData = ProtobufStepCodec.encodeGetConversationRequest(
@@ -1551,49 +1669,34 @@ extension AntigravityRPCClient {
             pageSize: page0Size,
             trajectoryVerbosity: 2
         )
-        var lastUnavailable = "timeout"
-        var didTimeout = false
-        for attempt in 0..<maxAttempts {
-            if Task.isCancelled { throw CancellationError() }
-            let attemptTimeout = attempt == 0 ? timeout : 45.0
-            do {
-                let res = try await callDirectOnePlatformUnary(
-                    rpcMethod: "GetConversation",
-                    requestBody: bodyData,
-                    timeoutInterval: attemptTimeout,
-                    allowNotFoundOn400: true
-                )
-                switch res {
-                case .ok(let payload):
-                    let page = ProtobufStepCodec.decodeGetConversationResponse(payload, cascadeId: cascadeId)
-                    return .loaded(candidate: candidate, page: page)
-                case .notFound(let detail):
-                    return .notFound(detail)
-                case .unavailable(let reason):
-                    lastUnavailable = reason
-                    if reason == "timeout" {
-                        didTimeout = true
-                        if attempt + 1 < maxAttempts { continue }
-                    }
-                    return .unavailable(reason: reason, timedOut: didTimeout)
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                    throw CancellationError()
-                }
-                if (error as? URLError)?.code == .timedOut {
-                    didTimeout = true
-                    lastUnavailable = "timeout"
-                    if attempt + 1 < maxAttempts { continue }
-                } else {
-                    lastUnavailable = String(error.localizedDescription.prefix(80))
-                }
-                return .unavailable(reason: lastUnavailable, timedOut: didTimeout)
+        do {
+            let res = try await callDirectOnePlatformUnary(
+                rpcMethod: "GetConversation",
+                requestBody: bodyData,
+                timeoutInterval: timeout,
+                allowNotFoundOn400: true,
+                maxRetries: maxRetries
+            )
+            switch res {
+            case .ok(let payload):
+                let page = ProtobufStepCodec.decodeGetConversationResponse(payload, cascadeId: cascadeId)
+                return .loaded(candidate: candidate, page: page)
+            case .notFound(let detail):
+                return .notFound(detail)
+            case .unavailable(let reason):
+                return .unavailable(reason: reason, timedOut: reason == "timeout")
             }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            if (error as? URLError)?.code == .timedOut {
+                return .unavailable(reason: "timeout", timedOut: true)
+            }
+            return .unavailable(reason: String(error.localizedDescription.prefix(80)), timedOut: false)
         }
-        return .unavailable(reason: lastUnavailable, timedOut: didTimeout)
     }
 
     private final class DirectCloudStreamSnapshotCollector: @unchecked Sendable {
@@ -1657,7 +1760,7 @@ extension AntigravityRPCClient {
 
     /// Direct Google OnePlatform fast-path matching Chrome Remote Control's `RemoteAgents` client (`Vf` / `OO`):
     /// calls `https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/GetConversation`
-    /// directly in 1 hop with Tail-First `pageSize = 60` (`65s` cold-hydration deadline + 1x automatic retry),
+    /// directly in 1 hop with Tail-First `pageSize = 60` and 3x exponential-backoff retry,
     /// painting the latest messages immediately and backfilling older pages progressively via `onPartialSteps`.
     private func fetchStepsViaDirectOnePlatformCloud(
         cascadeId: String,
@@ -1673,7 +1776,7 @@ extension AntigravityRPCClient {
         }
         let candidates = buildDirectCloudConversationCandidates(for: cascadeId)
         guard !candidates.isEmpty else {
-            return .fallback(reason: "empty-id", timedOut: false)
+            return .fallback(reason: "http-404:conversation-not-found", timedOut: false)
         }
 
         let start = Date()
@@ -1684,7 +1787,8 @@ extension AntigravityRPCClient {
         let page0Size: Int = isBackgroundPreload ? 30 : (hasContiguousExisting ? 24 : 60)
         let page0Timeout: TimeInterval = isBackgroundPreload
             ? 8.0
-            : (candidates.count == 1 ? 65.0 : 45.0)
+            : (candidates.count == 1 ? 25.0 : 18.0)
+        let probeRetries: Int = isBackgroundPreload ? 1 : 3
 
         var matchedConversationId: String? = nil
         var firstPage: ProtobufStepCodec.DirectCloudConversationPage? = nil
@@ -1692,13 +1796,12 @@ extension AntigravityRPCClient {
         var sawTimeout = false
 
         let firstCandidate = candidates[0]
-        let firstAttempts = (!isBackgroundPreload && candidates.count == 1) ? 2 : 1
         let firstTimeout: TimeInterval = page0Timeout
         let firstOutcome = try await probeDirectCloudPage0(
             cascadeId: cascadeId,
             candidate: firstCandidate,
             page0Size: page0Size,
-            maxAttempts: firstAttempts,
+            maxRetries: probeRetries,
             timeout: firstTimeout
         )
         var allNotFound = false
@@ -1717,7 +1820,7 @@ extension AntigravityRPCClient {
             allNotFound = firstDetail.hasPrefix("http-404") || firstDetail == "not-found"
             let remaining = Array(candidates.dropFirst())
             if !remaining.isEmpty && !directOnePlatformCloudUnsupported {
-                if firstDetail.hasPrefix("http-404") {
+                if firstDetail.hasPrefix("http-404") && !hasCustomURLSessionOverride {
                     let multiTimeout: TimeInterval = isBackgroundPreload ? 6.0 : 10.0
                     let restOutcomes = try await withThrowingTaskGroup(of: DirectCloudSinglePage0Outcome.self) { group in
                         for cand in remaining {
@@ -1726,7 +1829,7 @@ extension AntigravityRPCClient {
                                     cascadeId: cascadeId,
                                     candidate: cand,
                                     page0Size: page0Size,
-                                    maxAttempts: 1,
+                                    maxRetries: probeRetries,
                                     timeout: multiTimeout
                                 )
                             }
@@ -1759,14 +1862,14 @@ extension AntigravityRPCClient {
                             if timedOut { sawTimeout = true }
                         }
                     }
-                } else if firstDetail.hasPrefix("http-400") || firstDetail == "not-found" {
+                } else if firstDetail.hasPrefix("http-404") || firstDetail.hasPrefix("http-400") || firstDetail == "not-found" {
                     for cand in remaining {
                         if Task.isCancelled { throw CancellationError() }
                         let outcome = try await probeDirectCloudPage0(
                             cascadeId: cascadeId,
                             candidate: cand,
                             page0Size: page0Size,
-                            maxAttempts: 1,
+                            maxRetries: probeRetries,
                             timeout: firstTimeout
                         )
                         switch outcome {
@@ -1999,22 +2102,13 @@ extension AntigravityRPCClient {
                         "Google Sign-In session expired while loading this Cloud conversation. Please sign in again."
                     )
                 }
-                if timedOut {
+                if timedOut || reason == "timeout" {
                     throw AntigravityRPCError.httpError(
                         statusCode: 504,
                         body: "Antigravity Cloud timed out while loading this conversation. Tap Retry — cold Cloud conversations may need an extra moment to wake up."
                     )
                 }
-                let isMockRouteUnimplemented = (reason == "route-404" || reason.hasPrefix("http-501"))
-                let relayOrigin = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
-                let isLoopbackRelay = SAPISIDHashGenerator.isLoopbackOrigin(relayOrigin)
-                let trimmedCid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
-                let allKnownDesktopsOffline = !cachedRelayInstances.isEmpty
-                    && !cachedRelayInstances.contains(where: \.status.isReachable)
-                let isAuthoritativeCloud = authoritativeCloudIds.contains(trimmedCid)
-                if !directOnePlatformCloudUnsupported
-                    && !isMockRouteUnimplemented
-                    && (allKnownDesktopsOffline || (!isLoopbackRelay && isAuthoritativeCloud)) {
+                if !shouldFallbackCloudToDesktopRelay() {
                     if reason.hasPrefix("auth-403") {
                         throw AntigravityRPCError.unauthorized(
                             "Google Cloud permission denied (403) while loading this conversation. Please sign in to Google again."
@@ -4586,73 +4680,105 @@ extension AntigravityRPCClient {
         let isCloudRequest = isCloud || (cloudProjectId?.isEmpty == false)
 
         // Direct OnePlatform 1-hop `StartCascade` for Antigravity Cloud:
-        // completely bypasses the Mac mini Relay tunnel and works even when the Mac mini is offline.
-        // Skip Direct OnePlatform when `initialPrompt` is blank (OnePlatform requires a non-empty prompt).
+        // completely bypasses the Mac mini Relay tunnel and never falls back to Desktop Relay
+        // unless `shouldFallbackCloudToDesktopRelay()` is true.
         let trimmedInitialPrompt = initialPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if channel == .cloudRelay && isCloudRequest && !trimmedInitialPrompt.isEmpty && !directOnePlatformCloudUnsupported {
-            let startTs = Date()
-            let wsUris: [String] = (!workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri))
-                ? [workspaceUri]
-                : []
-            let bodyWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
-                initialPrompt: initialPrompt,
-                workspaceUris: wsUris,
-                projectId: cloudProjectId,
-                modelProtoName: protoModel,
-                includeConfigOverrides: true
-            )
-            let bodyWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
-                initialPrompt: initialPrompt,
-                workspaceUris: wsUris,
-                projectId: cloudProjectId,
-                modelProtoName: nil,
-                includeConfigOverrides: false
-            )
-            do {
-                var res = try await callDirectOnePlatformUnary(
-                    rpcMethod: "StartCascade",
-                    requestBody: bodyWithConfig,
-                    timeoutInterval: 15.0
-                )
-                let initialReason: String? = {
-                    switch res {
-                    case .ok: return nil
-                    case .notFound(let d): return d
-                    case .unavailable(let r): return r
-                    }
-                }()
-                if let reason = initialReason,
-                   Self.isDirectOnePlatformInvalidArgumentReason(reason),
-                   bodyWithConfig != bodyWithoutConfig {
-                    res = try await callDirectOnePlatformUnary(
-                        rpcMethod: "StartCascade",
-                        requestBody: bodyWithoutConfig,
-                        timeoutInterval: 15.0
+        let allowDesktopFallbackForStart = shouldFallbackCloudToDesktopRelay()
+        if channel == .cloudRelay && isCloudRequest {
+            if trimmedInitialPrompt.isEmpty {
+                if !allowDesktopFallbackForStart {
+                    throw AntigravityRPCError.httpError(
+                        statusCode: 400,
+                        body: "Antigravity Cloud requires an initial message prompt to start a conversation."
                     )
                 }
-                switch res {
-                case .ok(let payload):
-                    if let returnedId = ProtobufStepCodec.decodeStartCascadeResponse(payload), !returnedId.isEmpty {
-                        recordQualifiedCloudConversationId(returnedId)
-                        let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                        Self.logStepSyncDiagnostic("CloudStart(directCloud) OK cid=\(String(returnedId.prefix(28))) t=\(ms)ms")
-                        return returnedId
+            } else if directOnePlatformCloudUnsupported {
+                if !allowDesktopFallbackForStart {
+                    throw Self.toDirectCloudRPCError(operation: "start conversation", reason: "disabled")
+                }
+            } else {
+                let startTs = Date()
+                let wsUris: [String] = (!workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri))
+                    ? [workspaceUri]
+                    : []
+                let bodyWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
+                    initialPrompt: initialPrompt,
+                    workspaceUris: wsUris,
+                    projectId: cloudProjectId,
+                    modelProtoName: protoModel,
+                    includeConfigOverrides: true
+                )
+                let bodyWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
+                    initialPrompt: initialPrompt,
+                    workspaceUris: wsUris,
+                    projectId: cloudProjectId,
+                    modelProtoName: nil,
+                    includeConfigOverrides: false
+                )
+                var directFailReason = "failed"
+                do {
+                    var res = try await callDirectOnePlatformUnary(
+                        rpcMethod: "StartCascade",
+                        requestBody: bodyWithConfig,
+                        timeoutInterval: 15.0
+                    )
+                    let initialReason: String? = {
+                        switch res {
+                        case .ok: return nil
+                        case .notFound(let d): return d
+                        case .unavailable(let r): return r
+                        }
+                    }()
+                    if let reason = initialReason,
+                       Self.isDirectOnePlatformInvalidArgumentReason(reason),
+                       bodyWithConfig != bodyWithoutConfig {
+                        res = try await callDirectOnePlatformUnary(
+                            rpcMethod: "StartCascade",
+                            requestBody: bodyWithoutConfig,
+                            timeoutInterval: 15.0
+                        )
                     }
-                case .notFound(let detail):
-                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                    Self.logStepSyncDiagnostic("CloudStart(directCloud) fallback reason=\(detail) t=\(ms)ms")
-                case .unavailable(let reason):
-                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                    Self.logStepSyncDiagnostic("CloudStart(directCloud) fallback reason=\(reason) t=\(ms)ms")
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    switch res {
+                    case .ok(let payload):
+                        if let returnedId = ProtobufStepCodec.decodeStartCascadeResponse(payload), !returnedId.isEmpty {
+                            recordQualifiedCloudConversationId(returnedId)
+                            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                            Self.logStepSyncDiagnostic("CloudStart(directCloud) OK cid=\(String(returnedId.prefix(28))) t=\(ms)ms")
+                            return returnedId
+                        }
+                        directFailReason = "empty-conversation-id"
+                    case .notFound(let detail):
+                        directFailReason = detail
+                        let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                        Self.logStepSyncDiagnostic("CloudStart(directCloud) failed reason=\(detail) t=\(ms)ms")
+                    case .unavailable(let reason):
+                        directFailReason = reason
+                        let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                        Self.logStepSyncDiagnostic("CloudStart(directCloud) failed reason=\(reason) t=\(ms)ms")
+                    }
+                } catch is CancellationError {
                     throw CancellationError()
+                } catch let rpcErr as AntigravityRPCError {
+                    if !allowDesktopFallbackForStart {
+                        throw rpcErr
+                    }
+                } catch {
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                        throw CancellationError()
+                    }
+                    directFailReason = (error as? URLError)?.code == .timedOut
+                        ? "timeout"
+                        : String(error.localizedDescription.prefix(80))
+                    let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                    Self.logStepSyncDiagnostic("CloudStart(directCloud) failed err=\(directFailReason) t=\(ms)ms")
                 }
-                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                Self.logStepSyncDiagnostic("CloudStart(directCloud) fallback err=\(String(error.localizedDescription.prefix(80))) t=\(ms)ms")
+                if !allowDesktopFallbackForStart {
+                    throw Self.toDirectCloudRPCError(
+                        operation: "start conversation",
+                        reason: directFailReason,
+                        timedOut: directFailReason == "timeout"
+                    )
+                }
             }
         }
 
@@ -5025,126 +5151,147 @@ extension AntigravityRPCClient {
 
         // Direct OnePlatform 1-hop `SendUserCascadeMessage` for Antigravity Cloud:
         // sends prompt + @file/@folder/@code scope items + inline media + model override directly to
-        // `aicode.clients6.google.com` without hopping through the Mac mini Relay tunnel.
-        if channel == .cloudRelay
-            && isRemoteCloud
-            && !directOnePlatformCloudUnsupported
-            && !unsupportedDirectOnePlatformMethods.contains("SendUserCascadeMessage") {
-            var candidates = buildDirectCloudConversationCandidates(for: cascadeId)
-            if !candidates.isEmpty {
-                let sendStart = Date()
-                let cidTag = String(cascadeId.prefix(28))
-                var lastReason = "not-found"
-                let trimmedCascadeId = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
-                let hasMappedCloudId = trimmedCascadeId.contains("/")
-                    || authoritativeCloudIds.contains(trimmedCascadeId)
-                    || qualifiedCloudIdByBareId[trimmedCascadeId] != nil
-                let hasInlineMedia = attachments.contains(where: { !($0.inlineBase64Data ?? "").isEmpty })
-                if !hasMappedCloudId && candidates.count > 1 && hasInlineMedia {
-                    // Resolve unmapped bare UUIDs via 55-byte `GetConversation(pageSize: 1)` probes
-                    // BEFORE uploading multi-MB photo payloads 3 times sequentially to 404 endpoints.
-                    let resolved = try await resolveMultiCandidateDirectCloudId(
-                        cascadeId: cascadeId,
-                        candidates: candidates
-                    )
-                    if let matched = resolved.matchedId {
-                        candidates = [matched]
-                    } else {
-                        candidates = []
-                        lastReason = resolved.lastReason
-                    }
+        // `aicode.clients6.google.com` with 3x backoff retry and never falls back to Desktop Relay
+        // unless `shouldFallbackCloudToDesktopRelay()` is true.
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if channel == .cloudRelay && isRemoteCloud {
+            if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("SendUserCascadeMessage") {
+                if !allowDesktopFallback {
+                    throw Self.toDirectCloudRPCError(operation: "send message", reason: "disabled")
                 }
-                var allNotFound = !candidates.isEmpty
-                for candidate in candidates {
-                    if Task.isCancelled { throw CancellationError() }
-                    let bodyWithConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
-                        cascadeId: candidate,
-                        messageText: message,
-                        attachments: attachments,
-                        modelId: isModelAlias ? modelId : protoModel,
-                        isModelAlias: isModelAlias,
-                        includeConfigOverrides: true
-                    )
-                    let bodyWithoutConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
-                        cascadeId: candidate,
-                        messageText: message,
-                        attachments: attachments,
-                        modelId: nil,
-                        isModelAlias: false,
-                        includeConfigOverrides: false
-                    )
-                    do {
-                        var res = try await callDirectOnePlatformUnary(
-                            rpcMethod: "SendUserCascadeMessage",
-                            requestBody: bodyWithConfig,
-                            timeoutInterval: 30.0,
-                            allowNotFoundOn400: true
+            } else {
+                var candidates = buildDirectCloudConversationCandidates(for: cascadeId)
+                if candidates.isEmpty {
+                    if !allowDesktopFallback {
+                        throw Self.toDirectCloudRPCError(
+                            operation: "send message",
+                            reason: "http-404:conversation-not-found"
                         )
-                        let initialReason: String? = {
-                            switch res {
-                            case .ok: return nil
-                            case .notFound(let d): return d
-                            case .unavailable(let r): return r
-                            }
-                        }()
-                        if let reason = initialReason,
-                           Self.isDirectOnePlatformInvalidArgumentReason(reason),
-                           bodyWithConfig != bodyWithoutConfig {
-                            res = try await callDirectOnePlatformUnary(
+                    }
+                } else {
+                    let sendStart = Date()
+                    let cidTag = String(cascadeId.prefix(28))
+                    var lastReason = "not-found"
+                    let trimmedCascadeId = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hasMappedCloudId = trimmedCascadeId.contains("/")
+                        || authoritativeCloudIds.contains(trimmedCascadeId)
+                        || qualifiedCloudIdByBareId[trimmedCascadeId] != nil
+                    let hasInlineMedia = attachments.contains(where: { !($0.inlineBase64Data ?? "").isEmpty })
+                    if !hasMappedCloudId && candidates.count > 1 && hasInlineMedia {
+                        // Resolve unmapped bare UUIDs via 55-byte `GetConversation(pageSize: 1)` probes
+                        // BEFORE uploading multi-MB photo payloads 3 times sequentially to 404 endpoints.
+                        let resolved = try await resolveMultiCandidateDirectCloudId(
+                            cascadeId: cascadeId,
+                            candidates: candidates
+                        )
+                        if let matched = resolved.matchedId {
+                            candidates = [matched]
+                        } else {
+                            candidates = []
+                            lastReason = resolved.lastReason
+                        }
+                    }
+                    var allNotFound = !candidates.isEmpty
+                    for candidate in candidates {
+                        if Task.isCancelled { throw CancellationError() }
+                        let bodyWithConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+                            cascadeId: candidate,
+                            messageText: message,
+                            attachments: attachments,
+                            modelId: isModelAlias ? modelId : protoModel,
+                            isModelAlias: isModelAlias,
+                            includeConfigOverrides: true
+                        )
+                        let bodyWithoutConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+                            cascadeId: candidate,
+                            messageText: message,
+                            attachments: attachments,
+                            modelId: nil,
+                            isModelAlias: false,
+                            includeConfigOverrides: false
+                        )
+                        do {
+                            var res = try await callDirectOnePlatformUnary(
                                 rpcMethod: "SendUserCascadeMessage",
-                                requestBody: bodyWithoutConfig,
-                                timeoutInterval: 30.0,
+                                requestBody: bodyWithConfig,
+                                timeoutInterval: 20.0,
                                 allowNotFoundOn400: true
                             )
-                        }
-                        switch res {
-                        case .ok(let payload):
-                            let returnedId = DirectOnePlatformCodec.decodeSendUserCascadeMessageResponse(payload) ?? candidate
-                            recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: returnedId)
-                            let ms = Int(Date().timeIntervalSince(sendStart) * 1000)
-                            Self.logStepSyncDiagnostic("CloudSend(directCloud) OK cid=\(cidTag) att=\(attachments.count) t=\(ms)ms")
-                            return
-                        case .notFound(let detail):
-                            lastReason = detail
-                            if Self.isDirectOnePlatformInvalidArgumentReason(detail) {
+                            let initialReason: String? = {
+                                switch res {
+                                case .ok: return nil
+                                case .notFound(let d): return d
+                                case .unavailable(let r): return r
+                                }
+                            }()
+                            if let reason = initialReason,
+                               Self.isDirectOnePlatformInvalidArgumentReason(reason),
+                               bodyWithConfig != bodyWithoutConfig {
+                                res = try await callDirectOnePlatformUnary(
+                                    rpcMethod: "SendUserCascadeMessage",
+                                    requestBody: bodyWithoutConfig,
+                                    timeoutInterval: 20.0,
+                                    allowNotFoundOn400: true
+                                )
+                            }
+                            switch res {
+                            case .ok(let payload):
+                                let returnedId = DirectOnePlatformCodec.decodeSendUserCascadeMessageResponse(payload) ?? candidate
+                                recordDirectCloudConversationMatch(bareOrRawId: cascadeId, matchedId: returnedId)
+                                let ms = Int(Date().timeIntervalSince(sendStart) * 1000)
+                                Self.logStepSyncDiagnostic("CloudSend(directCloud) OK cid=\(cidTag) att=\(attachments.count) t=\(ms)ms")
+                                return
+                            case .notFound(let detail):
+                                lastReason = detail
+                                if Self.isDirectOnePlatformInvalidArgumentReason(detail) {
+                                    allNotFound = false
+                                    break
+                                }
+                                continue
+                            case .unavailable(let reason):
                                 allNotFound = false
+                                lastReason = reason
                                 break
                             }
-                            continue
-                        case .unavailable(let reason):
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                                throw CancellationError()
+                            }
                             allNotFound = false
-                            lastReason = reason
+                            lastReason = (error as? URLError)?.code == .timedOut
+                                ? "timeout"
+                                : String(error.localizedDescription.prefix(80))
                             break
                         }
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                            throw CancellationError()
+                        if directOnePlatformCloudUnsupported
+                            || unsupportedDirectOnePlatformMethods.contains("SendUserCascadeMessage")
+                            || (!lastReason.hasPrefix("http-404") && !lastReason.hasPrefix("http-400") && lastReason != "not-found") {
+                            allNotFound = false
+                            break
                         }
-                        allNotFound = false
-                        lastReason = String(error.localizedDescription.prefix(80))
-                        break
                     }
-                    if directOnePlatformCloudUnsupported
-                        || unsupportedDirectOnePlatformMethods.contains("SendUserCascadeMessage")
-                        || (!lastReason.hasPrefix("http-404") && !lastReason.hasPrefix("http-400") && lastReason != "not-found") {
-                        allNotFound = false
-                        break
+                    if allNotFound && lastReason.hasPrefix("http-404") && !directOnePlatformCloudUnsupported {
+                        markDirectCloudCascadeMissing(cascadeId)
                     }
-                }
-                if allNotFound && lastReason.hasPrefix("http-404") && !directOnePlatformCloudUnsupported {
-                    markDirectCloudCascadeMissing(cascadeId)
-                }
-                let ms = Int(Date().timeIntervalSince(sendStart) * 1000)
-                Self.logStepSyncDiagnostic("CloudSend(directCloud) fallback cid=\(cidTag) reason=\(lastReason) t=\(ms)ms")
-                let allKnownDesktopsOffline = !cachedRelayInstances.isEmpty
-                    && !cachedRelayInstances.contains(where: \.status.isReachable)
-                if allKnownDesktopsOffline && !directOnePlatformCloudUnsupported {
-                    throw AntigravityRPCError.httpError(
-                        statusCode: 502,
-                        body: "Antigravity Cloud could not send message (\(lastReason)). Tap Retry."
-                    )
+                    let ms = Int(Date().timeIntervalSince(sendStart) * 1000)
+                    Self.logStepSyncDiagnostic("CloudSend(directCloud) failed cid=\(cidTag) reason=\(lastReason) t=\(ms)ms")
+                    if !allowDesktopFallback {
+                        throw Self.toDirectCloudRPCError(
+                            operation: "send message",
+                            reason: lastReason,
+                            timedOut: lastReason == "timeout"
+                        )
+                    }
+                    let allKnownDesktopsOffline = !cachedRelayInstances.isEmpty
+                        && !cachedRelayInstances.contains(where: \.status.isReachable)
+                    if allKnownDesktopsOffline && !directOnePlatformCloudUnsupported {
+                        throw AntigravityRPCError.httpError(
+                            statusCode: 502,
+                            body: "Antigravity Cloud could not send message (\(lastReason)). Tap Retry."
+                        )
+                    }
                 }
             }
         }
@@ -5417,56 +5564,78 @@ extension AntigravityRPCClient {
     ) async throws {
         let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         let isRemoteCloud = isKnownCloudCascade(trimmed, isCloudHint: false)
-        if channel == .cloudRelay && isRemoteCloud && !directOnePlatformCloudUnsupported {
-            let candidates = buildDirectCloudConversationCandidates(for: trimmed)
-            let startTs = Date()
-            var lastReason = "not-found"
-            for candidate in candidates {
-                if Task.isCancelled { throw CancellationError() }
-                let bodyData = ProtobufStepCodec.encodeCancelCascadeRequest(cascadeId: candidate)
-                do {
-                    let res = try await callDirectOnePlatformUnary(
-                        rpcMethod: "CancelCascade",
-                        requestBody: bodyData,
-                        timeoutInterval: 8.0,
-                        allowNotFoundOn400: true
+        let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        if channel == .cloudRelay && isRemoteCloud {
+            if directOnePlatformCloudUnsupported {
+                if !allowDesktopFallback {
+                    throw Self.toDirectCloudRPCError(operation: "cancel conversation", reason: "disabled")
+                }
+            } else {
+                let candidates = buildDirectCloudConversationCandidates(for: trimmed)
+                if candidates.isEmpty && !allowDesktopFallback {
+                    throw Self.toDirectCloudRPCError(
+                        operation: "cancel conversation",
+                        reason: "http-404:conversation-not-found"
                     )
-                    switch res {
-                    case .ok:
-                        recordDirectCloudConversationMatch(bareOrRawId: trimmed, matchedId: candidate)
-                        let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-                        Self.logStepSyncDiagnostic("CloudCancel(directCloud) OK cid=\(String(trimmed.prefix(28))) t=\(ms)ms")
-                        return
-                    case .notFound(let detail):
-                        lastReason = detail
-                        continue
-                    case .unavailable(let reason):
-                        lastReason = reason
+                }
+                let startTs = Date()
+                var lastReason = "not-found"
+                for candidate in candidates {
+                    if Task.isCancelled { throw CancellationError() }
+                    let bodyData = ProtobufStepCodec.encodeCancelCascadeRequest(cascadeId: candidate)
+                    do {
+                        let res = try await callDirectOnePlatformUnary(
+                            rpcMethod: "CancelCascade",
+                            requestBody: bodyData,
+                            timeoutInterval: 8.0,
+                            allowNotFoundOn400: true
+                        )
+                        switch res {
+                        case .ok:
+                            recordDirectCloudConversationMatch(bareOrRawId: trimmed, matchedId: candidate)
+                            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                            Self.logStepSyncDiagnostic("CloudCancel(directCloud) OK cid=\(String(trimmed.prefix(28))) t=\(ms)ms")
+                            return
+                        case .notFound(let detail):
+                            lastReason = detail
+                            continue
+                        case .unavailable(let reason):
+                            lastReason = reason
+                            break
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                            throw CancellationError()
+                        }
+                        lastReason = (error as? URLError)?.code == .timedOut
+                            ? "timeout"
+                            : String(error.localizedDescription.prefix(80))
                         break
                     }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    if Task.isCancelled || (error as? URLError)?.code == .cancelled {
-                        throw CancellationError()
+                    if directOnePlatformCloudUnsupported
+                        || (!lastReason.hasPrefix("http-404") && !lastReason.hasPrefix("http-400") && lastReason != "not-found") {
+                        break
                     }
-                    lastReason = String(error.localizedDescription.prefix(80))
-                    break
                 }
-                if directOnePlatformCloudUnsupported
-                    || (!lastReason.hasPrefix("http-404") && !lastReason.hasPrefix("http-400") && lastReason != "not-found") {
-                    break
+                let ms = Int(Date().timeIntervalSince(startTs) * 1000)
+                Self.logStepSyncDiagnostic("CloudCancel(directCloud) failed cid=\(String(trimmed.prefix(28))) reason=\(lastReason) t=\(ms)ms")
+                if !allowDesktopFallback {
+                    throw Self.toDirectCloudRPCError(
+                        operation: "cancel conversation",
+                        reason: lastReason,
+                        timedOut: lastReason == "timeout"
+                    )
                 }
-            }
-            let ms = Int(Date().timeIntervalSince(startTs) * 1000)
-            Self.logStepSyncDiagnostic("CloudCancel(directCloud) fallback cid=\(String(trimmed.prefix(28))) reason=\(lastReason) t=\(ms)ms")
-            let allKnownDesktopsOffline = !cachedRelayInstances.isEmpty
-                && !cachedRelayInstances.contains(where: \.status.isReachable)
-            if allKnownDesktopsOffline && !directOnePlatformCloudUnsupported {
-                throw AntigravityRPCError.httpError(
-                    statusCode: 502,
-                    body: "Antigravity Cloud could not cancel conversation (\(lastReason))."
-                )
+                let allKnownDesktopsOffline = !cachedRelayInstances.isEmpty
+                    && !cachedRelayInstances.contains(where: \.status.isReachable)
+                if allKnownDesktopsOffline && !directOnePlatformCloudUnsupported {
+                    throw AntigravityRPCError.httpError(
+                        statusCode: 502,
+                        body: "Antigravity Cloud could not cancel conversation (\(lastReason))."
+                    )
+                }
             }
         }
 

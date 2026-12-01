@@ -1242,6 +1242,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let steps1 = try await client.fetchAllTrajectorySteps(
             cascadeId: "v1/sync-mobile-concept",
@@ -1411,6 +1412,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let steps = try await client.fetchAllTrajectorySteps(
             cascadeId: cloudCascadeId,
@@ -1546,6 +1548,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         try await client.sendUserCascadeMessage(
             cascadeId: cloudCascadeId,
@@ -1615,6 +1618,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let minted = try await client.startCascade(
             workspaceUri: "cloud://slardar_app_ai",
@@ -2125,6 +2129,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let steps = try await client.fetchAllTrajectorySteps(
             cascadeId: cloudCascadeId,
@@ -2198,6 +2203,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let steps = try await client.fetchAllTrajectorySteps(
             cascadeId: cloudCascadeId,
@@ -2305,6 +2311,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let steps = try await client.fetchAllTrajectorySteps(cascadeId: cloudCid, knownStepCount: 2, isCloud: true)
         XCTAssertEqual(steps.count, 2)
@@ -2369,6 +2376,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let steps = try await client.fetchAllTrajectorySteps(cascadeId: cloudCid, knownStepCount: 1, isCloud: true)
         XCTAssertEqual(steps.count, 1)
@@ -2437,6 +2445,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         _ = try await client.resolveCloudRelayInstance()
         XCTAssertEqual(counter.count(forSuffix: "/ListInstances"), 1)
@@ -2510,6 +2519,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
 
         let steps = try await client.fetchAllTrajectorySteps(cascadeId: cloudCid, knownStepCount: 1, isCloud: true)
         XCTAssertEqual(steps.count, 1)
@@ -2571,6 +2581,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: cloudSession
         )
+        await cloudClient.setAllowCloudDesktopRelayFallback(true)
         _ = try await cloudClient.resolveCloudRelayInstance()
 
         do {
@@ -2735,6 +2746,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
         _ = try await client.resolveCloudRelayInstance()
 
         let steps = try await client.fetchAllTrajectorySteps(
@@ -2829,6 +2841,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
             urlSession: session
         )
+        await client.setAllowCloudDesktopRelayFallback(true)
         _ = try await client.resolveCloudRelayInstance()
 
         let steps = try await client.fetchAllTrajectorySteps(
@@ -3530,6 +3543,30 @@ final class AntigravityCompatibilityTests: XCTestCase {
             urlSession: session1
         )
         _ = try await client1.resolveCloudRelayInstance()
+        // Default policy (`allowCloudDesktopRelayFallback == false`): 403 never falls back to Desktop Relay!
+        let fedDefault = try await client1.fetchFederatedWorkspacesAndSummaries(
+            skipRelayListRefresh: true,
+            includeLocal: false,
+            includeCloud: true,
+            includeJetboxSnapshot: false
+        )
+        XCTAssertFalse(fedDefault.cloudSucceeded)
+        XCTAssertTrue(box1.snapshot().relay.isEmpty, "Default Cloud policy must NEVER call Desktop ProxyCommand on 403")
+        do {
+            try await client1.sendUserCascadeMessage(
+                cascadeId: cloudCid,
+                message: "Follow-up after 403 without fallback",
+                modelId: "MODEL_PLACEHOLDER_M37",
+                isCloud: true
+            )
+            XCTFail("Expected Unauthorized on 403 without Desktop Relay fallback")
+        } catch AntigravityRPCError.unauthorized {
+            // Expected
+        }
+        XCTAssertTrue(box1.snapshot().relay.isEmpty, "Default Cloud send must NEVER call Desktop ProxyCommand on 403")
+
+        // Explicit future manual opt-in (`setAllowCloudDesktopRelayFallback(true)`):
+        await client1.setAllowCloudDesktopRelayFallback(true)
         let fed = try await client1.fetchFederatedWorkspacesAndSummaries(
             skipRelayListRefresh: true,
             includeLocal: false,
@@ -3539,6 +3576,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertTrue(fed.cloudSucceeded)
         XCTAssertEqual(fed.summaries.map(\.cascadeId), [cloudCid])
 
+        let aicodeBeforeOptInSend = box1.snapshot().aicode.count
         try await client1.sendUserCascadeMessage(
             cascadeId: cloudCid,
             message: "Follow-up after 403",
@@ -3546,7 +3584,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             isCloud: true
         )
         let snap1 = box1.snapshot()
-        XCTAssertFalse(snap1.aicode.contains("SendUserCascadeMessage"), "Must cache directOnePlatformCloudUnsupported after 403 and skip Direct OnePlatform on send")
+        XCTAssertEqual(snap1.aicode.count, aicodeBeforeOptInSend, "Opt-in fallback caches directOnePlatformCloudUnsupported after 403 and skips Direct OnePlatform on send")
         XCTAssertTrue(snap1.relay.contains("SendUserCascadeMessage"))
 
         // Part 2: Structured `@file` attachment on Cloud now encodes TextOrScopeItem directly via 1-hop OnePlatform.
@@ -4397,7 +4435,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             XCTAssertEqual(code, 504)
             XCTAssertTrue(body.contains("Antigravity Cloud timed out"))
         }
-        XCTAssertEqual(box.hex2GetAttempts, 2)
+        XCTAssertEqual(box.hex2GetAttempts, 4)
         XCTAssertEqual(box.relayHits, 0)
     }
 
@@ -4882,6 +4920,52 @@ final class AntigravityCompatibilityTests: XCTestCase {
             byteSize: 24,
             inlineBase64Data: "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="
         )
+        do {
+            try await client.sendUserCascadeMessage(
+                cascadeId: bareRelayUuid,
+                message: "简化 Git 命令显示",
+                attachments: [photo1],
+                modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+                isCloud: true
+            )
+            XCTFail("Expected HTTP 404 without Desktop Relay fallback by default")
+        } catch let AntigravityRPCError.httpError(code, _) {
+            XCTAssertEqual(code, 404)
+        }
+        let afterDefaultSend = box.snapshot()
+        XCTAssertEqual(afterDefaultSend.directSend, 0, "Inline photo payload must never be uploaded to 404 OnePlatform endpoints")
+        XCTAssertEqual(afterDefaultSend.get, 3)
+        XCTAssertEqual(afterDefaultSend.relaySend, 0, "Default Cloud policy must NOT fall back to Desktop Relay")
+
+        do {
+            _ = try await client.fetchAllTrajectorySteps(
+                cascadeId: bareRelayUuid,
+                knownStepCount: 0,
+                isCloud: true
+            )
+            XCTFail("Expected HTTP 404 without Desktop StreamProxyCommand fallback by default")
+        } catch let AntigravityRPCError.httpError(code, _) {
+            XCTAssertEqual(code, 404)
+        }
+        let afterDefaultSync = box.snapshot()
+        XCTAssertEqual(afterDefaultSync.get, 3, "Negative-cached bare UUID must skip Direct OnePlatform GetConversation in 0ms")
+        XCTAssertEqual(afterDefaultSync.relayStream, 0)
+
+        do {
+            _ = try await client.startCascade(
+                workspaceUri: "cloud://venciallee/PocketAntigravity",
+                initialPrompt: "",
+                modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+                cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+                isCloud: true
+            )
+            XCTFail("Expected HTTP 400 on empty Cloud prompt by default")
+        } catch let AntigravityRPCError.httpError(code, _) {
+            XCTAssertEqual(code, 400)
+        }
+
+        // Explicit future manual Desktop Relay opt-in (`setAllowCloudDesktopRelayFallback(true)`):
+        await client.setAllowCloudDesktopRelayFallback(true)
         try await client.sendUserCascadeMessage(
             cascadeId: bareRelayUuid,
             message: "简化 Git 命令显示",
@@ -4889,10 +4973,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
             isCloud: true
         )
-        let afterSend = box.snapshot()
-        XCTAssertEqual(afterSend.directSend, 0, "Inline photo payload must never be uploaded to 404 OnePlatform endpoints")
-        XCTAssertEqual(afterSend.get, 3)
-        XCTAssertEqual(afterSend.relaySend, 1)
+        XCTAssertEqual(box.snapshot().relaySend, 1)
 
         let syncStart = Date()
         let emptySteps = try await client.fetchAllTrajectorySteps(
@@ -4902,12 +4983,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
         )
         let afterSync = box.snapshot()
         XCTAssertTrue(emptySteps.isEmpty)
-        XCTAssertEqual(afterSync.get, 3, "Negative-cached bare UUID must skip Direct OnePlatform GetConversation in 0ms")
+        XCTAssertEqual(afterSync.get, 3)
         XCTAssertEqual(afterSync.relayStream, 2)
         XCTAssertLessThan(Date().timeIntervalSince(syncStart), 2.5)
 
-        // 4. Empty-prompt startCascade skips Direct OnePlatform and negative-caches Desktop bare UUID,
-        //    and tapping `+` on a Cloud project in AntigravitySessionStore stays lazy (`cas-*`) until first Send!
         let emptyStarted = try await client.startCascade(
             workspaceUri: "cloud://venciallee/PocketAntigravity",
             initialPrompt: "",
@@ -4940,6 +5019,304 @@ final class AntigravityCompatibilityTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertTrue(lazyDraftId.hasPrefix("cas-"))
         XCTAssertEqual(store.activeCascadeId, lazyDraftId, "Empty Cloud + draft must remain lazy cas-* until first Send")
+    }
+
+    @MainActor
+    func testCloudRelayNoDesktopFallbackByDefaultThreeRetriesWithBackoffAndStoreManualRetry() async throws {
+        func pbTag(_ field: Int, _ wire: Int) -> Data {
+            Data(ProtobufStepCodec.encodeVarint(UInt64((field << 3) | (wire & 0x07))))
+        }
+        func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = pbTag(field, 2)
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        func pbStr(_ field: Int, _ value: String) -> Data { pbLen(field, Data(value.utf8)) }
+        func pbVarint(_ field: Int, _ value: Int) -> Data {
+            var out = pbTag(field, 0)
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, value))))
+            return out
+        }
+
+        // Verify production defaults: 500ms base exponential backoff & allowCloudDesktopRelayFallback == false
+        let prodClient = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "prod-mac-1",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/prod-mac-1")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000"
+        )
+        let defaultFallback = await prodClient.shouldFallbackCloudToDesktopRelay()
+        let defaultDelay = await prodClient.directCloudRetryBaseDelayMs
+        XCTAssertFalse(defaultFallback)
+        XCTAssertEqual(defaultDelay, 500)
+
+        final class CloudRetryStateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var startCalls = 0
+            var sendCalls = 0
+            var getCalls = 0
+            var streamCalls = 0
+            var listCalls = 0
+            var relayTunnelHits = 0
+            var forceSendExhaust = false
+            var forceStoreStartFail = true
+            var storeStartCalls = 0
+
+            func nextStart() -> Int { lock.lock(); defer { lock.unlock() }; startCalls += 1; return startCalls }
+            func nextSend() -> (Int, Bool) { lock.lock(); defer { lock.unlock() }; sendCalls += 1; return (sendCalls, forceSendExhaust) }
+            func nextGet() -> Int { lock.lock(); defer { lock.unlock() }; getCalls += 1; return getCalls }
+            func nextStream() -> Int { lock.lock(); defer { lock.unlock() }; streamCalls += 1; return streamCalls }
+            func nextList() -> Int { lock.lock(); defer { lock.unlock() }; listCalls += 1; return listCalls }
+            func incRelay() { lock.lock(); defer { lock.unlock() }; relayTunnelHits += 1 }
+            func setSendExhaust(_ exhaust: Bool) { lock.lock(); defer { lock.unlock() }; sendCalls = 0; forceSendExhaust = exhaust }
+            func nextStoreStart() -> (Int, Bool) { lock.lock(); defer { lock.unlock() }; storeStartCalls += 1; return (storeStartCalls, forceStoreStartFail) }
+            func setStoreStartFail(_ fail: Bool) { lock.lock(); defer { lock.unlock() }; forceStoreStartFail = fail }
+        }
+
+        let cloudCid = "v1/default/jetski_remote_agents_3p_devbox/swift-backoff-cloud-01"
+        let cloudCidPayload = pbStr(1, cloudCid)
+        let stepUser = pbVarint(1, 14) + pbVarint(4, 3) + pbLen(19, pbStr(2, "Hello Swift Cloud"))
+        let stepReply = pbVarint(1, 15) + pbVarint(4, 3) + pbLen(20, pbStr(1, "Recovered on retry"))
+        var packedIndices = Data()
+        packedIndices.append(contentsOf: ProtobufStepCodec.encodeVarint(0))
+        packedIndices.append(contentsOf: ProtobufStepCodec.encodeVarint(1))
+        let stepsUpdate = pbLen(1, packedIndices) + pbLen(2, stepUser) + pbLen(2, stepReply) + pbVarint(3, 2)
+        let agentUpdate = pbStr(1, cloudCid) + pbVarint(3, 1) + pbLen(7, pbLen(1, stepsUpdate))
+        let getConvPayload = pbStr(1, cloudCid) + pbLen(2, agentUpdate)
+        let streamMsg = pbLen(1, agentUpdate)
+        let pbStreamBytes = pbLen(1, streamMsg) + pbLen(2, pbVarint(1, 0))
+        let streamB64 = Data(pbStreamBytes.base64EncodedString().utf8)
+
+        let box = CloudRetryStateBox()
+        let session = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            if req.url?.host == "aicode.clients6.google.com" {
+                switch (path as NSString).lastPathComponent {
+                case "StartCascade":
+                    let n = box.nextStart()
+                    if n <= 2 {
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+                        return (resp, Data("unavailable".utf8))
+                    }
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, cloudCidPayload)
+                case "SendUserCascadeMessage":
+                    let (n, exhaust) = box.nextSend()
+                    if exhaust || n <= 2 {
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 502, httpVersion: "HTTP/1.1", headerFields: nil)!
+                        return (resp, Data("bad_gateway".utf8))
+                    }
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, cloudCidPayload)
+                case "GetConversation":
+                    let n = box.nextGet()
+                    if n <= 3 {
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 504, httpVersion: "HTTP/1.1", headerFields: nil)!
+                        return (resp, Data("gateway_timeout".utf8))
+                    }
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, getConvPayload)
+                case "StreamAgentStateUpdates":
+                    let n = box.nextStream()
+                    if n <= 2 {
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+                        return (resp, Data("unavailable".utf8))
+                    }
+                    let resp = HTTPURLResponse(
+                        url: req.url!,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "text/plain",
+                            "X-Goog-Safety-Encoding": "base64",
+                            "X-Goog-Safety-Content-Type": "application/x-protobuf"
+                        ]
+                    )!
+                    return (resp, streamB64)
+                case "ListConversations":
+                    _ = box.nextList()
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("unavailable".utf8))
+                case "ListProjects":
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return (resp, Data("unavailable".utf8))
+                default:
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, Data())
+                }
+            }
+            if path.hasSuffix("/ListInstances") {
+                let onlineJspb = #"[[["online-mac-1",["Mac Mini","2.34.0",true],1,[1740000000,0]]],1]"#
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(onlineJspb.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand") || path.hasSuffix("/StreamProxyCommand") {
+                box.incRelay()
+                let b64 = Data("{}".utf8).base64EncodedString()
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(#"[["\#(b64)",[["content-type","application/json"]]],null]"#.utf8))
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "online-mac-1",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        await client.setDirectCloudRetryBaseDelayMs(35)
+        _ = try await client.resolveCloudRelayInstance()
+
+        // 1. Atomic Cloud send recovers on attempt 3 (`503 -> 503 -> 200`)
+        let created = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            message: "Hello Swift Cloud",
+            cloudProjectId: "proj-1"
+        )
+        XCTAssertEqual(created, cloudCid)
+        XCTAssertEqual(box.startCalls, 3)
+
+        // 2. Follow-up Cloud send recovers on attempt 3 (`502 -> 502 -> 200`), and 4-attempt exhaustion waits exponential backoff (`35+70+140=245ms`)
+        try await client.sendUserCascadeMessage(cascadeId: cloudCid, message: "Turn 2", modelId: "MODEL_PLACEHOLDER_M37", isCloud: true)
+        XCTAssertEqual(box.sendCalls, 3)
+
+        box.setSendExhaust(true)
+        let backoffStart = Date()
+        do {
+            try await client.sendUserCascadeMessage(cascadeId: cloudCid, message: "Turn 3 fails", modelId: "MODEL_PLACEHOLDER_M37", isCloud: true)
+            XCTFail("Expected Cloud send exhaustion error")
+        } catch let AntigravityRPCError.httpError(code, _) {
+            XCTAssertEqual(code, 502)
+        }
+        let backoffElapsedMs = Date().timeIntervalSince(backoffStart) * 1000.0
+        XCTAssertEqual(box.sendCalls, 4)
+        XCTAssertGreaterThanOrEqual(backoffElapsedMs, 200.0, "Expected 35+70+140=245ms exponential backoff")
+
+        // 3. Cloud pull (`fetchAllTrajectorySteps`) recovers on attempt 4 (`504 -> 504 -> 504 -> 200`)
+        let pulled = try await client.fetchAllTrajectorySteps(cascadeId: cloudCid, knownStepCount: 2, isCloud: true)
+        XCTAssertEqual(pulled.count, 2)
+        XCTAssertEqual(box.getCalls, 4)
+
+        // 4. Cloud live stream (`subscribeAgentStateStreamDirectCloud`) recovers on attempt 3 (`503 -> 503 -> 200`)
+        final class UpdateCountBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var count = 0
+            func inc() { lock.lock(); count += 1; lock.unlock() }
+        }
+        let updBox = UpdateCountBox()
+        let streamedOk = try await client.subscribeAgentStateStreamDirectCloud(cascadeId: cloudCid, initialSteps: []) { _ in
+            updBox.inc()
+        }
+        XCTAssertTrue(streamedOk)
+        XCTAssertEqual(updBox.count, 1)
+        XCTAssertEqual(box.streamCalls, 3)
+
+        // 5. Cloud state sync (`fetchFederatedWorkspacesAndSummaries`) runs 4 attempts on `ListConversations` with 0 Desktop Relay hits
+        let syncRes = try await client.fetchFederatedWorkspacesAndSummaries(
+            skipRelayListRefresh: true,
+            includeLocal: false,
+            includeCloud: true,
+            includeJetboxSnapshot: false
+        )
+        XCTAssertFalse(syncRes.cloudSucceeded)
+        XCTAssertEqual(box.listCalls, 4)
+        XCTAssertEqual(box.relayTunnelHits, 0, "Online Desktop Mac Relay must NEVER be called for Cloud operations")
+
+        // 6. AntigravitySessionStore UX: failed Cloud send while phone is online surfaces immediate Retry banner (NOT Outbox) and manual retry succeeds!
+        let storeSession = makeMockSession { req in
+            let path = req.url?.path ?? ""
+            if req.url?.host == "aicode.clients6.google.com" {
+                if (path as NSString).lastPathComponent == "StartCascade" {
+                    let (_, shouldFail) = box.nextStoreStart()
+                    if shouldFail {
+                        let resp = HTTPURLResponse(url: req.url!, statusCode: 503, httpVersion: "HTTP/1.1", headerFields: nil)!
+                        return (resp, Data("unavailable".utf8))
+                    }
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, cloudCidPayload)
+                }
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
+                return (resp, getConvPayload)
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (resp, Data())
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-swift-cloud-retry-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let storeHost = RemoteHostInstance(
+            instanceId: "online-mac-1",
+            hostname: "Mac Mini",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
+            isOnline: true
+        )
+        let storeRpcClient = AntigravityRPCClient(
+            host: storeHost,
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: storeSession
+        )
+        store.rpcClient = storeRpcClient
+        store.activeHost = storeHost
+        store.hosts = [storeHost]
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        let cloudProj = ProjectWorkspace(
+            id: "proj-cloud-swift",
+            name: "venciallee/PocketAntigravity",
+            pathDisplay: "cloud://venciallee/PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            runtime: .cloud,
+            hostName: "Antigravity Cloud",
+            activeBranch: "main",
+            cloudProjectId: "proj-cloud-swift"
+        )
+        store.projects = [cloudProj]
+
+        let draftCid = store.createConversationInProject(
+            cloudProj.id,
+            title: "Retry Swift Cloud",
+            initialPrompt: "Retry Swift Cloud",
+            isCloudOverride: true
+        )
+        for _ in 0..<80 {
+            if store.stepLoadErrorText != nil { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(box.storeStartCalls, 4, "Store Cloud send must run 1 initial + 3 retries = 4 attempts")
+        XCTAssertEqual(store.pendingOutboxCount, 0, "Cloud failure while device has internet must NOT queue silently in Outbox")
+        XCTAssertNotNil(store.stepLoadErrorText, "Failed Cloud send must immediately inform user")
+        XCTAssertNotNil(store.activeFailedSend)
+
+        box.setStoreStartFail(false)
+        store.retryLastFailedSend(for: draftCid)
+        for _ in 0..<80 {
+            if store.activeCascadeId == cloudCid && store.stepLoadErrorText == nil { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(store.activeCascadeId, cloudCid)
+        XCTAssertNil(store.stepLoadErrorText)
     }
 }
 

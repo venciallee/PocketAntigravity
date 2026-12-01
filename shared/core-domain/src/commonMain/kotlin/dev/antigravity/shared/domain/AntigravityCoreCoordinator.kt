@@ -1144,6 +1144,9 @@ public class AntigravityCoreCoordinator(
                         } catch (e: Throwable) {
                             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
                                 streamUnsupported = true
+                            } else if (isRelay && resolvedIsCloud && !client.shouldFallbackCloudToDesktopRelay()) {
+                                // `streamAgentStateUpdates` already exhausted its 3x exponential-backoff retries.
+                                consecutiveStreamFailures = 3
                             } else {
                                 consecutiveStreamFailures += 1
                             }
@@ -1202,6 +1205,10 @@ public class AntigravityCoreCoordinator(
                     } catch (e: AntigravityRpcError.Unauthorized) {
                         break
                     } catch (_: Throwable) {
+                        if (isRelay && resolvedIsCloud && !client.shouldFallbackCloudToDesktopRelay()) {
+                            // `syncStepsInternal` already exhausted 3x backoff retries and surfaced `stepLoadErrorText`.
+                            break
+                        }
                         // Back off cleanly on transient poll errors
                         delay(1_500L)
                     }

@@ -58,6 +58,7 @@ extension AntigravityRPCClient {
     public func createProjectWorkspace(draft: NewProjectDraft) async throws -> ProjectWorkspace {
         let repoName = draft.selectedRepo?.fullName ?? draft.projectName
         if channel == .cloudRelay && draft.runsOn == .cloud {
+            let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
             let newProjectId = UUID().uuidString.lowercased()
             if !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("CreateProject") {
                 let startTs = Date()
@@ -73,7 +74,8 @@ extension AntigravityRPCClient {
                     requestBody: reqBytes,
                     timeoutInterval: 15.0
                 )
-                if case .ok(let payload) = res {
+                switch res {
+                case .ok(let payload):
                     let decoded = DirectOnePlatformCodec.decodeCreateProjectResponse(payload)
                     let finalId = decoded?.id ?? newProjectId
                     let finalName = decoded?.name ?? draft.projectName
@@ -93,7 +95,21 @@ extension AntigravityRPCClient {
                     let ms = Int(Date().timeIntervalSince(startTs) * 1000)
                     Self.logStepSyncDiagnostic("CloudProject(directCloud) create OK id=\(String(finalId.prefix(24))) t=\(ms)ms")
                     return created
+                case .notFound(let detail):
+                    if !allowDesktopFallback {
+                        throw Self.toDirectCloudRPCError(operation: "create project", reason: detail)
+                    }
+                case .unavailable(let reason):
+                    if !allowDesktopFallback {
+                        throw Self.toDirectCloudRPCError(
+                            operation: "create project",
+                            reason: reason,
+                            timedOut: reason == "timeout"
+                        )
+                    }
                 }
+            } else if !allowDesktopFallback {
+                throw Self.toDirectCloudRPCError(operation: "create project", reason: "disabled")
             }
 
             var projectObj: [String: JSONValue] = [

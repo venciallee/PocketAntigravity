@@ -621,6 +621,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps1 = client.fetchAllTrajectorySteps(
                 cascadeId = "v1/sync-mobile-concept",
@@ -713,6 +714,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps = client.fetchAllTrajectorySteps(
                 cascadeId = "v1/fallback-traj",
@@ -904,6 +906,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps = client.fetchAllTrajectorySteps(
                 cascadeId = cloudCascadeId,
@@ -1145,6 +1148,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             // First send hits primary -> not_found -> wakes/probes peer -> succeeds & pins peerUuid
             client.sendUserCascadeMessage(
@@ -1226,6 +1230,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val minted = client.startCascade(
                 workspaceUri = "cloud://slardar_app_ai",
@@ -1796,6 +1801,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps = client.fetchAllTrajectorySteps(cascadeId = cloudCid, knownStepCount = 1, isCloud = true)
             assertEquals(1, steps.size)
@@ -1863,6 +1869,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps = client.fetchAllTrajectorySteps(
                 cascadeId = cloudCascadeId,
@@ -1948,6 +1955,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps = client.fetchAllTrajectorySteps(
                 cascadeId = cloudCascadeId,
@@ -2289,6 +2297,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val partialPaints = mutableListOf<List<CascadeStep>>()
             val allSteps = client.fetchAllTrajectorySteps(
@@ -2399,6 +2408,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps = client.fetchAllTrajectorySteps(cascadeId = cloudCid, knownStepCount = 1, isCloud = true)
             assertEquals(1, steps.size)
@@ -2468,6 +2478,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
 
             val steps = client.fetchAllTrajectorySteps(cascadeId = cloudCid, knownStepCount = 2, isCloud = true)
             assertEquals(1, streamCalls, "Must keep single open stream alive past 1.5s stub instead of cancelling and retrying")
@@ -2546,6 +2557,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
             // Pre-populate cached instances + resolved UUID (1 initial ListInstances call)
             client.resolveCloudRelayInstance()
             assertEquals(1, listInstancesCalls)
@@ -2631,6 +2643,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
             client.resolveCloudRelayInstance()
 
             val err = assertFailsWith<AntigravityRpcError.HttpError> {
@@ -2840,6 +2853,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
             client.resolveCloudRelayInstance()
 
             val steps = client.fetchAllTrajectorySteps(
@@ -3112,6 +3126,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(fallbackEngine),
             )
+            fallbackClient.allowCloudDesktopRelayFallback = true
             fallbackClient.resolveCloudRelayInstance()
 
             val fallbackSteps = fallbackClient.fetchAllTrajectorySteps(
@@ -3199,6 +3214,7 @@ class AdaptiveTrajectorySyncTest {
                 relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
                 httpClientOverride = HttpClient(engine),
             )
+            client.allowCloudDesktopRelayFallback = true
             client.resolveCloudRelayInstance()
 
             val photo = dev.antigravity.shared.model.ComposerAttachmentChip(
@@ -3660,6 +3676,28 @@ class AdaptiveTrajectorySyncTest {
                 httpClientOverride = HttpClient(engine1),
             )
             client1.resolveCloudRelayInstance()
+            // Default policy (`allowCloudDesktopRelayFallback == false`): 403 never falls back to Desktop Relay!
+            val fedDefault = client1.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = false,
+                includeCloud = true,
+                includeJetboxSnapshot = false,
+            )
+            assertFalse(fedDefault.cloudSucceeded)
+            assertEquals(emptyList(), relayMethods1, "Default Cloud policy must NEVER call Desktop ProxyCommand on 403")
+            kotlin.test.assertFailsWith<AntigravityRpcError.Unauthorized> {
+                client1.sendUserCascadeMessage(
+                    cascadeId = cloudCid,
+                    message = "Follow-up after 403 without fallback",
+                    modelId = "MODEL_PLACEHOLDER_M37",
+                    isCloud = true,
+                )
+            }
+            assertEquals(emptyList(), relayMethods1, "Default Cloud send must NEVER call Desktop ProxyCommand on 403")
+
+            // Explicit future manual opt-in (`allowCloudDesktopRelayFallback = true`):
+            aicodeCalls1.clear()
+            client1.allowCloudDesktopRelayFallback = true
             val fed = client1.fetchFederatedWorkspacesAndSummaries(
                 skipRelayListRefresh = true,
                 includeLocal = false,
@@ -3675,7 +3713,7 @@ class AdaptiveTrajectorySyncTest {
                 modelId = "MODEL_PLACEHOLDER_M37",
                 isCloud = true,
             )
-            assertFalse("SendUserCascadeMessage" in aicodeCalls1, "Must cache directOnePlatformCloudUnsupported after 403")
+            assertFalse("SendUserCascadeMessage" in aicodeCalls1, "Opt-in fallback caches directOnePlatformCloudUnsupported after 403")
             assertTrue("SendUserCascadeMessage" in relayMethods1)
 
             // Part 2: Structured `@file` attachment on Cloud now encodes TextOrScopeItem directly via 1-hop OnePlatform
@@ -4283,7 +4321,7 @@ class AdaptiveTrajectorySyncTest {
             }
             assertEquals(504, err.statusCode)
             assertTrue(err.body.contains("Antigravity Cloud timed out"))
-            assertEquals(2, hex2GetAttempts)
+            assertEquals(4, hex2GetAttempts)
             assertEquals(0, relayTunnelHits, "Offline Mac Relay tunnel must NEVER be called for Cloud conversations")
         }
     }
@@ -4704,6 +4742,45 @@ class AdaptiveTrajectorySyncTest {
                 inlinePayload = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=",
             )
             val photo2 = photo1.copy(id = "p2", label = "photo-2.jpg")
+            val missingSendErr = kotlin.test.assertFailsWith<AntigravityRpcError.HttpError> {
+                client.sendUserCascadeMessage(
+                    cascadeId = bareRelayUuid,
+                    message = "简化 Git 命令显示",
+                    attachments = listOf(photo1, photo2),
+                    modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                    isCloud = true,
+                )
+            }
+            assertEquals(404, missingSendErr.statusCode)
+            assertEquals(0, directSendCalls, "Multi-photo payload must NEVER be uploaded to 404 OnePlatform endpoints")
+            assertEquals(3, directGetCalls, "Lightweight GetConversation(pageSize=1) probes run once to detect missing bare UUID")
+            assertEquals(0, relaySendCalls, "Default Cloud policy must NOT fall back to Desktop Relay")
+
+            val missingSyncErr = kotlin.test.assertFailsWith<AntigravityRpcError.HttpError> {
+                client.fetchAllTrajectorySteps(
+                    cascadeId = bareRelayUuid,
+                    knownStepCount = 0,
+                    isCloud = true,
+                )
+            }
+            assertEquals(404, missingSyncErr.statusCode)
+            assertEquals(3, directGetCalls, "Negative-cached bare UUID must make 0 additional Direct OnePlatform GetConversation calls")
+            assertEquals(0, relayStreamCalls, "Default Cloud policy must NOT open Desktop StreamProxyCommand")
+
+            val emptyPromptErr = kotlin.test.assertFailsWith<AntigravityRpcError.HttpError> {
+                client.startCascade(
+                    workspaceUri = "cloud://venciallee/PocketAntigravity",
+                    initialPrompt = "",
+                    modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                    cloudProjectId = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+                    isCloud = true,
+                )
+            }
+            assertEquals(400, emptyPromptErr.statusCode)
+
+            // Explicit future manual Desktop Relay opt-in (`allowCloudDesktopRelayFallback = true`):
+            // verifies proto3 omitted-totalLength stream fast settle and bare-UUID negative cache preservation.
+            client.allowCloudDesktopRelayFallback = true
             client.sendUserCascadeMessage(
                 cascadeId = bareRelayUuid,
                 message = "简化 Git 命令显示",
@@ -4711,12 +4788,8 @@ class AdaptiveTrajectorySyncTest {
                 modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
                 isCloud = true,
             )
-            assertEquals(0, directSendCalls, "Multi-photo payload must NEVER be uploaded to 404 OnePlatform endpoints")
-            assertEquals(3, directGetCalls, "Lightweight GetConversation(pageSize=1) probes run once to detect missing bare UUID")
-            assertEquals(1, relaySendCalls, "Message must fall back cleanly to Desktop Relay")
+            assertEquals(1, relaySendCalls)
 
-            // Subsequent send & step sync on the same bare UUID skip OnePlatform in 0ms (0 new directGetCalls / directSendCalls),
-            // AND StreamAgentStateUpdates with omitted proto3 `totalLength` settles immediately without a 12s timeout!
             val syncStartMs = currentTimeMillis()
             val emptySteps = client.fetchAllTrajectorySteps(
                 cascadeId = bareRelayUuid,
@@ -4725,11 +4798,10 @@ class AdaptiveTrajectorySyncTest {
             )
             val syncElapsedMs = currentTimeMillis() - syncStartMs
             assertTrue(emptySteps.isEmpty())
-            assertEquals(3, directGetCalls, "Negative-cached bare UUID must make 0 additional Direct OnePlatform GetConversation calls")
-            assertEquals(2, relayStreamCalls, "Omitted proto3 totalLength=0 EOF probes canonical + legacy backend and settles authoritativeEmpty without legacy RPCs")
-            assertTrue(syncElapsedMs < 2_500L, "Proto3 omitted totalLength=0 stream must settle in <2.5s instead of 12s timeout (took ${syncElapsedMs}ms)")
+            assertEquals(3, directGetCalls)
+            assertEquals(2, relayStreamCalls)
+            assertTrue(syncElapsedMs < 2_500L, "Proto3 omitted totalLength=0 stream must settle in <2.5s (took ${syncElapsedMs}ms)")
 
-            // 4. Empty-prompt startCascade on Cloud skips Direct OnePlatform and negative-caches the returned Desktop bare UUID immediately
             val emptyStartedId = client.startCascade(
                 workspaceUri = "cloud://venciallee/PocketAntigravity",
                 initialPrompt = "",
@@ -4738,13 +4810,13 @@ class AdaptiveTrajectorySyncTest {
                 isCloud = true,
             )
             assertEquals(bareStartedUuid, emptyStartedId)
-            assertEquals(2, directStartCalls, "Empty initialPrompt must skip Direct OnePlatform StartCascade")
+            assertEquals(2, directStartCalls)
             client.sendUserCascadeMessage(
                 cascadeId = emptyStartedId,
                 message = "First message on Relay-started chat",
                 isCloud = true,
             )
-            assertEquals(3, directGetCalls, "Relay-allocated bare UUID must skip OnePlatform 404 probes on very first send")
+            assertEquals(3, directGetCalls)
             assertEquals(0, directSendCalls)
             assertEquals(2, relaySendCalls)
         }
@@ -4883,6 +4955,187 @@ class AdaptiveTrajectorySyncTest {
             val decodedB = requireNotNull(JsonStepAndSummaryDecoder.decodeJsonStep(rawJson, cascadeId = "cas-stable", fallbackIndex = 0, nowEpochMs = 1_700_099_999L))
             assertEquals(0L, decodedA.createdAtEpochMs)
             assertEquals(decodedA, decodedB, "Steps without wire timestamps must decode identically regardless of wall-clock time")
+        }
+    }
+
+    @Test
+    fun testCloudRelayNoDesktopFallbackByDefaultAndThreeRetriesWithExponentialBackoff() = runTest {
+        withContext(Dispatchers.Default) {
+            fun pbTag(field: Int, wire: Int): ByteArray =
+                ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or (wire.toULong() and 0x07UL)))
+            fun pbLen(field: Int, payload: ByteArray): ByteArray =
+                pbTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+            fun pbStr(field: Int, value: String): ByteArray = pbLen(field, value.encodeToByteArray())
+            fun pbVarint(field: Int, value: Long): ByteArray =
+                pbTag(field, 0) + ProtobufStepCodec.encodeVarint(value.toULong())
+
+            // Verify production client defaults: 500ms base exponential backoff (`0.5s -> 1s -> 2s`) & no Desktop fallback
+            val prodClient = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "prod-mac-1",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/prod-mac-1",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            )
+            assertFalse(prodClient.allowCloudDesktopRelayFallback)
+            assertFalse(prodClient.shouldFallbackCloudToDesktopRelay())
+            assertEquals(500L, prodClient.directCloudRetryBaseDelayMs)
+
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/backoff-cloud-chat-01"
+            val stepUser = pbVarint(1, 14L) + pbVarint(4, 3L) + pbLen(19, pbStr(2, "Hello Cloud"))
+            val stepReply = pbVarint(1, 15L) + pbVarint(4, 3L) + pbLen(20, pbStr(1, "Recovered on retry"))
+            val stepsUpdate = pbLen(
+                1,
+                ProtobufStepCodec.encodeVarint(0UL) + ProtobufStepCodec.encodeVarint(1UL),
+            ) + pbLen(2, stepUser) + pbLen(2, stepReply) + pbVarint(3, 2L)
+            val agentUpdate = pbStr(1, cloudCid) + pbVarint(3, 1L) + pbLen(7, pbLen(1, stepsUpdate))
+            val getConvPayload = pbStr(1, cloudCid) + pbLen(2, agentUpdate)
+            val streamMsg = pbLen(1, agentUpdate)
+            val pbStreamBytes = pbLen(1, streamMsg) + pbLen(2, pbVarint(1, 0L))
+
+            val lock = kotlinx.coroutines.sync.Mutex()
+            var startCalls = 0
+            var sendCalls = 0
+            var getCalls = 0
+            var streamCalls = 0
+            var listCalls = 0
+            var relayTunnelHits = 0
+            var forceSendExhaustion = false
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        when (path.substringAfterLast('/')) {
+                            "StartCascade" -> {
+                                val attempt = lock.withLock { ++startCalls }
+                                if (attempt <= 2) {
+                                    respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                                } else {
+                                    respond(pbStr(1, cloudCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "SendUserCascadeMessage" -> {
+                                val (attempt, exhaust) = lock.withLock { (++sendCalls) to forceSendExhaustion }
+                                if (exhaust || attempt <= 2) {
+                                    respond("bad_gateway", HttpStatusCode.BadGateway)
+                                } else {
+                                    respond(pbStr(1, cloudCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "GetConversation" -> {
+                                val attempt = lock.withLock { ++getCalls }
+                                if (attempt <= 3) {
+                                    respond("gateway_timeout", HttpStatusCode.GatewayTimeout)
+                                } else {
+                                    respond(getConvPayload, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                                }
+                            }
+                            "StreamAgentStateUpdates" -> {
+                                val attempt = lock.withLock { ++streamCalls }
+                                if (attempt <= 2) {
+                                    respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                                } else {
+                                    respond(
+                                        content = pbStreamBytes.toByteString().base64().encodeToByteArray(),
+                                        status = HttpStatusCode.OK,
+                                        headers = headersOf(
+                                            HttpHeaders.ContentType to listOf("text/plain"),
+                                            "X-Goog-Safety-Encoding" to listOf("base64"),
+                                            "X-Goog-Safety-Content-Type" to listOf("application/x-protobuf"),
+                                        ),
+                                    )
+                                }
+                            }
+                            "ListConversations" -> {
+                                lock.withLock { ++listCalls }
+                                respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                            }
+                            "ListProjects" -> respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                            else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                        }
+                    }
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["online-mac-1",["Mac Mini","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") || path.endsWith("/StreamProxyCommand") -> {
+                        lock.withLock { relayTunnelHits += 1 }
+                        respond(encodeJspbProxyResponse("{}"), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "online-mac-1",
+                    hostname = "Mac Mini",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    endpointUrl = "https://antigravity.google.com/r/online-mac-1",
+                    isOnline = true,
+                ),
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = "AI" + "zaSyVALIDKEY0000000000000000000000000",
+                httpClientOverride = HttpClient(engine),
+            )
+            client.directCloudRetryBaseDelayMs = 35L
+            client.resolveCloudRelayInstance()
+
+            // 1. Atomic Cloud send recovers on attempt 3 (`503 -> 503 -> 200`) with exponential backoff
+            val createdId = client.tryStartAndSendDirectCloudCascade(
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                message = "Hello Cloud",
+                cloudProjectId = "proj-1",
+            )
+            assertEquals(cloudCid, createdId)
+            assertEquals(3, lock.withLock { startCalls })
+
+            // 2. Follow-up Cloud send recovers on attempt 3 (`502 -> 502 -> 200`), and when all 4 attempts fail,
+            //    waits exponential backoff (`35 + 70 + 140 = 245ms`) and throws without touching Desktop Relay!
+            client.sendUserCascadeMessage(cascadeId = cloudCid, message = "Turn 2", isCloud = true)
+            assertEquals(3, lock.withLock { sendCalls })
+
+            lock.withLock {
+                sendCalls = 0
+                forceSendExhaustion = true
+            }
+            val backoffStartMs = currentTimeMillis()
+            val exhaustedSendErr = kotlin.test.assertFailsWith<AntigravityRpcError.HttpError> {
+                client.sendUserCascadeMessage(cascadeId = cloudCid, message = "Turn 3 fails", isCloud = true)
+            }
+            val backoffElapsedMs = currentTimeMillis() - backoffStartMs
+            assertEquals(502, exhaustedSendErr.statusCode)
+            assertEquals(4, lock.withLock { sendCalls }, "Exhausted Cloud send must run 1 initial + 3 retries = 4 attempts")
+            assertTrue(backoffElapsedMs >= 210L, "3 retries with 35ms base exponential backoff (35+70+140=245ms) took only ${backoffElapsedMs}ms")
+
+            // 3. Cloud pull (`fetchAllTrajectorySteps`) recovers on attempt 4 (`504 -> 504 -> 504 -> 200`)
+            val pulled = client.fetchAllTrajectorySteps(cascadeId = cloudCid, knownStepCount = 2, isCloud = true)
+            assertEquals(2, pulled.size)
+            assertEquals(4, lock.withLock { getCalls })
+
+            // 4. Cloud live state stream (`streamAgentStateUpdates`) recovers on attempt 3 (`503 -> 503 -> 200`)
+            val streamedUpdates = mutableListOf<AgentStateLiveUpdate>()
+            client.streamAgentStateUpdates(cascadeId = cloudCid, isCloud = true).collect { streamedUpdates.add(it) }
+            assertEquals(1, streamedUpdates.size)
+            assertEquals(2, streamedUpdates.single().steps.size)
+            assertEquals(3, lock.withLock { streamCalls })
+
+            // 5. Cloud state sync (`fetchFederatedWorkspacesAndSummaries`) runs 4 attempts on `ListConversations` and reports `cloudSucceeded = false` with 0 Desktop Relay hits
+            val syncRes = client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = true,
+                includeLocal = false,
+                includeCloud = true,
+                includeJetboxSnapshot = false,
+            )
+            assertFalse(syncRes.cloudSucceeded)
+            assertEquals(4, lock.withLock { listCalls })
+            assertEquals(0, lock.withLock { relayTunnelHits }, "Online Desktop Mac Relay must NEVER be called for any Cloud operation")
         }
     }
 }
