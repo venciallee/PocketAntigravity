@@ -372,21 +372,43 @@ public class AntigravityCoreCoordinator(
         val matchedProject = allProjects.firstOrNull { proj ->
             (trimmedSlug.isNotEmpty() && proj.id == trimmedSlug) ||
                 (trimmedWorkspace.isNotEmpty() && proj.workspaceUri == trimmedWorkspace) ||
-                (trimmedSlug.isNotEmpty() && proj.name.equals(trimmedSlug, ignoreCase = true))
+                (trimmedSlug.isNotEmpty() && proj.name.equals(trimmedSlug, ignoreCase = true)) ||
+                (trimmedSlug.isNotEmpty() && AntigravityCloudDetector.isNoProjectSlug(trimmedSlug) && proj.isNoProject &&
+                    (isCloud == null || (proj.runtime == ProjectRuntimeTarget.CLOUD) == isCloud))
         }
-        val resolvedProject = trimmedSlug.ifBlank {
-            matchedProject?.id ?: allProjects.firstOrNull()?.id ?: "workspace"
+        val rawResolvedProject = trimmedSlug.ifBlank {
+            matchedProject?.id
+                ?: allProjects.firstOrNull { !it.isNoProject }?.id
+                ?: allProjects.firstOrNull()?.id
+                ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         }
-        val resolvedWorkspace = trimmedWorkspace.ifBlank {
-            matchedProject?.workspaceUri
-                ?: allProjects.firstOrNull { it.id == resolvedProject }?.workspaceUri.orEmpty()
+        val isStandaloneDraft = (matchedProject?.isNoProject == true) ||
+            (matchedProject == null && AntigravityCloudDetector.isNoProjectSlug(rawResolvedProject))
+        val resolvedProject = when {
+            matchedProject != null -> matchedProject.id
+            isStandaloneDraft && rawResolvedProject.lowercase().startsWith("cloud:") ->
+                "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+            isStandaloneDraft -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+            else -> rawResolvedProject
+        }
+        val resolvedWorkspace = if (isStandaloneDraft) {
+            ""
+        } else {
+            trimmedWorkspace.ifBlank {
+                matchedProject?.workspaceUri
+                    ?: allProjects.firstOrNull { it.id == resolvedProject }?.workspaceUri.orEmpty()
+            }
         }
         val resolvedIsCloud = isCloud
             ?: ((matchedProject?.runtime == ProjectRuntimeTarget.CLOUD)
                 || AntigravityCloudDetector.isCloudWorkspaceUri(resolvedWorkspace)
                 || resolvedProject.lowercase().startsWith("cloud:"))
-        val resolvedCloudProjectId = cloudProjectId?.takeIf { it.isNotBlank() }
-            ?: matchedProject?.cloudProjectId
+        val resolvedCloudProjectId = if (isStandaloneDraft) {
+            null
+        } else {
+            cloudProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
+                ?: matchedProject?.cloudProjectId
+        }
         val resolvedOriginUuid = originInstanceUuid?.takeIf { it.isNotBlank() }
             ?: if (resolvedIsCloud) {
                 matchedProject?.takeIf { it.runtime == ProjectRuntimeTarget.CLOUD }?.originInstanceUuid
@@ -400,9 +422,13 @@ public class AntigravityCoreCoordinator(
                 matchedProject?.hostName?.takeIf { it.isNotBlank() && it != "Cloud" }
                     ?: activeHost?.hostname
             }
-        val resolvedBranch = branchName?.takeIf { it.isNotBlank() }
-            ?: matchedProject?.activeBranch?.takeIf { it.isNotBlank() }
-            ?: "main"
+        val resolvedBranch = if (isStandaloneDraft) {
+            ""
+        } else {
+            branchName?.takeIf { it.isNotBlank() }
+                ?: matchedProject?.activeBranch?.takeIf { it.isNotBlank() }
+                ?: "main"
+        }
         conversationSyncStore.upsertSummary(
             CascadeSummary(
                 cascadeId = draftId,
