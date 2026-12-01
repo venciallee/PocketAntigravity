@@ -175,6 +175,9 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 "stepCount": 2,
                 "status": "CASCADE_RUN_STATUS_DONE",
                 "lastModifiedTime": "2026-11-11T06:40:00.000000000Z",
+                "annotations": [
+                    "lastUserViewTime": "2026-11-11T07:00:00.000000Z"
+                ],
                 "workspaces": []
             ]
         ]
@@ -814,16 +817,16 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForNonExistence(scrollToBottomButton, timeout: 5),
             "Tapping btn-scroll-to-bottom must scroll back to bottom and dismiss the floating button"
         )
+        let latestReplyPredicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "第 4 轮回复完成", "第 4 轮回复完成")
+        let latestReplyAfterTap = app.descendants(matching: .any).matching(latestReplyPredicate).firstMatch
         XCTAssertTrue(
-            waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
+            latestReplyAfterTap.waitForExistence(timeout: 5),
             "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
         )
-        let latestReplyAfterTap = app.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "第 4 轮回复完成")
-        ).firstMatch
+        let replyFrame = latestReplyAfterTap.frame
         XCTAssertTrue(
-            latestReplyAfterTap.exists && latestReplyAfterTap.frame.height > 0 && latestReplyAfterTap.frame.maxY > 0 && latestReplyAfterTap.frame.minY < app.frame.height,
-            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (got \(latestReplyAfterTap.frame))"
+            replyFrame.height > 0 && replyFrame.maxY > 0 && replyFrame.minY < app.frame.height,
+            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (got \(replyFrame))"
         )
 
         // Also reproduce scrolling up + tapping btn-scroll-to-bottom while the composer text field is focused (keyboard up)
