@@ -2701,7 +2701,7 @@ extension AntigravitySessionStore {
                 pollUntilIdle: true,
                 forceRefresh: true
             )
-        } else if !isViewingActiveChat {
+        } else {
             isLoadingSteps = false
         }
         if hostOnline {
