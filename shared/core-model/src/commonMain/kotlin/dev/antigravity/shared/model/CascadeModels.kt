@@ -583,13 +583,23 @@ public data class CascadeStep(
 
         /**
          * Returns `true` only when [errorStepIndex] is the latest renderable non-housekeeping step
-         * in [steps] and represents an error step, so only the trailing error card displays a Retry CTA.
+         * in [steps] and represents an error step — i.e., this error actually terminated the active
+         * turn. Earlier, superseded, or auto-retried errors (such as `API error (attempt 1)` followed
+         * by a subsequent retry step or newer turn) return `false` so the UI can collapse them into
+         * a subtle single-line gray disclosure row instead of a prominent red error card.
          */
-        public fun canRetryErrorStep(steps: List<CascadeStep>, errorStepIndex: Int): Boolean {
+        public fun isTerminalErrorStep(steps: List<CascadeStep>, errorStepIndex: Int): Boolean {
             val lastRenderable = steps.lastOrNull { it.hasRenderableChatContent } ?: return false
             return lastRenderable.stepIndex == errorStepIndex &&
                 (lastRenderable.isErrorMessageStep || lastRenderable.status == CortexStepStatus.ERROR)
         }
+
+        /**
+         * Returns `true` only when [errorStepIndex] is the latest renderable non-housekeeping step
+         * in [steps] and represents an error step, so only the trailing error card displays a Retry CTA.
+         */
+        public fun canRetryErrorStep(steps: List<CascadeStep>, errorStepIndex: Int): Boolean =
+            isTerminalErrorStep(steps, errorStepIndex)
 
         /**
          * Resolves the retry prompt to send via `SendUserCascadeMessage` when retrying a terminated error turn:

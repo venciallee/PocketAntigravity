@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
@@ -1639,8 +1640,10 @@ fun CascadeChatScreen(
                                             )
                                         }
                                     },
+                                    isTerminalError = CascadeStep.isTerminalErrorStep(chatState.activeSteps, step.stepIndex),
                                     canRetryError = !isCascadeStreaming &&
                                         CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
+                                    isVerificationMode = coordinator.isVerificationMode,
                                     onRetryErrorTurn = {
                                         isAutoScrollPinnedToBottom = true
                                         userSendScrollNonce += 1
@@ -1768,8 +1771,10 @@ private fun CascadeStepItemView(
     onApproveCommand: () -> Unit,
     onDenyCommand: () -> Unit,
     onStopSubagent: (String) -> Unit,
+    isTerminalError: Boolean = true,
     canRetryError: Boolean = false,
     onRetryErrorTurn: () -> Unit = {},
+    isVerificationMode: Boolean = false,
     isBackendOnline: Boolean = false,
     onFlushQueuedOutbox: () -> Unit = {},
     resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
@@ -1801,6 +1806,7 @@ private fun CascadeStepItemView(
         step.isErrorMessageStep -> {
             ErrorMessageStepCard(
                 step = step,
+                isTerminalError = isTerminalError,
                 canRetry = canRetryError,
                 onRetry = onRetryErrorTurn,
             )
@@ -1859,6 +1865,7 @@ private fun CascadeStepItemView(
                 onResolvePullRequests = onResolvePullRequests,
                 onOpenPullRequest = onOpenPullRequest,
                 showFooterActions = showFooterActions,
+                isVerificationMode = isVerificationMode,
             )
         }
 
@@ -2203,6 +2210,7 @@ private fun PlannerResponseStepView(
     onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
     onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
     showFooterActions: Boolean = false,
+    isVerificationMode: Boolean = false,
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
@@ -2211,6 +2219,7 @@ private fun PlannerResponseStepView(
     var didCopyProse by remember(step.id) { mutableStateOf(false) }
     val planner = step.plannerResponse ?: return
     val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
+    val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -2230,22 +2239,95 @@ private fun PlannerResponseStepView(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (!planner.thinking.isNullOrBlank() && isThinkingExpanded) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleThinking)
-                    .testTag(thoughtTag),
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surfaceSubtleBox,
-                border = BorderStroke(1.dp, colors.cardBorder),
-            ) {
-                Text(
-                    text = planner.thinking.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(10.dp),
-                )
+        if (!planner.thinking.isNullOrBlank()) {
+            val thinkingElapsedSec = when {
+                seconds != null && seconds > 0 -> seconds
+                step.createdAtEpochMs > 1_000_000_000_000L ->
+                    ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt().coerceAtLeast(1)
+                else -> 1
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleThinking)
+                        .padding(vertical = 3.dp, horizontal = 2.dp)
+                        .testTag(thoughtTag),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isStreamingThought) {
+                        if (isVerificationMode) {
+                            CircularProgressIndicator(
+                                progress = { 0.72f },
+                                strokeWidth = 1.6.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…"),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.accentPeriwinkle,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (seconds != null && seconds > 0) {
+                                tr("Thought for ${seconds}s", "思考了 ${seconds} 秒")
+                            } else {
+                                tr("Thought process", "思考过程")
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isThinkingExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                        contentDescription = if (isThinkingExpanded) {
+                            tr("Collapse thought", "收起思考过程")
+                        } else {
+                            tr("Expand thought", "展开思考过程")
+                        },
+                        tint = if (isStreamingThought) colors.accentPeriwinkle else colors.inkSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+
+                if (isThinkingExpanded) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("thought-body-${step.stepIndex}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceSubtleBox,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Text(
+                            text = planner.thinking.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = colors.inkSecondary,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -2810,18 +2892,26 @@ private fun GenericFallbackInteractionCard(
 }
 
 /**
- * First-class error card rendered for upstream `CORTEX_STEP_TYPE_ERROR_MESSAGE` steps
+ * First-class error renderer for upstream `CORTEX_STEP_TYPE_ERROR_MESSAGE` steps
  * (including legacy offline-cached steps decoded before explicit `errorMessage` support).
+ *
+ * - Terminal errors (`isTerminalError == true`, the latest renderable step in the trajectory) render
+ *   as a prominent red card with `Copy debug info` and `Retry` CTA.
+ * - Non-terminal / recovered / auto-retried errors (e.g. `API error (attempt 1)` followed by a
+ *   subsequent retry step or newer turn) collapse into a subtle single-line gray disclosure row
+ *   that expands on tap to show full details and `Copy debug info`.
  */
 @Composable
 private fun ErrorMessageStepCard(
     step: CascadeStep,
+    isTerminalError: Boolean = true,
     canRetry: Boolean = false,
     onRetry: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var isCompactExpanded by remember(step.id) { mutableStateOf(false) }
     var isDetailExpanded by remember(step.id) { mutableStateOf(false) }
     var didCopyDebugInfo by remember(step.id) { mutableStateOf(false) }
 
@@ -2845,10 +2935,130 @@ private fun ErrorMessageStepCard(
             ?.takeIf { it.isNotEmpty() && it != primaryMessage }
     }
 
-    val badgeLabel = step.errorMessage?.errorCode
+    val rawErrorCode = step.errorMessage?.errorCode
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
-        ?: tr("ERROR", "错误")
+
+    val badgeLabel = rawErrorCode ?: tr("ERROR", "错误")
+
+    val fallbackRecoveredLabel = tr("Transient error (retried)", "已重试的瞬时错误")
+    val collapsedSummaryLine = remember(primaryMessage, rawErrorCode, fallbackRecoveredLabel) {
+        val singleLineMsg = primaryMessage
+            ?.replace("\r\n", " ")
+            ?.replace("\n", " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        when {
+            rawErrorCode != null && singleLineMsg != null ->
+                if (singleLineMsg.contains(rawErrorCode, ignoreCase = true)) {
+                    singleLineMsg
+                } else {
+                    "$rawErrorCode · $singleLineMsg"
+                }
+            singleLineMsg != null -> singleLineMsg
+            rawErrorCode != null -> "$rawErrorCode · $fallbackRecoveredLabel"
+            else -> fallbackRecoveredLabel
+        }
+    }
+
+    val onCopyDebugInfo: () -> Unit = {
+        val payload = step.formatErrorDebugInfo()
+        if (payload.isNotEmpty()) {
+            val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Error Debug Info", payload))
+            didCopyDebugInfo = true
+            scope.launch {
+                delay(1_500L)
+                didCopyDebugInfo = false
+            }
+        }
+    }
+
+    if (!isTerminalError) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("step-error-${step.stepIndex}"),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { isCompactExpanded = !isCompactExpanded }
+                    .padding(vertical = 4.dp, horizontal = 2.dp)
+                    .testTag("row-step-error-collapsed-${step.stepIndex}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = collapsedSummaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = if (isCompactExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+
+            if (isCompactExpanded) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceSubtleBox,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (primaryMessage != null) {
+                            Text(
+                                text = primaryMessage,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                                color = colors.inkSecondary,
+                            )
+                        } else {
+                            Text(
+                                text = tr(
+                                    "Antigravity Desktop encountered an error while processing this turn.",
+                                    "Antigravity 桌面端在处理本轮请求时遇到错误。",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                            )
+                        }
+
+                        if (detailText != null) {
+                            ErrorDetailDisclosureSection(
+                                detailText = detailText,
+                                isExpanded = isDetailExpanded,
+                                onToggle = { isDetailExpanded = !isDetailExpanded },
+                            )
+                        }
+
+                        ErrorCopyDebugInfoPill(
+                            stepIndex = step.stepIndex,
+                            didCopy = didCopyDebugInfo,
+                            onClick = onCopyDebugInfo,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
 
     AntigravitySurfaceCard(
         modifier = Modifier
@@ -2912,49 +3122,11 @@ private fun ErrorMessageStepCard(
 
         if (detailText != null) {
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { isDetailExpanded = !isDetailExpanded }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = if (isDetailExpanded) {
-                        tr("Hide details", "收起详情")
-                    } else {
-                        tr("Show details", "查看详情")
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkSecondary,
-                )
-                Icon(
-                    imageVector = if (isDetailExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            if (isDetailExpanded) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.surfaceSubtleBox,
-                ) {
-                    Text(
-                        text = detailText,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                        ),
-                        color = colors.inkSecondary,
-                        modifier = Modifier.padding(8.dp),
-                    )
-                }
-            }
+            ErrorDetailDisclosureSection(
+                detailText = detailText,
+                isExpanded = isDetailExpanded,
+                onToggle = { isDetailExpanded = !isDetailExpanded },
+            )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -2964,47 +3136,11 @@ private fun ErrorMessageStepCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = colors.surfaceSubtleBox,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable {
-                        val payload = step.formatErrorDebugInfo()
-                        if (payload.isNotEmpty()) {
-                            val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Error Debug Info", payload))
-                            didCopyDebugInfo = true
-                            scope.launch {
-                                delay(1_500L)
-                                didCopyDebugInfo = false
-                            }
-                        }
-                    }
-                    .testTag("btn-step-error-copy-${step.stepIndex}"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = if (didCopyDebugInfo) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = null,
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = if (didCopyDebugInfo) {
-                            tr("Copied", "已复制")
-                        } else {
-                            tr("Copy debug info", "复制调试信息")
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.inkSecondary,
-                    )
-                }
-            }
+            ErrorCopyDebugInfoPill(
+                stepIndex = step.stepIndex,
+                didCopy = didCopyDebugInfo,
+                onClick = onCopyDebugInfo,
+            )
 
             Spacer(modifier = Modifier.weight(1f))
 
@@ -3036,6 +3172,99 @@ private fun ErrorMessageStepCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ErrorDetailDisclosureSection(
+    detailText: String,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    Column {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = if (isExpanded) {
+                    tr("Hide details", "收起详情")
+                } else {
+                    tr("Show details", "查看详情")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkSecondary,
+            )
+            Icon(
+                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (isExpanded) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = colors.surfaceSubtleBox,
+            ) {
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    ),
+                    color = colors.inkSecondary,
+                    modifier = Modifier.padding(8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorCopyDebugInfoPill(
+    stepIndex: Int,
+    didCopy: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = colors.surfaceSubtleBox,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .testTag("btn-step-error-copy-$stepIndex"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                contentDescription = null,
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = if (didCopy) {
+                    tr("Copied", "已复制")
+                } else {
+                    tr("Copy debug info", "复制调试信息")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkSecondary,
+            )
         }
     }
 }
