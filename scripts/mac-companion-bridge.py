@@ -2000,7 +2000,7 @@ def create_bridge_server(
                 endpoint = f"http://{host_hdr}"
                 hostname = socket.gethostname()
                 pair_uri = (
-                    f"agpocket://pair?"
+                    f"pocketagy://pair?"
                     f"url={urllib.parse.quote(endpoint, safe='')}"
                     f"&csrf={urllib.parse.quote(bridge_csrf, safe='')}"
                     f"&name={urllib.parse.quote(hostname, safe='')}"
@@ -3352,7 +3352,7 @@ def main():
     endpoint = f"http://{lan_ip}:{args.port}"
     hostname = socket.gethostname()
     pair_uri = (
-        f"agpocket://pair?"
+        f"pocketagy://pair?"
         f"url={urllib.parse.quote(endpoint, safe='')}"
         f"&csrf={urllib.parse.quote(bridge_csrf, safe='')}"
         f"&name={urllib.parse.quote(hostname, safe='')}"

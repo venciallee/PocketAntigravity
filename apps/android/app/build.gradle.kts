@@ -12,7 +12,7 @@ android {
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.thousandtimes.agpocket"
+        applicationId = "com.thousandtimes.pocketagy"
         minSdk = 29
         targetSdk = 36
         versionCode = 1

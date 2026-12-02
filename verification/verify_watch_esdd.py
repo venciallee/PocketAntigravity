@@ -757,7 +757,7 @@ def run_headless_watch_e2e(repo_root: Path, out_dir: Path) -> dict[str, Any]:
         s.bind(("127.0.0.1", 0))
         cdp_port = s.getsockname()[1]
 
-    user_data = tempfile.mkdtemp(prefix="agpocket-watch-e2e-")
+    user_data = tempfile.mkdtemp(prefix="pocketagy-watch-e2e-")
     proc = subprocess.Popen(
         [
             chrome,
