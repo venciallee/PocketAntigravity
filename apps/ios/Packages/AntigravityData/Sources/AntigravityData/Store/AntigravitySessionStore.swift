@@ -148,6 +148,7 @@ public final class AntigravitySessionStore {
     public var expandedEvidenceGroupIds: Set<String> = []
     public var expandedTerminalStepIds: Set<String> = []
     public var isAutoScrollPinnedToBottom: Bool = true
+    public var userScrollToBottomNonce: Int = 0
     public var unreadStreamingStepCount: Int = 0
 
     // MARK: - Composer, Model & Permission State (`UE07`, `UE08`, `UE09`)
@@ -637,11 +638,22 @@ public final class AntigravitySessionStore {
     @ObservationIgnored internal var isSleepingBetweenStepPolls: Bool = false
     @ObservationIgnored internal var pendingStreamResyncCascadeId: String? = nil
     @ObservationIgnored internal var inFlightPreloadTasksByCascadeId: [String: Task<[CascadeStep], Never>] = [:]
+    internal struct PendingOptimisticUserTurn: Sendable {
+        var id: String
+        var baselineMaxStepIndex: Int
+        var normalizedPrompt: String
+        var isBrandNewSession: Bool
+        var step: CascadeStep
+        var expiresAt: Date
+    }
+
     @ObservationIgnored internal var syncedStepsMarkerByCascadeId: [String: (stepCount: Int, updatedAt: Date)] = [:]
+    @ObservationIgnored internal var pendingOptimisticTurnsByCascadeId: [String: [PendingOptimisticUserTurn]] = [:]
     @ObservationIgnored internal var kmpDeltaOffsetIgnoredHosts: Set<String> = []
     internal var lastNetworkStatus: NetworkReachabilityStatus? = nil
     internal var isNetworkExpensiveOrConstrained: Bool = false
     internal var lastBackendActivityAt: Date = .distantPast
+    internal var lastRelayTopologyProbeAt: Date = .distantPast
     internal var lastFullSyncAt: Date = .distantPast
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
@@ -650,6 +662,122 @@ public final class AntigravitySessionStore {
     internal var hostRefreshExecutorOverrideForTesting: ((AgentsHostFilterScope) async throws -> ScopedWorkspaceSyncResult)? = nil
 
     internal var summaryStreamGeneration: UInt64 = 0
+
+    internal func hasPendingOptimisticUserTurn(for cascadeId: String) -> Bool {
+        !(pendingOptimisticTurnsByCascadeId[cascadeId]?.isEmpty ?? true)
+    }
+
+    internal static func normalizeOptimisticPrompt(_ text: String?) -> String {
+        guard let text else { return "" }
+        return text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    internal static func optimisticPromptMatchesRemote(_ remoteInput: String?, normalizedOptimistic: String) -> Bool {
+        if normalizedOptimistic.isEmpty {
+            return !(remoteInput?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        let remoteNorm = normalizeOptimisticPrompt(remoteInput)
+        guard !remoteNorm.isEmpty else { return false }
+        return remoteNorm == normalizedOptimistic || remoteNorm.contains(normalizedOptimistic)
+    }
+
+    /// Preserves locally sent optimistic `USER_INPUT` turns whenever a remote step fetch or initial
+    /// `StreamAgentStateUpdates` snapshot returns pre-turn historical steps (`stepIndex <= baselineMaxStepIndex`)
+    /// before the server commits the newly dispatched user message. Once the server snapshot includes
+    /// the new user turn, retires the optimistic entry so zero duplicate bubbles ever appear.
+    internal func mergeRemoteStepsPreservingOptimisticTurn(
+        cascadeId: String,
+        remoteSteps: [CascadeStep]
+    ) -> [CascadeStep] {
+        guard !remoteSteps.isEmpty, !cascadeId.isEmpty else { return remoteSteps }
+        guard let pendingList = pendingOptimisticTurnsByCascadeId[cascadeId], !pendingList.isEmpty else {
+            return remoteSteps
+        }
+
+        let now = Date()
+        let hasFailedSend = lastFailedSendByCascadeId[cascadeId] != nil
+        let validPending = pendingList.filter { turn in
+            now <= turn.expiresAt || turn.step.isQueuedInOutbox || hasFailedSend
+        }
+        guard !validPending.isEmpty else {
+            pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
+            return remoteSteps
+        }
+
+        var consumedRemoteStepIndices = Set<Int>()
+        var remainingPending: [PendingOptimisticUserTurn] = []
+        for turn in validPending {
+            let isConfirmedOnServer: Bool
+            if turn.baselineMaxStepIndex >= 0 {
+                if let matchingUser = remoteSteps.first(where: { remote in
+                    remote.stepIndex > turn.baselineMaxStepIndex
+                        && remote.type == .userInput
+                        && !consumedRemoteStepIndices.contains(remote.stepIndex)
+                }) {
+                    consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    isConfirmedOnServer = true
+                } else {
+                    let remoteStartsAfterBaseline = (remoteSteps.first?.stepIndex ?? 0) > turn.baselineMaxStepIndex + 1
+                    let postSteps = remoteSteps.filter { $0.stepIndex > turn.baselineMaxStepIndex }
+                    isConfirmedOnServer = remoteStartsAfterBaseline
+                        && postSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
+                }
+            } else if turn.isBrandNewSession {
+                if let matchingUser = remoteSteps.first(where: { remote in
+                    remote.type == .userInput && !consumedRemoteStepIndices.contains(remote.stepIndex)
+                }) {
+                    consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    isConfirmedOnServer = true
+                } else {
+                    isConfirmedOnServer = remoteSteps.contains(where: { $0.hasRenderableChatContent || $0.isErrorMessageStep })
+                }
+            } else {
+                if let matchingUser = remoteSteps.last(where: { remote in
+                    remote.type == .userInput
+                        && !consumedRemoteStepIndices.contains(remote.stepIndex)
+                        && Self.optimisticPromptMatchesRemote(remote.userInput, normalizedOptimistic: turn.normalizedPrompt)
+                }) {
+                    consumedRemoteStepIndices.insert(matchingUser.stepIndex)
+                    isConfirmedOnServer = true
+                } else {
+                    isConfirmedOnServer = false
+                }
+            }
+
+            if !isConfirmedOnServer {
+                remainingPending.append(turn)
+            }
+        }
+
+        if remainingPending.count != pendingList.count {
+            if remainingPending.isEmpty {
+                pendingOptimisticTurnsByCascadeId.removeValue(forKey: cascadeId)
+            } else {
+                pendingOptimisticTurnsByCascadeId[cascadeId] = remainingPending
+            }
+        }
+        guard !remainingPending.isEmpty else {
+            return remoteSteps
+        }
+
+        var nextIdx = (remoteSteps.map(\.stepIndex).max() ?? -1) + 1
+        var merged = remoteSteps
+        merged.reserveCapacity(remoteSteps.count + remainingPending.count)
+        for turn in remainingPending {
+            var copy = turn.step
+            copy.cascadeId = cascadeId
+            copy.stepIndex = nextIdx
+            merged.append(copy)
+            nextIdx += 1
+        }
+        return merged
+    }
 
     internal var isSummaryStreamHealthy: Bool {
         if let engine = kmpEngine {
@@ -718,7 +846,8 @@ public final class AntigravitySessionStore {
         let wasOffline = !isLiveBackendConnected || !activeHost.isOnline
         let wasActiveChatHostOnline = isSummaryHostOnline(activeSummary)
 
-        if snapshot.isCloudRelay && !snapshot.availableRelayInstances.isEmpty {
+        if (snapshot.isCloudRelay || activeHost.channel == .cloudRelay) && !snapshot.availableRelayInstances.isEmpty {
+            lastRelayTopologyProbeAt = Date()
             let preferredActive: RelayInstanceInfo? = {
                 guard let activeId = snapshot.activeHostInstanceId, !activeId.isEmpty else { return nil }
                 let allowPromotion = (selectedHostScope == .allHosts || selectedHostScope == .antigravityCloud)
@@ -737,6 +866,10 @@ public final class AntigravitySessionStore {
             }
         }
 
+        if let kmpLatency = snapshot.lastPingLatencyMs, kmpLatency > 0 {
+            lastPingLatencyMs = kmpLatency
+        }
+
         if snapshot.isConnected && snapshot.activeHostIsOnline {
             let activeMatchesOrAllowed = !snapshot.isCloudRelay
                 || snapshot.activeHostInstanceId == nil
@@ -751,11 +884,11 @@ public final class AntigravitySessionStore {
                 }
                 flushNextQueuedMessageIfIdle()
             }
-        } else if !snapshot.isConnected
+        } else if (!snapshot.isConnected || !snapshot.activeHostIsOnline)
             && !snapshot.isConnecting
             && snapshot.hasPairedBackend
-            && !snapshot.isCloudRelay
-            && isLiveBackendConnected {
+            && (!snapshot.isCloudRelay || (snapshot.activeHostInstanceId == activeHost.instanceId && selectedHostScope != .antigravityCloud))
+            && (isLiveBackendConnected || activeHost.isOnline) {
             isLiveBackendConnected = false
             var offlineHost = activeHost
             offlineHost.isOnline = false
@@ -764,6 +897,11 @@ public final class AntigravitySessionStore {
                 hosts[idx] = offlineHost
             }
             connectionStatusText = "Offline · \(offlineHost.hostname)"
+            let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
+                attempt: reconnectAttemptCount,
+                isLowPowerMode: isLowPowerModeEnabled
+            )
+            connectionLifecyclePhase = .offlineBackoff(attempt: reconnectAttemptCount, nextRetrySeconds: nextDelay)
         }
     }
 
@@ -799,27 +937,32 @@ public final class AntigravitySessionStore {
         }()
         self.lastBackendActivityAt = Date()
 
+        let hadPendingOptimistic = hasPendingOptimisticUserTurn(for: cid)
         let incomingSteps = update.steps
         if !incomingSteps.isEmpty {
             self.locallyCreatedEmptyCascadeIds.remove(cid)
             let existing = self.stepsByCascadeId[cid] ?? []
-            let mergedSteps: [CascadeStep]
+            let rawMergedSteps: [CascadeStep]
             if !existing.isEmpty,
                let firstIncomingIdx = incomingSteps.first?.stepIndex,
                firstIncomingIdx > 0,
-               existing.count > incomingSteps.count {
+               (existing.first?.stepIndex ?? firstIncomingIdx) < firstIncomingIdx {
                 // Preserve earlier cached prefix when receiving a tail-first fast-paint slice
-                var byIdx = Dictionary(
-                    existing.map { ($0.stepIndex, $0) },
-                    uniquingKeysWith: { _, latest in latest }
-                )
+                var byIdx: [Int: CascadeStep] = [:]
+                for step in existing where step.stepIndex < firstIncomingIdx {
+                    byIdx[step.stepIndex] = step
+                }
                 for step in incomingSteps {
                     byIdx[step.stepIndex] = step
                 }
-                mergedSteps = byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
+                rawMergedSteps = byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
             } else {
-                mergedSteps = incomingSteps
+                rawMergedSteps = incomingSteps
             }
+            let mergedSteps = mergeRemoteStepsPreservingOptimisticTurn(
+                cascadeId: cid,
+                remoteSteps: rawMergedSteps
+            )
 
             let existingTimestampsByIdx: [Int: Date] = existing.isEmpty
                 ? [:]
@@ -846,7 +989,11 @@ public final class AntigravitySessionStore {
             if existing != normalizedMergedSteps {
                 self.stepsByCascadeId[cid] = normalizedMergedSteps
                 self.harvestEmbedResources(from: normalizedMergedSteps)
-                scheduleDebouncedStepsPersist(normalizedMergedSteps, for: cid, immediate: update.isSnapshotComplete)
+                scheduleDebouncedStepsPersist(
+                    normalizedMergedSteps,
+                    for: cid,
+                    immediate: update.isSnapshotComplete && !hasPendingOptimisticUserTurn(for: cid)
+                )
             }
             if !self.syncedConfigCascadeIds.contains(cid),
                let latestCfgStep = normalizedMergedSteps.last(where: {
@@ -867,6 +1014,7 @@ public final class AntigravitySessionStore {
                     self.isLoadingSteps = false
                 }
                 let remoteAdvanced = normalizedMergedSteps.count > existing.count
+                    || (hadPendingOptimistic && !hasPendingOptimisticUserTurn(for: cid))
                 if remoteAdvanced {
                     self.lastFailedSendByCascadeId.removeValue(forKey: cid)
                     self.stepLoadErrorText = nil
@@ -877,8 +1025,14 @@ public final class AntigravitySessionStore {
         }
 
         let currentSteps = self.stepsByCascadeId[cid] ?? incomingSteps
+        let turnTail: ArraySlice<CascadeStep> = {
+            if let lastUserIdx = currentSteps.lastIndex(where: { $0.type == .userInput }) {
+                return currentSteps[(lastUserIdx + 1)...]
+            }
+            return currentSteps[...]
+        }()
         if CascadeStep.hasTerminalTurnOutcome(in: currentSteps)
-            || currentSteps.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
+            || turnTail.contains(where: { $0.status == .waiting || $0.status == .blocked }) {
             self.optimisticActiveUntilByCascadeId.removeValue(forKey: cid)
         }
         let parsedRunStatus: CortexStepStatus? = {
@@ -933,7 +1087,7 @@ public final class AntigravitySessionStore {
                 self.summaries[sumIdx].statusSubtitle = nextSubtitle
                 summaryDidMutate = true
             }
-            if update.isSnapshotComplete {
+            if update.isSnapshotComplete && !hasPendingOptimisticUserTurn(for: cid) {
                 self.syncedStepsMarkerByCascadeId[cid] = (
                     stepCount: self.summaries[sumIdx].stepCount,
                     updatedAt: self.summaries[sumIdx].updatedAt

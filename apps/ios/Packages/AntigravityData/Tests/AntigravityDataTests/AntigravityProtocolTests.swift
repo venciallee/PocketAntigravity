@@ -3950,7 +3950,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         coldStore.selectCascade("cid-b-cached")
         for _ in 0..<200 where (coldStore.stepsByCascadeId["cid-b-cached"] ?? []).isEmpty {
-            await Task.yield()
+            try await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertEqual(coldStore.stepsByCascadeId["cid-b-cached"]?.count, 2, "Cached transcript for offline Mac B must load from disk cleanly")
         XCTAssertNil(coldStore.stepLoadErrorText, "Viewing cached transcript on an offline Mac must not show an error banner")
@@ -3959,7 +3959,7 @@ final class AntigravityProtocolTests: XCTestCase {
         // Opening an uncached conversation on offline Mac B shows clear offline guidance without cross-host failover
         coldStore.selectCascade("cid-b-uncached")
         for _ in 0..<200 where coldStore.stepLoadErrorText == nil {
-            await Task.yield()
+            try await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertTrue(coldStore.stepLoadErrorText?.contains(hostBName) == true)
         XCTAssertFalse(coldStore.isLoadingSteps)

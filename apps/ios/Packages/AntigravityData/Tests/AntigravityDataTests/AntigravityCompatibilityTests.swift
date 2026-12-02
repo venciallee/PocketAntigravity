@@ -5794,6 +5794,120 @@ final class AntigravityCompatibilityTests: XCTestCase {
     }
 
     @MainActor
+    func testHistoricalChatSendPreservesOptimisticUserTurnAndScrollsToBottom() async throws {
+        let cid = "v1/default/jetski_remote_agents_3p_devbox/hist-send-1"
+        let host = RemoteHostInstance(
+            instanceId: "mac-mini-1",
+            hostname: "Mac mini",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/mac-mini-1")!,
+            isOnline: true
+        )
+        let historicalSteps: [CascadeStep] = [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "WebView Log Error Analysis"
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 1,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(
+                    response: "需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"
+                )
+            )
+        ]
+        let summary = CascadeSummary(
+            cascadeId: cid,
+            title: "WebView Log Error Analysis",
+            projectSlug: "venciallee/PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            branchName: "main",
+            status: .done,
+            stepCount: 2,
+            currentStepIndex: 2,
+            totalSteps: 2,
+            updatedAt: Date(),
+            relativeTimeLabel: "2m",
+            statusSubtitle: "Idle · 2 steps",
+            isCloud: true,
+            originHostName: "Antigravity"
+        )
+        let store = AntigravitySessionStore(
+            activeHost: host,
+            summaries: [summary],
+            activeCascadeId: cid,
+            stepsByCascadeId: [cid: historicalSteps],
+            createInitialRPCClient: false
+        )
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isAutoScrollPinnedToBottom = false
+        let initialScrollNonce = store.userScrollToBottomNonce
+
+        // 1. User scrolled up in historical chat, then types & sends a message
+        store.composerDraftText = "好的，彻底移除吧"
+        store.sendCurrentDraft()
+
+        XCTAssertTrue(store.isAutoScrollPinnedToBottom, "Sending a message must immediately re-pin auto-scroll to bottom")
+        XCTAssertEqual(store.userScrollToBottomNonce, initialScrollNonce + 1, "Sending a message must increment userScrollToBottomNonce")
+        XCTAssertEqual(store.activeSteps.count, 3)
+        XCTAssertEqual(store.activeSteps.last?.userInput, "好的，彻底移除吧")
+        XCTAssertTrue(store.isCascadeStreaming)
+
+        // 2. Stale pre-turn StreamAgentStateUpdates / GetConversation snapshot ([0, 1] + IDLE) arrives before server commits step 2
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: historicalSteps,
+                totalLength: 2,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        XCTAssertEqual(store.activeSteps.count, 3, "Pre-turn historical snapshot must NOT erase the user's newly sent message")
+        XCTAssertEqual(store.activeSteps.last?.userInput, "好的，彻底移除吧")
+        XCTAssertTrue(store.isCascadeStreaming, "Pre-turn historical IDLE snapshot must NOT prematurely cancel streaming state")
+
+        // 3. Server commits step 2 (USER_INPUT) + step 3 (PLANNER_RESPONSE DONE) -> optimistic bubble retires cleanly without duplication
+        let committedSteps = historicalSteps + [
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 2,
+                type: .userInput,
+                status: .done,
+                userInput: "好的，彻底移除吧"
+            ),
+            CascadeStep(
+                cascadeId: cid,
+                stepIndex: 3,
+                type: .plannerResponse,
+                status: .done,
+                plannerResponse: PlannerResponsePayload(
+                    response: "已彻底移除云端会话回退桌面 Relay 的逻辑。"
+                )
+            )
+        ]
+        store.applyKmpLiveChatUpdate(
+            KmpLiveChatUpdate(
+                cascadeId: cid,
+                steps: committedSteps,
+                totalLength: 4,
+                runStatus: "CASCADE_RUN_STATUS_IDLE",
+                isSnapshotComplete: true
+            )
+        )
+        XCTAssertEqual(store.activeSteps.count, 4)
+        XCTAssertEqual(store.activeSteps.filter { $0.type == .userInput }.count, 2, "Must never duplicate the user bubble once echoed by server")
+        XCTAssertFalse(store.isCascadeStreaming)
+    }
+
+    @MainActor
     func testLocalProjectIdBindingSelfHealingFallbackAndLazyLocalDrafts() async throws {
         // 1. Decoder separates localProjectId from cloudProjectId and treats `outside-of-project` as unassigned
         let localRaw: JSONValue = .object([

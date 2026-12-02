@@ -86,6 +86,17 @@ public enum ConnectionPowerPolicy: Sendable {
         return isLowPowerMode ? base * 2.0 : base
     }
 
+    /// Lightweight foreground Cloud Relay `ListInstances` topology refresh interval.
+    /// Runs independently of single-host stream activity so peer hosts going online/offline
+    /// stay accurate within ~15s (matching web Remote Control) while staying above cellular RRC tail-time (~12s).
+    public static func relayTopologyHeartbeatInterval(
+        isLowPowerMode: Bool,
+        isExpensiveNetwork: Bool
+    ) -> TimeInterval {
+        let base: TimeInterval = isExpensiveNetwork ? 25.0 : 15.0
+        return isLowPowerMode ? base * 2.0 : base
+    }
+
     /// Interval between full federated workspace/summary reconciliations while online and push-stream healthy.
     public static func onlineFullSyncInterval(
         channel: RemoteConnectionChannel,

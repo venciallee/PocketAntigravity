@@ -14,7 +14,7 @@ public struct CascadeChatViewController: View {
     @State private var hasSettledInitialScroll: Bool = false
     @State private var anchoredCascadeId: String? = nil
     @State private var olderMessagesLoadTask: Task<Void, Never>?
-    @State private var streamingFollowSettleTask: Task<Void, Never>?
+    @State private var autoScrollSettleTask: Task<Void, Never>?
     @State private var isContentOccludedBelowComposer: Bool = false
     @State private var isUserScrolling: Bool = false
 
@@ -128,20 +128,26 @@ public struct CascadeChatViewController: View {
     /// never triggers bogus scroll jumps.
     private var streamingFollowSignature: Int {
         let lastStep = store.activeSteps.last
-        let lastIdx = lastStep?.stepIndex ?? -1
+        let lastStepIdx = lastStep?.stepIndex ?? -1
         let proseLen = lastStep?.plannerResponse?.response.count ?? 0
         let thoughtLen = lastStep?.plannerResponse?.thinking?.count ?? 0
+        let userLen = lastStep?.userInput?.count ?? 0
+        let cmdLen = lastStep?.runCommand?.outputPreview?.count ?? 0
         let statusRaw = lastStep?.status.rawValue ?? 0
         let waitingIdx = store.pendingWaitingStep?.stepIndex ?? -1
         let lastDisplayHash = store.displayItems.last?.id.hashValue ?? 0
-        let streamingBit = store.isCascadeStreaming ? 1 : 0
-        return (lastIdx &* 1_000_003)
+        let streamingFlag = store.isCascadeStreaming ? 1 : 0
+        return (store.activeSteps.count &* 1_000_003)
+            &+ (store.displayItems.count &* 131_071)
+            &+ (lastStepIdx &* 8_191)
             &+ (proseLen &* 31)
             &+ (thoughtLen &* 7)
+            &+ (userLen &* 13)
+            &+ (cmdLen &* 17)
             &+ statusRaw
             &+ (waitingIdx &* 97)
-            &+ (lastDisplayHash &* 13)
-            &+ (streamingBit &* 257)
+            &+ (lastDisplayHash &* 29)
+            &+ (streamingFlag &* 53)
     }
 
     private var isShowingHistoryLoadPill: Bool {
@@ -259,6 +265,54 @@ public struct CascadeChatViewController: View {
                 }
             }
             isLoadingOlderMessages = false
+        }
+    }
+
+    @MainActor
+    private func scrollToBottom(
+        scrollProxy: ScrollViewProxy,
+        animated: Bool,
+        forceSettle: Bool
+    ) {
+        if forceSettle {
+            olderMessagesLoadTask?.cancel()
+            olderMessagesLoadTask = nil
+            isLoadingOlderMessages = false
+            store.isAutoScrollPinnedToBottom = true
+        }
+
+        func scrollAnchor(animate: Bool, duration: Double) {
+            if animate {
+                withAnimation(.easeOut(duration: duration)) {
+                    scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+            } else {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
+            }
+        }
+
+        let targetCascadeId = store.activeCascadeId
+        scrollAnchor(animate: animated, duration: 0.20)
+
+        autoScrollSettleTask?.cancel()
+        autoScrollSettleTask = Task { @MainActor in
+            let settleDelaysMs = shouldAnimateLive ? [240, 180] : [20, 80]
+            for (idx, delayMs) in settleDelaysMs.enumerated() {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled,
+                      store.activeCascadeId == targetCascadeId,
+                      !isUserScrolling else { return }
+                if forceSettle {
+                    store.isAutoScrollPinnedToBottom = true
+                } else {
+                    guard store.isAutoScrollPinnedToBottom else { return }
+                }
+                scrollAnchor(animate: animated && idx == 0, duration: 0.16)
+            }
         }
     }
 
@@ -438,57 +492,35 @@ public struct CascadeChatViewController: View {
                                 cascadeId: targetCascadeId
                             )
                         }
+                        .onChange(of: store.userScrollToBottomNonce) { _, _ in
+                            guard !isStaticESDDFixtureView else { return }
+                            scrollToBottom(
+                                scrollProxy: scrollProxy,
+                                animated: shouldAnimateLive,
+                                forceSettle: true
+                            )
+                        }
                         .onChange(of: streamingFollowSignature) { _, _ in
                             guard !isStaticESDDFixtureView,
                                   hasSettledInitialScroll,
+                                  !isUserScrolling,
                                   store.isAutoScrollPinnedToBottom,
-                                  !isUserScrolling else { return }
-                            let targetCascadeId = store.activeCascadeId
-                            streamingFollowSettleTask?.cancel()
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                            }
-                            streamingFollowSettleTask = Task { @MainActor in
-                                // Newly appended variable-height LazyVStack Markdown cells can expand
-                                // contentSize.height across 1-3 layout passes after scrollTo. Live
-                                // cancellation is driven by `.onChange(of: isContentOccludedBelowComposer)`
-                                // and `.onChange(of: isUserScrolling)` rather than stale struct captures.
-                                for (attempt, delayMs) in [240, 180].enumerated() {
-                                    try? await Task.sleep(for: .milliseconds(delayMs))
-                                    guard !Task.isCancelled,
-                                          store.activeCascadeId == targetCascadeId,
-                                          store.isAutoScrollPinnedToBottom else {
-                                        return
-                                    }
-                                    if attempt == 0 && shouldAnimateLive {
-                                        withAnimation(.easeOut(duration: 0.16)) {
-                                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                                        }
-                                    } else {
-                                        var transaction = Transaction()
-                                        transaction.disablesAnimations = true
-                                        withTransaction(transaction) {
-                                            scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .onChange(of: isContentOccludedBelowComposer) { _, occluded in
-                            if !occluded {
-                                streamingFollowSettleTask?.cancel()
-                                streamingFollowSettleTask = nil
-                            }
+                                  !isLoadingOlderMessages else { return }
+                            scrollToBottom(
+                                scrollProxy: scrollProxy,
+                                animated: shouldAnimateLive,
+                                forceSettle: false
+                            )
                         }
                         .onChange(of: isUserScrolling) { _, userDriving in
                             if userDriving {
-                                streamingFollowSettleTask?.cancel()
-                                streamingFollowSettleTask = nil
+                                autoScrollSettleTask?.cancel()
+                                autoScrollSettleTask = nil
                             }
                         }
                         .onDisappear {
-                            streamingFollowSettleTask?.cancel()
-                            streamingFollowSettleTask = nil
+                            autoScrollSettleTask?.cancel()
+                            autoScrollSettleTask = nil
                         }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                             if wasStreaming && !nowStreaming {
@@ -531,8 +563,8 @@ public struct CascadeChatViewController: View {
                 ) {
                     olderMessagesLoadTask?.cancel()
                     olderMessagesLoadTask = nil
-                    streamingFollowSettleTask?.cancel()
-                    streamingFollowSettleTask = nil
+                    autoScrollSettleTask?.cancel()
+                    autoScrollSettleTask = nil
                     isLoadingOlderMessages = false
                     store.isAutoScrollPinnedToBottom = true
                 }
@@ -646,8 +678,8 @@ public struct CascadeChatViewController: View {
             isTurnStopped = false
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
-            streamingFollowSettleTask?.cancel()
-            streamingFollowSettleTask = nil
+            autoScrollSettleTask?.cancel()
+            autoScrollSettleTask = nil
             isLoadingOlderMessages = false
             visibleTailLimit = 60
             isUserScrolling = false
@@ -677,8 +709,8 @@ public struct CascadeChatViewController: View {
         .onDisappear {
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
-            streamingFollowSettleTask?.cancel()
-            streamingFollowSettleTask = nil
+            autoScrollSettleTask?.cancel()
+            autoScrollSettleTask = nil
             isLoadingOlderMessages = false
             if case .cascadeChat = store.activeRoute {
                 return

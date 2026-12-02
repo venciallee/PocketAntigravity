@@ -4441,6 +4441,141 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testHistoricalChatSendPreservesOptimisticUserMessageUntilServerEchoesTurn() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-hist-send-preserve-1"
+            var serverCommittedNewTurn = false
+            val historicalJson = """{"steps":[
+                {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}}
+            ]}"""
+            val updatedJson = """{"steps":[
+                {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}},
+                {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"好的，彻底移除吧"}]}},
+                {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"已彻底移除云端会话回退桌面 Relay 的逻辑。"}}
+            ]}"""
+
+            val staleStreamFrame = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_IDLE","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[
+                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}}
+                ]}}}}""".encodeToByteArray()
+            )
+            val freshStreamFrame = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_IDLE","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1,2,3],"totalLength":4,"steps":[
+                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}},
+                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"好的，彻底移除吧"}]}},
+                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"已彻底移除云端会话回退桌面 Relay 的逻辑。"}}
+                ]}}}}""".encodeToByteArray()
+            )
+            val endFrame = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                "{}".encodeToByteArray(),
+                flags = dev.antigravity.shared.protocol.ConnectEnvelopeFlags.END_STREAM,
+            )
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaces":[{"workspaceUri":"file:///Users/dev/PocketAntigravity","displayName":"PocketAntigravity"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"$cid":{"summary":"WebView Log Error Analysis","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/PocketAntigravity"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        val accept = request.headers[HttpHeaders.Accept].orEmpty()
+                        if (accept.contains("protobuf")) {
+                            respond("", HttpStatusCode.NotFound)
+                        } else {
+                            respond(
+                                content = if (serverCommittedNewTurn) updatedJson else historicalJson,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    path.endsWith("/SendUserCascadeMessage") -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/StreamAgentStateUpdates") -> respond(
+                        content = (if (serverCommittedNewTurn) freshStreamFrame else staleStreamFrame) + endFrame,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                    )
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42429",
+                csrfToken = "test-csrf",
+                startSummaryStream = false,
+            )
+
+            // 1. Load existing 2-step historical conversation
+            val initialSteps = coordinator.syncSteps(cascadeId = cid, knownStepCount = 2)
+            assertEquals(2, initialSteps.size)
+            assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+            // 2. Send follow-up message in historical chat BEFORE server commits step 2
+            val sendOutcome = coordinator.sendMessage(
+                cascadeId = cid,
+                message = "好的，彻底移除吧",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+            )
+            assertTrue(sendOutcome.dispatchedLive)
+            assertEquals(3, coordinator.chatState.value.activeSteps.size)
+            assertEquals("好的，彻底移除吧", coordinator.chatState.value.activeSteps.last().userInput)
+            assertTrue(coordinator.isCascadeActivelyStreaming(cid))
+
+            // 3. Immediate forceSyncSteps & pre-turn IDLE stream frame MUST NOT wipe out the optimistic user bubble or kill streaming!
+            val afterStaleSync = coordinator.forceSyncSteps(cascadeId = cid, knownStepCount = 2)
+            assertEquals(3, afterStaleSync.size, "Stale pre-turn sync must preserve optimistic user message")
+            assertEquals("好的，彻底移除吧", coordinator.chatState.value.activeSteps.last().userInput)
+            assertTrue(
+                coordinator.isCascadeActivelyStreaming(cid),
+                "Historical IDLE snapshot before server commits new turn must not prematurely terminate streaming",
+            )
+
+            // 4. Server commits step 2 + assistant step 3 -> optimistic turn retires cleanly with zero duplicate user bubbles
+            serverCommittedNewTurn = true
+            val afterServerCommit = coordinator.forceSyncSteps(cascadeId = cid, knownStepCount = 4)
+            assertEquals(4, afterServerCommit.size)
+            assertEquals(2, afterServerCommit.count { it.type == CortexStepType.USER_INPUT })
+            assertEquals("已彻底移除云端会话回退桌面 Relay 的逻辑。", afterServerCommit.last().plannerResponse?.response)
+            assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() = runTest {
         val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
         val offlineHostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -4537,6 +4672,136 @@ class CoreDomainStoreTest {
             "Cloud conversation on online Cloud Relay may show Retrying / Send now",
         )
         coordinator.close()
+    }
+
+    @Test
+    fun testRelayTopologyHeartbeatPolicyAndStaleThrottleAndStreamErrorReconciliationWithoutLoop() = runTest {
+        withContext(Dispatchers.Default) {
+            // 1. Dedicated Cloud Relay topology heartbeat interval stays above cellular RRC tail-time (~12s)
+            //    while keeping multi-host status sync responsive (15s Wi-Fi / 25s expensive, x2 Low Power).
+            assertEquals(15.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = false, isExpensiveNetwork = false))
+            assertEquals(25.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = false, isExpensiveNetwork = true))
+            assertEquals(30.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = true, isExpensiveNetwork = false))
+            assertEquals(50.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = true, isExpensiveNetwork = true))
+
+            val darkRayUuid = "dark-ray-uuid-v2"
+            val macMiniUuid = "mac-mini-uuid-v2"
+            val vencialUuid = "venciallee-uuid-v2"
+            var macMiniCode = 1
+            var vencialCode = 2
+            var listInstancesCount = 0
+            var streamShouldFailUnregistered = false
+            val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        listInstancesCount += 1
+                        respond(
+                            content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["huangjiafandemac-mini","2.36.0",true],$macMiniCode,[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],$vencialCode,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/StreamProxyCommand") -> {
+                        if (streamShouldFailUnregistered) {
+                            respond(
+                                content = boqUnregistered,
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = "[]",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val payload = """{"workspaces":[],"trajectorySummaries":{}}"""
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            // Mirror iOS configuration: enableForegroundHeartbeatLoop = false
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = darkRayUuid,
+                relayApiKey = "AI" + "zaSySTATUSPARITY000000000000000000000",
+                hostName = "fvtj1w3x2h-dark-ray",
+                startSummaryStream = false,
+            )
+            val listCountAfterHandshake = listInstancesCount
+            assertTrue(coordinator.isLocalHostOnline(macMiniUuid, "huangjiafandemac-mini"))
+            assertFalse(coordinator.isLocalHostOnline(vencialUuid, "Venciallee"))
+
+            // 2. Throttled refreshAvailableRelayHostsIfStale skips redundant probe within minIntervalMs
+            val skipped = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 60_000L, verifyEndToEnd = false)
+            assertNull(skipped, "Fresh handshake must skip redundant ListInstances within minIntervalMs")
+            assertEquals(listCountAfterHandshake, listInstancesCount)
+
+            // 3. Once stale (minIntervalMs = 0), refreshAvailableRelayHostsIfStale reflects live server flips immediately
+            macMiniCode = 2
+            vencialCode = 1
+            val refreshed = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 0L, verifyEndToEnd = false)
+            assertNotNull(refreshed)
+            assertFalse(
+                coordinator.isLocalHostOnline(macMiniUuid, "huangjiafandemac-mini"),
+                "Disconnected peer must flip Offline immediately after stale ListInstances refresh",
+            )
+            assertTrue(
+                coordinator.isLocalHostOnline(vencialUuid, "Venciallee"),
+                "Reconnected peer must flip Online immediately after stale ListInstances refresh",
+            )
+
+            // 4. Even with enableForegroundHeartbeatLoop = false (iOS mode), a summary stream INSTANCE_NOT_REGISTERED
+            //    error MUST reconcile connectionStore immediately instead of being dropped.
+            streamShouldFailUnregistered = true
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = darkRayUuid,
+                relayApiKey = "AI" + "zaSySTATUSPARITY000000000000000000000",
+                hostName = "fvtj1w3x2h-dark-ray",
+                startSummaryStream = true,
+            )
+            for (i in 0 until 60) {
+                if (!coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray")) break
+                delay(25L)
+            }
+            assertFalse(
+                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                "Stream INSTANCE_NOT_REGISTERED error must mark host offline in connectionState even when enableForegroundHeartbeatLoop=false",
+            )
+            coordinator.close()
+        }
     }
 }
 
