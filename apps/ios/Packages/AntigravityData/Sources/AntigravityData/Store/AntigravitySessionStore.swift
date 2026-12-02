@@ -743,6 +743,7 @@ public final class AntigravitySessionStore {
             lastPingLatencyMs = kmpLatency
         }
 
+        let isActiveChatHostOnlineNow = isSummaryHostOnline(activeSummary)
         if snapshot.isConnected && snapshot.activeHostIsOnline {
             let activeMatchesOrAllowed = !snapshot.isCloudRelay
                 || snapshot.activeHostInstanceId == nil
@@ -751,8 +752,11 @@ public final class AntigravitySessionStore {
                 || selectedHostScope == .antigravityCloud
             if activeMatchesOrAllowed && wasOffline {
                 markBackendReconnected(forceReconnectedActions: true)
-            } else if !wasActiveChatHostOnline && isSummaryHostOnline(activeSummary) {
+            } else if !wasActiveChatHostOnline && isActiveChatHostOnlineNow {
                 if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                    if lastFailedSendByCascadeId[cid] == nil {
+                        stepLoadErrorText = nil
+                    }
                     syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
                 }
                 flushNextQueuedMessageIfIdle()
@@ -775,6 +779,23 @@ public final class AntigravitySessionStore {
                 isLowPowerMode: isLowPowerModeEnabled
             )
             connectionLifecyclePhase = .offlineBackoff(attempt: reconnectAttemptCount, nextRetrySeconds: nextDelay)
+            if !wasActiveChatHostOnline && isActiveChatHostOnlineNow {
+                if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                    if lastFailedSendByCascadeId[cid] == nil {
+                        stepLoadErrorText = nil
+                    }
+                    syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                }
+                flushNextQueuedMessageIfIdle()
+            }
+        } else if !wasActiveChatHostOnline && isActiveChatHostOnlineNow {
+            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                if lastFailedSendByCascadeId[cid] == nil {
+                    stepLoadErrorText = nil
+                }
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+            }
+            flushNextQueuedMessageIfIdle()
         }
     }
 

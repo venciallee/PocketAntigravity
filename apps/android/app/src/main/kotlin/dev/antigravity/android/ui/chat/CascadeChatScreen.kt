@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeviceHub
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1033,7 +1035,119 @@ fun CascadeChatScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (displayItems.isEmpty() && !chatState.stepLoadErrorText.isNullOrBlank() && !isShowingHistoryLoadPill) {
+            val isNoInternet = connectionState.hasPairedBackend && !connectionState.isDeviceNetworkReachable
+            val isOfflinePaired = !resolvedIsCloud && connectionState.hasPairedBackend && !isActiveSessionHostOnline
+            val isBrandNewEmpty = activeCascadeId.startsWith("cascade-new-") ||
+                (activeSummary == null && chatState.activeSteps.isEmpty()) ||
+                (activeSummary != null &&
+                    activeSummary.stepCount == 0 &&
+                    activeSummary.needsTitleHydration &&
+                    chatState.activeSteps.isEmpty())
+            val hasFailedSend = chatState.lastFailedSendByCascadeId[activeCascadeId] != null
+            val isUncachedOfflineWaiting = !coordinator.isVerificationMode &&
+                displayItems.isEmpty() &&
+                !isShowingHistoryLoadPill &&
+                (isNoInternet || isOfflinePaired) &&
+                !isBrandNewEmpty &&
+                chatState.activeSteps.isEmpty() &&
+                !hasFailedSend
+
+            if (isUncachedOfflineWaiting) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    AntigravitySurfaceCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("chat-empty-history-card"),
+                        contentPadding = PaddingValues(18.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isNoInternet) Icons.Rounded.WifiOff else Icons.Rounded.Computer,
+                                    contentDescription = null,
+                                    tint = colors.statusWaiting,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (isNoInternet) {
+                                        tr("No internet connection", "无网络连接")
+                                    } else {
+                                        tr("$effectiveHeaderHostLabel is offline", "$effectiveHeaderHostLabel 已离线")
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkReading,
+                                )
+                            }
+                            Text(
+                                text = if (isNoInternet) {
+                                    tr(
+                                        "This conversation isn't cached on this device yet. History will load automatically when you're back online.",
+                                        "此对话尚未缓存在当前设备，网络恢复后将自动加载历史记录。",
+                                    )
+                                } else {
+                                    tr(
+                                        "This conversation isn't cached on this device yet. History will load automatically when $effectiveHeaderHostLabel reconnects.",
+                                        "此对话尚未缓存在当前设备，$effectiveHeaderHostLabel 重新上线后将自动加载历史记录。",
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        coordinator.chatStore.clearStepLoadError()
+                                        onRetryLoadSteps()
+                                    },
+                                    enabled = !connectionState.isRefreshingRelayHosts,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = colors.accentPeriwinkle.copy(alpha = 0.16f),
+                                        contentColor = colors.accentPeriwinkle,
+                                    ),
+                                    modifier = Modifier.testTag("btn-chat-reload-empty"),
+                                ) {
+                                    if (connectionState.isRefreshingRelayHosts) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = tr("Check Again", "重新检测"),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                                if (!isNoInternet &&
+                                    connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY
+                                ) {
+                                    Text(
+                                        text = tr("Waiting for reconnect…", "等待重连…"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (displayItems.isEmpty() && !chatState.stepLoadErrorText.isNullOrBlank() && !isShowingHistoryLoadPill) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1093,14 +1207,6 @@ fun CascadeChatScreen(
                 }
             } else if (!coordinator.isVerificationMode && displayItems.isEmpty()) {
                 if (!isShowingHistoryLoadPill) {
-                    val isNoInternet = connectionState.hasPairedBackend && !connectionState.isDeviceNetworkReachable
-                    val isOfflinePaired = !resolvedIsCloud && connectionState.hasPairedBackend && !isActiveSessionHostOnline
-                    val isBrandNewEmpty = activeCascadeId.startsWith("cascade-new-") ||
-                        (activeSummary == null && chatState.activeSteps.isEmpty()) ||
-                        (activeSummary != null &&
-                            activeSummary.stepCount == 0 &&
-                            activeSummary.needsTitleHydration &&
-                            chatState.activeSteps.isEmpty())
                     val knownStepCount = activeSummary?.stepCount ?: 0
                     Box(
                         modifier = Modifier
@@ -1109,102 +1215,35 @@ fun CascadeChatScreen(
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         if (isNoInternet || isOfflinePaired) {
-                            if (!isBrandNewEmpty && chatState.activeSteps.isEmpty()) {
-                                AntigravitySurfaceCard(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp)
-                                        .testTag("chat-empty-history-card"),
-                                    contentPadding = PaddingValues(18.dp),
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.surfaceCard,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier.testTag("chat-offline-status-pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(colors.statusError),
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.statusWaiting),
+                                    )
+                                    Text(
+                                        text = when {
+                                            isNoInternet -> tr("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
+                                            chatState.pendingOutboxCount > 0 -> tr(
+                                                "Host offline · ${chatState.pendingOutboxCount} queued",
+                                                "主机离线 · ${chatState.pendingOutboxCount} 条排队中",
                                             )
-                                            Text(
-                                                text = when {
-                                                    isNoInternet -> tr("No internet connection", "无网络连接")
-                                                    resolvedIsCloud -> tr("Antigravity Desktop host offline", "Antigravity 桌面主机离线")
-                                                    else -> tr("Host offline", "主机离线")
-                                                },
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = colors.inkReading,
-                                            )
-                                        }
-                                        Text(
-                                            text = if (isNoInternet) {
-                                                tr(
-                                                    "This conversation has not been cached on this device yet. Reconnect to load its history.",
-                                                    "此对话尚未缓存到当前设备，恢复网络后即可加载历史记录。",
-                                                )
-                                            } else {
-                                                tr(
-                                                    "This conversation has not been cached on this device yet. Bring an Antigravity Desktop host online, then tap Retry.",
-                                                    "此对话尚未缓存到当前设备。请确保 Antigravity 桌面端在线后点击重试。",
-                                                )
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkSecondary,
-                                        )
-                                        FilledTonalButton(
-                                            onClick = {
-                                                coordinator.chatStore.clearStepLoadError()
-                                                onRetryLoadSteps()
-                                            },
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = colors.accentPeriwinkle.copy(alpha = 0.16f),
-                                                contentColor = colors.accentPeriwinkle,
-                                            ),
-                                            modifier = Modifier.testTag("btn-chat-reload-empty"),
-                                        ) {
-                                            Text(
-                                                text = tr("Retry", "重试"),
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = colors.surfaceCard,
-                                    border = BorderStroke(1.dp, colors.cardBorder),
-                                    modifier = Modifier.testTag("chat-offline-status-pill"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.statusError),
-                                        )
-                                        Text(
-                                            text = when {
-                                                isNoInternet -> tr("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
-                                                chatState.pendingOutboxCount > 0 -> tr(
-                                                    "Host offline · ${chatState.pendingOutboxCount} queued",
-                                                    "主机离线 · ${chatState.pendingOutboxCount} 条排队中",
-                                                )
-                                                else -> tr("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送")
-                                            },
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.inkSecondary,
-                                        )
-                                    }
+                                            else -> tr("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.inkSecondary,
+                                    )
                                 }
                             }
                         } else if ((connectionState.hasPairedBackend || connectionState.isConnected) && !isBrandNewEmpty) {

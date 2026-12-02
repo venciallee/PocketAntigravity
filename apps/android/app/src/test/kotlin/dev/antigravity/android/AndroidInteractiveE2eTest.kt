@@ -757,6 +757,79 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc25b_offlineUncachedDesktopHistoryRendersCalmOfflineWaitingCardInsteadOfErrorCard() {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "fvtj1w3x2h-dark-ray",
+            hostname = "fvtj1w3x2h-dark-ray",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/fvtj1w3x2h-dark-ray",
+            isOnline = false,
+        )
+        val cid = "offline-local-history-1"
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = offlineHost,
+            knownHosts = listOf(offlineHost),
+            statusText = "Offline · fvtj1w3x2h-dark-ray",
+        )
+        coordinator.connectionStore.markInstanceOffline(
+            instanceUuid = offlineHost.instanceId,
+            errorMessage = "fvtj1w3x2h-dark-ray is offline",
+        )
+        coordinator.conversationSyncStore.replaceSummaries(
+            listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "Resolving Git Merge Conflicts",
+                    projectSlug = "slardar_app_ai",
+                    workspaceUri = "file:///Users/dev/slardar_app_ai",
+                    branchName = "feat/support_slardar_pc",
+                    status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                    stepCount = 6,
+                    isCloud = false,
+                    originInstanceUuid = offlineHost.instanceId,
+                    originHostName = offlineHost.hostname,
+                    hasResolvedTitle = true,
+                ),
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.setStepLoadError(
+            "fvtj1w3x2h-dark-ray is currently offline and this conversation has not been cached on this device yet.",
+        )
+        var checkAgainTapped = 0
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    onRetryLoadSteps = { checkAgainTapped += 1 },
+                )
+            }
+        }
+
+        // Must render calm offline waiting card, NOT the red "Could not load trajectory steps" error card
+        composeRule.onNodeWithTag("chat-empty-history-card").assertIsDisplayed()
+        composeRule.onNodeWithText("fvtj1w3x2h-dark-ray is offline").assertIsDisplayed()
+        composeRule.onNodeWithText("Check Again").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-step-load-error-card").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("btn-chat-reload-empty").performClick()
+        assertEquals(1, checkAgainTapped)
+    }
+
+    @Test
     fun atc26_homeProjectPickerReflectsLocalAndCloudRuntimeWithoutRedundantToggle() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {

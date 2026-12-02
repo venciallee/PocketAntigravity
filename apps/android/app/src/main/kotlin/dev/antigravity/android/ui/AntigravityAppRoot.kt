@@ -339,7 +339,16 @@ fun AntigravityAppRoot(
                     !isActiveChatHostOnline &&
                     connectionState.hasPairedBackend
                 ) {
-                    runCatching { coordinator.reconnectNow() }
+                    val probed = if (connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY &&
+                        connectionState.isDeviceNetworkReachable
+                    ) {
+                        runCatching { coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (probed == null) {
+                        runCatching { coordinator.reconnectNow() }
+                    }
                 }
                 coordinator.forceSyncSteps(
                     cascadeId = cid,
@@ -348,6 +357,7 @@ fun AntigravityAppRoot(
                     instanceUuidOverride = summary?.originInstanceUuid,
                 )
             } else if (recoveredHostOnline) {
+                coordinator.chatStore.clearStepLoadError()
                 coordinator.forceSyncSteps(
                     cascadeId = cid,
                     knownStepCount = summary?.stepCount ?: 0,
@@ -362,6 +372,40 @@ fun AntigravityAppRoot(
                     instanceUuidOverride = summary?.originInstanceUuid,
                 )
             }
+        }
+    }
+    LaunchedEffect(
+        activeChatRouteId,
+        isCloudChatActive,
+        isActiveChatHostOnline,
+        connectionState.hasPairedBackend,
+        connectionState.isDeviceNetworkReachable,
+        connectionState.activeHost?.channel,
+    ) {
+        val cid = activeChatRouteId ?: return@LaunchedEffect
+        if (coordinator.isVerificationMode ||
+            isCloudChatActive ||
+            !connectionState.hasPairedBackend ||
+            !connectionState.isDeviceNetworkReachable ||
+            isActiveChatHostOnline ||
+            connectionState.activeHost?.channel != dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY ||
+            coordinator.isUnsentLocalNewConversation(cid)
+        ) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            if (!coordinator.chatState.value.stepsByCascadeId[cid].isNullOrEmpty()) break
+            val summaryNow = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
+            if (coordinator.isHostOnlineForSummary(summaryNow)) break
+            runCatching {
+                coordinator.refreshAvailableRelayHostsIfStale(
+                    minIntervalMs = 8_000L,
+                    verifyEndToEnd = false,
+                )
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+            }
+            kotlinx.coroutines.delay(10_000L)
         }
     }
     LaunchedEffect(
