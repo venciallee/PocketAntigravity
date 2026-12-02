@@ -4731,6 +4731,7 @@ class CoreDomainStoreTest {
             var darkRayStatusCode = 2 // starts DISCONNECTED
             var listInstancesCalls = 0
             var darkRayProxyStepCalls = 0
+            var onlineMacProxyStepCalls = 0
 
             val engine = MockEngine { request ->
                 val url = request.url.toString()
@@ -4755,6 +4756,7 @@ class CoreDomainStoreTest {
                             body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
                             body.contains("GetCascadeTrajectorySteps") -> {
                                 if (body.contains(darkRayUuid)) darkRayProxyStepCalls += 1
+                                if (body.contains(onlineMacUuid)) onlineMacProxyStepCalls += 1
                                 """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Recovered after reconnect"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Loaded live steps after ListInstances heal."}}]}"""
                             }
                             else -> "{}"
@@ -4846,7 +4848,11 @@ class CoreDomainStoreTest {
             assertTrue(listInstancesCalls > listCountBeforeHeal, "forceSyncSteps on offline peer must probe live ListInstances")
             assertTrue(coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
             assertEquals(2, healedSteps.size, "Once ListInstances reports peer online, steps must load seamlessly")
-            assertEquals(1, darkRayProxyStepCalls)
+            assertTrue(
+                darkRayProxyStepCalls >= 1,
+                "Expected ProxyCommand step fetch against reconnected dark-ray (protobuf + JSON fallback)",
+            )
+            assertEquals(0, onlineMacProxyStepCalls, "Peer Mac steps must never fail over to unrelated online Mac")
             assertNull(coordinator.chatState.value.stepLoadErrorText)
             coordinator.close()
         }
