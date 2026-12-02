@@ -470,8 +470,8 @@ fun CloudRelaySignInScreen(
 
 /**
  * In-window Material 3 overlay dialog for entering or pasting a Desktop Remote Control QR link
- * (`https://antigravity.google.com/r/<uuid>` or `agpocket://pair?...`). Android users can also scan
- * the QR directly with the system camera because `MainActivity` registers `agpocket://` and
+ * (`https://antigravity.google.com/r/<uuid>` or `pocketagy://pair?...`). Android users can also scan
+ * the QR directly with the system camera because `MainActivity` registers `pocketagy://` and
  * `https://antigravity.google.com/r/` deep links.
  */
 @Composable

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 WATCH_SCHEME = "AGPocketWatch"
-WATCH_BUNDLE_ID = "com.thousandtimes.agpocket.watchkitapp"
+WATCH_BUNDLE_ID = "com.thousandtimes.pocketagy.watchkitapp"
 WATCH_WRAPPER = "AGPocketWatch.app"
 
 PREFERRED_WATCHES = [

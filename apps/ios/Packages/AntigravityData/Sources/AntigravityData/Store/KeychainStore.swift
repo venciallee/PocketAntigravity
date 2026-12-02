@@ -106,7 +106,7 @@ public struct PairedHostLaunchHint: Codable, Sendable, Equatable {
 /// Credentials are never written to `UserDefaults` or App Group shared containers.
 public actor KeychainStore: SecretStore {
     public static let shared = KeychainStore()
-    public static let serviceIdentifier = "com.thousandtimes.agpocket.remotecontrol"
+    public static let serviceIdentifier = "com.thousandtimes.pocketagy.remotecontrol"
     public static let legacyServiceIdentifier = "com.antigravity.ios.remotecontrol"
     private static let activeCredentialsAccount = "active_backend_credentials_v2"
     private static let relayWebApiKeyPrefix = "relay_web_api_key_v1::"

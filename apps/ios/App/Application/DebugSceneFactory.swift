@@ -33,12 +33,12 @@ public extension ESDDVerifySceneCase {
     }
 }
 
-/// Resolves `agpocket://verify/<case>` (and legacy `antigravity://verify/<case>`) deep links
+/// Resolves `pocketagy://verify/<case>` (and legacy `antigravity://verify/<case>`) deep links
 /// and `--ui-verify` CLI arguments into deterministic offline scenes without requiring external network credentials.
 public enum DebugSceneFactory {
     public static func resolveDeepLink(_ url: URL) -> ESDDVerifySceneCase? {
         guard let scheme = url.scheme?.lowercased(),
-              (scheme == "agpocket" || scheme == "antigravity"),
+              (scheme == "pocketagy" || scheme == "antigravity"),
               url.host?.lowercased() == "verify" else {
             return nil
         }

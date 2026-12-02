@@ -1,6 +1,6 @@
 name: PocketAntigravity
 options:
-  bundleIdPrefix: com.thousandtimes.agpocket
+  bundleIdPrefix: com.thousandtimes.pocketagy
   deploymentTarget:
     iOS: "18.0"
     watchOS: "11.0"
@@ -63,7 +63,7 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSUserActivityTypes:
-          - com.thousandtimes.agpocket.handoff
+          - com.thousandtimes.pocketagy.handoff
         NSCameraUsageDescription: "Scan the Remote Control QR code from your paired desktop host."
         NSMicrophoneUsageDescription: "Dictate prompts in Pocket AGY using real-time voice transcription."
         NSSpeechRecognitionUsageDescription: "Transcribe spoken voice prompts and live dictation directly into Pocket AGY."
@@ -73,9 +73,9 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
-          - CFBundleURLName: com.thousandtimes.agpocket.deeplink
+          - CFBundleURLName: com.thousandtimes.pocketagy.deeplink
             CFBundleURLSchemes:
-              - agpocket
+              - pocketagy
     preBuildScripts:
       - name: Verify KMP XCFramework Freshness
         basedOnDependencyAnalysis: false
@@ -114,7 +114,7 @@ targets:
         NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
         NSMicrophoneUsageDescription: "Dictate prompts and voice replies directly from Apple Watch to Pocket AGY."
         NSUserActivityTypes:
-          - com.thousandtimes.agpocket.handoff
+          - com.thousandtimes.pocketagy.handoff
         WKApplication: true
         WKCompanionAppBundleIdentifier: "$(ANTIGRAVITY_BUNDLE_PREFIX)"
         WKRunsIndependentlyOfCompanionApp: true
