@@ -366,8 +366,14 @@ public enum DirectOnePlatformCodec: Sendable {
         if killed && rawRunStatus == 0 { return nil }
 
         let effectiveStepCount = max(stepCount, lastUserInputStepIndex > 0 ? lastUserInputStepIndex + 1 : 0)
-        let rawProjectId: String? = AntigravityCloudDetector.nonSentinelCloudProjectId(annotProjectId)
-            ?? AntigravityCloudDetector.nonSentinelCloudProjectId(metaProjectId)
+        let rawProjectId: String? = {
+            let candidate = annotProjectId ?? metaProjectId
+            guard let candidate, !candidate.isEmpty,
+                  candidate.caseInsensitiveCompare(standaloneProjectId) != .orderedSame else {
+                return nil
+            }
+            return candidate
+        }()
         let matchedProject = resolveCloudProject(
             cloudProjectId: rawProjectId,
             workspaceUri: primaryWorkspaceUri,
@@ -391,13 +397,10 @@ public enum DirectOnePlatformCodec: Sendable {
                     return label
                 }
                 let last = (effectiveWorkspaceUri as NSString).lastPathComponent
-                if !last.isEmpty && !AntigravityCloudDetector.isNoProjectSlug(last) { return last }
+                if !last.isEmpty { return last }
             }
             return AntigravityCloudDetector.noProjectDisplayName
         }()
-        let isUnassigned = (matchedProject == nil)
-            && (rawProjectId == nil)
-            && AntigravityCloudDetector.isNoProjectSlug(effectiveProjectSlug)
 
         let chosenTitle: String? = {
             if let annotTitle, !annotTitle.isEmpty { return annotTitle }
@@ -436,8 +439,8 @@ public enum DirectOnePlatformCodec: Sendable {
             cascadeId: trajectoryId,
             title: displayTitle,
             projectSlug: effectiveProjectSlug,
-            workspaceUri: isUnassigned ? "" : effectiveWorkspaceUri,
-            branchName: isUnassigned ? "" : (branchName ?? matchedProject?.activeBranch ?? "main"),
+            workspaceUri: effectiveWorkspaceUri,
+            branchName: branchName ?? matchedProject?.activeBranch ?? "main",
             status: status,
             stepCount: effectiveStepCount,
             currentStepIndex: max(1, effectiveStepCount),
@@ -449,11 +452,12 @@ public enum DirectOnePlatformCodec: Sendable {
             isArchived: isArchived,
             isUnread: isUnread,
             isCloud: true,
-            cloudProjectId: isUnassigned ? nil : (matchedProject?.cloudProjectId ?? matchedProject?.id ?? rawProjectId),
+            cloudProjectId: matchedProject?.cloudProjectId ?? matchedProject?.id ?? rawProjectId,
             originInstanceUuid: nil,
             originHostName: "Antigravity",
             lastUserViewTime: lastUserViewTime,
-            hasResolvedTitle: hasResolvedTitle
+            hasResolvedTitle: hasResolvedTitle,
+            hasAuthoritativeAnnotations: true
         )
     }
 
@@ -484,13 +488,12 @@ public enum DirectOnePlatformCodec: Sendable {
         workspaceUri: String,
         cloudProjectsById: [String: ProjectWorkspace]
     ) -> ProjectWorkspace? {
-        guard !cloudProjectsById.isEmpty else { return nil }
-        let namedProjects = cloudProjectsById.values.filter { !$0.isNoProject }
+        let namedProjects = cloudProjectsById.filter { !$0.value.isNoProject }
         guard !namedProjects.isEmpty else { return nil }
-        if let cid = AntigravityCloudDetector.nonSentinelCloudProjectId(cloudProjectId) {
-            if let exact = cloudProjectsById[cid], !exact.isNoProject { return exact }
+        if let cid = cloudProjectId, !cid.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(cid) {
+            if let exact = namedProjects[cid] { return exact }
             let norm = cid.lowercased().replacingOccurrences(of: "projects/", with: "")
-            if let match = namedProjects.first(where: { cp in
+            if let match = namedProjects.values.first(where: { cp in
                 let cpId = (cp.cloudProjectId ?? cp.id).lowercased().replacingOccurrences(of: "projects/", with: "")
                 return cpId == norm || cp.id.lowercased().replacingOccurrences(of: "projects/", with: "") == norm
             }) {
@@ -498,13 +501,13 @@ public enum DirectOnePlatformCodec: Sendable {
             }
         }
         if !workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri) {
-            if let byUri = namedProjects.first(where: {
+            if let byUri = namedProjects.values.first(where: {
                 $0.workspaceUri.caseInsensitiveCompare(workspaceUri) == .orderedSame
             }) {
                 return byUri
             }
             if let label = AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri) {
-                if let byLabel = namedProjects.first(where: { cp in
+                if let byLabel = namedProjects.values.first(where: { cp in
                     cp.name.caseInsensitiveCompare(label) == .orderedSame
                         || AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri)?.caseInsensitiveCompare(label) == .orderedSame
                 }) {
@@ -634,12 +637,13 @@ public enum DirectOnePlatformCodec: Sendable {
                 r.skipField(wireType: w)
             }
         }
-        guard !projectId.isEmpty, !archived, !AntigravityCloudDetector.isNoProjectSlug(projectId) else { return nil }
-        if (repoDisplay?.isEmpty ?? true) && !title.isEmpty && AntigravityCloudDetector.isNoProjectSlug(title) {
+        guard !projectId.isEmpty, !archived, !AntigravityCloudDetector.isStandaloneProjectId(projectId) else { return nil }
+        let displayName = title.isEmpty ? (repoDisplay?.split(separator: "/").last.map(String.init) ?? projectId) : title
+        if (repoDisplay ?? "").isEmpty
+            && AntigravityCloudDetector.isNoProjectSlug(projectId)
+            && AntigravityCloudDetector.isNoProjectSlug(displayName) {
             return nil
         }
-        let displayName = title.isEmpty ? (repoDisplay?.split(separator: "/").last.map(String.init) ?? projectId) : title
-        guard !AntigravityCloudDetector.isNoProjectSlug(displayName) else { return nil }
         let slug = repoDisplay ?? projectId
         let workspaceUri = "cloud://\(slug)"
         return ProjectWorkspace(
@@ -975,7 +979,8 @@ public enum DirectOnePlatformCodec: Sendable {
                 }
             case (13, 2): summary = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             case (15, 2):
-                if let p = AntigravityCloudDetector.nonSentinelCloudProjectId(r.readString()) {
+                let p = (r.readString() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !p.isEmpty && p.caseInsensitiveCompare(standaloneProjectId) != .orderedSame {
                     projectId = p
                 }
             case (16, 2):
@@ -1113,7 +1118,9 @@ public enum DirectOnePlatformCodec: Sendable {
         cascadeId: String? = nil
     ) -> Data {
         var ace = ProtoWriter()
-        if let pid = AntigravityCloudDetector.nonSentinelCloudProjectId(projectId) {
+        if let pid = projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !pid.isEmpty,
+           pid.caseInsensitiveCompare(standaloneProjectId) != .orderedSame {
             ace.writeStringField(1, pid)
         }
         ace.writeStringField(2, vmId?.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -1188,7 +1195,10 @@ public enum DirectOnePlatformCodec: Sendable {
         for item in encodeTextAndScopeItems(messageText: initialPrompt, attachments: attachments) {
             w.writeMessageField(7, item)
         }
-        let effectiveProj = AntigravityCloudDetector.nonSentinelCloudProjectId(projectId) ?? standaloneProjectId
+        let trimmedProj = projectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveProj = (trimmedProj.isEmpty || AntigravityCloudDetector.isNoProjectSlug(trimmedProj))
+            ? standaloneProjectId
+            : trimmedProj
         w.writeStringField(9, effectiveProj)
         w.writeStringField(10, aceVmId?.trimmingCharacters(in: .whitespacesAndNewlines))
         for media in encodeInlineMedia(attachments: attachments) {

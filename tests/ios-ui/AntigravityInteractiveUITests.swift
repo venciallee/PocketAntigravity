@@ -687,14 +687,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
         )
-        let recentsHeader = app.buttons["project-header-Recents"]
+        let conversationsHeader = app.buttons["project-header-Conversations"]
         XCTAssertTrue(
-            recentsHeader.waitForExistence(timeout: 5),
-            "Standalone outside-of-project and No Project sessions must unify under 'Recents' section"
-        )
-        XCTAssertFalse(
-            app.buttons["project-header-Conversations"].exists,
-            "Legacy 'Conversations' project folder header must not appear in Sidebar Drawer"
+            conversationsHeader.waitForExistence(timeout: 5),
+            "Standalone outside-of-project and No Project sessions must unify under 'Conversations' header"
         )
         XCTAssertFalse(
             app.buttons["project-header-outside-of-project"].exists,

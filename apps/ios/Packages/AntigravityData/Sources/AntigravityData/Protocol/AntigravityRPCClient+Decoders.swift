@@ -1041,7 +1041,8 @@ extension AntigravityRPCClient {
         cascadeId: String,
         value: JSONValue,
         now: Date = Date(),
-        forceCloud: Bool = false
+        forceCloud: Bool = false,
+        authoritativeAnnotations: Bool = false
     ) -> CascadeSummary? {
         guard let obj = value.objectValue else { return nil }
         let annotations = obj["annotations"]?.objectValue ?? obj["conversationAnnotations"]?.objectValue
@@ -1090,8 +1091,10 @@ extension AntigravityRPCClient {
         ]
         let rawProjectId = projectIdCandidates
             .compactMap(Self.nonEmptyString)
-            .compactMap(AntigravityCloudDetector.nonSentinelCloudProjectId)
-            .first
+            .first(where: {
+                !AntigravityCloudDetector.isNoProjectSlug($0)
+                    && $0.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame
+            })
         let explicitCloudBool = (obj["cloud"]?.boolValue == true)
             || (obj["isCloud"]?.boolValue == true)
             || (trajMeta?["isCloud"]?.boolValue == true)
@@ -1305,6 +1308,11 @@ extension AntigravityRPCClient {
             explicitSubtitle: explicitSubtitle
         )
 
+        let hasAuthoritativeAnnotations = authoritativeAnnotations
+            || annotations != nil
+            || obj["isPinned"] != nil
+            || obj["isArchived"] != nil
+
         return CascadeSummary(
             cascadeId: cascadeId,
             title: title,
@@ -1326,7 +1334,8 @@ extension AntigravityRPCClient {
             localProjectId: localProjectId,
             originHostName: isCloud ? "Antigravity" : nil,
             lastUserViewTime: lastViewedDate,
-            hasResolvedTitle: hasResolvedTitle
+            hasResolvedTitle: hasResolvedTitle,
+            hasAuthoritativeAnnotations: hasAuthoritativeAnnotations
         )
     }
 

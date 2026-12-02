@@ -183,7 +183,7 @@ public struct AddContextSheetView: View {
             guard seenIds.insert(rowId).inserted else { continue }
             let displayProject = AntigravityCloudDetector.displayProjectLabel(
                 summary.projectSlug,
-                fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+                fallback: AntigravityCloudDetector.noProjectDisplayName
             )
             rows.append(
                 ContextRowSpec(

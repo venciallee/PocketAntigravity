@@ -200,8 +200,12 @@ extension AntigravitySessionStore {
             localProjectId: localProjId,
             originInstanceUuid: originUuid,
             originHostName: resolvedOriginHostName,
-            hasResolvedTitle: true
+            hasResolvedTitle: true,
+            hasAuthoritativeAnnotations: displayOptions.autoPinOnMessage
         )
+        if displayOptions.autoPinOnMessage {
+            recordPendingPinOverride(cascadeId: optimisticId, isPinned: true)
+        }
         summaries.removeAll { $0.cascadeId == newSummary.cascadeId }
         summaries.insert(newSummary, at: 0)
         if (hasPairedBackend || isLiveBackendConnected) && project == nil {
@@ -632,8 +636,17 @@ extension AntigravitySessionStore {
                         copy.isCloud = true
                         copy.originHostName = "Antigravity"
                     }
-                    copy.isPinned = existing.isPinned || remote.isPinned
-                    copy.isArchived = existing.isArchived || remote.isArchived
+                    copy.isPinned = resolveMergedPinState(
+                        cascadeId: copy.cascadeId,
+                        existingPinned: existing.isPinned,
+                        incoming: remote,
+                        now: now
+                    )
+                    copy.isArchived = resolveMergedArchiveState(
+                        existingArchived: existing.isArchived,
+                        incoming: remote
+                    )
+                    copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                     copy.stepCount = max(existing.stepCount, remote.stepCount)
                     copy.currentStepIndex = max(1, copy.stepCount)
                     copy.totalSteps = max(1, copy.stepCount)

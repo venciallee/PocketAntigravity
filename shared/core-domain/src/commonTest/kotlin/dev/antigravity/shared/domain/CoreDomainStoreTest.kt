@@ -2,7 +2,6 @@ package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AgentsQuickFilter
-import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
@@ -3635,7 +3634,7 @@ class CoreDomainStoreTest {
             assertNotNull(retriedSend)
             assertTrue(retriedSend.dispatchedLive)
             assertEquals(cloudCid, retriedSend.resolvedCascadeId)
-            coordinator.stopAndJoinLiveChatStream()
+            coordinator.stopLiveChatStream()
 
             // 3. Cloud pull messages (`forceSyncSteps`) fails 4 times (1 + 3 retries), surfaces `stepLoadErrorText`
             //    even though optimistic user bubble exists, makes 0 Desktop Relay calls, and manual re-pull succeeds!
@@ -4212,7 +4211,7 @@ class CoreDomainStoreTest {
     }
 
     @Test
-    fun testOutsideOfProjectAndLegacyNoProjectSelfHealToRecents() = runTest {
+    fun testOutsideOfProjectAndNoProjectUnifyIntoConversationsInCacheAndLiveSync() = runTest {
         val storage = InMemoryProjectionStorage()
         storage.saveHostShards(
             listOf(
@@ -4232,136 +4231,64 @@ class CoreDomainStoreTest {
                             cloudProjectId = "outside-of-project",
                         ),
                         ProjectWorkspace(
-                            id = "Conversations",
-                            name = "Conversations",
+                            id = "No Project",
+                            name = "No Project",
                             pathDisplay = "Antigravity Cloud",
                             workspaceUri = "",
                             runtime = ProjectRuntimeTarget.CLOUD,
                             hostName = "Antigravity",
                         ),
                         ProjectWorkspace(
-                            id = "proj-real-cloud",
-                            name = "PocketAntigravity",
+                            id = "proj-pocket",
+                            name = "venciallee/PocketAntigravity",
                             pathDisplay = "cloud://venciallee/PocketAntigravity",
                             workspaceUri = "cloud://venciallee/PocketAntigravity",
                             runtime = ProjectRuntimeTarget.CLOUD,
                             hostName = "Antigravity",
-                            cloudProjectId = "proj-real-cloud",
+                            cloudProjectId = "proj-pocket",
                         ),
                     ),
                     summaries = listOf(
                         CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p/out-1",
-                            title = "Cloud outside-of-project chat",
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-outside-1",
+                            title = "AI Providers Connection Issues",
                             projectSlug = "outside-of-project",
                             workspaceUri = "cloud://outside-of-project",
-                            branchName = "main",
                             status = CortexStepStatus.DONE,
                             stepCount = 4,
-                            updatedAtEpochMs = 2000L,
                             isCloud = true,
                             cloudProjectId = "outside-of-project",
                             originHostName = "Antigravity",
                         ),
                         CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p/out-2",
-                            title = "Cloud legacy No Project chat",
-                            projectSlug = "cloud:No Project",
-                            workspaceUri = "file:///home/antigravity/out-of-project",
-                            branchName = "main",
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-noproj-1",
+                            title = "Autojump Installation And Zsh Configuration",
+                            projectSlug = "No Project",
+                            workspaceUri = "",
                             status = CortexStepStatus.DONE,
                             stepCount = 3,
-                            updatedAtEpochMs = 1500L,
                             isCloud = true,
-                            cloudProjectId = "out-of-project",
                             originHostName = "Antigravity",
-                        ),
-                        CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p/named-1",
-                            title = "Named Cloud repo chat",
-                            projectSlug = "PocketAntigravity",
-                            workspaceUri = "cloud://venciallee/PocketAntigravity",
-                            branchName = "main",
-                            status = CortexStepStatus.DONE,
-                            stepCount = 6,
-                            updatedAtEpochMs = 1000L,
-                            isCloud = true,
-                            cloudProjectId = "proj-real-cloud",
-                            originHostName = "Antigravity",
-                        ),
-                    ),
-                ),
-                HostProjectionShard(
-                    hostKey = "host:mac-1",
-                    instanceId = "mac-1",
-                    hostname = "MacBook Pro",
-                    isCloud = false,
-                    projects = listOf(
-                        ProjectWorkspace(
-                            id = "No Project",
-                            name = "No Project",
-                            pathDisplay = "Unassigned · MacBook Pro",
-                            workspaceUri = "",
-                            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
-                            hostName = "MacBook Pro",
-                            originInstanceUuid = "mac-1",
-                        ),
-                    ),
-                    summaries = listOf(
-                        CascadeSummary(
-                            cascadeId = "local-no-proj-1",
-                            title = "Local scratch chat",
-                            projectSlug = "No Project",
-                            workspaceUri = "file:///Users/dev/.gemini/antigravity/playground/silver-comet",
-                            branchName = "main",
-                            status = CortexStepStatus.DONE,
-                            stepCount = 2,
-                            updatedAtEpochMs = 1800L,
-                            isCloud = false,
-                            originInstanceUuid = "mac-1",
-                            originHostName = "MacBook Pro",
                         ),
                     ),
                 ),
             ),
         )
 
-        val syncStore = ConversationSyncStore(this, storage)
+        val syncStore = ConversationSyncStore(scope = this, projectionStorage = storage)
         syncStore.hydrateFromCache()
 
-        val state = syncStore.state.value
         assertEquals(
-            listOf("PocketAntigravity"),
-            state.projects.filter { !it.isNoProject }.map { it.name },
-            "Bogus outside-of-project must never survive cache hydration as a named project",
-        )
-        assertTrue(
-            state.projects.filter { it.isNoProject }.all { it.name == "Recents" },
-            "All unassigned projects must normalize to Recents: ${state.projects}",
+            listOf("proj-pocket", "Conversations"),
+            syncStore.state.value.projects.map { it.id },
         )
         assertEquals(
-            "PocketAntigravity",
-            state.projects.first().name,
-            "Named projects must be ordered before Recents",
+            listOf("venciallee/PocketAntigravity", "Conversations"),
+            syncStore.state.value.projects.map { it.name },
         )
-        val out1 = state.summaries.first { it.cascadeId.endsWith("/out-1") }
-        val out2 = state.summaries.first { it.cascadeId.endsWith("/out-2") }
-        val local1 = state.summaries.first { it.cascadeId == "local-no-proj-1" }
-        assertNull(out1.cloudProjectId)
-        assertNull(out2.cloudProjectId)
-        assertEquals("", out1.workspaceUri)
-        assertEquals("", out2.workspaceUri)
-        assertEquals("", out1.branchName)
-        assertEquals("", out2.branchName)
-        assertEquals("", local1.branchName)
-        assertTrue(AntigravityCloudDetector.isNoProjectSlug(out1.projectSlug))
-        assertTrue(AntigravityCloudDetector.isNoProjectSlug(out2.projectSlug))
-        assertTrue(AntigravityCloudDetector.isNoProjectSlug(local1.projectSlug))
-        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(out1.projectSlug))
-        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(out2.projectSlug))
-        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(local1.projectSlug))
+        assertTrue(syncStore.state.value.summaries.all { it.projectSlug == "Conversations" && it.cloudProjectId == null })
 
-        // Verify live handshake also keeps named projects first and unifies standalone sessions under `Recents`
+        // Verify live handshake also keeps named projects first and unifies standalone sessions under `Conversations`
         val host = RemoteHostInstance(
             instanceId = "mac-mini-1",
             hostname = "Mac Mini",
@@ -4426,12 +4353,15 @@ class CoreDomainStoreTest {
             ),
         )
 
-        assertTrue(syncStore.state.value.projects.none { it.name == "outside-of-project" || it.name == "No Project" || it.name == "Conversations" })
-        assertTrue(syncStore.state.value.projects.filter { it.isNoProject }.all { it.name == "Recents" })
+        assertEquals(
+            listOf("PocketAntigravity", "Conversations", "cloud:Conversations"),
+            syncStore.state.value.projects.map { it.id },
+        )
+        assertTrue(syncStore.state.value.projects.none { it.name == "outside-of-project" || it.name == "No Project" })
         val localSummary = syncStore.state.value.summaries.first { it.cascadeId == "cas-local-standalone" }
         val cloudSummary = syncStore.state.value.summaries.first { it.cascadeId.endsWith("/cas-cloud-standalone") }
-        assertTrue(AntigravityCloudDetector.isNoProjectSlug(localSummary.projectSlug))
-        assertTrue(AntigravityCloudDetector.isNoProjectSlug(cloudSummary.projectSlug))
+        assertEquals("Conversations", localSummary.projectSlug)
+        assertEquals("cloud:Conversations", cloudSummary.projectSlug)
         assertEquals(null, cloudSummary.cloudProjectId)
     }
 
@@ -4534,5 +4464,4 @@ class CoreDomainStoreTest {
         coordinator.close()
     }
 }
-
 

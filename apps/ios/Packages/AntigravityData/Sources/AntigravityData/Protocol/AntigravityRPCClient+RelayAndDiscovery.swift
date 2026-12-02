@@ -1995,6 +1995,8 @@ extension AntigravityRPCClient {
         for summary: CascadeSummary,
         cloudProjects: [ProjectWorkspace]
     ) -> ProjectWorkspace? {
+        guard !cloudProjects.isEmpty else { return nil }
+
         let namedCloudProjects = cloudProjects.filter { !$0.isNoProject }
         guard !namedCloudProjects.isEmpty else { return nil }
 
@@ -2006,7 +2008,9 @@ extension AntigravityRPCClient {
             return trimmed
         }
 
-        if let rawCpid = AntigravityCloudDetector.nonSentinelCloudProjectId(summary.cloudProjectId) {
+        if let rawCpid = summary.cloudProjectId,
+           !rawCpid.isEmpty,
+           !AntigravityCloudDetector.isNoProjectSlug(rawCpid) {
             let normCpid = normalizeProjectId(rawCpid)
             if let exact = namedCloudProjects.first(where: { cp in
                 let cpId = cp.cloudProjectId ?? cp.id
@@ -2039,7 +2043,9 @@ extension AntigravityRPCClient {
         }
 
         if summary.isCloud && !AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug) {
-            let cleanSlug = AntigravityCloudDetector.stripProjectScopePrefix(summary.projectSlug)
+            let cleanSlug = summary.projectSlug.lowercased().hasPrefix("cloud:")
+                ? String(summary.projectSlug.dropFirst("cloud:".count))
+                : summary.projectSlug
             if let exactName = namedCloudProjects.first(where: {
                 $0.name.caseInsensitiveCompare(cleanSlug) == .orderedSame
             }) {
@@ -2076,9 +2082,8 @@ extension AntigravityRPCClient {
         cloudProjectsById: [String: ProjectWorkspace],
         preferredInstanceUuid: String? = nil
     ) {
-        let allCloudProjects = Array(cloudProjectsById.values).filter { !$0.isNoProject }
+        let allCloudProjects = Array(cloudProjectsById.values)
         var resolved = incoming
-        resolved.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(resolved.cloudProjectId)
         if let cp = matchCloudProject(for: resolved, cloudProjects: allCloudProjects) {
             resolved.isCloud = true
             resolved.cloudProjectId = cp.cloudProjectId ?? cp.id
@@ -2136,8 +2141,7 @@ extension AntigravityRPCClient {
 
         // 2. Cloud identity & canonical project binding
         merged.isCloud = existing.isCloud || resolved.isCloud
-        merged.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(resolved.cloudProjectId)
-            ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
+        merged.cloudProjectId = nonEmptyString(resolved.cloudProjectId) ?? nonEmptyString(existing.cloudProjectId)
         merged.localProjectId = nonEmptyString(resolved.localProjectId) ?? nonEmptyString(existing.localProjectId)
         if merged.isCloud {
             merged.originHostName = "Antigravity"
@@ -2250,8 +2254,21 @@ extension AntigravityRPCClient {
         }
 
         // 6. Annotations (`isPinned`, `isArchived`, `lastUserViewTime`, `isUnread`)
-        merged.isPinned = existing.isPinned || resolved.isPinned
-        merged.isArchived = existing.isArchived || resolved.isArchived
+        if resolved.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations {
+            merged.isPinned = resolved.isPinned
+            merged.isArchived = resolved.isArchived
+        } else if existing.hasAuthoritativeAnnotations && !resolved.hasAuthoritativeAnnotations {
+            merged.isPinned = existing.isPinned
+            merged.isArchived = existing.isArchived
+        } else if resolved.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations {
+            let preferResolved = resolved.stepCount >= existing.stepCount && resolved.updatedAt >= existing.updatedAt
+            merged.isPinned = preferResolved ? resolved.isPinned : existing.isPinned
+            merged.isArchived = preferResolved ? resolved.isArchived : existing.isArchived
+        } else {
+            merged.isPinned = existing.isPinned || resolved.isPinned
+            merged.isArchived = existing.isArchived || resolved.isArchived
+        }
+        merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolved.hasAuthoritativeAnnotations
         let latestViewed = [existing.lastUserViewTime, resolved.lastUserViewTime].compactMap { $0 }.max()
         merged.lastUserViewTime = latestViewed
 
@@ -2397,9 +2414,9 @@ extension AntigravityRPCClient {
                     instanceUuidOverride: targetUuid,
                     timeoutInterval: timeoutInterval ?? 8.0
                 )
-                let ids = listResp["projectIds"]?.arrayValue?
-                    .compactMap(\.stringValue)
-                    .filter { !$0.isEmpty && !AntigravityCloudDetector.isNoProjectSlug($0) } ?? []
+                let ids = listResp["projectIds"]?.arrayValue?.compactMap(\.stringValue).filter {
+                    !$0.isEmpty && !AntigravityCloudDetector.isNoProjectSlug($0)
+                } ?? []
                 guard !ids.isEmpty else { continue }
 
                 var loadedByIndex: [Int: ProjectWorkspace] = [:]
@@ -2421,11 +2438,11 @@ extension AntigravityRPCClient {
                                 fallbackId: pid,
                                 originInstanceUuid: targetUuid
                             )
-                            return (idx, parsed?.isNoProject == false ? parsed : nil)
+                            return (idx, parsed.isNoProject ? nil : parsed)
                         }
                     }
                     for await (idx, parsed) in group {
-                        if let parsed, !parsed.isNoProject {
+                        if let parsed {
                             loadedByIndex[idx] = parsed
                         }
                     }
@@ -2459,9 +2476,8 @@ extension AntigravityRPCClient {
         _ projObj: [String: JSONValue],
         fallbackId: String,
         originInstanceUuid: String?
-    ) -> ProjectWorkspace? {
+    ) -> ProjectWorkspace {
         let pid = nonEmptyString(projObj["id"]?.stringValue) ?? fallbackId
-        guard !pid.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(pid) else { return nil }
         let name = nonEmptyString(projObj["name"]?.stringValue) ?? "Antigravity Cloud"
         let resources = projObj["projectResources"]?.objectValue?["resources"]?.arrayValue ?? []
         var repoDisplay: String? = nil
@@ -2504,9 +2520,6 @@ extension AntigravityRPCClient {
                     .replacingOccurrences(of: "https://github.com/", with: "")
                     .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             }
-        }
-        if (repoDisplay?.isEmpty ?? true) && AntigravityCloudDetector.isNoProjectSlug(name) {
-            return nil
         }
         let cloudSlug = repoDisplay ?? name
         let workspaceUri = "cloud://\(cloudSlug)"
@@ -2635,7 +2648,8 @@ extension AntigravityRPCClient {
                     forceCloud: true,
                     originInstanceUuid: effectiveUuid,
                     originHostName: "Antigravity",
-                    cloudProjectsById: cloudProjectsSnapshot
+                    cloudProjectsById: cloudProjectsSnapshot,
+                    authoritativeAnnotations: true
                 ).upserts.map { item -> CascadeSummary in
                     var copy = item
                     if let cp = Self.matchCloudProject(for: copy, cloudProjects: allCloudProjects) {
@@ -2768,7 +2782,8 @@ extension AntigravityRPCClient {
         forceCloud: Bool = false,
         originInstanceUuid: String? = nil,
         originHostName: String? = nil,
-        cloudProjectsById: [String: ProjectWorkspace] = [:]
+        cloudProjectsById: [String: ProjectWorkspace] = [:],
+        authoritativeAnnotations: Bool = false
     ) -> (upserts: [CascadeSummary], deletes: [String]) {
         let now = Date()
         var upserts: [CascadeSummary] = []
@@ -2813,7 +2828,8 @@ extension AntigravityRPCClient {
                     cascadeId: cid,
                     value: val,
                     now: now,
-                    forceCloud: forceCloud
+                    forceCloud: forceCloud,
+                    authoritativeAnnotations: authoritativeAnnotations
                 ), let finalized = finalizeDecodedSummary(decoded) {
                     upserts.append(finalized)
                 }
@@ -2825,7 +2841,8 @@ extension AntigravityRPCClient {
                     cascadeId: cid,
                     value: val,
                     now: now,
-                    forceCloud: forceCloud
+                    forceCloud: forceCloud,
+                    authoritativeAnnotations: authoritativeAnnotations
                 ), let finalized = finalizeDecodedSummary(decoded) {
                     upserts.append(finalized)
                 }

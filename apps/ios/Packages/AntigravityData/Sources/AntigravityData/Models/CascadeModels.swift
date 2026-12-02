@@ -1162,6 +1162,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
     public var originHostName: String?
     public var lastUserViewTime: Date?
     public var hasResolvedTitle: Bool
+    public var hasAuthoritativeAnnotations: Bool
 
     public var needsTitleHydration: Bool {
         !hasResolvedTitle || CascadeSummaryTitleResolver.isPlaceholderTitle(title)
@@ -1194,7 +1195,8 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         originInstanceUuid: String? = nil,
         originHostName: String? = nil,
         lastUserViewTime: Date? = nil,
-        hasResolvedTitle: Bool? = nil
+        hasResolvedTitle: Bool? = nil,
+        hasAuthoritativeAnnotations: Bool = false
     ) {
         self.cascadeId = cascadeId
         self.title = title
@@ -1223,6 +1225,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.originHostName = originHostName
         self.lastUserViewTime = lastUserViewTime
         self.hasResolvedTitle = hasResolvedTitle ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(title)
+        self.hasAuthoritativeAnnotations = hasAuthoritativeAnnotations
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1292,5 +1295,6 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.lastUserViewTime = try container.decodeIfPresent(Date.self, forKey: .lastUserViewTime)
         self.hasResolvedTitle = try container.decodeIfPresent(Bool.self, forKey: .hasResolvedTitle)
             ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(decodedTitle)
+        self.hasAuthoritativeAnnotations = false
     }
 }
