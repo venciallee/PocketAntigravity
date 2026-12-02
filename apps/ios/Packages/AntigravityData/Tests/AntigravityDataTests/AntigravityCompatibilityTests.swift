@@ -4788,12 +4788,18 @@ final class AntigravityCompatibilityTests: XCTestCase {
 
         final class LatencyGuardBox: @unchecked Sendable {
             private let lock = NSLock()
+            private var ensureEnvCalls = 0
             private var directStartCalls = 0
             private var directGetCalls = 0
             private var directSendCalls = 0
             private var relaySendCalls = 0
             private var relayStreamCalls = 0
 
+            func nextEnsureEnv() -> Int {
+                lock.lock(); defer { lock.unlock() }
+                ensureEnvCalls += 1
+                return ensureEnvCalls
+            }
             func nextStart() -> Int {
                 lock.lock(); defer { lock.unlock() }
                 directStartCalls += 1
@@ -4803,9 +4809,9 @@ final class AntigravityCompatibilityTests: XCTestCase {
             func incDirectSend() { lock.lock(); defer { lock.unlock() }; directSendCalls += 1 }
             func incRelaySend() { lock.lock(); defer { lock.unlock() }; relaySendCalls += 1 }
             func incRelayStream() { lock.lock(); defer { lock.unlock() }; relayStreamCalls += 1 }
-            func snapshot() -> (start: Int, get: Int, directSend: Int, relaySend: Int, relayStream: Int) {
+            func snapshot() -> (ensureEnv: Int, start: Int, get: Int, directSend: Int, relaySend: Int, relayStream: Int) {
                 lock.lock(); defer { lock.unlock() }
-                return (directStartCalls, directGetCalls, directSendCalls, relaySendCalls, relayStreamCalls)
+                return (ensureEnvCalls, directStartCalls, directGetCalls, directSendCalls, relaySendCalls, relayStreamCalls)
             }
         }
 
@@ -4814,9 +4820,14 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let createdDirectId = "v1/default/jetski_remote_agents_3p_devbox/99aa88bb-77cc-44dd-88ee-001122334455"
         let invalidArgStatus = pbVarint(1, 3) + pbStr(2, "Request contains an invalid argument.")
         let notFoundStatus = pbVarint(1, 5) + pbStr(2, "Conversation not found")
-        let aceEnvResp: Data = {
+        let aceEnvStartingResp: Data = {
             let ace = pbStr(1, "vm-swift-fast-01") + pbVarint(2, 1)
             let env = pbLen(3, ace) + pbVarint(4, 1)
+            return pbLen(1, env)
+        }()
+        let aceEnvConnectedResp: Data = {
+            let ace = pbStr(1, "vm-swift-fast-01") + pbVarint(2, 4)
+            let env = pbLen(3, ace) + pbVarint(4, 2)
             return pbLen(1, env)
         }()
         let startCreatedResp = pbStr(1, createdDirectId)
@@ -4830,8 +4841,9 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 let rpc = (path as NSString).lastPathComponent
                 switch rpc {
                 case "EnsureEnvironment":
+                    let pollNo = box.nextEnsureEnv()
                     let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/x-protobuf"])!
-                    return (resp, aceEnvResp)
+                    return (resp, pollNo >= 2 ? aceEnvConnectedResp : aceEnvStartingResp)
                 case "StartCascade":
                     let callNo = box.nextStart()
                     if callNo == 1 {
@@ -4902,7 +4914,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             urlSession: session
         )
 
-        // 2. Atomic StartCascade self-heals HTTP 400 configOverrides via 1x retry without configOverrides
+        // 2. Atomic StartCascade polls EnsureEnvironment until CONNECTED and self-heals HTTP 400 configOverrides via 1x retry
         let created = try await client.tryStartAndSendDirectCloudCascade(
             workspaceUri: "cloud://venciallee/PocketAntigravity",
             message: "Fix slow send",
@@ -4911,6 +4923,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             cloudProjectId: "a1b2c3d4-0002-4000-8000-000000000002-v2"
         )
         XCTAssertEqual(created, createdDirectId)
+        XCTAssertEqual(box.snapshot().ensureEnv, 2, "EnsureEnvironment must poll STARTING -> CONNECTED before StartCascade")
         XCTAssertEqual(box.snapshot().start, 2)
 
         // 3. Multi-photo send on unmapped bare UUID pre-probes GetConversation(pageSize: 1) without uploading media to 404s,
@@ -5476,6 +5489,282 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(counter.count(forSuffix: "/LoadTrajectory"), 0, "Must not trigger LoadTrajectory on Relay-started Cloud session")
         XCTAssertEqual(probe.loadPayloads().count, 1, "Must succeed on Attempt 1 without 3x multi-photo re-uploads")
         XCTAssertEqual(probe.loadPayloads().first?["backend"]?.stringValue, "BACKEND_TYPE_REMOTE_AICODE")
+    }
+
+    func testDirectCloudEnsureEnvironmentPollsUntilConnectedPreconditionRecoveryAndErrorDetails() async throws {
+        @Sendable func pbLen(_ field: Int, _ payload: Data) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 2)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(payload.count)))
+            out.append(payload)
+            return out
+        }
+        @Sendable func pbVarint(_ field: Int, _ value: Int) -> Data {
+            var out = Data()
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64((field << 3) | 0)))
+            out.append(contentsOf: ProtobufStepCodec.encodeVarint(UInt64(max(0, value))))
+            return out
+        }
+        @Sendable func pbStr(_ field: Int, _ value: String) -> Data { pbLen(field, Data(value.utf8)) }
+
+        // 1. google.rpc.Status ErrorInfo & PreconditionFailure detail extraction
+        let errInfoAny = pbStr(1, "type.googleapis.com/google.rpc.ErrorInfo")
+            + pbLen(2, pbStr(1, "VM_NOT_READY") + pbStr(2, "aicode.googleapis.com"))
+        let preconditionStatusWithInfo = pbVarint(1, 9)
+            + pbStr(2, "Precondition check failed.")
+            + pbLen(3, errInfoAny)
+        XCTAssertEqual(
+            ProtobufStepCodec.extractGoogleRpcStatusMessage(from: preconditionStatusWithInfo),
+            "Precondition check failed. [VM_NOT_READY]"
+        )
+        let precondFailureAny = pbStr(1, "type.googleapis.com/google.rpc.PreconditionFailure")
+            + pbLen(2, pbLen(1, pbStr(1, "VM") + pbStr(3, "3P microVM is still starting")))
+        let precondStatusWithViolation = pbVarint(1, 9)
+            + pbStr(2, "Precondition check failed.")
+            + pbLen(3, precondFailureAny)
+        XCTAssertEqual(
+            ProtobufStepCodec.extractGoogleRpcStatusMessage(from: precondStatusWithViolation),
+            "Precondition check failed. [3P microVM is still starting]"
+        )
+
+        // 2. Cold 3P VM polling + Standalone ("No Project") + Unready VM 504 + CancelCascade cleanup
+        //    + StartCascade FAILED_PRECONDITION recovery + dormant SendUserCascadeMessage VM wake
+        final class EnsureEnvRecoveryStateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var mode: String = "cold-project"
+            private var ensurePolls: Int = 0
+            private var ensureBodies: [String] = []
+            private var startBodies: [String] = []
+            private var cancelBodies: [String] = []
+            private var sendAttempts: Int = 0
+            private var vmReady: Bool = false
+
+            func reset(mode: String, vmReady: Bool = false) {
+                lock.lock(); defer { lock.unlock() }
+                self.mode = mode
+                self.ensurePolls = 0
+                self.ensureBodies = []
+                self.startBodies = []
+                self.cancelBodies = []
+                self.sendAttempts = 0
+                self.vmReady = vmReady
+            }
+
+            func recordEnsure(body: String) -> (mode: String, pollNo: Int) {
+                lock.lock(); defer { lock.unlock() }
+                ensurePolls += 1
+                ensureBodies.append(body)
+                return (mode, ensurePolls)
+            }
+
+            func setVmReady(_ ready: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                vmReady = ready
+            }
+
+            func recordStart(body: String) -> (mode: String, ready: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                startBodies.append(body)
+                return (mode, vmReady)
+            }
+
+            func recordSend() -> (attempt: Int, ready: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                sendAttempts += 1
+                return (sendAttempts, vmReady)
+            }
+
+            func recordCancel(body: String) {
+                lock.lock(); defer { lock.unlock() }
+                cancelBodies.append(body)
+            }
+
+            func snapshot() -> (ensurePolls: Int, ensureBodies: [String], startBodies: [String], cancelBodies: [String], sendAttempts: Int) {
+                lock.lock(); defer { lock.unlock() }
+                return (ensurePolls, ensureBodies, startBodies, cancelBodies, sendAttempts)
+            }
+        }
+
+        let createdCid = "v1/default/jetski_remote_agents_3p_devbox/connected-vm-chat-01"
+        let standaloneCid = "v1/default/jetski_remote_agents_3p_devbox/standalone-vm-chat-02"
+        let recoveredCid = "v1/default/jetski_remote_agents_3p_devbox/precond-recovered-03"
+        let plainPreconditionStatus = pbVarint(1, 9) + pbStr(2, "Precondition check failed.")
+        let state = EnsureEnvRecoveryStateBox()
+
+        let session = makeMockSession { req in
+            let url = req.url!
+            let rpc = (url.path as NSString).lastPathComponent
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            let bodyText = String(decoding: bodyData, as: UTF8.self)
+            let protoHeaders = ["Content-Type": "application/x-protobuf"]
+
+            switch rpc {
+            case "EnsureEnvironment":
+                let (curMode, pollNo) = state.recordEnsure(body: bodyText)
+                switch curMode {
+                case "cold-project":
+                    let connected = pollNo >= 3
+                    if connected { state.setVmReady(true) }
+                    let ace = pbStr(1, "ace-vm-project-01") + pbVarint(2, connected ? 4 : pollNo)
+                    let env = pbLen(3, ace) + pbVarint(4, connected ? 2 : 1)
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbLen(1, env))
+                case "standalone":
+                    let connected = pollNo >= 2
+                    if connected { state.setVmReady(true) }
+                    let ace = pbStr(1, "ace-vm-standalone-02") + pbVarint(2, 2)
+                    let env = pbLen(3, ace) + pbVarint(4, connected ? 2 : 1)
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbLen(1, env))
+                case "never-connects":
+                    let ace = pbStr(1, "ace-vm-stuck-03") + pbVarint(2, 1)
+                    let env = pbLen(3, ace) + pbVarint(4, 1) // always STARTING
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbLen(1, env))
+                case "precond-strip-vm":
+                    let ace = pbStr(1, "ace-vm-rejected-04") + pbVarint(2, 4)
+                    let env = pbLen(3, ace) + pbVarint(4, 2)
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbLen(1, env))
+                case "wake-send":
+                    let connected = pollNo >= 2
+                    if connected { state.setVmReady(true) }
+                    let ace = pbStr(1, "ace-vm-awake-05") + pbVarint(2, 4)
+                    let env = pbLen(3, ace) + pbVarint(4, connected ? 2 : 1)
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbLen(1, env))
+                default:
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, Data())
+                }
+            case "StartCascade":
+                let (curMode, ready) = state.recordStart(body: String(decoding: bodyData, as: UTF8.self))
+                switch curMode {
+                case "cold-project":
+                    if !ready {
+                        let resp = HTTPURLResponse(url: url, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                        return (resp, plainPreconditionStatus)
+                    }
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbStr(1, createdCid))
+                case "standalone":
+                    if !ready || !bodyText.contains("ace-vm-standalone-02") {
+                        let resp = HTTPURLResponse(url: url, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                        return (resp, plainPreconditionStatus)
+                    }
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbStr(1, standaloneCid))
+                case "precond-strip-vm":
+                    if bodyText.contains("ace-vm-rejected-04") {
+                        let resp = HTTPURLResponse(url: url, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                        return (resp, preconditionStatusWithInfo)
+                    }
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, pbStr(1, recoveredCid))
+                default:
+                    let resp = HTTPURLResponse(url: url, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, plainPreconditionStatus)
+                }
+            case "SendUserCascadeMessage":
+                let (attempt, ready) = state.recordSend()
+                if attempt == 1 || !ready {
+                    let resp = HTTPURLResponse(url: url, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                    return (resp, preconditionStatusWithInfo)
+                }
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                return (resp, pbStr(1, createdCid))
+            case "CancelCascade":
+                state.recordCancel(body: bodyText)
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                return (resp, Data())
+            default:
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: protoHeaders)!
+                return (resp, Data())
+            }
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: "offline-mac-mini",
+                hostname: "Mac Mini",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/offline-mac-mini")!,
+                isOnline: false
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyVALIDKEY0000000000000000000000000",
+            urlSession: session
+        )
+        await client.setDirectCloudEnsureEnvTiming(pollIntervalMs: 10, maxWaitMs: 600)
+
+        // Scenario A: Cold 3P project VM (STARTING -> STARTING -> CONNECTED) succeeds on StartCascade attempt 1
+        let created = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            message: "首次打开后，加载完消息还是没置底啊",
+            cloudProjectId: "proj-pocket-antigravity"
+        )
+        XCTAssertEqual(created, createdCid)
+        let snapA = state.snapshot()
+        XCTAssertEqual(snapA.ensurePolls, 3)
+        XCTAssertEqual(snapA.startBodies.count, 1, "StartCascade must only fire after EnsureEnvironment reaches CONNECTED")
+        XCTAssertTrue(snapA.ensureBodies[1].contains("ace-vm-project-01"), "Poll #2 must pass vm_id back to EnsureEnvironment")
+        XCTAssertTrue(snapA.startBodies[0].contains("ace-vm-project-01"))
+
+        // Scenario B: Standalone ("No Project") Cloud chat STILL runs EnsureEnvironment(ace = {}) until CONNECTED
+        state.reset(mode: "standalone", vmReady: false)
+        let standalone = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "",
+            message: "Quick standalone cloud question",
+            cloudProjectId: nil
+        )
+        XCTAssertEqual(standalone, standaloneCid)
+        let snapB = state.snapshot()
+        XCTAssertEqual(snapB.ensurePolls, 2)
+        XCTAssertEqual(snapB.startBodies.count, 1)
+
+        // Scenario C: Stuck STARTING VM times out cleanly with HTTP 504 + CancelCascade(ace_vm_id), NEVER hitting StartCascade
+        state.reset(mode: "never-connects", vmReady: false)
+        do {
+            _ = try await client.tryStartAndSendDirectCloudCascade(
+                workspaceUri: "cloud://venciallee/PocketAntigravity",
+                message: "Stuck VM",
+                cloudProjectId: "proj-pocket-antigravity"
+            )
+            XCTFail("Expected HTTP 504 timeout when microVM remains STARTING")
+        } catch AntigravityRPCError.httpError(let statusCode, _) {
+            XCTAssertEqual(statusCode, 504)
+        }
+        let snapC = state.snapshot()
+        XCTAssertEqual(snapC.startBodies.count, 0, "Unready STARTING VM must NEVER be sent to StartCascade")
+        XCTAssertTrue(
+            snapC.cancelBodies.contains(where: { $0.contains("ace-vm-stuck-03") }),
+            "Timed-out microVM must be cleaned up via CancelCascade(ace_vm_id)"
+        )
+
+        // Scenario D: StartCascade rejecting connected ace_vm_id with FAILED_PRECONDITION cleans up VM & self-heals without ace_vm_id
+        state.reset(mode: "precond-strip-vm", vmReady: true)
+        let recovered = try await client.tryStartAndSendDirectCloudCascade(
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            message: "Recover rejected vmId",
+            cloudProjectId: "proj-pocket-antigravity"
+        )
+        XCTAssertEqual(recovered, recoveredCid)
+        let snapD = state.snapshot()
+        XCTAssertTrue(snapD.cancelBodies.contains(where: { $0.contains("ace-vm-rejected-04") }))
+        XCTAssertFalse(snapD.startBodies.last?.contains("ace-vm-rejected-04") ?? true)
+
+        // Scenario E: Existing Cloud chat SendUserCascadeMessage hitting FAILED_PRECONDITION wakes VM via EnsureEnvironment(cascadeId) and succeeds
+        state.reset(mode: "wake-send", vmReady: false)
+        try await client.sendUserCascadeMessage(
+            cascadeId: createdCid,
+            message: "Follow-up after VM sleep",
+            modelId: "MODEL_PLACEHOLDER_M37",
+            isCloud: true
+        )
+        let snapE = state.snapshot()
+        XCTAssertEqual(snapE.sendAttempts, 2)
+        XCTAssertEqual(snapE.ensurePolls, 2)
+        XCTAssertTrue(snapE.ensureBodies.first?.contains(createdCid) ?? false)
     }
 
     @MainActor

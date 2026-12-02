@@ -2538,8 +2538,13 @@ class CoreDomainStoreTest {
                 relayApiKey = validKey,
                 startSummaryStream = false,
             )
-            for (i in 0 until 40) {
-                if (directStartBytes != null && storage.loadPendingOutbox().isEmpty()) break
+            for (i in 0 until 80) {
+                if (directStartBytes != null &&
+                    storage.loadPendingOutbox().isEmpty() &&
+                    coordinator.isCascadeActivelyStreaming(createdCloudCid)
+                ) {
+                    break
+                }
                 delay(25L)
             }
             if (directStartBytes == null) {
@@ -2845,7 +2850,7 @@ class CoreDomainStoreTest {
                         when (rpc) {
                             "ListTriggers" -> respond(pbLen(1, trigProto), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             "UpdateTrigger" -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
-                            "EnsureEnvironment" -> respond(pbLen(1, pbLen(3, pbStr(1, "vm-domain-1"))), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
+                            "EnsureEnvironment" -> respond(pbLen(1, pbLen(3, pbStr(1, "vm-domain-1")) + pbVarint(4, 2L)), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             "StartCascade" -> respond(pbStr(1, createdCid), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             else -> respond(ByteArray(0), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                         }
@@ -3635,6 +3640,7 @@ class CoreDomainStoreTest {
             assertTrue(retriedSend.dispatchedLive)
             assertEquals(cloudCid, retriedSend.resolvedCascadeId)
             coordinator.stopLiveChatStream()
+            delay(50L)
 
             // 3. Cloud pull messages (`forceSyncSteps`) fails 4 times (1 + 3 retries), surfaces `stepLoadErrorText`
             //    even though optimistic user bubble exists, makes 0 Desktop Relay calls, and manual re-pull succeeds!
