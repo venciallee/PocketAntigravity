@@ -1018,10 +1018,8 @@ fun AgentsHomeScreen(
                                 BasicTextField(
                                     value = draftText,
                                     onValueChange = { updated ->
+                                        voiceController.handleUserDraftChanged(updated)
                                         draftText = updated
-                                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                                            voiceController.clearError()
-                                        }
                                         if (updated == "/") {
                                             onOpenSlashMenu()
                                         }

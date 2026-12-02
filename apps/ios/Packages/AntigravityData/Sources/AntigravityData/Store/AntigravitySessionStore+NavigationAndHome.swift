@@ -111,6 +111,27 @@ extension AntigravitySessionStore {
         )
     }
 
+    /// Evaluates whether queued Outbox turns for `summary` (defaults to `activeSummary`) can be
+    /// replayed right now. Resolves the specific conversation's target host (Cloud vs local Desktop
+    /// instance) rather than only checking `activeHost.isOnline`, so an offline local PC behind an
+    /// online Cloud Relay never falsely displays "Queued · Retrying…" / "Send now".
+    public func canReplayQueuedMessageNow(for summary: CascadeSummary? = nil) -> Bool {
+        guard hasPairedBackend, isDeviceNetworkReachable, isLiveBackendConnected else {
+            return false
+        }
+        let resolvedSummary = summary ?? activeSummary
+        if let resolvedSummary {
+            return isSummaryHostOnline(resolvedSummary)
+        }
+        if isActiveSessionCloud {
+            return activeHost.channel == .cloudRelay || activeHost.isOnline
+        }
+        return isLocalHostOnline(
+            instanceId: selectedProject?.originInstanceUuid,
+            hostname: selectedProject?.hostName
+        )
+    }
+
     /// Returns `true` when `cascadeId` was newly created locally in this session and has not synced server steps yet.
     public func isLocallyCreatedEmptyCascade(_ cascadeId: String) -> Bool {
         locallyCreatedEmptyCascadeIds.contains(cascadeId)
@@ -568,6 +589,12 @@ extension AntigravitySessionStore {
             return true
         }
         return false
+    }
+
+    /// `true` when the active conversation is actively running model/tool execution (and NOT paused
+    /// at a waiting approval/question gate), so mid-turn Steer vs Queue composer controls apply.
+    public var isMidTurnStreamingForComposer: Bool {
+        isCascadeStreaming && pendingWaitingStep == nil
     }
 
     public var currentQuestionStep: StructuredQuestionStepItem? {

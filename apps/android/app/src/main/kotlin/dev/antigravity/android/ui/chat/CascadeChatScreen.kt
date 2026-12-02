@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -53,7 +54,9 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
@@ -66,6 +69,8 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -131,6 +136,7 @@ import dev.antigravity.shared.model.DynamicWorkflowPayload
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.McpToolCallPayload
+import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
@@ -207,6 +213,13 @@ fun CascadeChatScreen(
             coordinator.isHostOnlineForSummary(activeSummary)
         }
     }
+    val canReplayQueuedNow = remember(activeCascadeId, activeSummary, resolvedIsCloud, connectionState) {
+        coordinator.canReplayQueuedMessageNow(
+            cascadeId = activeCascadeId,
+            summary = activeSummary,
+            isCloudOverride = resolvedIsCloud,
+        )
+    }
     val effectiveHeaderHostLabel = when {
         resolvedIsCloud -> if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
         !coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline ->
@@ -233,11 +246,20 @@ fun CascadeChatScreen(
     val activePermissionPreset = settingsState.permissionPresetFor(isRemote = resolvedIsCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
+    LaunchedEffect(activeCascadeId) {
+        voiceController.stopRecording()
+    }
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
+    val isMidTurnStreaming = coordinator.isMidTurnStreamingForComposer(activeCascadeId)
+    val defaultMidTurnStrategy = settingsState.appearance.queuedMessageDeliveryStrategy
+    val defaultMidTurnIsSteer = defaultMidTurnStrategy.isSteer
     val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
         orchState.queuedMessages.filter { it.cascadeId.isEmpty() || it.cascadeId == activeCascadeId }
     }
+
+    // Automatically flush the next queued follow-up once the active turn finishes and target host is online,
+    // without touching any in-progress draft in the composer.
     LaunchedEffect(
         activeCascadeId,
         isCascadeStreaming,
@@ -248,24 +270,130 @@ fun CascadeChatScreen(
         if (coordinator.isVerificationMode) return@LaunchedEffect
         if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
         if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
-        val next = coordinator.orchestrationStore.dequeueNextFollowUp(activeCascadeId) ?: return@LaunchedEffect
-        runCatching {
-            coordinator.sendMessage(
-                cascadeId = activeCascadeId,
-                message = next.text,
-                workspaceUri = activeSummary?.workspaceUri.orEmpty(),
-                attachments = next.attachments,
-                modelId = settingsState.selectedModelId,
-                effort = settingsState.selectedEffort,
-                mode = settingsState.selectedMode,
-                agentPersona = settingsState.selectedAgentPersona,
-                isCloud = resolvedIsCloud,
-                cloudProjectId = activeSummary?.cloudProjectId,
-                permissionPreset = activePermissionPreset,
-                instanceUuidOverride = activeSummary?.originInstanceUuid,
-                isOptimisticDraft = activeCascadeId.startsWith("cascade-new-"),
-            )
+        if (activeQueuedMessages.isNotEmpty()) {
+            try {
+                coordinator.flushNextQueuedMessageIfIdle(
+                    cascadeId = activeCascadeId,
+                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                    modelId = settingsState.selectedModelId,
+                    effort = settingsState.selectedEffort,
+                    mode = settingsState.selectedMode,
+                    agentPersona = settingsState.selectedAgentPersona,
+                    isCloud = resolvedIsCloud,
+                    cloudProjectId = activeSummary?.cloudProjectId,
+                    permissionPreset = activePermissionPreset,
+                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Surfaced via chatStore.stepLoadErrorText / Durable Outbox if dispatch fails
+            }
         }
+    }
+
+    fun submitComposerDraft(strategyOverride: MessageDeliveryStrategy? = null) {
+        voiceController.stopRecording()
+        val text = chatState.draftInputText.trim()
+        val attachments = workspaceState.attachedComposerChips
+        if (text.isEmpty() && attachments.isEmpty()) return
+        when (text.lowercase()) {
+            "/btw" -> {
+                if (ENABLE_SIDE_QUESTION_BTW) {
+                    coordinator.chatStore.setDraftInputText("")
+                    onOpenSideQuestion()
+                } else {
+                    coordinator.chatStore.setDraftInputText("")
+                }
+                return
+            }
+            "/swarm" -> {
+                coordinator.chatStore.setDraftInputText("")
+                onOpenSwarmBoard()
+                return
+            }
+            "/voice" -> {
+                coordinator.chatStore.setDraftInputText("")
+                onOpenVoiceMode()
+                return
+            }
+        }
+
+        val isDraft = activeCascadeId.startsWith("cascade-new-")
+        if (isMidTurnStreaming && !isDraft) {
+            val shouldQueueMidTurn = strategyOverride == MessageDeliveryStrategy.WHEN_IDLE ||
+                (strategyOverride == null && isLiveOrPaired && defaultMidTurnStrategy == MessageDeliveryStrategy.WHEN_IDLE)
+            val shouldSteerMidTurn = strategyOverride == MessageDeliveryStrategy.NEXT_INVOCATION ||
+                (strategyOverride == null && isLiveOrPaired && defaultMidTurnStrategy == MessageDeliveryStrategy.NEXT_INVOCATION)
+            if (shouldQueueMidTurn) {
+                coordinator.enqueueFollowUpMessage(
+                    cascadeId = activeCascadeId,
+                    text = text,
+                    attachments = attachments,
+                )
+                coordinator.chatStore.setDraftInputText("")
+                coordinator.workspaceStore.clearComposerChips()
+                return
+            }
+            if (shouldSteerMidTurn) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        coordinator.steerMessage(
+                            cascadeId = activeCascadeId,
+                            message = text,
+                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                            attachments = attachments,
+                            modelId = settingsState.selectedModelId,
+                            effort = settingsState.selectedEffort,
+                            mode = settingsState.selectedMode,
+                            agentPersona = settingsState.selectedAgentPersona,
+                            isCloud = resolvedIsCloud,
+                            cloudProjectId = activeSummary?.cloudProjectId,
+                            permissionPreset = activePermissionPreset,
+                            instanceUuidOverride = activeSummary?.originInstanceUuid,
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Surfaced via chatStore.stepLoadErrorText
+                    }
+                }
+                coordinator.workspaceStore.clearComposerChips()
+                return
+            }
+        }
+
+        val resolvedStrategy = if (strategyOverride == MessageDeliveryStrategy.NEXT_INVOCATION) {
+            MessageDeliveryStrategy.NEXT_INVOCATION
+        } else {
+            MessageDeliveryStrategy.UNSPECIFIED
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                coordinator.sendMessage(
+                    cascadeId = activeCascadeId,
+                    message = text,
+                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                    attachments = attachments,
+                    modelId = settingsState.selectedModelId,
+                    effort = settingsState.selectedEffort,
+                    mode = settingsState.selectedMode,
+                    agentPersona = settingsState.selectedAgentPersona,
+                    isCloud = resolvedIsCloud,
+                    cloudProjectId = activeSummary?.cloudProjectId,
+                    permissionPreset = activePermissionPreset,
+                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                    isOptimisticDraft = isDraft,
+                    localProjectId = if (resolvedIsCloud) null else activeSummary?.localProjectId,
+                    deliveryStrategy = resolvedStrategy,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Surfaced via chatStore.stepLoadErrorText
+            }
+        }
+        coordinator.workspaceStore.clearComposerChips()
     }
 
     Scaffold(
@@ -561,7 +689,7 @@ fun CascadeChatScreen(
                     }.joinToString(" ").ifBlank { null }
                 }
 
-                // Queued Follow-Up Messages Strip (when messages were queued mid-stream)
+                // Queued Follow-Up Messages Strip (1-tap Steer / Send, tap to restore & edit, or remove)
                 if (activeQueuedMessages.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -571,40 +699,229 @@ fun CascadeChatScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         activeQueuedMessages.forEach { queued ->
-                            Row(
+                            Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.surfaceCard)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .testTag("composer-queued-row-${queued.id}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceCard,
+                                border = BorderStroke(1.dp, colors.cardBorder),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = colors.statusWaiting,
-                                    modifier = Modifier.size(14.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                coordinator.removeQueuedMessage(queued.id)
+                                                val existing = chatState.draftInputText.trim()
+                                                val merged = when {
+                                                    existing.isEmpty() -> queued.text
+                                                    queued.text.isEmpty() -> chatState.draftInputText
+                                                    else -> "${chatState.draftInputText}\n${queued.text}"
+                                                }
+                                                coordinator.chatStore.setDraftInputText(merged)
+                                                queued.attachments.forEach { chip ->
+                                                    coordinator.workspaceStore.addComposerChip(chip)
+                                                }
+                                            }
+                                            .padding(vertical = 2.dp)
+                                            .testTag("btn-edit-queued-${queued.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.History,
+                                            contentDescription = null,
+                                            tint = colors.statusWaiting,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = tr("Queued: ${queued.text}", "排队中：${queued.text}"),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                            color = colors.inkLabel,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    Surface(
+                                        onClick = {
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                try {
+                                                    coordinator.steerQueuedMessage(
+                                                        queuedId = queued.id,
+                                                        cascadeId = activeCascadeId,
+                                                        workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                                                        modelId = settingsState.selectedModelId,
+                                                        effort = settingsState.selectedEffort,
+                                                        mode = settingsState.selectedMode,
+                                                        agentPersona = settingsState.selectedAgentPersona,
+                                                        isCloud = resolvedIsCloud,
+                                                        cloudProjectId = activeSummary?.cloudProjectId,
+                                                        permissionPreset = activePermissionPreset,
+                                                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                                    )
+                                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                                    throw e
+                                                } catch (_: Throwable) {
+                                                    // Surfaced via chatStore.stepLoadErrorText
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = colors.accentPeriwinkle.copy(alpha = 0.16f),
+                                        border = BorderStroke(0.75.dp, colors.accentPeriwinkle.copy(alpha = 0.34f)),
+                                        modifier = Modifier.testTag("btn-steer-queued-${queued.id}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isCascadeStreaming) Icons.Rounded.Bolt else Icons.Rounded.ArrowUpward,
+                                                contentDescription = null,
+                                                tint = colors.accentPeriwinkle,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                text = if (isCascadeStreaming) tr("Steer", "引导") else tr("Send", "发送"),
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = colors.accentPeriwinkle,
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = { coordinator.removeQueuedMessage(queued.id) },
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .testTag("btn-remove-queued-${queued.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = tr("Remove queued message", "删除排队消息"),
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Contextual Mid-Turn Steer vs Queue Bar (appears only while actively running with a draft)
+                val hasComposerContent = chatState.draftInputText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
+                if (isMidTurnStreaming && hasComposerContent) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("composer-midturn-steer-bar"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accentPeriwinkle),
                                 )
                                 Text(
-                                    text = tr("Queued: ${queued.text}", "排队中：${queued.text}"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkReading,
+                                    text = tr("Agent running", "代理运行中"),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                    color = colors.inkSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
                                 )
-                                IconButton(
-                                    onClick = { coordinator.orchestrationStore.removeQueuedMessage(queued.id) },
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .testTag("btn-remove-queued-${queued.id}"),
+                            }
+
+                            Surface(
+                                onClick = { submitComposerDraft(MessageDeliveryStrategy.WHEN_IDLE) },
+                                shape = RoundedCornerShape(50),
+                                color = if (!defaultMidTurnIsSteer) colors.surfacePopover else colors.canvasObsidian,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier.testTag("composer-btn-queue-now"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = tr("Remove queued message", "移除排队消息"),
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(14.dp),
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = null,
+                                        tint = if (!defaultMidTurnIsSteer) colors.inkReading else colors.inkSecondary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = tr("Queue", "排队"),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = if (!defaultMidTurnIsSteer) colors.inkReading else colors.inkSecondary,
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { submitComposerDraft(MessageDeliveryStrategy.NEXT_INVOCATION) },
+                                shape = RoundedCornerShape(50),
+                                color = if (defaultMidTurnIsSteer) {
+                                    colors.accentPeriwinkle
+                                } else {
+                                    colors.accentPeriwinkle.copy(alpha = 0.16f)
+                                },
+                                border = if (defaultMidTurnIsSteer) {
+                                    null
+                                } else {
+                                    BorderStroke(0.75.dp, colors.accentPeriwinkle.copy(alpha = 0.35f))
+                                },
+                                modifier = Modifier.testTag("composer-btn-steer-now"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = if (defaultMidTurnIsSteer) colors.inkOnPrimaryCta else colors.accentPeriwinkle,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = tr("Steer", "引导"),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = if (defaultMidTurnIsSteer) colors.inkOnPrimaryCta else colors.accentPeriwinkle,
                                     )
                                 }
                             }
@@ -616,10 +933,8 @@ fun CascadeChatScreen(
                 ChatComposerCard(
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
+                        voiceController.handleUserDraftChanged(updated)
                         coordinator.chatStore.setDraftInputText(updated)
-                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                            voiceController.clearError()
-                        }
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
@@ -627,6 +942,9 @@ fun CascadeChatScreen(
                     permissionLabel = permissionLabel,
                     voiceController = voiceController,
                     voiceContextHint = voiceContextHint,
+                    isCascadeStreaming = isCascadeStreaming,
+                    isMidTurnStreaming = isMidTurnStreaming,
+                    defaultMidTurnIsSteer = defaultMidTurnIsSteer,
                     onAddContext = onOpenAddContext,
                     onOpenModelAndMode = onOpenModelAndMode,
                     onOpenPermissionsPreset = onOpenPermissionsPreset,
@@ -639,67 +957,23 @@ fun CascadeChatScreen(
                             coordinator.chatStore.setDraftInputText(updated)
                         }
                     },
-                    onSend = {
+                    onStop = {
                         voiceController.stopRecording()
-                        val text = chatState.draftInputText.trim()
-                        when (text.lowercase()) {
-                            "/btw" -> {
-                                if (ENABLE_SIDE_QUESTION_BTW) {
-                                    coordinator.chatStore.setDraftInputText("")
-                                    onOpenSideQuestion()
-                                } else {
-                                    coordinator.chatStore.setDraftInputText("")
-                                }
-                            }
-                            "/swarm" -> {
-                                coordinator.chatStore.setDraftInputText("")
-                                onOpenSwarmBoard()
-                            }
-                            "/voice" -> {
-                                coordinator.chatStore.setDraftInputText("")
-                                onOpenVoiceMode()
-                            }
-                            else -> {
-                                val attachments = workspaceState.attachedComposerChips
-                                val isDraft = activeCascadeId.startsWith("cascade-new-")
-                                if (!coordinator.isVerificationMode &&
-                                    isLiveOrPaired &&
-                                    isCascadeStreaming &&
-                                    chatState.activeSteps.isNotEmpty() &&
-                                    !isDraft
-                                ) {
-                                    coordinator.orchestrationStore.enqueueFollowUp(
-                                        text = text,
-                                        attachments = attachments,
-                                        cascadeId = activeCascadeId,
-                                    )
-                                    coordinator.chatStore.setDraftInputText("")
-                                    coordinator.workspaceStore.clearComposerChips()
-                                } else {
-                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                        runCatching {
-                                            coordinator.sendMessage(
-                                                cascadeId = activeCascadeId,
-                                                message = text,
-                                                workspaceUri = activeSummary?.workspaceUri.orEmpty(),
-                                                attachments = attachments,
-                                                modelId = settingsState.selectedModelId,
-                                                effort = settingsState.selectedEffort,
-                                                mode = settingsState.selectedMode,
-                                                agentPersona = settingsState.selectedAgentPersona,
-                                                isCloud = resolvedIsCloud,
-                                                cloudProjectId = activeSummary?.cloudProjectId,
-                                                permissionPreset = activePermissionPreset,
-                                                instanceUuidOverride = activeSummary?.originInstanceUuid,
-                                                isOptimisticDraft = isDraft,
-                                                localProjectId = if (resolvedIsCloud) null else activeSummary?.localProjectId,
-                                            )
-                                        }
-                                    }
-                                    coordinator.workspaceStore.clearComposerChips()
-                                }
+                        scope.launch {
+                            try {
+                                coordinator.cancelActiveTurn(
+                                    cascadeId = activeCascadeId,
+                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                )
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                // Best-effort cancel
                             }
                         }
+                    },
+                    onSendWithStrategy = { overrideStrategy ->
+                        submitComposerDraft(overrideStrategy)
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
@@ -1102,6 +1376,7 @@ fun CascadeChatScreen(
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
                     hiddenPrefixCount > 0,
+                    isCascadeStreaming,
                 ) {
                     var h = (lastActiveStep?.stepIndex ?: -1) * 31
                     h = h * 31 + (lastActiveStep?.plannerResponse?.response?.length ?: 0)
@@ -1110,6 +1385,7 @@ fun CascadeChatScreen(
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
+                    h = h * 31 + if (isCascadeStreaming) 1 else 0
                     h
                 }
 
@@ -1121,6 +1397,33 @@ fun CascadeChatScreen(
                                 isAutoScrollPinnedToBottom = true
                             } else if (scrolling) {
                                 isAutoScrollPinnedToBottom = false
+                            }
+                        }
+                }
+
+                LaunchedEffect(activeCascadeId, listState) {
+                    var previousViewportHeight = 0
+                    snapshotFlow { listState.layoutInfo.viewportSize.height }
+                        .distinctUntilChanged()
+                        .collect { currentHeight ->
+                            val shrank = previousViewportHeight > 0 && currentHeight in 1 until previousViewportHeight
+                            previousViewportHeight = currentHeight
+                            if (shrank &&
+                                !coordinator.isVerificationMode &&
+                                hasSettledInitialScroll &&
+                                isAutoScrollPinnedToBottom &&
+                                !listState.isScrollInProgress &&
+                                renderedItems.isNotEmpty()
+                            ) {
+                                val hasSentinel = hiddenPrefixCount > 0
+                                val lastIdx = renderedItems.lastIndex + if (hasSentinel) 1 else 0
+                                listState.scrollToItem(lastIdx)
+                                val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                                    listState.layoutInfo,
+                                )
+                                if (remainingPx in 1 until Int.MAX_VALUE) {
+                                    listState.scrollBy(remainingPx.toFloat())
+                                }
                             }
                         }
                 }
@@ -1315,7 +1618,7 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
-                                    isBackendOnline = connectionState.isConnected && connectionState.activeHost?.isOnline == true,
+                                    isBackendOnline = canReplayQueuedNow,
                                     onFlushQueuedOutbox = {
                                         scope.launch {
                                             try {
@@ -1465,6 +1768,11 @@ private fun CascadeStepItemView(
             TaskBoundaryProgressCard(taskBoundary = requireNotNull(step.taskBoundary))
         }
 
+        // 5b. Browser Subagent / URL Fetch Compact Activity Card
+        step.type == CortexStepType.BROWSER_SUBAGENT || step.type == CortexStepType.READ_URL_CONTENT -> {
+            BrowserActivityStepCard(step = step)
+        }
+
         // 6. Planner Response (Collapsible Thinking + Markdown Prose + Plan Artifact Card + Live PR Pills)
         step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER -> {
             PlannerResponseStepView(
@@ -1523,6 +1831,7 @@ private fun UserInputStepView(
                 )
                 if (step.isQueuedInOutbox) {
                     Row(
+                        modifier = Modifier.testTag("step-user-queued-badge"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1545,6 +1854,25 @@ private fun UserInputStepView(
                                     .testTag("btn-user-queued-send-now"),
                             )
                         }
+                    }
+                }
+                if (step.deliveryStrategy == MessageDeliveryStrategy.NEXT_INVOCATION && !step.isQueuedInOutbox) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.testTag("step-user-steered-badge"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = colors.accentPeriwinkle,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = tr("Steered · Next step", "已引导 · 下一步生效"),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = colors.accentPeriwinkle,
+                        )
                     }
                 }
             }
@@ -2674,8 +3002,51 @@ private fun SwarmStepCard(
 }
 
 @Composable
+private fun BrowserActivityStepCard(step: CascadeStep) {
+    val colors = LocalAntigravityColors.current
+    val fallbackLabel = if (step.type == CortexStepType.BROWSER_SUBAGENT) {
+        tr("Browser subagent activity", "浏览器子代理活动")
+    } else {
+        tr("Read web page", "读取网页")
+    }
+    val summaryText = step.plannerResponse?.response?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackLabel
+
+    AntigravitySurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("card-browser-step-${step.stepIndex}"),
+        cornerRadius = 12.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Language,
+                contentDescription = null,
+                tint = colors.accentPeriwinkle,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = if (step.type == CortexStepType.READ_URL_CONTENT) FontFamily.Monospace else FontFamily.Default,
+                ),
+                color = colors.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun McpToolStepCard(mcp: McpToolCallPayload) {
     val colors = LocalAntigravityColors.current
+    val trimmedArgs = mcp.argumentsPreview.trim()
     AntigravitySurfaceCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 16.dp,
@@ -2697,6 +3068,29 @@ private fun McpToolStepCard(mcp: McpToolCallPayload) {
                 style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
                 color = colors.inkReading,
                 modifier = Modifier.weight(1f),
+            )
+            if (!mcp.pluginName.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.accentPeriwinkle.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = mcp.pluginName.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.accentPeriwinkle,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        if (trimmedArgs.isNotEmpty() && trimmedArgs != "{}") {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = trimmedArgs,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = colors.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (!mcp.resultPreview.isNullOrBlank()) {
@@ -2770,11 +3164,15 @@ private fun ChatComposerCard(
     permissionLabel: String,
     voiceController: VoiceDictationController,
     voiceContextHint: String? = null,
+    isCascadeStreaming: Boolean = false,
+    isMidTurnStreaming: Boolean = false,
+    defaultMidTurnIsSteer: Boolean = false,
     onAddContext: () -> Unit,
     onOpenModelAndMode: () -> Unit,
     onOpenPermissionsPreset: () -> Unit,
     onOpenVoice: () -> Unit,
-    onSend: () -> Unit,
+    onStop: () -> Unit = {},
+    onSendWithStrategy: (MessageDeliveryStrategy?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -2824,7 +3222,14 @@ private fun ChatComposerCard(
             ) {
                 if (draftText.isEmpty()) {
                     Text(
-                        text = tr("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
+                        text = when {
+                            isMidTurnStreaming && defaultMidTurnIsSteer ->
+                                tr("Steer the agent or add a follow-up...", "输入引导指令或追问...")
+                            isMidTurnStreaming ->
+                                tr("Queue a follow-up or steer...", "输入排队追问或点击引导...")
+                            else ->
+                                tr("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作")
+                        },
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                         color = colors.inkMuted,
                     )
@@ -2967,20 +3372,105 @@ private fun ChatComposerCard(
                 }
 
                 val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
-                Surface(
-                    onClick = onSend,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("composer-btn-send"),
-                    shape = CircleShape,
-                    color = if (hasContent) colors.accentPeriwinkle else Color(0xFF2E2E35),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+                val showStopAction = !hasContent && isCascadeStreaming
+                val showSteerPrimaryIcon = hasContent && isMidTurnStreaming && defaultMidTurnIsSteer
+                var sendStrategyMenuExpanded by remember { mutableStateOf(false) }
+
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    hasContent -> colors.accentPeriwinkle
+                                    showStopAction -> colors.pillActiveBackground
+                                    else -> Color(0xFF2E2E35)
+                                },
+                            )
+                            .combinedClickable(
+                                enabled = hasContent || showStopAction,
+                                onClick = {
+                                    if (showStopAction) {
+                                        onStop()
+                                    } else if (hasContent) {
+                                        onSendWithStrategy(null)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (hasContent && isMidTurnStreaming) {
+                                        sendStrategyMenuExpanded = true
+                                    }
+                                },
+                            )
+                            .testTag(if (showStopAction) "composer-btn-stop" else "composer-btn-send"),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = tr("Send message", "发送消息"),
-                            tint = if (hasContent) colors.inkOnPrimaryCta else colors.inkSecondary,
-                            modifier = Modifier.size(19.dp),
+                            imageVector = when {
+                                showStopAction -> Icons.Rounded.Stop
+                                showSteerPrimaryIcon -> Icons.Rounded.Bolt
+                                else -> Icons.AutoMirrored.Rounded.ArrowForward
+                            },
+                            contentDescription = when {
+                                showStopAction -> tr("Stop response", "停止回复")
+                                showSteerPrimaryIcon -> tr("Steer agent at next step", "下一步立即引导代理")
+                                isMidTurnStreaming && hasContent -> tr("Queue follow-up message", "排队等待当前轮结束发送")
+                                else -> tr("Send message", "发送消息")
+                            },
+                            tint = when {
+                                hasContent -> colors.inkOnPrimaryCta
+                                showStopAction -> colors.pillActiveForeground
+                                else -> colors.inkSecondary
+                            },
+                            modifier = Modifier.size(if (showStopAction) 17.dp else 19.dp),
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = sendStrategyMenuExpanded,
+                        onDismissRequest = { sendStrategyMenuExpanded = false },
+                        containerColor = colors.surfacePopover,
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tr("Steer at next step", "下一步立即引导 (Steer)"),
+                                    color = colors.inkReading,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = colors.accentPeriwinkle,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                sendStrategyMenuExpanded = false
+                                onSendWithStrategy(MessageDeliveryStrategy.NEXT_INVOCATION)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = tr("Queue after current turn", "排队等待本轮结束"),
+                                    color = colors.inkReading,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                sendStrategyMenuExpanded = false
+                                onSendWithStrategy(MessageDeliveryStrategy.WHEN_IDLE)
+                            },
                         )
                     }
                 }

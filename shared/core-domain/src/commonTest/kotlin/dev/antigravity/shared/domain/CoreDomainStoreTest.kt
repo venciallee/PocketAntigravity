@@ -3912,6 +3912,143 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun midTurnSteerDispatchesNextInvocationPreservesDraftAndPreventsFlicker() = runTest {
+        withContext(Dispatchers.Default) {
+            val capturedBodies = mutableListOf<String>()
+            val cid = "cas-steer-live"
+            val engine = MockEngine { request ->
+                val url = request.url.toString()
+                when {
+                    url.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    url.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    url.endsWith("/SendUserCascadeMessage") -> {
+                        capturedBodies.add(request.body.toByteArray().decodeToString())
+                        respond(
+                            content = """{"ok":true}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    else -> respond(
+                        content = """{}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayKey,
+                        tlsConfig = tls,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "https://127.0.0.1:43210",
+                csrfToken = "csrf-steer",
+                startSummaryStream = false,
+            )
+            coordinator.chatStore.setActiveCascade(cid)
+            coordinator.chatStore.injectDebugSteps(
+                listOf(
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 0,
+                        type = CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Run all tests",
+                    ),
+                    CascadeStep(
+                        cascadeId = cid,
+                        stepIndex = 1,
+                        type = CortexStepType.RUN_COMMAND,
+                        status = CortexStepStatus.IN_PROGRESS,
+                    ),
+                ),
+            )
+            assertTrue(coordinator.isMidTurnStreamingForComposer(cid))
+
+            // 1. Queue a follow-up, type a different draft, then Steer the queued item -> draft MUST be preserved!
+            val queued = coordinator.enqueueFollowUpMessage(cid, "Skip integration tests")
+            assertNotNull(queued)
+            coordinator.chatStore.setDraftInputText("Still typing another note")
+            val outcome = coordinator.steerQueuedMessage(queuedId = queued.id, cascadeId = cid)
+            assertNotNull(outcome)
+            assertTrue(outcome.dispatchedLive)
+            assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+            assertEquals("Still typing another note", coordinator.chatState.value.draftInputText)
+            assertEquals(1, capturedBodies.size)
+            assertTrue(capturedBodies[0].contains("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"))
+
+            // 2. Optimistic steered step MUST NOT vanish when an intermediate tool-progress update arrives
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = cid,
+                steps = listOf(
+                    CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Run all tests"),
+                    CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.IN_PROGRESS),
+                ),
+            )
+            val afterMidPoll = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
+            assertTrue(
+                afterMidPoll.any {
+                    it.type == CortexStepType.USER_INPUT &&
+                        it.userInput == "Skip integration tests" &&
+                        it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
+                },
+                "Optimistic steered bubble must stay visible while active tool finishes",
+            )
+
+            // 3. Once the server materializes the user step, deliveryStrategy tag transfers cleanly without duplicates
+            coordinator.chatStore.applyLiveSteps(
+                cascadeId = cid,
+                steps = listOf(
+                    CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Run all tests"),
+                    CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.RUN_COMMAND, status = CortexStepStatus.DONE),
+                    CascadeStep(cascadeId = cid, stepIndex = 2, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Skip integration tests"),
+                ),
+            )
+            val afterServerStep = coordinator.chatState.value.stepsByCascadeId[cid].orEmpty()
+            val matchingUserSteps = afterServerStep.filter { it.userInput == "Skip integration tests" }
+            assertEquals(1, matchingUserSteps.size, "Server-materialized steer step must deduplicate cleanly")
+            assertEquals(
+                dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+                matchingUserSteps.single().deliveryStrategy,
+            )
+
+            // 4. Resilient enum decoding
+            assertEquals(
+                dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+                dev.antigravity.shared.model.MessageDeliveryStrategy.fromRawOrWire("send-immediately"),
+            )
+            assertEquals(
+                dev.antigravity.shared.model.MessageDeliveryStrategy.UNSPECIFIED,
+                dev.antigravity.shared.model.MessageDeliveryStrategy.fromRawOrWire("FUTURE_STRATEGY_V9"),
+            )
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testIdleChatStreamWatchdogCatchesUpPcInitiatedTurnsAndForegroundResumesLiveStream() = runTest {
         withContext(Dispatchers.Default) {
             val cid = "cid-pc-continued-turn"
@@ -4226,6 +4363,105 @@ class CoreDomainStoreTest {
         assertEquals("Conversations", localSummary.projectSlug)
         assertEquals("cloud:Conversations", cloudSummary.projectSlug)
         assertEquals(null, cloudSummary.cloudProjectId)
+    }
+
+    @Test
+    fun testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() = runTest {
+        val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
+        val offlineHostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val validKey = "AI" + "zaSyQUEUEDHOST00000000000000000000000"
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/ListInstances") -> respond(
+                    content = """[[["$onlineHostUuid",["MacBook Pro","2.36.0",true],1,[1740000000,0]],["$offlineHostUuid",["fvtj1w3x2h-pc","2.36.0",true],2,[1740000000,0]]],5]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+                else -> respond(
+                    content = """[["e30=",[["content-type","application/json"]]],null]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+            }
+        }
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = InMemoryPreferencesStore(),
+            projectionStorage = InMemoryProjectionStorage(),
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+            clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                AntigravityKmpRpcClient(
+                    host = host,
+                    csrfToken = csrf,
+                    sessionCookie = cookie,
+                    authUser = authUser,
+                    resolvedInstanceUuid = resolvedUuid,
+                    relayApiKey = relayKey,
+                    tlsConfig = tls,
+                    httpClientOverride = HttpClient(engine),
+                )
+            },
+        )
+        coordinator.connectCloudRelay(
+            relayUrlString = "https://antigravity.google.com/r/$onlineHostUuid",
+            sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey = validKey,
+            startSummaryStream = false,
+        )
+        assertTrue(coordinator.connectionState.value.isConnected)
+        assertTrue(coordinator.connectionState.value.activeHost?.isOnline == true)
+
+        val offlineSummary = CascadeSummary(
+            cascadeId = "cas-offline-pc",
+            title = "Offline PC Task",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = false,
+            originInstanceUuid = offlineHostUuid,
+            originHostName = "fvtj1w3x2h-pc",
+        )
+        val onlineSummary = CascadeSummary(
+            cascadeId = "cas-online-mac",
+            title = "Online Mac Task",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = false,
+            originInstanceUuid = onlineHostUuid,
+            originHostName = "MacBook Pro",
+        )
+        val cloudSummary = CascadeSummary(
+            cascadeId = "cas-cloud-task",
+            title = "Cloud Task",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "cloud://venciallee/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = true,
+            originInstanceUuid = "cloud:aicode",
+            originHostName = "Antigravity",
+        )
+        coordinator.conversationSyncStore.upsertSummary(offlineSummary)
+        coordinator.conversationSyncStore.upsertSummary(onlineSummary)
+        coordinator.conversationSyncStore.upsertSummary(cloudSummary)
+
+        assertFalse(
+            coordinator.canReplayQueuedMessageNow(cascadeId = offlineSummary.cascadeId, summary = offlineSummary),
+            "Offline local host behind online Cloud Relay must NOT show Retrying / Send now",
+        )
+        assertTrue(
+            coordinator.canReplayQueuedMessageNow(cascadeId = onlineSummary.cascadeId, summary = onlineSummary),
+            "Online local host may show Retrying / Send now for queued turns",
+        )
+        assertTrue(
+            coordinator.canReplayQueuedMessageNow(cascadeId = cloudSummary.cascadeId, summary = cloudSummary),
+            "Cloud conversation on online Cloud Relay may show Retrying / Send now",
+        )
+        coordinator.close()
     }
 }
 

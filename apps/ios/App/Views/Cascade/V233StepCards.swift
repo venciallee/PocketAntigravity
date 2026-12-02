@@ -159,8 +159,9 @@ internal struct McpToolStepCardView: View {
                         .background(AntigravityTheme.accentPeriwinkle.opacity(0.14), in: Capsule())
                 }
             }
-            if !mcp.argumentsPreview.isEmpty {
-                Text(mcp.argumentsPreview)
+            let trimmedArgs = mcp.argumentsPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedArgs.isEmpty && trimmedArgs != "{}" {
+                Text(trimmedArgs)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
                     .lineLimit(2)

@@ -317,7 +317,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
             permissionPreset: permissionPreset,
             instanceUuidOverride: instanceUuidOverride,
             isOptimisticDraft: isOptimisticDraft,
-            localProjectId: nil
+            localProjectId: nil,
+            deliveryStrategy: .unspecified
         )
     }
 
@@ -335,13 +336,15 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         permissionPreset: AntigravityData.AgentPermissionPreset?,
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool,
-        localProjectId: String?
+        localProjectId: String?,
+        deliveryStrategy: AntigravityData.MessageDeliveryStrategy
     ) async throws -> AntigravityData.KmpSendMessageResult {
         do {
             let kmpAttachments = attachments.map(KmpModelConverters.toKmpAttachment)
             let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
             let kmpMode = KmpBridgeHelpers.shared.executionModeFromIsPlanning(isPlanning: mode == .planning)
             let kmpPreset = KmpBridgeHelpers.shared.permissionPresetFromRaw(rawValue: permissionPreset?.rawValue)
+            let kmpDelivery = KmpBridgeHelpers.shared.messageDeliveryStrategyFromRaw(rawValue: deliveryStrategy.protoWireName)
 
             let outcome = try await coordinator.sendMessage(
                 cascadeId: cascadeId,
@@ -357,7 +360,9 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 permissionPreset: kmpPreset,
                 instanceUuidOverride: instanceUuidOverride,
                 isOptimisticDraft: isOptimisticDraft,
-                localProjectId: localProjectId
+                localProjectId: localProjectId,
+                deliveryStrategy: kmpDelivery,
+                preserveDraftInput: false
             )
             return AntigravityData.KmpSendMessageResult(
                 resolvedCascadeId: outcome.resolvedCascadeId,

@@ -904,6 +904,55 @@ public object JsonStepAndSummaryDecoder {
             }
         }
 
+        if (plannerPayload == null) {
+            val genImg = obj.obj("generateImage")
+            val readUrl = obj.obj("readUrlContent")
+            val browser = obj.obj("browserSubagent")
+            val executeUrl = obj.obj("executeUrl") ?: obj.obj("browserAction")
+            when {
+                genImg != null -> {
+                    val imgPath = nonEmpty(genImg.str("imagePath"))
+                        ?: nonEmpty(genImg.str("outputPath"))
+                        ?: nonEmpty(genImg.str("savedPath"))
+                        ?: nonEmpty(genImg.str("artifactUri"))
+                    val prompt = nonEmpty(genImg.str("prompt")) ?: "Generated image"
+                    if (imgPath != null) {
+                        val fileUri = if (imgPath.contains("://")) imgPath else "file://$imgPath"
+                        plannerPayload = PlannerResponsePayload(
+                            response = "![$prompt]($fileUri)",
+                            referencedFiles = listOf(fileUri),
+                        )
+                        stepType = CortexStepType.GENERATE_IMAGE
+                    }
+                }
+                readUrl != null -> {
+                    val targetUrl = nonEmpty(readUrl.str("url")) ?: nonEmpty(readUrl.str("uri"))
+                    if (targetUrl != null) {
+                        plannerPayload = PlannerResponsePayload(response = targetUrl)
+                        stepType = CortexStepType.READ_URL_CONTENT
+                    }
+                }
+                browser != null -> {
+                    val taskSummary = nonEmpty(browser.str("taskName"))
+                        ?: nonEmpty(browser.str("task"))
+                        ?: "Browser automation task"
+                    plannerPayload = PlannerResponsePayload(response = taskSummary)
+                    stepType = CortexStepType.BROWSER_SUBAGENT
+                }
+                executeUrl != null -> {
+                    val target = nonEmpty(executeUrl.str("domain"))
+                        ?: nonEmpty(executeUrl.str("url"))
+                        ?: nonEmpty(executeUrl.str("target"))
+                    val action = nonEmpty(executeUrl.str("action")) ?: "execute_url"
+                    val summary = listOfNotNull(action, target).distinct().joinToString(" · ")
+                    if (summary.isNotEmpty()) {
+                        plannerPayload = PlannerResponsePayload(response = summary)
+                        stepType = CortexStepType.BROWSER_SUBAGENT
+                    }
+                }
+            }
+        }
+
         var taskBoundaryPayload: TaskBoundaryPayload? = null
         obj.obj("taskBoundary")?.let { tb ->
             taskBoundaryPayload = TaskBoundaryPayload(
@@ -1416,6 +1465,9 @@ public object JsonStepAndSummaryDecoder {
             raw.contains("LIST_DIR") -> CortexStepType.LIST_DIRECTORY
             raw.contains("SEARCH") || raw.contains("GREP") || raw.contains("FIND") -> CortexStepType.SEARCH
             raw.contains("TASK_BOUNDARY") -> CortexStepType.TASK_BOUNDARY
+            raw.contains("READ_URL_CONTENT") -> CortexStepType.READ_URL_CONTENT
+            raw.contains("BROWSER_SUBAGENT") || raw.contains("BROWSER_") || raw.contains("EXECUTE_URL") ->
+                CortexStepType.BROWSER_SUBAGENT
             raw.contains("SUBAGENT") -> CortexStepType.SUBAGENT_INVOCATION
             raw.contains("DYNAMIC_WORKFLOW") -> CortexStepType.DYNAMIC_WORKFLOW
             raw.contains("SWARM") -> CortexStepType.SWARM_BOARD

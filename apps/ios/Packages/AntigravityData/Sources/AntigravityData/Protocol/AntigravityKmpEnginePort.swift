@@ -239,7 +239,8 @@ public protocol AntigravityKmpEnginePort: Sendable {
         permissionPreset: AgentPermissionPreset?,
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool,
-        localProjectId: String?
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy
     ) async throws -> KmpSendMessageResult
 
     func resolveWaitingInteraction(
@@ -298,6 +299,77 @@ public extension AntigravityKmpEnginePort {
         forceRefresh: Bool
     ) async -> [GitHubPullRequestInfo] { [] }
     func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult {
+        _ = localProjectId
+        _ = deliveryStrategy
+        return try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil,
+            deliveryStrategy: deliveryStrategy
+        )
+    }
 
     func probeHostReachability(
         allowCrossHostFallback: Bool,
@@ -391,7 +463,9 @@ public extension AntigravityKmpEnginePort {
             cloudProjectId: cloudProjectId,
             permissionPreset: permissionPreset,
             instanceUuidOverride: instanceUuidOverride,
-            isOptimisticDraft: isOptimisticDraft
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: localProjectId,
+            deliveryStrategy: .unspecified
         )
     }
 

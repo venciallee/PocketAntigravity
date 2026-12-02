@@ -24,6 +24,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var permissionPresetRaw: String?
     public var instanceUuidOverride: String?
     public var isOptimisticDraft: Bool
+    public var deliveryStrategy: MessageDeliveryStrategy
 
     public init(
         id: UUID = UUID(),
@@ -38,7 +39,8 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         localProjectId: String? = nil,
         permissionPresetRaw: String? = nil,
         instanceUuidOverride: String? = nil,
-        isOptimisticDraft: Bool = false
+        isOptimisticDraft: Bool = false,
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified
     ) {
         self.id = id
         self.cascadeId = cascadeId
@@ -53,12 +55,13 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.permissionPresetRaw = permissionPresetRaw
         self.instanceUuidOverride = instanceUuidOverride
         self.isOptimisticDraft = isOptimisticDraft
+        self.deliveryStrategy = deliveryStrategy
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, cascadeId, kind, messageText, createdAt
         case attachments, workspaceUri, isCloud, cloudProjectId, localProjectId
-        case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft
+        case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft, deliveryStrategy
     }
 
     public init(from decoder: Decoder) throws {
@@ -76,6 +79,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.permissionPresetRaw = try c.decodeIfPresent(String.self, forKey: .permissionPresetRaw)
         self.instanceUuidOverride = try c.decodeIfPresent(String.self, forKey: .instanceUuidOverride)
         self.isOptimisticDraft = try c.decodeIfPresent(Bool.self, forKey: .isOptimisticDraft) ?? false
+        self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
     }
 }
 
@@ -342,8 +346,9 @@ public actor LocalProjectionStore {
               let decoded = try? JSONDecoder().decode([CascadeStep].self, from: data) else {
             return []
         }
-        cachedStepsByCascade[cascadeId] = decoded
-        return decoded
+        let sanitized = decoded.map { $0.sanitizingLegacyCorruptedMcpStep() }
+        cachedStepsByCascade[cascadeId] = sanitized
+        return sanitized
     }
 
     public func saveProjectedSteps(_ steps: [CascadeStep], for cascadeId: String) {
