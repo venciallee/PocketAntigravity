@@ -124,7 +124,8 @@ public struct CascadeChatViewController: View {
     }
 
     /// Tracks only the tail of the conversation (last step index, streaming lengths, status, waiting gate,
-    /// and final display item ID) so backfilling older pages at the top never triggers bogus scroll jumps.
+    /// active streaming flag, and final display item ID) so backfilling older pages at the top
+    /// never triggers bogus scroll jumps.
     private var streamingFollowSignature: Int {
         let lastStep = store.activeSteps.last
         let lastStepIdx = lastStep?.stepIndex ?? -1
@@ -299,7 +300,7 @@ public struct CascadeChatViewController: View {
 
         autoScrollSettleTask?.cancel()
         autoScrollSettleTask = Task { @MainActor in
-            let settleDelaysMs = shouldAnimateLive ? [80, 200, 400, 700] : [20, 80]
+            let settleDelaysMs = shouldAnimateLive ? [240, 180] : [20, 80]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
@@ -310,9 +311,7 @@ public struct CascadeChatViewController: View {
                 } else {
                     guard store.isAutoScrollPinnedToBottom else { return }
                 }
-                if (forceSettle && idx == 0) || isContentOccludedBelowComposer {
-                    scrollAnchor(animate: animated && forceSettle && idx == 0, duration: 0.16)
-                }
+                scrollAnchor(animate: animated && idx == 0, duration: 0.16)
             }
         }
     }
@@ -386,7 +385,11 @@ public struct CascadeChatViewController: View {
                                                 Group {
                                                     switch item {
                                                     case .single(let step):
-                                                        CascadeStepCellView(store: store, step: step)
+                                                        CascadeStepCellView(
+                                                            store: store,
+                                                            step: step,
+                                                            isTargetHostOnline: store.isLiveBackendConnected && store.isDeviceNetworkReachable && isActiveSessionHostOnline
+                                                        )
                                                             .contextMenu {
                                                                 if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
                                                                     Button {
@@ -413,27 +416,13 @@ public struct CascadeChatViewController: View {
                                             }
 
                                             if store.isCascadeStreaming {
-                                                HStack(spacing: 10) {
-                                                    AntigravityFourDotLoadingView(
-                                                        isAnimated: shouldAnimateLive,
-                                                        dotSize: 4.5,
-                                                        spacing: 3.5,
-                                                        tint: AntigravityTheme.accentPeriwinkle
-                                                    )
-                                                    Text(lang.t("Agent is thinking and executing steps...", "Agent 正在思考并执行步骤..."))
-                                                        .font(.system(size: 13.5, weight: .medium))
-                                                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                                                    Spacer()
-                                                }
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 10)
-                                                .background(AntigravityTheme.surfaceCard)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                                AntigravityWorkingIndicatorView(
+                                                    title: lang.t("Working", "处理中"),
+                                                    isAnimated: shouldAnimateLive
                                                 )
-                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                                .accessibilityIdentifier("chat-inline-four-dot-loading")
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 6)
+                                                .accessibilityIdentifier("chat-inline-working-indicator")
                                             }
                                         }
 
@@ -460,6 +449,22 @@ public struct CascadeChatViewController: View {
                             isUserScrolling: $isUserScrolling
                         ) { isPinned in
                             store.isAutoScrollPinnedToBottom = isPinned
+                        }
+                        .onScrollGeometryChange(for: Int.self) { geometry in
+                            Int(geometry.containerSize.height.rounded())
+                        } action: { oldHeight, newHeight in
+                            guard !isStaticESDDFixtureView,
+                                  oldHeight > 0,
+                                  newHeight > 0,
+                                  newHeight < oldHeight,
+                                  hasSettledInitialScroll,
+                                  !isUserScrolling,
+                                  store.isAutoScrollPinnedToBottom else { return }
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                            }
                         }
                         .onAppear {
                             if isStaticESDDFixtureView {
@@ -513,8 +518,22 @@ public struct CascadeChatViewController: View {
                                 autoScrollSettleTask = nil
                             }
                         }
+                        .onDisappear {
+                            autoScrollSettleTask?.cancel()
+                            autoScrollSettleTask = nil
+                        }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                             if wasStreaming && !nowStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .onChange(of: store.isLiveBackendConnected) { _, connected in
+                            if connected && !store.isCascadeStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .onAppear {
+                            if !store.isCascadeStreaming {
                                 store.flushNextQueuedMessageIfIdle()
                             }
                         }
@@ -544,6 +563,8 @@ public struct CascadeChatViewController: View {
                 ) {
                     olderMessagesLoadTask?.cancel()
                     olderMessagesLoadTask = nil
+                    autoScrollSettleTask?.cancel()
+                    autoScrollSettleTask = nil
                     isLoadingOlderMessages = false
                     store.isAutoScrollPinnedToBottom = true
                 }
@@ -628,11 +649,19 @@ public struct CascadeChatViewController: View {
         }
         .onChange(of: store.isLiveBackendConnected) { _, nowConnected in
             if nowConnected && !store.activeCascadeId.isEmpty
-                && (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
                 && !store.isUnsentLocalNewConversation(store.activeCascadeId)
-                && !store.isBrandNewEmptyCascade(store.activeCascadeId)
-                && !store.hasActiveStepSync(for: store.activeCascadeId) {
-                store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: false)
+                && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
+                store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                store.flushNextQueuedMessageIfIdle()
+            }
+        }
+        .onChange(of: isActiveSessionHostOnline) { wasOnline, nowOnline in
+            if !wasOnline && nowOnline && !store.activeCascadeId.isEmpty {
+                if !store.isUnsentLocalNewConversation(store.activeCascadeId)
+                    && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
+                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                }
+                store.flushNextQueuedMessageIfIdle()
             }
         }
         .onChange(of: store.activeCascadeId) { _, newCid in
@@ -672,6 +701,9 @@ public struct CascadeChatViewController: View {
                         forceRefresh: false
                     )
                 }
+            }
+            if !store.isCascadeStreaming && isActiveSessionHostOnline {
+                store.flushNextQueuedMessageIfIdle()
             }
         }
         .onDisappear {
@@ -1132,11 +1164,26 @@ public struct CascadeChatViewController: View {
                         .accessibilityIdentifier("chat-nav-title")
                 }
 
-                Text(subtitleLine)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if store.hasPairedBackend && !isActiveSessionHostOnline {
+                    Button {
+                        triggerRetryOrReconnect()
+                    } label: {
+                        Text(subtitleLine)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Reconnect to host", "重新连接主机"))
+                    .accessibilityIdentifier("btn-chat-header-reconnect")
+                } else {
+                    Text(subtitleLine)
+                        .font(.system(size: 12))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
 
             Spacer(minLength: 4)
@@ -1197,7 +1244,7 @@ public struct CascadeChatViewController: View {
                     Label(lang.t("Permissions", "权限设置"), systemImage: "shield.lefthalf.filled")
                 }
                 Button(lang.t("Refresh Trajectory Steps", "刷新执行轨迹")) {
-                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                    triggerRetryOrReconnect()
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -1331,7 +1378,7 @@ public struct CascadeChatViewController: View {
             } label: {
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(AntigravityTheme.inkReading)
+                        .fill(AntigravityTheme.composerStopIcon)
                         .frame(width: 9, height: 9)
                     Text(lang.t("Stop", "停止"))
                         .font(.system(size: 13, weight: .semibold))

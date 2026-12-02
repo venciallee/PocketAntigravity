@@ -465,26 +465,42 @@ extension AntigravitySessionStore {
         }
 
         var newNameByUuid: [String: String] = [:]
+        var reachableReplacementByOfflineUuid: [String: RelayInstanceInfo] = [:]
+        let reachableRelays = relayInstances.filter(\.status.isReachable)
         for inst in relayInstances {
             newNameByUuid[inst.uuid] = inst.name
+            if !inst.status.isReachable {
+                let instNameLower = inst.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let replacement = reachableRelays.first(where: {
+                    $0.uuid != inst.uuid
+                        && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != instNameLower
+                        && $0.sameHostFamily(as: inst.name)
+                }) {
+                    reachableReplacementByOfflineUuid[inst.uuid] = replacement
+                }
+            }
         }
         newNameByUuid[activeHost.instanceId] = activeHost.hostname
 
+        let prevInstInList = relayInstances.first(where: { $0.uuid == previousActiveId })
         let activeUuidRotated = previousActiveId != activeHost.instanceId
             && previousActiveId != "unpaired"
             && previousActiveId != "auto"
             && !previousActiveId.isEmpty
-            && newNameByUuid[previousActiveId] == nil
+            && (prevInstInList == nil || (!prevInstInList!.status.isReachable && activeHost.isOnline && (prevInstInList!.name == activeHost.hostname || prevInstInList!.sameHostFamily(as: activeHost.hostname))))
         let activeNameChanged = previousActiveHostname != activeHost.hostname
         let previousNameStillPresent = newNameByUuid.values.contains(previousActiveHostname)
 
         for idx in workspaces.indices where !workspaces[idx].isCloud {
             if let u = workspaces[idx].originInstanceUuid {
-                if let freshName = newNameByUuid[u] {
-                    workspaces[idx].originHostName = freshName
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    workspaces[idx].originInstanceUuid = replacement.uuid
+                    workspaces[idx].originHostName = replacement.name
                 } else if activeUuidRotated && u == previousActiveId {
                     workspaces[idx].originInstanceUuid = activeHost.instanceId
                     workspaces[idx].originHostName = activeHost.hostname
+                } else if let freshName = newNameByUuid[u] {
+                    workspaces[idx].originHostName = freshName
                 }
             } else if activeNameChanged && !previousNameStillPresent && workspaces[idx].originHostName == previousActiveHostname {
                 workspaces[idx].originHostName = activeHost.hostname
@@ -494,15 +510,19 @@ extension AntigravitySessionStore {
         var summariesChanged = false
         for idx in summaries.indices where !summaries[idx].isCloud {
             if let u = summaries[idx].originInstanceUuid {
-                if let freshName = newNameByUuid[u] {
-                    if summaries[idx].originHostName != freshName {
-                        summaries[idx].originHostName = freshName
-                        summariesChanged = true
-                    }
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    summaries[idx].originInstanceUuid = replacement.uuid
+                    summaries[idx].originHostName = replacement.name
+                    summariesChanged = true
                 } else if activeUuidRotated && u == previousActiveId {
                     summaries[idx].originInstanceUuid = activeHost.instanceId
                     summaries[idx].originHostName = activeHost.hostname
                     summariesChanged = true
+                } else if let freshName = newNameByUuid[u] {
+                    if summaries[idx].originHostName != freshName {
+                        summaries[idx].originHostName = freshName
+                        summariesChanged = true
+                    }
                 }
             } else if activeNameChanged && !previousNameStillPresent && summaries[idx].originHostName == previousActiveHostname {
                 summaries[idx].originHostName = activeHost.hostname
@@ -513,14 +533,13 @@ extension AntigravitySessionStore {
         var projectsChanged = false
         for idx in projects.indices where projects[idx].runtime != .cloud {
             if let u = projects[idx].originInstanceUuid {
-                if let freshName = newNameByUuid[u] {
-                    if projects[idx].hostName != freshName {
-                        projects[idx].hostName = freshName
-                        if projects[idx].isNoProject {
-                            projects[idx].pathDisplay = "Unassigned · \(freshName)"
-                        }
-                        projectsChanged = true
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    projects[idx].originInstanceUuid = replacement.uuid
+                    projects[idx].hostName = replacement.name
+                    if projects[idx].isNoProject {
+                        projects[idx].pathDisplay = "Unassigned · \(replacement.name)"
                     }
+                    projectsChanged = true
                 } else if activeUuidRotated && u == previousActiveId {
                     projects[idx].originInstanceUuid = activeHost.instanceId
                     projects[idx].hostName = activeHost.hostname
@@ -528,6 +547,14 @@ extension AntigravitySessionStore {
                         projects[idx].pathDisplay = "Unassigned · \(activeHost.hostname)"
                     }
                     projectsChanged = true
+                } else if let freshName = newNameByUuid[u] {
+                    if projects[idx].hostName != freshName {
+                        projects[idx].hostName = freshName
+                        if projects[idx].isNoProject {
+                            projects[idx].pathDisplay = "Unassigned · \(freshName)"
+                        }
+                        projectsChanged = true
+                    }
                 }
             } else if activeNameChanged && !previousNameStillPresent && projects[idx].hostName == previousActiveHostname {
                 projects[idx].hostName = activeHost.hostname
@@ -884,8 +911,17 @@ extension AntigravitySessionStore {
                         merged.isCloud = true
                         merged.originHostName = "Antigravity"
                     }
-                    merged.isPinned = existing.isPinned || decoded.isPinned
-                    merged.isArchived = existing.isArchived || decoded.isArchived
+                    merged.isPinned = resolveMergedPinState(
+                        cascadeId: cid,
+                        existingPinned: existing.isPinned,
+                        incoming: decoded,
+                        now: now
+                    )
+                    merged.isArchived = resolveMergedArchiveState(
+                        existingArchived: existing.isArchived,
+                        incoming: decoded
+                    )
+                    merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || decoded.hasAuthoritativeAnnotations
                     merged.stepCount = max(prevStepCount, decoded.stepCount)
                     merged.currentStepIndex = max(1, merged.stepCount)
                     merged.totalSteps = max(1, merged.stepCount)
@@ -1144,21 +1180,67 @@ extension AntigravitySessionStore {
         incoming: [CascadeStep]
     ) -> [CascadeStep] {
         guard !incoming.isEmpty else { return existing }
-        guard !existing.isEmpty,
-              let firstIncomingIdx = incoming.first?.stepIndex,
-              let firstExistingIdx = existing.first?.stepIndex,
-              firstIncomingIdx > 0,
-              firstExistingIdx < firstIncomingIdx else {
-            return incoming
+        let baseMerged: [CascadeStep] = {
+            guard !existing.isEmpty,
+                  let firstIncomingIdx = incoming.first?.stepIndex,
+                  let firstExistingIdx = existing.first?.stepIndex,
+                  firstIncomingIdx > 0,
+                  firstExistingIdx < firstIncomingIdx else {
+                return incoming
+            }
+            var byIdx = Dictionary(
+                existing.filter { $0.stepIndex < firstIncomingIdx }.map { ($0.stepIndex, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            for step in incoming {
+                byIdx[step.stepIndex] = step
+            }
+            return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
+        }()
+
+        let steeredExisting = existing.filter {
+            $0.type == .userInput
+                && $0.deliveryStrategy == .nextInvocation
+                && !($0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         }
-        var byIdx = Dictionary(
-            existing.filter { $0.stepIndex < firstIncomingIdx }.map { ($0.stepIndex, $0) },
-            uniquingKeysWith: { _, latest in latest }
+        guard !steeredExisting.isEmpty else { return baseMerged }
+
+        let steeredTexts = Set(
+            steeredExisting.compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
         )
-        for step in incoming {
-            byIdx[step.stepIndex] = step
+        let tagged: [CascadeStep] = baseMerged.map { step in
+            guard step.type == .userInput,
+                  step.deliveryStrategy == .unspecified,
+                  let text = step.userInput?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  steeredTexts.contains(text) else {
+                return step
+            }
+            var copy = step
+            copy.deliveryStrategy = .nextInvocation
+            return copy
         }
-        return byIdx.values.sorted { $0.stepIndex < $1.stepIndex }
+
+        let now = Date()
+        let taggedUserTexts = Set(
+            tagged
+                .filter { $0.type == .userInput }
+                .compactMap { $0.userInput?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        )
+        let missingRecentSteers = steeredExisting.filter { localSteer in
+            let clean = (localSteer.userInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let age = now.timeIntervalSince(localSteer.createdAt)
+            return !clean.isEmpty && !taggedUserTexts.contains(clean) && age >= 0 && age <= 90.0
+        }
+        guard !missingRecentSteers.isEmpty else { return tagged }
+        var tailIdx = (tagged.map(\.stepIndex).max() ?? -1) + 1
+        var result = tagged
+        for steerStep in missingRecentSteers {
+            var adjusted = steerStep
+            adjusted.stepIndex = tailIdx
+            tailIdx += 1
+            result.append(adjusted)
+        }
+        return result
     }
 
     internal func isIdleCachedTrajectoryFresh(
@@ -1625,7 +1707,7 @@ extension AntigravitySessionStore {
                         break
                     }
                     let liveRelaySnapshot: (instances: [RelayInstanceInfo], active: RelayInstanceInfo?)? =
-                        (self.activeHost.channel == .cloudRelay && clientRef != nil)
+                        (self.kmpEngine == nil && self.activeHost.channel == .cloudRelay && clientRef != nil)
                             ? await clientRef?.currentRelayInstancesSnapshot()
                             : nil
                     guard !Task.isCancelled, !self.isNetworkingSuspended else { return }
@@ -1797,6 +1879,9 @@ extension AntigravitySessionStore {
                     }
                     if belongsToActiveHost {
                         self.connectionLifecyclePhase = stillActive ? .onlineStreaming : .onlineIdle
+                    }
+                    if !stillActive && cascadeId == self.activeCascadeId {
+                        self.flushNextQueuedMessageIfIdle()
                     }
                     if let stepsToPersist {
                         await storeRef.saveProjectedSteps(stepsToPersist, for: cascadeId)

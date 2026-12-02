@@ -162,7 +162,10 @@ fun StructuredQuestionScreen(
                     val freeformHint = tr("Or reply in your own words", "或直接用自己的话回复")
                     BasicTextField(
                         value = freeformReply,
-                        onValueChange = { freeformReply = it },
+                        onValueChange = { updated ->
+                            voiceController.handleUserDraftChanged(updated)
+                            freeformReply = updated
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("question-freeform-input"),

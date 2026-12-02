@@ -27,7 +27,9 @@ extension AntigravityRPCClient {
         if upper.contains("GREP_SEARCH") || upper.contains("FIND_BY_NAME") || upper.contains("SEARCH") { return .search }
         if upper.contains("LIST_DIRECTORY") { return .listDirectory }
         if upper.contains("READ_URL_CONTENT") { return .readUrlContent }
-        if upper.contains("BROWSER_SUBAGENT") || upper.contains("BROWSER_") { return .browserSubagent }
+        if upper.contains("BROWSER_SUBAGENT") || upper.contains("BROWSER_") || upper.contains("EXECUTE_URL") {
+            return .browserSubagent
+        }
         if upper.contains("SUBAGENT") { return .subagentInvocation }
         if upper.contains("WORKFLOW") { return .dynamicWorkflow }
         if upper.contains("SWARM") { return .swarmBoard }
@@ -858,6 +860,18 @@ extension AntigravityRPCClient {
                     ?? "Browser automation task"
                 plannerPayload = PlannerResponsePayload(response: taskSummary)
                 stepType = .browserSubagent
+            } else if let executeUrl = (obj["executeUrl"] ?? obj["browserAction"])?.objectValue {
+                let target = nonEmptyString(executeUrl["domain"]?.stringValue)
+                    ?? nonEmptyString(executeUrl["url"]?.stringValue)
+                    ?? nonEmptyString(executeUrl["target"]?.stringValue)
+                let action = nonEmptyString(executeUrl["action"]?.stringValue) ?? "execute_url"
+                let parts = [action, target].compactMap { $0 }
+                var seen: Set<String> = []
+                let summary = parts.filter { seen.insert($0).inserted }.joined(separator: " · ")
+                if !summary.isEmpty {
+                    plannerPayload = PlannerResponsePayload(response: summary)
+                    stepType = .browserSubagent
+                }
             }
         }
 
@@ -1027,7 +1041,8 @@ extension AntigravityRPCClient {
         cascadeId: String,
         value: JSONValue,
         now: Date = Date(),
-        forceCloud: Bool = false
+        forceCloud: Bool = false,
+        authoritativeAnnotations: Bool = false
     ) -> CascadeSummary? {
         guard let obj = value.objectValue else { return nil }
         let annotations = obj["annotations"]?.objectValue ?? obj["conversationAnnotations"]?.objectValue
@@ -1074,9 +1089,12 @@ extension AntigravityRPCClient {
             obj["projectEnvConfig"]?.objectValue?["projectId"]?.stringValue,
             obj["metadata"]?.objectValue?["projectId"]?.stringValue
         ]
-        let cloudProjectId = projectIdCandidates
+        let rawProjectId = projectIdCandidates
             .compactMap(Self.nonEmptyString)
-            .first(where: { !AntigravityCloudDetector.isNoProjectSlug($0) })
+            .first(where: {
+                !AntigravityCloudDetector.isNoProjectSlug($0)
+                    && $0.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame
+            })
         let explicitCloudBool = (obj["cloud"]?.boolValue == true)
             || (obj["isCloud"]?.boolValue == true)
             || (trajMeta?["isCloud"]?.boolValue == true)
@@ -1159,7 +1177,10 @@ extension AntigravityRPCClient {
             || AntigravityCloudDetector.isCloudWorkspaceURI(rawUri, cascadeId: cascadeId, sourceHint: sourceHint)
 
         let isScratchPlayground = AntigravityCloudDetector.isPlaygroundScratchURI(rawUri)
-        let isUnassigned = (cloudProjectId ?? "").isEmpty && (rawUri.isEmpty || isScratchPlayground)
+        let hasConcreteLocalUri = !isCloud && !rawUri.isEmpty && !isScratchPlayground
+        let cloudProjectId = (isCloud || (!hasConcreteLocalUri && rawUri.isEmpty)) ? rawProjectId : nil
+        let localProjectId = hasConcreteLocalUri ? rawProjectId : nil
+        let isUnassigned = (cloudProjectId ?? "").isEmpty && (localProjectId ?? "").isEmpty && (rawUri.isEmpty || isScratchPlayground)
 
         let uri: String
         if isUnassigned {
@@ -1287,6 +1308,11 @@ extension AntigravityRPCClient {
             explicitSubtitle: explicitSubtitle
         )
 
+        let hasAuthoritativeAnnotations = authoritativeAnnotations
+            || annotations != nil
+            || obj["isPinned"] != nil
+            || obj["isArchived"] != nil
+
         return CascadeSummary(
             cascadeId: cascadeId,
             title: title,
@@ -1305,9 +1331,11 @@ extension AntigravityRPCClient {
             isUnread: isUnread,
             isCloud: isCloud,
             cloudProjectId: cloudProjectId,
+            localProjectId: localProjectId,
             originHostName: isCloud ? "Antigravity" : nil,
             lastUserViewTime: lastViewedDate,
-            hasResolvedTitle: hasResolvedTitle
+            hasResolvedTitle: hasResolvedTitle,
+            hasAuthoritativeAnnotations: hasAuthoritativeAnnotations
         )
     }
 

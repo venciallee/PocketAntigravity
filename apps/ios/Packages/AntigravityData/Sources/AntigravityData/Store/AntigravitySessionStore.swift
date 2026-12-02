@@ -393,17 +393,20 @@ public final class AntigravitySessionStore {
         public let stepIndex: Int
         public let message: String
         public let attachments: [ComposerAttachmentChip]
+        public let deliveryStrategy: MessageDeliveryStrategy
 
         public init(
             cascadeId: String,
             stepIndex: Int,
             message: String,
-            attachments: [ComposerAttachmentChip] = []
+            attachments: [ComposerAttachmentChip] = [],
+            deliveryStrategy: MessageDeliveryStrategy = .unspecified
         ) {
             self.cascadeId = cascadeId
             self.stepIndex = stepIndex
             self.message = message
             self.attachments = attachments
+            self.deliveryStrategy = deliveryStrategy
         }
     }
 
@@ -558,19 +561,30 @@ public final class AntigravitySessionStore {
     internal static let selectedHostScopeDefaultsKey = "antigravity.ios.selectedHostScope.v1"
     internal static let pairedHostLaunchHintDefaultsKey = "antigravity.ios.pairedHostLaunchHint.v1"
     internal static let userDisplayNameDefaultsKey = "antigravity.userDisplayName.v1"
+    internal struct PendingPinOverride: Sendable {
+        let isPinned: Bool
+        let expiresAt: Date
+    }
+
     internal let projectionStore: LocalProjectionStore
     internal let secretStore: any SecretStore
     internal let networkMonitor: any NetworkReachabilityMonitoring
     internal let powerStateProvider: any PowerStateProviding
     internal let preferencesStore: any KeyValuePreferencesStore
-    public var kmpEngine: (any AntigravityKmpEnginePort)?
+    public var kmpEngine: (any AntigravityKmpEnginePort)? {
+        didSet {
+            kmpEngine?.setAutoPinOnMessage(displayOptions.autoPinOnMessage)
+        }
+    }
     public var isUsingKmpEngine: Bool { kmpEngine != nil }
     @ObservationIgnored public var liveCookieReader: (@Sendable (String) async -> String?)? = nil
     @ObservationIgnored public var liveCookieSetter: (@Sendable (String, [String]) async -> Void)? = nil
     @ObservationIgnored public var liveCookieSeeder: (@Sendable (String, String) async -> Void)? = nil
     @ObservationIgnored public var liveCookieCleaner: (@Sendable () async -> Void)? = nil
+    internal var pendingPinOverrideByCascadeId: [String: PendingPinOverride] = [:]
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
+    internal var kmpConnectionStateTask: Task<Void, Never>? = nil
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
     internal var rpcClient: AntigravityRPCClient?
     internal var isOptimisticInitialPairing: Bool = false
@@ -765,8 +779,8 @@ public final class AntigravitySessionStore {
     }
 
     internal var isSummaryStreamHealthy: Bool {
-        if kmpSummaryStreamTask != nil && hasReceivedLocalStreamEvent {
-            return true
+        if let engine = kmpEngine {
+            return kmpSummaryStreamTask != nil && engine.isSummaryStreamHealthy
         }
         if activeHost.channel == .cloudRelay {
             return (!localSummaryStreamTasks.isEmpty && hasReceivedLocalStreamEvent)
@@ -798,6 +812,86 @@ public final class AntigravitySessionStore {
 
     public func stopLiveChatStream() {
         kmpEngine?.stopLiveChatStream()
+    }
+
+    internal func startKmpConnectionStateSubscriptionIfNeeded() {
+        guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
+        if kmpConnectionStateTask != nil { return }
+        let stream = engine.connectionStateUpdatesStream()
+        kmpConnectionStateTask = Task { [weak self] in
+            defer {
+                if let self {
+                    self.kmpConnectionStateTask = nil
+                }
+            }
+            for await snapshot in stream {
+                guard let self, !Task.isCancelled, !self.isNetworkingSuspended else { break }
+                self.applyKmpConnectionStateSnapshot(snapshot)
+            }
+        }
+    }
+
+    internal func applyKmpConnectionStateSnapshot(_ snapshot: KmpConnectionStateSnapshot) {
+        guard !isVerificationMode,
+              !isNetworkingSuspended,
+              !isConnectingToBackend,
+              !isSwitchingHost else {
+            return
+        }
+        guard snapshot.hasPairedBackend || snapshot.isConnected || !snapshot.availableRelayInstances.isEmpty else {
+            return
+        }
+
+        let wasOffline = !isLiveBackendConnected || !activeHost.isOnline
+        let wasActiveChatHostOnline = isSummaryHostOnline(activeSummary)
+
+        if snapshot.isCloudRelay && !snapshot.availableRelayInstances.isEmpty {
+            let preferredActive: RelayInstanceInfo? = {
+                guard let activeId = snapshot.activeHostInstanceId, !activeId.isEmpty else { return nil }
+                let allowPromotion = (selectedHostScope == .allHosts || selectedHostScope == .antigravityCloud)
+                    || activeId == activeHost.instanceId
+                guard allowPromotion else { return nil }
+                return snapshot.availableRelayInstances.first(where: { $0.uuid == activeId })
+            }()
+            if snapshot.availableRelayInstances != availableRelayInstances
+                || (preferredActive != nil && preferredActive?.uuid != activeHost.instanceId) {
+                syncRelayInstancesToHosts(
+                    snapshot.availableRelayInstances,
+                    latencyMs: snapshot.lastPingLatencyMs,
+                    preferredActiveInstance: preferredActive,
+                    persistKeychainIfChanged: false
+                )
+            }
+        }
+
+        if snapshot.isConnected && snapshot.activeHostIsOnline {
+            let activeMatchesOrAllowed = !snapshot.isCloudRelay
+                || snapshot.activeHostInstanceId == nil
+                || snapshot.activeHostInstanceId == activeHost.instanceId
+                || selectedHostScope == .allHosts
+                || selectedHostScope == .antigravityCloud
+            if activeMatchesOrAllowed && wasOffline {
+                markBackendReconnected(forceReconnectedActions: true)
+            } else if !wasActiveChatHostOnline && isSummaryHostOnline(activeSummary) {
+                if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                    syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                }
+                flushNextQueuedMessageIfIdle()
+            }
+        } else if !snapshot.isConnected
+            && !snapshot.isConnecting
+            && snapshot.hasPairedBackend
+            && !snapshot.isCloudRelay
+            && isLiveBackendConnected {
+            isLiveBackendConnected = false
+            var offlineHost = activeHost
+            offlineHost.isOnline = false
+            activeHost = offlineHost
+            if let idx = hosts.firstIndex(where: { $0.instanceId == offlineHost.instanceId }) {
+                hosts[idx] = offlineHost
+            }
+            connectionStatusText = "Offline · \(offlineHost.hostname)"
+        }
     }
 
     internal func startKmpLiveChatSubscriptionIfNeeded() {
@@ -999,6 +1093,9 @@ public final class AntigravitySessionStore {
             if summaryDidMutate {
                 self.scheduleDebouncedHostProjectionPersist(for: self.summaries[sumIdx])
             }
+            if !reconciled.stillActive && cid == self.activeCascadeId {
+                self.flushNextQueuedMessageIfIdle()
+            }
         } else if !currentSteps.isEmpty || parsedRunStatus != nil {
             let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cid].map { $0 > Date() } ?? false)
             let reconciled = Self.reconcileSummaryStreamingStatus(
@@ -1056,6 +1153,7 @@ public final class AntigravitySessionStore {
 
     internal func startKmpSummarySubscriptionIfNeeded() {
         guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
+        startKmpConnectionStateSubscriptionIfNeeded()
         startKmpLiveChatSubscriptionIfNeeded()
         kmpSummaryStreamTask?.cancel()
         let generation = summaryStreamGeneration
@@ -1100,8 +1198,17 @@ public final class AntigravitySessionStore {
                             merged.isCloud = true
                             merged.originHostName = "Antigravity"
                         }
-                        merged.isPinned = existing.isPinned || incoming.isPinned
-                        merged.isArchived = existing.isArchived || incoming.isArchived
+                        merged.isPinned = self.resolveMergedPinState(
+                            cascadeId: preferredCid,
+                            existingPinned: existing.isPinned,
+                            incoming: incoming,
+                            now: now
+                        )
+                        merged.isArchived = self.resolveMergedArchiveState(
+                            existingArchived: existing.isArchived,
+                            incoming: incoming
+                        )
+                        merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || incoming.hasAuthoritativeAnnotations
                         merged.stepCount = max(existing.stepCount, incoming.stepCount)
                         merged.currentStepIndex = max(1, merged.stepCount)
                         merged.totalSteps = max(1, merged.stepCount)
@@ -1316,6 +1423,121 @@ public final class AntigravitySessionStore {
             self.harvestEmbedResources(from: stepList)
         }
         self.recordKnownCloudIds(from: summaries)
+        kmpEngine?.setAutoPinOnMessage(displayOptions.autoPinOnMessage)
+    }
+
+    internal func recordPendingPinOverride(
+        cascadeId: String,
+        isPinned: Bool,
+        ttl: TimeInterval = 15.0
+    ) {
+        guard !cascadeId.isEmpty else { return }
+        pendingPinOverrideByCascadeId[cascadeId] = PendingPinOverride(
+            isPinned: isPinned,
+            expiresAt: Date().addingTimeInterval(ttl)
+        )
+    }
+
+    internal func clearPendingPinOverride(cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        let keysToRemove = pendingPinOverrideByCascadeId.keys.filter { key in
+            key == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(key, cascadeId)
+        }
+        for key in keysToRemove {
+            pendingPinOverrideByCascadeId.removeValue(forKey: key)
+        }
+    }
+
+    internal func migratePendingPinOverride(from oldId: String, to newId: String) {
+        guard !oldId.isEmpty, !newId.isEmpty, oldId != newId else { return }
+        if let existing = pendingPinOverrideByCascadeId.removeValue(forKey: oldId) {
+            pendingPinOverrideByCascadeId[newId] = existing
+        }
+    }
+
+    internal func resolveMergedPinState(
+        cascadeId: String,
+        existingPinned: Bool,
+        incoming: CascadeSummary,
+        now: Date = Date()
+    ) -> Bool {
+        if !pendingPinOverrideByCascadeId.isEmpty {
+            let matchedKey: String? = pendingPinOverrideByCascadeId[cascadeId] != nil
+                ? cascadeId
+                : pendingPinOverrideByCascadeId.keys.first(where: {
+                    AntigravityCloudDetector.matchesCascadeIdentifier($0, cascadeId)
+                })
+            if let matchedKey, let override = pendingPinOverrideByCascadeId[matchedKey] {
+                if override.expiresAt <= now
+                    || (incoming.hasAuthoritativeAnnotations && incoming.isPinned == override.isPinned) {
+                    pendingPinOverrideByCascadeId.removeValue(forKey: matchedKey)
+                } else {
+                    return override.isPinned
+                }
+            }
+        }
+        return incoming.hasAuthoritativeAnnotations ? incoming.isPinned : existingPinned
+    }
+
+    internal func resolveMergedArchiveState(
+        existingArchived: Bool,
+        incoming: CascadeSummary
+    ) -> Bool {
+        incoming.hasAuthoritativeAnnotations ? incoming.isArchived : (existingArchived || incoming.isArchived)
+    }
+
+    internal func syncAutoPinToBackend(
+        cascadeId: String,
+        instanceUuidOverride: String?,
+        previousPinned: Bool,
+        handledByNativeEngine: Bool
+    ) async {
+        guard !cascadeId.isEmpty,
+              !cascadeId.hasPrefix("cas-"),
+              !Self.esddFixtureCascadeIds.contains(cascadeId) else {
+            return
+        }
+        recordPendingPinOverride(cascadeId: cascadeId, isPinned: true)
+        if let idx = summaries.firstIndex(where: {
+            $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+        }) {
+            summaries[idx].isPinned = true
+            summaries[idx].hasAuthoritativeAnnotations = true
+        }
+        await projectionStore.saveProjectedSummaries(summaries)
+
+        guard !isVerificationMode, !handledByNativeEngine else { return }
+        let isLive = isLiveBackendActive
+        do {
+            if let engine = kmpEngine, engine.supportsNativePinSync {
+                try await engine.pinConversation(
+                    cascadeId: cascadeId,
+                    isPinned: true,
+                    instanceUuidOverride: instanceUuidOverride
+                )
+            } else if let client = rpcClient {
+                try await client.pinCascade(
+                    cascadeId: cascadeId,
+                    isPinned: true,
+                    instanceUuidOverride: instanceUuidOverride
+                )
+                await refreshHostCapabilitiesFromClient()
+            }
+        } catch {
+            guard isLive else { return }
+            clearPendingPinOverride(cascadeId: cascadeId)
+            if let rIdx = summaries.firstIndex(where: {
+                $0.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cascadeId)
+            }) {
+                summaries[rIdx].isPinned = previousPinned
+                await projectionStore.saveProjectedSummaries(summaries)
+            }
+            await handleLiveCapabilityWriteError(
+                error,
+                capability: .conversationAnnotations,
+                fallbackActionLabel: "Auto-pinning conversation"
+            )
+        }
     }
 
 

@@ -47,8 +47,11 @@ public class WorkspaceAndAutomationStore(
     private val preferencesStore: KeyValuePreferencesStore = InMemoryPreferencesStore(),
     private val onCapabilityError: (String) -> Unit = {},
 ) {
+    private var isFixtureSeeded: Boolean = false
+
     private val _state = MutableStateFlow(
         WorkspaceAndAutomationState(
+            displayOptions = loadPersistedDisplayOptions(preferencesStore),
             collapsedProjectIds = loadPersistedCollapsedProjectIds(preferencesStore),
         ),
     )
@@ -62,6 +65,7 @@ public class WorkspaceAndAutomationStore(
         attachedComposerChips: List<ComposerAttachmentChip> = emptyList(),
         selectedProjectId: String = "ledger-svc",
     ) {
+        isFixtureSeeded = true
         _state.update {
             it.copy(
                 projects = projects,
@@ -79,11 +83,32 @@ public class WorkspaceAndAutomationStore(
     }
 
     public fun updateDisplayOptions(transform: (AgentDisplayOptions) -> AgentDisplayOptions) {
-        _state.update { it.copy(displayOptions = transform(it.displayOptions)) }
+        var nextSnapshot: AgentDisplayOptions? = null
+        _state.update { prev ->
+            val updated = transform(prev.displayOptions)
+            if (updated != prev.displayOptions) {
+                nextSnapshot = updated
+            }
+            prev.copy(displayOptions = updated)
+        }
+        if (!isFixtureSeeded) {
+            nextSnapshot?.let(::persistDisplayOptions)
+        }
     }
 
     public fun resetDisplayOptions() {
-        _state.update { it.copy(displayOptions = AgentDisplayOptions()) }
+        val reset = AgentDisplayOptions()
+        _state.update { it.copy(displayOptions = reset) }
+        if (!isFixtureSeeded) {
+            persistDisplayOptions(reset)
+        }
+    }
+
+    private fun persistDisplayOptions(options: AgentDisplayOptions) {
+        runCatching {
+            val encoded = displayOptionsJson.encodeToString(options)
+            preferencesStore.putString(KEY_DISPLAY_OPTIONS, encoded)
+        }
     }
 
     public fun isProjectCollapsed(projectId: String): Boolean =
@@ -125,12 +150,24 @@ public class WorkspaceAndAutomationStore(
 
     public companion object {
         internal const val KEY_COLLAPSED_PROJECT_IDS: String = "antigravity.kmp.collapsedProjectIds.v1"
+        internal const val KEY_DISPLAY_OPTIONS: String = "antigravity.kmp.displayOptions.v1"
+        private val displayOptionsJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
 
         private fun loadPersistedCollapsedProjectIds(preferencesStore: KeyValuePreferencesStore): Set<String> {
             val raw = preferencesStore.getString(KEY_COLLAPSED_PROJECT_IDS) ?: return emptySet()
             return runCatching {
                 Json.decodeFromString<List<String>>(raw).toSet()
             }.getOrDefault(emptySet())
+        }
+
+        private fun loadPersistedDisplayOptions(preferencesStore: KeyValuePreferencesStore): AgentDisplayOptions {
+            val raw = preferencesStore.getString(KEY_DISPLAY_OPTIONS) ?: return AgentDisplayOptions()
+            return runCatching {
+                displayOptionsJson.decodeFromString<AgentDisplayOptions>(raw)
+            }.getOrDefault(AgentDisplayOptions())
         }
     }
 

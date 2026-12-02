@@ -247,6 +247,93 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(decoded[3].requestedInteraction?.browserUpload?.fileNames, ["invoice.pdf"])
     }
 
+    func testUpstreamField133NestedSubmessageDecodesCleanBrowserStepAndSelfHealsCachedCorruption() throws {
+        // Exact upstream field 133 binary wire layout observed on iPhone screenshot:
+        // field 133 -> field 2 (nested submessage) -> { 1: { 1: "execute_url", 2: "github.com" }, 5: "execute_url", 6: "github.com" }
+        var permKey = Data()
+        permKey.append(encodeStringField(1, string: "execute_url"))
+        permKey.append(encodeStringField(2, string: "github.com"))
+
+        var field2Submessage = Data()
+        field2Submessage.append(encodeLengthField(1, payload: permKey))
+        field2Submessage.append(encodeStringField(5, string: "execute_url"))
+        field2Submessage.append(encodeStringField(6, string: "github.com"))
+
+        var field133Payload = Data()
+        field133Payload.append(encodeVarintField(1, value: 1))
+        field133Payload.append(encodeLengthField(2, payload: field2Submessage))
+
+        var browserStep = Data()
+        browserStep.append(encodeVarintField(1, value: 120))
+        browserStep.append(encodeVarintField(4, value: 3)) // DONE
+        browserStep.append(encodeLengthField(133, payload: field133Payload))
+
+        var nonBrowserInner = Data()
+        nonBrowserInner.append(encodeStringField(1, string: "write_file"))
+        nonBrowserInner.append(encodeStringField(2, string: "/etc/hosts"))
+
+        var nonBrowserStep = Data()
+        nonBrowserStep.append(encodeVarintField(1, value: 133))
+        nonBrowserStep.append(encodeVarintField(4, value: 3))
+        nonBrowserStep.append(encodeLengthField(133, payload: encodeLengthField(2, payload: nonBrowserInner)))
+
+        var nonSubagent130 = Data()
+        nonSubagent130.append(encodeVarintField(1, value: 130))
+        nonSubagent130.append(encodeVarintField(4, value: 3))
+        nonSubagent130.append(encodeLengthField(130, payload: encodeLengthField(2, payload: encodeStringField(1, string: "audit_check"))))
+
+        var response = Data()
+        response.append(encodeLengthField(1, payload: browserStep))
+        response.append(encodeLengthField(1, payload: nonBrowserStep))
+        response.append(encodeLengthField(1, payload: nonSubagent130))
+
+        let decoded = ProtobufStepCodec.decodeStepsResponse(response, cascadeId: "cas-field133")
+        XCTAssertEqual(decoded.count, 3)
+
+        // Step 0: Clean browser action — never misdecoded as `mcp · \n\nexecute_url\ngithub.com*execute_url2\ngithub.com`
+        XCTAssertEqual(decoded[0].type, .browserSubagent)
+        XCTAssertNil(decoded[0].mcpToolCall)
+        XCTAssertEqual(decoded[0].plannerResponse?.response, "execute_url · github.com")
+
+        // Step 1: Non-browser field 133 does not fabricate MCP payload
+        XCTAssertEqual(decoded[1].type, .unspecified)
+        XCTAssertNil(decoded[1].mcpToolCall)
+        XCTAssertEqual(decoded[1].rawTypeName, "STEP_TYPE_133")
+        XCTAssertEqual(decoded[1].fallbackSummary, "write_file · /etc/hosts")
+
+        // Step 2: Non-subagent field 130 does not fabricate SubagentPayload
+        XCTAssertEqual(decoded[2].type, .unspecified)
+        XCTAssertNil(decoded[2].subagent)
+        XCTAssertEqual(decoded[2].fallbackSummary, "audit_check")
+
+        // Legacy disk-cached corrupted MCP step self-heals immediately
+        let corruptedToolName = try XCTUnwrap(String(data: field2Submessage, encoding: .utf8))
+        let legacyCorrupted = CascadeStep(
+            cascadeId: "cas-field133",
+            stepIndex: 9,
+            type: .mcpToolCall,
+            status: .done,
+            mcpToolCall: McpToolCallPayload(
+                serverName: "mcp",
+                toolName: corruptedToolName,
+                argumentsPreview: "{}"
+            )
+        )
+        let healed = legacyCorrupted.sanitizingLegacyCorruptedMcpStep()
+        XCTAssertEqual(healed.type, .browserSubagent)
+        XCTAssertNil(healed.mcpToolCall)
+        XCTAssertEqual(healed.plannerResponse?.response, "execute_url · github.com")
+
+        let displayItems = CascadeDisplayItem.buildDisplayItems(from: [legacyCorrupted])
+        XCTAssertEqual(displayItems.count, 1)
+        if case .single(let step) = displayItems[0] {
+            XCTAssertEqual(step.type, .browserSubagent)
+            XCTAssertEqual(step.plannerResponse?.response, "execute_url · github.com")
+        } else {
+            XCTFail("Expected single healed browser step display item")
+        }
+    }
+
     // MARK: - TC-20: InteractionBuilder Scopes & Non-Auto-Accept Safety
 
     func testTC20_InteractionBuilderV233ScopesAndSafetyGates() throws {
@@ -1083,6 +1170,126 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(
             prefsStore.string(forKey: AntigravitySessionStore.appLanguageDefaultsKey),
             AppLanguage.english.rawValue
+        )
+    }
+
+    // MARK: - TC-30: Mid-Turn Steer (NEXT_INVOCATION), Queued Promotion, Draft Safety & Resilient Prefs
+
+    @MainActor
+    func testTC30_MidTurnSteerQueuePromotionDraftPreservationAndPreferenceMigration() throws {
+        // 1. Legacy appearance_prefs.json without `queuedMessageDeliveryStrategy` defaults safely to `.whenIdle`
+        let legacyJSON = Data("""
+        {
+          "interfaceLayout": "Software Engineering",
+          "theme": "Matte Obsidian",
+          "fontSizePt": 14,
+          "collapsedProjectIds": []
+        }
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(AppAppearancePreferences.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.queuedMessageDeliveryStrategy, .whenIdle)
+
+        // 2. ResilientStringEnum decoding for unknown future delivery strategies
+        let unknownEnumJSON = Data("\"MESSAGE_DELIVERY_STRATEGY_FUTURE_V9\"".utf8)
+        let decodedUnknown = try JSONDecoder().decode(MessageDeliveryStrategy.self, from: unknownEnumJSON)
+        XCTAssertEqual(decodedUnknown, .unspecified)
+        XCTAssertEqual(MessageDeliveryStrategy.fromProtoInt(1), .nextInvocation)
+        XCTAssertEqual(MessageDeliveryStrategy.fromProtoInt(2), .whenIdle)
+
+        // 3. Direct OnePlatform binary encoding puts field 5 = 1 for NEXT_INVOCATION
+        let protoPayload = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+            cascadeId: "projects/p/conversations/c-1",
+            messageText: "Use Go 1.24",
+            deliveryStrategy: MessageDeliveryStrategy.nextInvocation.protoInt,
+            clientMessageId: "msg-ios-steer-1",
+            includeConfigOverrides: true
+        )
+        let bytes = [UInt8](protoPayload)
+        var hasField5NextInvocation = false
+        for i in 0..<(bytes.count - 1) where bytes[i] == 0x28 && bytes[i + 1] == 0x01 {
+            hasField5NextInvocation = true
+            break
+        }
+        XCTAssertTrue(hasField5NextInvocation, "DirectOnePlatform request must encode deliveryStrategy=1 in field 5")
+
+        // 4. Mid-turn Queue vs Steer in store & draft preservation on queued promotion / flush
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(
+                storageDirectory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("AntigravitySteerTest-\(UUID().uuidString)", isDirectory: true)
+            ),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let cid = "cas-live-steer"
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost.isOnline = true
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Steer test",
+                projectSlug: "PocketAntigravity",
+                workspaceUri: "file:///Users/dev/PocketAntigravity",
+                branchName: "main",
+                status: .inProgress,
+                stepCount: 2,
+                currentStepIndex: 2,
+                totalSteps: 2,
+                updatedAt: Date(),
+                relativeTimeLabel: "now",
+                statusSubtitle: "Running",
+                isPinned: false,
+                isArchived: false,
+                isUnread: false,
+                modelLabel: "Gemini 4 Neon",
+                lastMessagePreview: "Running"
+            )
+        ]
+        store.stepsByCascadeId[cid] = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Start task"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .inProgress)
+        ]
+        store.activeCascadeId = cid
+        XCTAssertTrue(store.isMidTurnStreamingForComposer)
+
+        // Default is `.whenIdle`: normal send queues instead of dispatching immediately
+        store.composerDraftText = "预期"
+        store.sendCurrentDraft()
+        XCTAssertEqual(store.queuedMessages.count, 1)
+        XCTAssertEqual(store.queuedMessages[0].text, "预期")
+        XCTAssertEqual(store.composerDraftText, "")
+
+        // User starts typing a new draft, then taps Steer on queued item -> promotes to NEXT_INVOCATION without clobbering draft!
+        let queuedId = store.queuedMessages[0].id
+        store.composerDraftText = "草稿保留"
+        store.steerOrSendQueuedMessage(id: queuedId)
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        XCTAssertEqual(store.composerDraftText, "草稿保留", "Steering a queued message must NEVER clobber active draft")
+        let steeredStep = store.stepsByCascadeId[cid]?.last(where: { $0.userInput == "预期" })
+        XCTAssertEqual(steeredStep?.deliveryStrategy, .nextInvocation)
+
+        // Switching default preference to `.nextInvocation`: normal send while streaming directly Steers!
+        store.appearancePreferences.queuedMessageDeliveryStrategy = .nextInvocation
+        store.composerDraftText = "直接引导"
+        store.sendCurrentDraft()
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        let directSteeredStep = store.stepsByCascadeId[cid]?.last(where: { $0.userInput == "直接引导" })
+        XCTAssertEqual(directSteeredStep?.deliveryStrategy, .nextInvocation)
+
+        // Optimistic steered step stays visible during mid-tool step sync before server catches up
+        let mergedDuringTool = AntigravitySessionStore.mergeIncomingStepsPreservingCachedPrefix(
+            existing: store.stepsByCascadeId[cid] ?? [],
+            incoming: [
+                CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Start task"),
+                CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .inProgress)
+            ]
+        )
+        XCTAssertTrue(
+            mergedDuringTool.contains(where: { $0.userInput == "直接引导" && $0.deliveryStrategy == .nextInvocation }),
+            "Optimistic mid-turn Steer bubble must not flicker/disappear before server materializes it"
         )
     }
 }

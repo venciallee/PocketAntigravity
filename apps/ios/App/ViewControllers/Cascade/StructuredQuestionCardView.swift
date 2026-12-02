@@ -159,8 +159,13 @@ public struct StructuredQuestionCardView: View {
 
     private var topNavigationBar: some View {
         let navTitle = (!store.isVerificationMode ? store.activeSummary?.title : nil) ?? "Audit log for admin actions"
+        let rawProject = store.activeSummary?.projectSlug ?? ""
+        let projectLabel = AntigravityCloudDetector.displayProjectLabel(
+            rawProject,
+            fallback: AntigravityCloudDetector.noProjectDisplayName
+        )
         let navSub = !store.isVerificationMode
-            ? "\(store.activeSummary?.projectSlug ?? "workspace") · \(lang.t("/plan interview", "/plan 需求确认")) · \(store.selectedModelConfig.displayName)"
+            ? "\(projectLabel) · \(lang.t("/plan interview", "/plan 需求确认")) · \(store.selectedModelConfig.displayName)"
             : "ledger-svc · /plan interview · Gemini 4 Neon"
 
         return HStack(spacing: 8) {
@@ -396,9 +401,24 @@ public struct StructuredQuestionCardView: View {
                     .padding(.horizontal, 10)
             }
             HStack(spacing: 10) {
-                TextField(lang.t("Reply in your own words", "直接输入你的回复"), text: $freeformReplyText)
+                TextField(
+                    lang.t("Reply in your own words", "直接输入你的回复"),
+                    text: Binding(
+                        get: { freeformReplyText },
+                        set: { newValue in
+                            let previous = freeformReplyText
+                            freeformReplyText = newValue
+                            if newValue != previous {
+                                voiceManager.handleDraftTextChanged(newValue)
+                            }
+                        }
+                    )
+                )
                     .font(.system(size: 15))
                     .foregroundStyle(AntigravityTheme.inkReading)
+                    .onChange(of: freeformReplyText) { _, newValue in
+                        voiceManager.handleDraftTextChanged(newValue)
+                    }
                     .onSubmit {
                         submitFreeformReply()
                     }
@@ -408,16 +428,16 @@ public struct StructuredQuestionCardView: View {
                     if hasTypedText && !voiceManager.isRecording && !voiceManager.isStarting && !voiceManager.isRefining {
                         submitFreeformReply()
                     } else {
-                        let prefix = freeformReplyText
                         let contextHint = [freeformReplyText, activeStep.prompt]
                             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                             .filter { !$0.isEmpty }
                             .joined(separator: " ")
                         voiceManager.toggleRecording(
+                            existingDraft: freeformReplyText,
                             appLanguage: lang,
                             contextTextHint: contextHint.isEmpty ? nil : contextHint
-                        ) { transcript in
-                            freeformReplyText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: transcript)
+                        ) { updatedDraft in
+                            freeformReplyText = updatedDraft
                         }
                     }
                 } label: {
@@ -442,17 +462,17 @@ public struct StructuredQuestionCardView: View {
                     Section(lang.t("Voice Dictation Language", "语音识别语言")) {
                         ForEach(VoiceDictationLanguage.allCases) { option in
                             Button {
-                                let prefix = freeformReplyText
                                 let contextHint = [freeformReplyText, activeStep.prompt]
                                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                                     .filter { !$0.isEmpty }
                                     .joined(separator: " ")
                                 voiceManager.selectLanguage(
                                     option,
+                                    existingDraft: freeformReplyText,
                                     appLanguage: lang,
                                     contextTextHint: contextHint.isEmpty ? nil : contextHint
-                                ) { transcript in
-                                    freeformReplyText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: transcript)
+                                ) { updatedDraft in
+                                    freeformReplyText = updatedDraft
                                 }
                             } label: {
                                 if voiceManager.preferredLanguage == option {

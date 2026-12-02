@@ -8,12 +8,12 @@ import UIKit
 
 /// Native Matte Obsidian Composer (`ChatComposerView`) pinned at the bottom of `UE01` (New Conversation Home)
 /// and `UE07_CHAT_AND_COMPOSER` (`docs/ue/ios/Main.png` & `docs/ue/ios/ios-chat.png`).
-/// Unified toolbar across Live and ESDD verification modes:
+/// Unified toolbar across Live and ESDD verification modes aligned with Antigravity Remote Control:
 /// - Clean multi-line `TextField` on top (contextual `/` slash popup, `@` mention popup, attached image
 ///   thumbnails & file chips, workflow pill, and queued follow-ups appear only when active)
-/// - Single-line bottom toolbar: `+` (`AddContextSheetView` with Photos & Files), single-line `[Gemini 4 Neon ⌄]`
-///   (`ModelAndModeSheetView` displaying 4-level thinking effort when opened), `[🛡 Default ⌄]`
-///   (`PermissionsSheetView`), `mic` dictation button, and adaptive primary action circle (`→` / `■`).
+/// - Single-line bottom toolbar: `+` (`AddContextSheetView` with Photos & Files), single-line
+///   `[Gemini 4 Neon Extra High ⌄]` (`ModelAndModeSheetView`), compact `🛡` (`PermissionsSheetView`),
+///   `mic` dictation button, and adaptive primary action circle (`→` send / dark-circle red `■` stop).
 public struct ChatComposerView: View {
     private enum PrimaryActionMode: Equatable {
         case disabledSend
@@ -59,7 +59,6 @@ public struct ChatComposerView: View {
     @State private var isImportingMedia: Bool = false
     @State private var mediaErrorMessage: String? = nil
     @State private var voiceManager = VoiceInputManager()
-    @State private var dictationDraftPrefix: String = ""
 
     public init(
         store: AntigravitySessionStore,
@@ -128,6 +127,14 @@ public struct ChatComposerView: View {
     private var activeQueuedMessages: [QueuedMessageItem] {
         guard !isHomeComposer, !store.activeCascadeId.isEmpty else { return [] }
         return store.queuedMessages.filter { $0.cascadeId == store.activeCascadeId }
+    }
+
+    private var isMidTurnStreaming: Bool {
+        !isHomeComposer && store.isMidTurnStreamingForComposer
+    }
+
+    private var defaultMidTurnIsSteer: Bool {
+        store.appearancePreferences.queuedMessageDeliveryStrategy.isSteer
     }
 
     private var canSendDraft: Bool {
@@ -204,19 +211,14 @@ public struct ChatComposerView: View {
         )
     }
 
-    private var permissionShortLabel: String {
-        switch resolvedPermissionPreset {
-        case .requestReview: return lang.t("Ask", "询问")
-        case .defaultPolicy: return lang.t("Default", "默认")
-        case .auto: return lang.t("Auto", "自动")
-        case .turbo: return lang.t("Turbo", "极速")
-        case .inheritGlobal: return lang.t("Default", "默认")
-        }
-    }
-
     private var primaryActionIconName: String {
         switch primaryActionMode {
-        case .disabledSend, .send:
+        case .disabledSend:
+            return "arrow.right"
+        case .send:
+            if isMidTurnStreaming && defaultMidTurnIsSteer {
+                return "bolt.fill"
+            }
             return "arrow.right"
         case .stop:
             return "stop.fill"
@@ -226,7 +228,7 @@ public struct ChatComposerView: View {
     private var primaryActionIconSize: CGFloat {
         switch primaryActionMode {
         case .disabledSend, .send:
-            return 15.5
+            return (isMidTurnStreaming && defaultMidTurnIsSteer) ? 14.5 : 15.5
         case .stop:
             return 12.5
         }
@@ -239,7 +241,7 @@ public struct ChatComposerView: View {
         case .disabledSend:
             return AntigravityTheme.inkSecondary
         case .stop:
-            return AntigravityTheme.pillActiveForeground
+            return AntigravityTheme.composerStopIcon
         }
     }
 
@@ -250,7 +252,7 @@ public struct ChatComposerView: View {
         case .disabledSend:
             return AntigravityTheme.surfacePopover
         case .stop:
-            return AntigravityTheme.pillActiveBackground
+            return AntigravityTheme.composerStopBackground
         }
     }
 
@@ -265,7 +267,14 @@ public struct ChatComposerView: View {
 
     private var primaryActionAccessibilityLabel: String {
         switch primaryActionMode {
-        case .disabledSend, .send:
+        case .disabledSend:
+            return lang.t("Send message", "发送消息")
+        case .send:
+            if isMidTurnStreaming {
+                return defaultMidTurnIsSteer
+                    ? lang.t("Steer agent at next step", "下一步立即引导代理")
+                    : lang.t("Queue follow-up message", "排队等待当前轮结束发送")
+            }
             return lang.t("Send message", "发送消息")
         case .stop:
             return lang.t("Stop response", "停止回复")
@@ -276,9 +285,12 @@ public struct ChatComposerView: View {
         if let placeholderOverride {
             return placeholderOverride
         }
-        return store.isCascadeStreaming
-            ? lang.t("Ask a follow-up...", "继续追问...")
-            : lang.t("Ask anything, @ to mention, / for actions", "输入任何问题，@ 引用上下文，/ 使用快捷指令")
+        if isMidTurnStreaming {
+            return defaultMidTurnIsSteer
+                ? lang.t("Steer the agent or add a follow-up...", "输入引导指令或追问...")
+                : lang.t("Queue a follow-up or steer...", "输入排队追问或点击引导...")
+        }
+        return lang.t("Ask anything, @ to mention, / for actions", "输入任何问题，@ 引用上下文，/ 使用快捷指令")
     }
 
     public var body: some View {
@@ -366,39 +378,159 @@ public struct ChatComposerView: View {
                 }
             }
 
-            // Queued Follow-Up Messages Strip (when messages were queued mid-stream)
+            // Queued Follow-Up Messages Strip (with 1-tap Steer / Send, tap-to-edit, and remove)
             if !isHomeComposer && !activeQueuedMessages.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(activeQueuedMessages) { queued in
                         HStack(spacing: 8) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 11))
-                                .foregroundStyle(AntigravityTheme.statusWaiting)
-                            Text(lang.t("Queued: \(queued.text)", "排队中：\(queued.text)"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(AntigravityTheme.inkLabel)
-                                .lineLimit(1)
-                            Spacer()
+                            Button {
+                                store.restoreQueuedMessageToComposer(id: queued.id)
+                                isInputFocused = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                                    Text(lang.t("Queued: \(queued.text)", "排队中：\(queued.text)"))
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(AntigravityTheme.inkLabel)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(lang.t("Edit queued message: \(queued.text)", "编辑排队消息：\(queued.text)"))
+                            .accessibilityIdentifier("btn-edit-queued-\(queued.id)")
+
+                            Button {
+                                store.steerOrSendQueuedMessage(id: queued.id)
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: store.isCascadeStreaming ? "bolt.fill" : "arrow.up")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(store.isCascadeStreaming ? lang.t("Steer", "引导") : lang.t("Send", "发送"))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(AntigravityTheme.accentPeriwinkle.opacity(0.16), in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.32), lineWidth: 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(
+                                store.isCascadeStreaming
+                                    ? lang.t("Steer agent with queued message", "用该消息立即引导代理")
+                                    : lang.t("Send queued message now", "立即发送该排队消息")
+                            )
+                            .accessibilityIdentifier("btn-steer-queued-\(queued.id)")
+
                             Button {
                                 store.removeQueuedMessage(id: queued.id)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 13))
+                                    .font(.system(size: 15))
                                     .foregroundStyle(AntigravityTheme.inkMuted)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(lang.t("Remove queued message", "删除排队消息"))
                             .accessibilityIdentifier("btn-remove-queued-\(queued.id)")
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(AntigravityTheme.surfaceSubtleBox, in: RoundedRectangle(cornerRadius: 10))
+                        .background(AntigravityTheme.surfaceSubtleBox, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10)
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
                         )
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("composer-queued-row-\(queued.id)")
                     }
                 }
                 .accessibilityIdentifier("composer-queued-messages-strip")
+            }
+
+            // Contextual Mid-Turn Steer vs Queue Bar (appears only while actively streaming with a draft)
+            if isMidTurnStreaming && canSendDraft {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(AntigravityTheme.accentPeriwinkle)
+                            .frame(width: 6, height: 6)
+                        Text(lang.t("Agent running", "代理运行中"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        submitMessage(deliveryStrategyOverride: .whenIdle)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(lang.t("Queue", "排队"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(!defaultMidTurnIsSteer ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            !defaultMidTurnIsSteer ? AntigravityTheme.surfacePopover : AntigravityTheme.surfaceSubtleBox,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Queue after current turn", "当前轮次完成后发送"))
+                    .accessibilityIdentifier("composer-btn-queue-now")
+
+                    Button {
+                        submitMessage(deliveryStrategyOverride: .nextInvocation)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text(lang.t("Steer", "引导"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(defaultMidTurnIsSteer ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.accentPeriwinkle)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(
+                            defaultMidTurnIsSteer ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.accentPeriwinkle.opacity(0.16),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(defaultMidTurnIsSteer ? 0 : 0.35), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Steer agent at next step", "在下一步推理前立即引导"))
+                    .accessibilityIdentifier("composer-btn-steer-now")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(AntigravityTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("composer-midturn-steer-bar")
             }
 
             // Composer Card
@@ -487,7 +619,16 @@ public struct ChatComposerView: View {
                 // Multi-line Draft Input
                 TextField(
                     resolvedPlaceholder,
-                    text: $draftMessageText,
+                    text: Binding(
+                        get: { draftMessageText },
+                        set: { newValue in
+                            let previous = draftMessageText
+                            draftMessageText = newValue
+                            if newValue != previous {
+                                voiceManager.handleDraftTextChanged(newValue)
+                            }
+                        }
+                    ),
                     axis: .vertical
                 )
                 .lineLimit(1...5)
@@ -495,11 +636,9 @@ public struct ChatComposerView: View {
                 .foregroundStyle(AntigravityTheme.inkReading)
                 .focused($isInputFocused)
                 .onChange(of: draftMessageText) { _, newValue in
+                    voiceManager.handleDraftTextChanged(newValue)
                     if !newValue.hasPrefix("/") {
                         store.isSlashPopupDismissedManually = false
-                    }
-                    if !newValue.isEmpty && !voiceManager.isRecording && voiceManager.errorMessage != nil {
-                        voiceManager.clearError()
                     }
                 }
                 .onSubmit {
@@ -509,7 +648,7 @@ public struct ChatComposerView: View {
                 .padding(.top, 2)
                 .accessibilityIdentifier("composer-text-input")
 
-                // Unified Single-Line Bottom Toolbar (`+`, `Gemini 4 Neon ⌄`, `🛡 Default ⌄`, `mic`, `→`)
+                // Unified Single-Line Bottom Toolbar (`+`, `Gemini 4 Neon Extra High ⌄`, `🛡`, `mic`, `→` / `■`)
                 unifiedComposerToolbar
             }
             .padding(.horizontal, 12)
@@ -517,10 +656,17 @@ public struct ChatComposerView: View {
             .padding(.bottom, 8)
             .background(isHomeComposer ? AntigravityTheme.surfaceElevated.opacity(0.65) : AntigravityTheme.surfaceCard)
             .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: isHomeComposer ? 22 : 20, style: .continuous)
                     .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: isHomeComposer ? 22 : 20, style: .continuous))
+            .padding(isHomeComposer ? 0 : 3)
+            .overlay {
+                if !isHomeComposer {
+                    RoundedRectangle(cornerRadius: 23, style: .continuous)
+                        .stroke(AntigravityTheme.composerOuterRim, lineWidth: 1)
+                }
+            }
         }
         .onAppear {
             if !isHomeComposer && !store.composerDraftText.isEmpty {
@@ -528,6 +674,11 @@ public struct ChatComposerView: View {
             }
             if !store.composerAttachments.isEmpty {
                 attachedChipLabels = store.composerAttachments.map(\.label)
+            }
+        }
+        .onChange(of: store.activeCascadeId) { _, _ in
+            if !isHomeComposer {
+                voiceManager.stopRecording()
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
@@ -778,18 +929,18 @@ public struct ChatComposerView: View {
         )
     }
 
-    // MARK: - Unified Single-Line Toolbar (`Main.png` & `ios-chat.png`)
+    // MARK: - Unified Single-Line Toolbar (Antigravity Remote Control Aligned)
 
     private var unifiedComposerToolbar: some View {
         let modelPill = modelPillComponents
-        return HStack(spacing: 5) {
+        return HStack(spacing: 4) {
             // 1. `+` Add Context Button (Photos, Files, Workspace Mentions & Actions)
             Button {
                 openComposerSheet(.addContext)
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .font(.system(size: 17.5, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkLabel)
                     .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
                     .contentShape(Rectangle())
             }
@@ -797,17 +948,25 @@ public struct ChatComposerView: View {
             .accessibilityLabel(lang.t("Add context", "添加上下文"))
             .accessibilityIdentifier("composer-btn-add-context")
 
-            // 2. Single-line `[Gemini 4 Neon ⌄]` Model Picker (Thinking Effort shown inside sheet when opened)
+            // 2. Single-line `[Gemini 4 Neon Extra High ⌄]` Model & Effort Picker
             Button {
                 openComposerSheet(.modelAndMode)
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Text(modelPill.name)
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .truncationMode(.tail)
+                    if let effort = modelPill.effort, !effort.isEmpty {
+                        Text(effort)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
@@ -825,26 +984,15 @@ public struct ChatComposerView: View {
 
             Spacer(minLength: 2)
 
-            // 3. Permission Preset Pill (`🛡 Default ⌄`)
+            // 3. Compact Permission Preset Icon (`🛡`)
             Button {
                 openComposerSheet(.permissions)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "shield")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                    Text(permissionShortLabel)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-                .padding(.horizontal, 4)
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                .contentShape(Rectangle())
+                Image(systemName: "shield")
+                    .font(.system(size: 14.5, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(lang.t("Permissions \(resolvedPermissionPreset.localizedTitle(for: lang))", "权限 \(resolvedPermissionPreset.localizedTitle(for: lang))"))
@@ -852,23 +1000,20 @@ public struct ChatComposerView: View {
 
             // 4. Speech-to-Text Dictation Button (`mic`, long-press to override language)
             Button {
-                if !voiceManager.isRecording && !voiceManager.isStarting && !voiceManager.isRefining {
-                    dictationDraftPrefix = draftMessageText
-                }
-                let prefix = dictationDraftPrefix
                 voiceManager.toggleRecording(
+                    existingDraft: draftMessageText,
                     appLanguage: lang,
                     contextTextHint: voiceContextHint
-                ) { transcript in
-                    draftMessageText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: transcript)
+                ) { updatedDraft in
+                    draftMessageText = updatedDraft
                 }
             } label: {
                 Image(systemName: voiceManager.isRecording ? "stop.fill" : "mic")
-                    .font(.system(size: voiceManager.isRecording ? 12.5 : 16, weight: .regular))
+                    .font(.system(size: voiceManager.isRecording ? 12.5 : 15.5, weight: .regular))
                     .foregroundStyle(
                         voiceManager.isRecording
                             ? AntigravityTheme.statusError
-                            : ((voiceManager.isStarting || voiceManager.isRefining) ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkReading)
+                            : ((voiceManager.isStarting || voiceManager.isRefining) ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
                     )
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
@@ -879,14 +1024,13 @@ public struct ChatComposerView: View {
                 Section(lang.t("Voice Dictation Language", "语音识别语言")) {
                     ForEach(VoiceDictationLanguage.allCases) { option in
                         Button {
-                            let prefix = draftMessageText
-                            dictationDraftPrefix = prefix
                             voiceManager.selectLanguage(
                                 option,
+                                existingDraft: draftMessageText,
                                 appLanguage: lang,
                                 contextTextHint: voiceContextHint
-                            ) { transcript in
-                                draftMessageText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: transcript)
+                            ) { updatedDraft in
+                                draftMessageText = updatedDraft
                             }
                         } label: {
                             if voiceManager.preferredLanguage == option {
@@ -901,18 +1045,33 @@ public struct ChatComposerView: View {
             .accessibilityLabel(voiceManager.isRecording ? lang.t("Stop dictation", "停止语音输入") : lang.t("Dictate message", "语音输入"))
             .accessibilityIdentifier("composer-btn-mic")
 
-            // 5. Adaptive Primary Action Circle (`→` Send / `■` Stop / Dimmed `→` when empty)
+            // 5. Adaptive Primary Action Circle (`→` Send / `⚡` Steer / Dark-circle Coral-Red `■` Stop / Dimmed `→` when empty)
             Button {
                 handlePrimaryAction()
             } label: {
-                Image(systemName: primaryActionIconName)
-                    .font(.system(size: primaryActionIconSize, weight: .bold))
-                    .foregroundStyle(primaryActionForeground)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 36, height: 36)
-                    .background(primaryActionBackground, in: Circle())
-                    .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
-                    .contentShape(Rectangle())
+                ZStack {
+                    Circle()
+                        .fill(primaryActionBackground)
+                        .overlay {
+                            if primaryActionMode == .stop {
+                                Circle()
+                                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+
+                    if primaryActionMode == .stop {
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(primaryActionForeground)
+                            .frame(width: 11.5, height: 11.5)
+                    } else {
+                        Image(systemName: primaryActionIconName)
+                            .font(.system(size: primaryActionIconSize, weight: .bold))
+                            .foregroundStyle(primaryActionForeground)
+                    }
+                }
+                .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(primaryActionMode == .disabledSend)
@@ -1234,7 +1393,7 @@ public struct ChatComposerView: View {
         }
     }
 
-    private func submitMessage() {
+    private func submitMessage(deliveryStrategyOverride: MessageDeliveryStrategy? = nil) {
         voiceManager.stopRecording()
         mediaErrorMessage = nil
         let trimmed = draftMessageText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1272,7 +1431,10 @@ public struct ChatComposerView: View {
             onSubmitDraft(trimmed)
         } else {
             store.composerDraftText = trimmed
-            store.sendCurrentDraft()
+            store.sendCurrentDraft(
+                bypassStreamingQueue: deliveryStrategyOverride == .nextInvocation,
+                deliveryStrategyOverride: deliveryStrategyOverride
+            )
         }
         draftMessageText = ""
         attachedChipLabels.removeAll()

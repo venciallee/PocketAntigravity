@@ -55,6 +55,42 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
     }
 }
 
+/// Snapshot of KMP `ConnectionDomainStore.state` bridged to Swift so iOS UI & recovery loops
+/// stay in lockstep with KMP's live online/offline reachability and `availableRelayInstances`.
+public struct KmpConnectionStateSnapshot: Sendable, Equatable {
+    public let hasPairedBackend: Bool
+    public let isConnected: Bool
+    public let isConnecting: Bool
+    public let activeHostInstanceId: String?
+    public let activeHostName: String?
+    public let activeHostIsOnline: Bool
+    public let isCloudRelay: Bool
+    public let availableRelayInstances: [RelayInstanceInfo]
+    public let lastPingLatencyMs: Int?
+
+    public init(
+        hasPairedBackend: Bool,
+        isConnected: Bool,
+        isConnecting: Bool,
+        activeHostInstanceId: String? = nil,
+        activeHostName: String? = nil,
+        activeHostIsOnline: Bool = false,
+        isCloudRelay: Bool = false,
+        availableRelayInstances: [RelayInstanceInfo] = [],
+        lastPingLatencyMs: Int? = nil
+    ) {
+        self.hasPairedBackend = hasPairedBackend
+        self.isConnected = isConnected
+        self.isConnecting = isConnecting
+        self.activeHostInstanceId = activeHostInstanceId
+        self.activeHostName = activeHostName
+        self.activeHostIsOnline = activeHostIsOnline
+        self.isCloudRelay = isCloudRelay
+        self.availableRelayInstances = availableRelayInstances
+        self.lastPingLatencyMs = lastPingLatencyMs
+    }
+}
+
 /// Incremental real-time step and status update delivered by KMP `StreamAgentStateUpdates` or progressive sync.
 public struct KmpLiveChatUpdate: Sendable, Equatable {
     public let cascadeId: String
@@ -163,6 +199,16 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws -> String
 
+    func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        localProjectId: String?
+    ) async throws -> String
+
     func sendMessage(
         cascadeId: String,
         message: String,
@@ -177,6 +223,24 @@ public protocol AntigravityKmpEnginePort: Sendable {
         permissionPreset: AgentPermissionPreset?,
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool
+    ) async throws -> KmpSendMessageResult
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy
     ) async throws -> KmpSendMessageResult
 
     func resolveWaitingInteraction(
@@ -201,6 +265,12 @@ public protocol AntigravityKmpEnginePort: Sendable {
 
     func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]>
 
+    /// Real-time stream of KMP `ConnectionState` changes (`isConnected`, `activeHost`, `availableRelayInstances`).
+    func connectionStateUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot>
+
+    /// Authoritative liveness of KMP's underlying `JetboxSubscribeToSummaries` push stream.
+    var isSummaryStreamHealthy: Bool { get }
+
     func onBackground()
     func onForeground() async
     func disconnectAndClearCredentials() async
@@ -217,18 +287,109 @@ public protocol AntigravityKmpEnginePort: Sendable {
     /// Marks a Pull Request as opened externally so foreground return forces a fresh status check.
     func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo)
 
+    /// Indicates whether the KMP engine natively synchronizes conversation pin state to Cloud/Desktop.
+    var supportsNativePinSync: Bool { get }
+
+    /// Synchronizes `autoPinOnMessage` preference into the shared KMP coordinator.
+    func setAutoPinOnMessage(_ enabled: Bool)
+
+    /// Updates and synchronizes conversation pin state via the shared KMP coordinator.
+    func pinConversation(
+        cascadeId: String,
+        isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
 
 public extension AntigravityKmpEnginePort {
     var lastHandshakeDiagnostic: String { "" }
+    var supportsNativePinSync: Bool { false }
+    func setAutoPinOnMessage(_ enabled: Bool) {}
+    func pinConversation(
+        cascadeId: String,
+        isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
     func fetchUserDisplayName() async -> String? { nil }
     func resolveGitHubPullRequests(
         _ pullRequests: [GitHubPullRequestInfo],
         forceRefresh: Bool
     ) async -> [GitHubPullRequestInfo] { [] }
     func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult {
+        _ = localProjectId
+        _ = deliveryStrategy
+        return try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil,
+            deliveryStrategy: deliveryStrategy
+        )
+    }
 
     func probeHostReachability(
         allowCrossHostFallback: Bool,
@@ -273,6 +434,66 @@ public extension AntigravityKmpEnginePort {
     func liveChatUpdatesStream() -> AsyncStream<KmpLiveChatUpdate> {
         AsyncStream { $0.finish() }
     }
+
+    func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        localProjectId: String?
+    ) async throws -> String {
+        try await startConversation(
+            workspaceUri: workspaceUri,
+            initialPrompt: initialPrompt,
+            modelId: modelId,
+            cloudProjectId: cloudProjectId,
+            isCloud: isCloud,
+            instanceUuidOverride: instanceUuidOverride
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?
+    ) async throws -> KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: localProjectId,
+            deliveryStrategy: .unspecified
+        )
+    }
+
+    func connectionStateUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    var isSummaryStreamHealthy: Bool { false }
 
     func preloadSteps(
         cascadeId: String,

@@ -41,12 +41,39 @@ extension AntigravitySessionStore {
         if activeHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
             if !trimmedId.isEmpty,
                let exact = availableRelayInstances.first(where: { $0.uuid == trimmedId }) {
-                return exact.status.isReachable
+                if exact.status.isReachable {
+                    return true
+                }
+                // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation:
+                // Require a rotated name (`!= exactName`) so duplicate plain display names preserve strict per-UUID status.
+                let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let exactNameLower = exactName.lowercased()
+                if !exactName.isEmpty,
+                   availableRelayInstances.contains(where: {
+                       $0.uuid != exact.uuid && $0.status.isReachable
+                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != exactNameLower
+                           && $0.sameHostFamily(as: exactName)
+                   }) {
+                    return true
+                }
+                let trimmedNameLower = trimmedName.lowercased()
+                if !trimmedName.isEmpty && trimmedNameLower != exactNameLower,
+                   availableRelayInstances.contains(where: {
+                       $0.uuid != exact.uuid && $0.status.isReachable
+                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedNameLower
+                           && $0.sameHostFamily(as: trimmedName)
+                   }) {
+                    return true
+                }
+                return false
             }
             if !trimmedName.isEmpty {
                 let byNameMatches = availableRelayInstances.filter { $0.name == trimmedName }
-                if !byNameMatches.isEmpty {
-                    return byNameMatches.contains(where: \.status.isReachable)
+                if byNameMatches.contains(where: \.status.isReachable) {
+                    return true
+                }
+                if availableRelayInstances.contains(where: { $0.status.isReachable && $0.sameHostFamily(as: trimmedName) }) {
+                    return true
                 }
             }
             if !trimmedId.isEmpty || !trimmedName.isEmpty {
@@ -81,6 +108,27 @@ extension AntigravitySessionStore {
         return isLocalHostOnline(
             instanceId: summary?.originInstanceUuid,
             hostname: summary?.originHostName
+        )
+    }
+
+    /// Evaluates whether queued Outbox turns for `summary` (defaults to `activeSummary`) can be
+    /// replayed right now. Resolves the specific conversation's target host (Cloud vs local Desktop
+    /// instance) rather than only checking `activeHost.isOnline`, so an offline local PC behind an
+    /// online Cloud Relay never falsely displays "Queued · Retrying…" / "Send now".
+    public func canReplayQueuedMessageNow(for summary: CascadeSummary? = nil) -> Bool {
+        guard hasPairedBackend, isDeviceNetworkReachable, isLiveBackendConnected else {
+            return false
+        }
+        let resolvedSummary = summary ?? activeSummary
+        if let resolvedSummary {
+            return isSummaryHostOnline(resolvedSummary)
+        }
+        if isActiveSessionCloud {
+            return activeHost.channel == .cloudRelay || activeHost.isOnline
+        }
+        return isLocalHostOnline(
+            instanceId: selectedProject?.originInstanceUuid,
+            hostname: selectedProject?.hostName
         )
     }
 
@@ -543,6 +591,12 @@ extension AntigravitySessionStore {
         return false
     }
 
+    /// `true` when the active conversation is actively running model/tool execution (and NOT paused
+    /// at a waiting approval/question gate), so mid-turn Steer vs Queue composer controls apply.
+    public var isMidTurnStreamingForComposer: Bool {
+        isCascadeStreaming && pendingWaitingStep == nil
+    }
+
     public var currentQuestionStep: StructuredQuestionStepItem? {
         guard questionSteps.indices.contains(activeQuestionStepIndex) else { return questionSteps.first }
         return questionSteps[activeQuestionStepIndex]
@@ -711,7 +765,7 @@ extension AntigravitySessionStore {
                     shouldMarkOffline = consecutiveSyncFailures >= threshold
                 }
                 if shouldMarkOffline {
-                    if let client = rpcClient {
+                    if kmpEngine == nil, let client = rpcClient {
                         let latestInstances = await client.currentCachedRelayInstances()
                         if !latestInstances.isEmpty {
                             let downgraded = latestInstances.map { $0.withStatus(.disconnected) }
@@ -1055,12 +1109,22 @@ extension AntigravitySessionStore {
                     copy.isCloud = true
                     copy.originHostName = "Antigravity"
                 }
-                copy.isPinned = existing.isPinned || remote.isPinned
-                copy.isArchived = existing.isArchived || remote.isArchived
+                copy.isPinned = resolveMergedPinState(
+                    cascadeId: copy.cascadeId,
+                    existingPinned: existing.isPinned,
+                    incoming: remote,
+                    now: now
+                )
+                copy.isArchived = resolveMergedArchiveState(
+                    existingArchived: existing.isArchived,
+                    incoming: remote
+                )
+                copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(1, copy.stepCount)
-                copy.cloudProjectId = remote.cloudProjectId ?? existing.cloudProjectId
+                copy.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                    ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -1150,8 +1214,8 @@ extension AntigravitySessionStore {
         }
 
         let effectiveCloudProjects: [ProjectWorkspace] = result.refreshedCloud
-            ? result.cloudProjects
-            : projects.filter { $0.runtime == .cloud && $0.cloudProjectId != nil }
+            ? result.cloudProjects.filter { !$0.isNoProject }
+            : projects.filter { $0.runtime == .cloud && !$0.isNoProject && $0.cloudProjectId != nil }
         let reconcileDefaultHostName: String = {
             if case .localHost(_, let targetName) = scope, !targetName.isEmpty {
                 return targetName
@@ -1584,20 +1648,37 @@ extension AntigravitySessionStore {
         guard let idx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) else { return }
         let previousPinned = summaries[idx].isPinned
         summaries[idx].isPinned.toggle()
+        summaries[idx].hasAuthoritativeAnnotations = true
         let isPinned = summaries[idx].isPinned
+        recordPendingPinOverride(cascadeId: cascadeId, isPinned: isPinned)
         let originUuid = summaries[idx].originInstanceUuid
         let snapshot = summaries
         let storeRef = projectionStore
         let clientRef = rpcClient
+        let engineRef = kmpEngine
         let isLive = isLiveBackendActive
+        let isVerify = isVerificationMode
         Task { [weak self] in
             await storeRef.saveProjectedSummaries(snapshot)
-            guard let clientRef else { return }
+            guard !isVerify else { return }
             do {
-                try await clientRef.pinCascade(cascadeId: cascadeId, isPinned: isPinned, instanceUuidOverride: originUuid)
-                await self?.refreshHostCapabilitiesFromClient()
+                if let engineRef, engineRef.supportsNativePinSync {
+                    try await engineRef.pinConversation(
+                        cascadeId: cascadeId,
+                        isPinned: isPinned,
+                        instanceUuidOverride: originUuid
+                    )
+                } else if let activeClient = self?.rpcClient ?? clientRef {
+                    try await activeClient.pinCascade(
+                        cascadeId: cascadeId,
+                        isPinned: isPinned,
+                        instanceUuidOverride: originUuid
+                    )
+                    await self?.refreshHostCapabilitiesFromClient()
+                }
             } catch {
                 guard let self, isLive else { return }
+                self.clearPendingPinOverride(cascadeId: cascadeId)
                 if let rIdx = self.summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
                     self.summaries[rIdx].isPinned = previousPinned
                     await storeRef.saveProjectedSummaries(self.summaries)

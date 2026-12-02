@@ -456,7 +456,8 @@ public enum DirectOnePlatformCodec: Sendable {
             originInstanceUuid: nil,
             originHostName: "Antigravity",
             lastUserViewTime: lastUserViewTime,
-            hasResolvedTitle: hasResolvedTitle
+            hasResolvedTitle: hasResolvedTitle,
+            hasAuthoritativeAnnotations: true
         )
     }
 

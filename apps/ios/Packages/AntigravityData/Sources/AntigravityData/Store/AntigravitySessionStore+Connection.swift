@@ -1292,6 +1292,8 @@ extension AntigravitySessionStore {
         hostSwitchGeneration &+= 1
         hostSwitchTask?.cancel()
         hostSwitchTask = nil
+        kmpConnectionStateTask?.cancel()
+        kmpConnectionStateTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         preloadPersistDebounceTask?.cancel()
@@ -1411,6 +1413,8 @@ extension AntigravitySessionStore {
         }
         inFlightHostRefreshTasks.removeAll()
         refreshingHostScopeKeys.removeAll()
+        kmpConnectionStateTask?.cancel()
+        kmpConnectionStateTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         summaryPollingTask?.cancel()
@@ -1445,13 +1449,14 @@ extension AntigravitySessionStore {
                 if (stepsByCascadeId[cid] ?? []).isEmpty {
                     isLoadingSteps = true
                 }
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: (stepsByCascadeId[cid] ?? []).isEmpty)
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
             }
         }
 
         await kmpEngine?.onForeground()
         refreshTrackedPullRequestStatuses(forceRefresh: false)
         if kmpEngine != nil && (hasPairedBackend || isLiveBackendConnected) {
+            startKmpConnectionStateSubscriptionIfNeeded()
             startKmpSummarySubscriptionIfNeeded()
         }
 
@@ -1461,7 +1466,7 @@ extension AntigravitySessionStore {
         if rpcClient == nil {
             _ = await restoreSavedBackendSession()
             if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-                syncStepsForCascade(cid, pollUntilIdle: true)
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
             }
             return
         }
@@ -1491,7 +1496,7 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
 
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-            syncStepsForCascade(cid, pollUntilIdle: true)
+            syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
         }
     }
 
@@ -1539,7 +1544,7 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
 
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-            syncStepsForCascade(cid, pollUntilIdle: true)
+            syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
         }
     }
 
@@ -1738,6 +1743,7 @@ extension AntigravitySessionStore {
             )
         }
 
+        startKmpConnectionStateSubscriptionIfNeeded()
         startSummarySubscriptionStream()
     }
 
@@ -1920,6 +1926,14 @@ extension AntigravitySessionStore {
         if let idx = hosts.firstIndex(where: { $0.instanceId == updatedHost.instanceId }) {
             hosts[idx] = updatedHost
         }
+        if updatedHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
+            availableRelayInstances = availableRelayInstances.map { inst in
+                if inst.uuid == updatedHost.instanceId && !inst.status.isReachable {
+                    return inst.withStatus(.connected)
+                }
+                return inst
+            }
+        }
         connectionStatusText = "Connected · \(updatedHost.hostname)"
         connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
 
@@ -1928,9 +1942,10 @@ extension AntigravitySessionStore {
             settledEmptyTitleCascadeIds.removeAll()
             preloadAttemptedAtByCascadeId.removeAll()
             ensureActiveSummaryStreamRunning()
-            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty, stepPollingTask == nil {
-                syncStepsForCascade(cid, pollUntilIdle: true)
+            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
             }
+            flushNextQueuedMessageIfIdle()
             scheduleConversationPreload()
             Task { [weak self] in
                 await self?.replayPendingOutbox()
@@ -2114,6 +2129,12 @@ extension AntigravitySessionStore {
                 let effectiveBranch = isNoProj ? "" : (matchedLocalWs?.activeBranch ?? firstLocal.branchName)
                 let resolvedLocalHost = groupOriginHost ?? matchedLocalWs?.originHostName ?? hostName
                 let resolvedOriginUuid = groupOriginUuid ?? matchedLocalWs?.originInstanceUuid
+                let resolvedLocalProjId: String? = (isNoProj || isWsCloudOnly)
+                    ? nil
+                    : (groupIndices.compactMap { summaries[$0].localProjectId }.first(where: { !$0.isEmpty })
+                        ?? matchedLocalWs?.localProjectId
+                        ?? existingById[projectId]?.localProjectId
+                        ?? existingById[canonicalName]?.localProjectId)
                 let pathDisplay = isNoProj
                     ? "Unassigned · \(resolvedLocalHost)"
                     : effectiveUri.replacingOccurrences(of: "file://", with: "")
@@ -2130,6 +2151,7 @@ extension AntigravitySessionStore {
                             activeBranch: effectiveBranch,
                             worktrees: isNoProj ? [] : (matchedLocalWs?.worktrees.isEmpty == false ? matchedLocalWs!.worktrees : [effectiveBranch]),
                             isExpandedInHome: expandedById[projectId] ?? expandedById[canonicalName] ?? true,
+                            localProjectId: resolvedLocalProjId,
                             originInstanceUuid: resolvedOriginUuid
                         )
                     )
@@ -2243,7 +2265,7 @@ extension AntigravitySessionStore {
                 continue
             }
             let isCloud = ws.isCloud || AntigravityCloudDetector.isCloudWorkspaceURI(ws.workspaceUri)
-            if reconciled.contains(where: { existing in
+            if let existingIdx = reconciled.firstIndex(where: { existing in
                 guard !existing.workspaceUri.isEmpty,
                       existing.workspaceUri.caseInsensitiveCompare(ws.workspaceUri) == .orderedSame,
                       (existing.runtime == .cloud) == isCloud else {
@@ -2260,6 +2282,10 @@ extension AntigravitySessionStore {
                 }
                 return true
             }) {
+                if !isCloud && (reconciled[existingIdx].localProjectId ?? "").isEmpty,
+                   let wsLocalId = ws.localProjectId, !wsLocalId.isEmpty {
+                    reconciled[existingIdx].localProjectId = wsLocalId
+                }
                 continue
             }
             let targetId: String
@@ -2295,6 +2321,7 @@ extension AntigravitySessionStore {
                     activeBranch: ws.activeBranch,
                     worktrees: ws.worktrees.isEmpty ? [ws.activeBranch] : ws.worktrees,
                     isExpandedInHome: expandedById[targetId] ?? expandedById[slug] ?? true,
+                    localProjectId: isCloud ? nil : (ws.localProjectId ?? existingById[targetId]?.localProjectId ?? existingById[slug]?.localProjectId),
                     originInstanceUuid: ws.originInstanceUuid
                 )
             )
@@ -2613,8 +2640,16 @@ extension AntigravitySessionStore {
                     copy.isCloud = true
                     copy.originHostName = "Antigravity"
                 }
-                copy.isPinned = existing.isPinned || remote.isPinned
-                copy.isArchived = existing.isArchived || remote.isArchived
+                copy.isPinned = resolveMergedPinState(
+                    cascadeId: copy.cascadeId,
+                    existingPinned: existing.isPinned,
+                    incoming: remote
+                )
+                copy.isArchived = resolveMergedArchiveState(
+                    existingArchived: existing.isArchived,
+                    incoming: remote
+                )
+                copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(existing.totalSteps, copy.stepCount)
@@ -2767,6 +2802,7 @@ extension AntigravitySessionStore {
             }
         }
 
+        startKmpConnectionStateSubscriptionIfNeeded()
         startSummarySubscriptionStream()
         let canSyncActiveChat = hostOnline
             || (isActiveSessionCloud && isCloudRelay && isDeviceNetworkReachable)

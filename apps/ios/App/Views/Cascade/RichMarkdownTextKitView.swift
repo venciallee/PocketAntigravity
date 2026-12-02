@@ -69,6 +69,7 @@ internal struct RichMarkdownInlineBlockView: View {
 #if canImport(UIKit)
 private extension NSAttributedString.Key {
     static let agyInlinePillStyle = NSAttributedString.Key("com.thousandtimes.agpocket.inlinePillStyle")
+    static let agyTrailingPillKern = NSAttributedString.Key("com.thousandtimes.agpocket.trailingPillKern")
 }
 
 internal final class InlinePillVisualStyle: NSObject, @unchecked Sendable {
@@ -86,7 +87,7 @@ internal final class InlinePillVisualStyle: NSObject, @unchecked Sendable {
         cornerRadius: CGFloat = 5.0,
         leftOutset: CGFloat = 2.6,
         rightOutset: CGFloat = 2.6,
-        verticalOutset: CGFloat = 0.8,
+        verticalOutset: CGFloat = 1.2,
         borderWidth: CGFloat = 0.75
     ) {
         self.fillColor = fillColor
@@ -101,8 +102,9 @@ internal final class InlinePillVisualStyle: NSObject, @unchecked Sendable {
 }
 
 /// Custom `NSLayoutManager` that draws crisp rounded-pill backgrounds strictly around visible
-/// non-whitespace glyphs of inline code, `<kbd>` keys, and `<mark>` highlights — mathematically
-/// preventing orphaned background rectangles on line wraps without injecting fake space characters.
+/// non-whitespace glyphs of inline code, `<kbd>` keys, and `<mark>` highlights — per line fragment
+/// with baseline-anchored vertical bounds so wrapped pills never stretch across empty line margins
+/// and non-last lines never inflate with `paragraphStyle.lineSpacing`.
 internal final class InlineCodePillLayoutManager: NSLayoutManager {
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -112,13 +114,14 @@ internal final class InlineCodePillLayoutManager: NSLayoutManager {
         guard visibleCharRange.location != NSNotFound, visibleCharRange.length > 0 else { return }
 
         let fullString = storage.string as NSString
+        let wsSet = CharacterSet.whitespacesAndNewlines
+
         storage.enumerateAttribute(.agyInlinePillStyle, in: visibleCharRange, options: []) { value, attrRange, _ in
             guard let pillStyle = value as? InlinePillVisualStyle, attrRange.length > 0 else { return }
 
             // Trim any leading/trailing whitespace or newlines in the run so wrapped spaces never paint orphan boxes
             var start = attrRange.location
             var end = attrRange.location + attrRange.length
-            let wsSet = CharacterSet.whitespacesAndNewlines
             while start < end, let scalar = UnicodeScalar(fullString.character(at: start)), wsSet.contains(scalar) {
                 start += 1
             }
@@ -131,20 +134,72 @@ internal final class InlineCodePillLayoutManager: NSLayoutManager {
             let pillGlyphRange = glyphRange(forCharacterRange: trimmedCharRange, actualCharacterRange: nil)
             guard pillGlyphRange.length > 0 else { return }
 
-            enumerateEnclosingRects(
-                forGlyphRange: pillGlyphRange,
-                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
-                in: container
-            ) { rect, _ in
-                guard rect.width > 1.0, rect.height > 1.0 else { return }
-                let shifted = rect.offsetBy(dx: origin.x, dy: origin.y)
-                let minX = shifted.minX - pillStyle.leftOutset
-                let maxX = shifted.maxX + pillStyle.rightOutset
+            enumerateLineFragments(forGlyphRange: pillGlyphRange) { lineRect, usedRect, _, lineGlyphRange, _ in
+                let segmentGlyphRange = NSIntersectionRange(lineGlyphRange, pillGlyphRange)
+                guard segmentGlyphRange.length > 0 else { return }
+
+                let segmentCharRange = self.characterRange(forGlyphRange: segmentGlyphRange, actualGlyphRange: nil)
+                guard segmentCharRange.location != NSNotFound, segmentCharRange.length > 0 else { return }
+
+                // Trim whitespace/newlines on this specific line segment (e.g. wrap at space inside inline code)
+                var segStart = segmentCharRange.location
+                var segEnd = segmentCharRange.location + segmentCharRange.length
+                while segStart < segEnd,
+                      let scalar = UnicodeScalar(fullString.character(at: segStart)),
+                      wsSet.contains(scalar) {
+                    segStart += 1
+                }
+                while segEnd > segStart,
+                      let scalar = UnicodeScalar(fullString.character(at: segEnd - 1)),
+                      wsSet.contains(scalar) {
+                    segEnd -= 1
+                }
+                guard segEnd > segStart else { return }
+
+                let trimmedSegCharRange = NSRange(location: segStart, length: segEnd - segStart)
+                let trimmedSegGlyphRange = self.glyphRange(forCharacterRange: trimmedSegCharRange, actualCharacterRange: nil)
+                guard trimmedSegGlyphRange.length > 0 else { return }
+
+                let glyphBounds = self.boundingRect(forGlyphRange: trimmedSegGlyphRange, in: container)
+                guard glyphBounds.width > 0.5, glyphBounds.height > 0.5 else { return }
+
+                // Clamp horizontal bounds to the line's actual used glyphs so multi-line runs never
+                // stretch into empty trailing margin space.
+                let clampedMinX = max(glyphBounds.minX, usedRect.minX)
+                var clampedMaxX = min(glyphBounds.maxX, usedRect.maxX)
+
+                // If we applied synthetic trailing spacing kern on the last character of this pill and
+                // another glyph follows on the same line, subtract that kern so the pill hugs the text symmetrically.
+                let lastCharIdx = segEnd - 1
+                if NSMaxRange(trimmedSegGlyphRange) < NSMaxRange(lineGlyphRange),
+                   let trailingKern = storage.attribute(.agyTrailingPillKern, at: lastCharIdx, effectiveRange: nil) as? CGFloat,
+                   trailingKern > 0,
+                   (clampedMaxX - clampedMinX) > trailingKern + 1.5 {
+                    clampedMaxX -= trailingKern
+                }
+
+                let visualWidth = clampedMaxX - clampedMinX
+                guard visualWidth > 0.5 else { return }
+
+                // Anchor vertical pill height strictly to the line's baseline + pill font metrics so
+                // non-last lines never absorb `paragraphStyle.lineSpacing` into an oversized box.
+                let firstGlyphLoc = self.location(forGlyphAt: trimmedSegGlyphRange.location)
+                let baselineOffset = (storage.attribute(.baselineOffset, at: segStart, effectiveRange: nil) as? CGFloat) ?? 0
+                let baselineY = lineRect.minY + firstGlyphLoc.y - baselineOffset
+                let pillFont = (storage.attribute(.font, at: segStart, effectiveRange: nil) as? UIFont)
+                    ?? UIFont.monospacedSystemFont(ofSize: 13.5, weight: .medium)
+
+                let pillTop = origin.y + baselineY - pillFont.ascender - pillStyle.verticalOutset
+                let pillBottom = origin.y + baselineY - pillFont.descender + pillStyle.verticalOutset
+                guard pillBottom > pillTop + 1.0 else { return }
+
+                let minX = origin.x + clampedMinX - pillStyle.leftOutset
+                let maxX = origin.x + clampedMaxX + pillStyle.rightOutset
                 let pillRect = CGRect(
                     x: minX,
-                    y: shifted.minY - pillStyle.verticalOutset,
+                    y: pillTop,
                     width: max(1.0, maxX - minX),
-                    height: shifted.height + pillStyle.verticalOutset * 2.0
+                    height: pillBottom - pillTop
                 )
                 let path = UIBezierPath(roundedRect: pillRect, cornerRadius: pillStyle.cornerRadius)
                 pillStyle.fillColor.setFill()
@@ -330,11 +385,18 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
         uiView: RichMarkdownUITextView,
         context: Context
     ) -> CGSize? {
-        let proposedW = proposal.width
-        if let proposedW, proposedW.isFinite && proposedW > 0 {
-            let measured = uiView.sizeThatFits(CGSize(width: proposedW, height: CGFloat.greatestFiniteMagnitude))
-            let finalW = expandsToProposedWidth ? proposedW : min(proposedW, ceil(measured.width))
-            return CGSize(width: finalW, height: ceil(measured.height))
+        if let proposedW = proposal.width {
+            if proposedW <= 0 {
+                // Report zero minimum width for SwiftUI `HStack` flexibility probes (`ProposedViewSize.zero`)
+                // so wrapping paragraphs always have `flexibility > 0` and receive full remaining row width.
+                let minHeight = ceil(baseSize * 1.35 + uiView.textContainerInset.top + uiView.textContainerInset.bottom)
+                return CGSize(width: 0, height: minHeight)
+            }
+            if proposedW.isFinite {
+                let measured = uiView.sizeThatFits(CGSize(width: proposedW, height: CGFloat.greatestFiniteMagnitude))
+                let finalW = expandsToProposedWidth ? proposedW : min(proposedW, ceil(measured.width))
+                return CGSize(width: finalW, height: ceil(measured.height))
+            }
         }
         let measured = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
         return CGSize(width: ceil(measured.width), height: ceil(measured.height))
@@ -435,9 +497,9 @@ internal enum UIKitInlineAttributedBuilder {
                     fillColor: AntigravityTheme.surfaceKbdUIColor.resolvedColor(with: traits),
                     borderColor: AntigravityTheme.subtleBorderUIColor.resolvedColor(with: traits),
                     cornerRadius: 5.0,
-                    leftOutset: tightLeading ? 2.0 : 3.2,
-                    rightOutset: tightTrailing ? 2.0 : 3.2,
-                    verticalOutset: 1.0,
+                    leftOutset: tightLeading ? 2.6 : 3.2,
+                    rightOutset: tightTrailing ? 2.6 : 3.2,
+                    verticalOutset: 1.4,
                     borderWidth: 1.0
                 )
             }
@@ -446,11 +508,11 @@ internal enum UIKitInlineAttributedBuilder {
                     let accent = AntigravityTheme.accentPeriwinkleUIColor.resolvedColor(with: traits)
                     return InlinePillVisualStyle(
                         fillColor: accent.withAlphaComponent(0.14),
-                        borderColor: accent.withAlphaComponent(0.26),
+                        borderColor: accent.withAlphaComponent(0.28),
                         cornerRadius: 5.0,
-                        leftOutset: tightLeading ? 1.8 : 2.6,
-                        rightOutset: tightTrailing ? 1.8 : 2.6,
-                        verticalOutset: 0.8,
+                        leftOutset: 2.6,
+                        rightOutset: 2.6,
+                        verticalOutset: 1.2,
                         borderWidth: 0.75
                     )
                 }
@@ -458,9 +520,9 @@ internal enum UIKitInlineAttributedBuilder {
                     fillColor: AntigravityTheme.surfaceInlineCodeUIColor.resolvedColor(with: traits),
                     borderColor: AntigravityTheme.subtleBorderUIColor.resolvedColor(with: traits),
                     cornerRadius: 5.0,
-                    leftOutset: tightLeading ? 1.8 : 2.6,
-                    rightOutset: tightTrailing ? 1.8 : 2.6,
-                    verticalOutset: 0.8,
+                    leftOutset: 2.6,
+                    rightOutset: 2.6,
+                    verticalOutset: 1.2,
                     borderWidth: 0.75
                 )
             }
@@ -469,9 +531,9 @@ internal enum UIKitInlineAttributedBuilder {
                     fillColor: AntigravityTheme.surfaceMarkHighlightUIColor.resolvedColor(with: traits),
                     borderColor: AntigravityTheme.statusWaitingUIColor.resolvedColor(with: traits).withAlphaComponent(0.32),
                     cornerRadius: 4.0,
-                    leftOutset: 1.6,
-                    rightOutset: 1.6,
-                    verticalOutset: 0.5,
+                    leftOutset: 1.8,
+                    rightOutset: 1.8,
+                    verticalOutset: 0.8,
                     borderWidth: 0.0
                 )
             }
@@ -668,23 +730,47 @@ internal enum UIKitInlineAttributedBuilder {
         return attrs
     }
 
-    /// Adds a tiny non-breaking `.kern` on the character immediately preceding a tight pill
+    /// Adds symmetric non-breaking `.kern` breathing space immediately before AND after tight pills
     /// (zero extra characters inserted into text storage -> clipboard stays 100% pure).
     private static func applyTightPillSpacingKerns(on attributed: NSMutableAttributedString) {
         let nsStr = attributed.string as NSString
         guard nsStr.length > 1 else { return }
         let fullRange = NSRange(location: 0, length: nsStr.length)
         let wsSet = CharacterSet.whitespacesAndNewlines
+        let breathingKern: CGFloat = 4.2
 
         attributed.enumerateAttribute(.agyInlinePillStyle, in: fullRange, options: []) { value, range, _ in
-            guard value is InlinePillVisualStyle else { return }
+            guard value is InlinePillVisualStyle, range.length > 0 else { return }
+
+            // Leading spacing: kern the character immediately before the pill if non-whitespace and non-pill.
             if range.location > 0 {
-                let prevIdx = range.location - 1
-                let prevUnit = nsStr.character(at: prevIdx)
-                if let scalar = UnicodeScalar(prevUnit), !wsSet.contains(scalar) {
-                    let existingPill = attributed.attribute(.agyInlinePillStyle, at: prevIdx, effectiveRange: nil)
+                let prevRange = nsStr.rangeOfComposedCharacterSequence(at: range.location - 1)
+                let prevText = nsStr.substring(with: prevRange)
+                let prevIsWhitespace = prevText.unicodeScalars.allSatisfy { wsSet.contains($0) }
+                if !prevIsWhitespace {
+                    let existingPill = attributed.attribute(.agyInlinePillStyle, at: prevRange.location, effectiveRange: nil)
                     if existingPill == nil {
-                        attributed.addAttribute(.kern, value: CGFloat(2.5), range: NSRange(location: prevIdx, length: 1))
+                        attributed.addAttribute(.kern, value: breathingKern, range: prevRange)
+                    }
+                }
+            }
+
+            // Trailing spacing: kern the last character of the pill if followed by any non-whitespace character
+            // (including punctuation like `。`, `，`, `)` or an immediately adjacent pill). Record `.agyTrailingPillKern`
+            // so `InlineCodePillLayoutManager` subtracts this synthetic advance before painting the pill right edge.
+            let nextIdx = NSMaxRange(range)
+            if nextIdx < nsStr.length {
+                let nextRange = nsStr.rangeOfComposedCharacterSequence(at: nextIdx)
+                let nextText = nsStr.substring(with: nextRange)
+                let nextIsWhitespace = nextText.unicodeScalars.allSatisfy { wsSet.contains($0) }
+                if !nextIsWhitespace {
+                    let nextHasPill = attributed.attribute(.agyInlinePillStyle, at: nextRange.location, effectiveRange: nil) != nil
+                    let trailingSpacing: CGFloat = nextHasPill ? 6.8 : breathingKern
+                    let lastRange = nsStr.rangeOfComposedCharacterSequence(at: nextIdx - 1)
+                    let clampedLastRange = NSIntersectionRange(lastRange, range)
+                    if clampedLastRange.length > 0 {
+                        attributed.addAttribute(.kern, value: trailingSpacing, range: clampedLastRange)
+                        attributed.addAttribute(.agyTrailingPillKern, value: trailingSpacing, range: clampedLastRange)
                     }
                 }
             }

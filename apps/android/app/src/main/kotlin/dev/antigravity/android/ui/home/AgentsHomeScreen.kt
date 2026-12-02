@@ -313,6 +313,7 @@ fun AgentsHomeScreen(
             originInstanceUuid = selectedProject?.originInstanceUuid,
             originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
             branchName = selectedProject?.activeBranch,
+            localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
         scope.launch {
             runCatching {
@@ -330,6 +331,7 @@ fun AgentsHomeScreen(
                     permissionPreset = activePermissionPreset,
                     instanceUuidOverride = selectedProject?.originInstanceUuid,
                     isOptimisticDraft = true,
+                    localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
             }
         }
@@ -1016,10 +1018,8 @@ fun AgentsHomeScreen(
                                 BasicTextField(
                                     value = draftText,
                                     onValueChange = { updated ->
+                                        voiceController.handleUserDraftChanged(updated)
                                         draftText = updated
-                                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                                            voiceController.clearError()
-                                        }
                                         if (updated == "/") {
                                             onOpenSlashMenu()
                                         }
@@ -1467,8 +1467,11 @@ fun AgentsSidebarDrawerContent(
         val filtered = syncState.summaries
             .distinctBy { it.cascadeId }
             .filter { s ->
-                coordinator.summaryMatchesHostScope(s, hostScope) &&
-                    if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
+                val matchesArchive = if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
+                val matchesActiveOnly = displayOptions.filterScopeLabel != "Active only" ||
+                    s.status == CortexStepStatus.IN_PROGRESS ||
+                    s.status == CortexStepStatus.WAITING
+                coordinator.summaryMatchesHostScope(s, hostScope) && matchesArchive && matchesActiveOnly
             }
         val comparator: Comparator<CascadeSummary> = when (displayOptions.sortBy) {
             ConversationSortField.LAST_UPDATED -> compareBy { it.updatedAtEpochMs }
@@ -1482,9 +1485,14 @@ fun AgentsSidebarDrawerContent(
         }
     }
 
-    // Match `and-home.png`: keep active conversation inside its project group while showing other pinned items in Pinned
-    val pinnedItems = remember(visibleSummaries, activeHighlightCascadeId) {
-        visibleSummaries.filter { it.isPinned && it.cascadeId != activeHighlightCascadeId }
+    // Match `and-home.png` in ESDD mode while showing all pinned items (including the active session) in Pinned in live mode
+    val esddProjectAnchoredId = if (coordinator.isVerificationMode) activeHighlightCascadeId else ""
+    val pinnedItems = remember(visibleSummaries, esddProjectAnchoredId, displayOptions.archivedOnly) {
+        if (displayOptions.archivedOnly) {
+            emptyList()
+        } else {
+            visibleSummaries.filter { it.isPinned && it.cascadeId != esddProjectAnchoredId }
+        }
     }
 
     Column(
@@ -1572,7 +1580,7 @@ fun AgentsSidebarDrawerContent(
                 items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
                     DrawerConversationRow(
                         summary = summary,
-                        isSelected = false,
+                        isSelected = summary.cascadeId == activeHighlightCascadeId,
                         indented = false,
                         isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                         displayTitle = coordinator.displayTitleForSummary(summary),
@@ -1649,7 +1657,7 @@ fun AgentsSidebarDrawerContent(
                     val matchesProject = s.projectSlug == project.id ||
                         matchesStandalone ||
                         (s.projectSlug == project.name && s.isCloud == projIsCloud && sameHostForFallback)
-                    matchesProject && (!s.isPinned || s.cascadeId == activeHighlightCascadeId)
+                    matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
                 }
                 projectItems.forEach { consumedIds.add(it.cascadeId) }
                 project to projectItems
@@ -1663,7 +1671,7 @@ fun AgentsSidebarDrawerContent(
             }.toMutableList()
 
             val ungroupedItems = visibleSummaries.filter { s ->
-                s.cascadeId !in consumedIds && (!s.isPinned || s.cascadeId == activeHighlightCascadeId)
+                s.cascadeId !in consumedIds && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
             }
             if (ungroupedItems.isNotEmpty()) {
                 val fallbackIsCloud = ungroupedItems.all { it.isCloud }

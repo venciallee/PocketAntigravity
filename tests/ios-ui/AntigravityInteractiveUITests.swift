@@ -817,13 +817,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForNonExistence(scrollToBottomButton, timeout: 5),
             "Tapping btn-scroll-to-bottom must scroll back to bottom and dismiss the floating button"
         )
-        let replyPredicate = NSPredicate(
+        let latestReplyPredicate = NSPredicate(
             format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
             "第 4 轮回复完成",
             "第 4 轮回复完成"
         )
         let latestReplyAfterTap = app.descendants(matching: .any)
-            .matching(replyPredicate)
+            .matching(latestReplyPredicate)
             .firstMatch
         let existsAfterTap = latestReplyAfterTap.waitForExistence(timeout: 5)
         XCTAssertTrue(
@@ -833,7 +833,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         let replyFrame = existsAfterTap ? latestReplyAfterTap.frame : .zero
         XCTAssertTrue(
             existsAfterTap && replyFrame.height > 0 && replyFrame.maxY > 0 && replyFrame.minY < app.frame.height,
-            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (exists=\(existsAfterTap), got \(replyFrame))"
+            "Latest reply must remain visibly rendered inside the viewport after scrolling to bottom (exists=\(existsAfterTap), got \(replyFrame))"
         )
 
         // Also reproduce scrolling up + tapping btn-scroll-to-bottom AND sending a message while scrolled up in history
@@ -1208,7 +1208,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Create with Prompt must NOT immediately start streaming before user taps Send"
         )
         XCTAssertFalse(
-            app.descendants(matching: .any)["chat-inline-four-dot-loading"].firstMatch.exists,
+            app.descendants(matching: .any)["chat-inline-working-indicator"].firstMatch.exists,
             "Create with Prompt must NOT immediately start agent execution"
         )
         attachScreenshot(named: "03d_Automations_CreateWithPrompt_Draft")
@@ -1343,6 +1343,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             waitForTextContaining("收到来自 iOS 真模拟器的实时指令", in: app, timeout: 20),
             "Sending a message in Composer must dispatch StartCascade + SendUserCascadeMessage and render streamed reply"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-user-copy-0"].waitForExistence(timeout: 5),
+            "Live user prompt bubble must render Remote Control Copy footer action"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-user-revert-0"].waitForExistence(timeout: 5),
+            "Live user prompt bubble must render Remote Control Revert footer action"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-assistant-copy-1"].waitForExistence(timeout: 5),
+            "Completed assistant reply must render Remote Control Copy footer action"
         )
         attachScreenshot(named: "04_Live_Composed_And_Streamed_Reply")
     }
@@ -1695,8 +1707,8 @@ final class AntigravityInteractiveUITests: XCTestCase {
     }
 
     private func waitForTextContaining(_ substring: String, in app: XCUIApplication, timeout: TimeInterval) -> Bool {
-        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", substring, substring)
-        return app.descendants(matching: .any).containing(predicate).firstMatch.waitForExistence(timeout: timeout)
+        let predicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", substring, substring)
+        return app.descendants(matching: .any).matching(predicate).firstMatch.waitForExistence(timeout: timeout)
     }
 
     private func attachScreenshot(named name: String) {

@@ -458,9 +458,10 @@ public struct RemotePairingViewController: View {
                     languageCard
                 }
 
-                // 4. Permissions, Notifications, Disconnect & About (`ios-settings-more.png`)
+                // 4. Permissions, Notifications, Mid-Turn Delivery, Disconnect & About (`ios-settings-more.png`)
                 defaultPermissionsCard
                 notificationsCard
+                midTurnMessagesCard
 
                 if store.hasPairedBackend || store.isLiveBackendConnected || store.isVerificationMode {
                     Button {
@@ -979,6 +980,105 @@ public struct RemotePairingViewController: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("card-notifications-preferences")
+    }
+
+    private var midTurnMessagesCard: some View {
+        let selected = store.appearancePreferences.queuedMessageDeliveryStrategy
+        let options: [(MessageDeliveryStrategy, String)] = [
+            (.whenIdle, "clock.arrow.circlepath"),
+            (.nextInvocation, "bolt.fill")
+        ]
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: selected.isSteer ? "bolt.fill" : "clock.arrow.circlepath")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        AntigravityTheme.accentPeriwinkle.opacity(0.14),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lang.t("Mid-Turn Messages", "运行中消息策略"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.textPrimary)
+                    Text(lang.t("Default action when sending while agent is running", "代理执行过程中发送追问时的默认行为"))
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                }
+
+                Spacer(minLength: 8)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(options.enumerated()), id: \.element.0) { idx, entry in
+                    let strategy = entry.0
+                    let iconName = entry.1
+                    let isSelected = (selected == strategy)
+                    Button {
+                        store.appearancePreferences.queuedMessageDeliveryStrategy = strategy
+                        store.saveAppearancePreferences()
+                    } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: iconName)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkMuted)
+                                .frame(width: 20)
+                                .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(strategy.localizedTitle(for: lang))
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                Text(strategy.localizedDescription(for: lang))
+                                    .font(.system(size: 12, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 18))
+                                .foregroundStyle(isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkMuted.opacity(0.6))
+                                .padding(.top, 1)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("option-midturn-\(strategy == .nextInvocation ? "steer" : "queue")")
+
+                    if idx == 0 {
+                        Divider()
+                            .overlay(AntigravityTheme.subtleDivider)
+                            .padding(.leading, 42)
+                    }
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(AntigravityTheme.surfaceSubtleBox)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
+            )
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(AntigravityTheme.surfaceCard)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("card-midturn-messages-preferences")
     }
 
     private var appVersionLabel: String {

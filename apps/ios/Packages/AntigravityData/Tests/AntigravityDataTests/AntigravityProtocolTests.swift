@@ -5102,6 +5102,87 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() {
+        let store = AntigravitySessionStore.makeLiveStore()
+        let onlineHost = RemoteHostInstance(
+            instanceId: "online-mac-1",
+            hostname: "MacBook Pro",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
+            isOnline: true
+        )
+        let offlineHost = RemoteHostInstance(
+            instanceId: "offline-pc-2",
+            hostname: "fvtj1w3x2h-pc",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/offline-pc-2")!,
+            isOnline: false
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.activeHost = onlineHost
+        store.hosts = [onlineHost, offlineHost]
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "online-mac-1", name: "MacBook Pro", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: "offline-pc-2", name: "fvtj1w3x2h-pc", version: "2.36.0", status: .disconnected)
+        ]
+
+        let offlineLocalSummary = CascadeSummary(
+            cascadeId: "cas-offline-pc",
+            title: "Offline PC Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: false,
+            originInstanceUuid: "offline-pc-2",
+            originHostName: "fvtj1w3x2h-pc"
+        )
+        let onlineLocalSummary = CascadeSummary(
+            cascadeId: "cas-online-mac",
+            title: "Online Mac Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: false,
+            originInstanceUuid: "online-mac-1",
+            originHostName: "MacBook Pro"
+        )
+        let cloudSummary = CascadeSummary(
+            cascadeId: "cas-cloud-task",
+            title: "Cloud Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: true,
+            originInstanceUuid: "cloud:aicode",
+            originHostName: "Antigravity"
+        )
+        store.summaries = [offlineLocalSummary, onlineLocalSummary, cloudSummary]
+
+        // Offline local PC behind an online Cloud Relay + online peer must NOT allow "Send now"
+        store.activeCascadeId = offlineLocalSummary.cascadeId
+        XCTAssertFalse(
+            store.canReplayQueuedMessageNow(),
+            "Offline target host behind online Cloud Relay must hide Retrying / Send now"
+        )
+
+        // Online local Mac and Cloud conversations still allow "Send now"
+        store.activeCascadeId = onlineLocalSummary.cascadeId
+        XCTAssertTrue(store.canReplayQueuedMessageNow())
+
+        store.activeCascadeId = cloudSummary.cascadeId
+        XCTAssertTrue(store.canReplayQueuedMessageNow())
+
+        // No device internet disables "Send now" everywhere
+        store.isDeviceNetworkReachable = false
+        XCTAssertFalse(store.canReplayQueuedMessageNow())
+    }
+
+    @MainActor
     func testSwiftCloudRelayCookieAllowlistSetCookieRotationNoAuthUserBruteForceAndZeroKeychainCookie() async throws {
         // 1. Cookie allowlist drops analytics/ad cookies & rejects OAuth Bearer / ya29.* / 1//* tokens
         let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(
@@ -5369,6 +5450,140 @@ final class AntigravityProtocolTests: XCTestCase {
         )
         store.disconnectStepSyncForTestingIfNeeded()
     }
+
+    @MainActor
+    func testAutoPinSyncsToBackendAndRemoteUnpinReconcilesCleanly() async throws {
+        let serverPinned = AtomicTestInt(0)
+        let pinRpcCount = AtomicTestInt(0)
+        let createdId = "9a35e279-383d-4bf0-a702-e6c3f959430c"
+
+        RelayDiscoveryMockURLProtocol.setHandler { req in
+            let url = req.url ?? URL(string: "https://127.0.0.1:42100")!
+            let path = url.path
+            let bodyData: Data = {
+                if let b = req.httpBody { return b }
+                if let stream = req.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var out = Data()
+                    let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
+                    defer { buf.deallocate() }
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(buf, maxLength: 4096)
+                        if read <= 0 { break }
+                        out.append(buf, count: read)
+                    }
+                    return out
+                }
+                return Data()
+            }()
+            let bodyText = String(data: bodyData, encoding: .utf8) ?? ""
+            let respJson: String
+            if path.hasSuffix("/GetWorkspaceInfos") {
+                respJson = #"{"workspaceInfos":[{"workspaceUri":"file:///Users/test/repo","displayName":"repo","activeBranch":"main"}]}"#
+            } else if path.hasSuffix("/GetAllCascadeTrajectories") {
+                let pinnedBool = serverPinned.get() != 0 ? "true" : "false"
+                respJson = """
+                {"trajectorySummaries":{"\(createdId)":{"summary":"iOS Auto-Pin Task","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/test/repo"}],"annotations":{"pinned":\(pinnedBool)}}}}
+                """
+            } else if path.hasSuffix("/StartCascade") {
+                respJson = #"{"cascadeId":"\#(createdId)"}"#
+            } else if path.hasSuffix("/SendUserCascadeMessage") {
+                respJson = #"{}"#
+            } else if path.hasSuffix("/PinCascade") || path.hasSuffix("/UpdateConversationAnnotations") {
+                _ = pinRpcCount.increment()
+                serverPinned.set(bodyText.contains("true") ? 1 : 0)
+                respJson = #"{}"#
+            } else if path.hasSuffix("/GetCascadeTrajectorySteps") {
+                respJson = #"{"steps":[]}"#
+            } else {
+                respJson = #"{}"#
+            }
+            let http = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (http, Data(respJson.utf8))
+        }
+        defer { RelayDiscoveryMockURLProtocol.setHandler(nil) }
+
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.protocolClasses = [RelayDiscoveryMockURLProtocol.self]
+        let mockSession = URLSession(configuration: sessionCfg)
+
+        let host = RemoteHostInstance(
+            instanceId: "mac-local-autopin",
+            hostname: "MacBook Pro",
+            channel: .directHost,
+            endpointURL: URL(string: "https://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.activeHost = host
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.rpcClient = AntigravityRPCClient(
+            host: host,
+            csrfToken: "csrf-test",
+            urlSession: mockSession
+        )
+        store.projects = [
+            ProjectWorkspace(
+                id: "repo",
+                name: "repo",
+                pathDisplay: "/Users/test/repo",
+                workspaceUri: "file:///Users/test/repo",
+                runtime: .macBookPro,
+                hostName: "MacBook Pro",
+                activeBranch: "main"
+            )
+        ]
+        store.selectedProjectId = "repo"
+        store.updateDisplayOptions { $0.autoPinOnMessage = true }
+
+        _ = store.createConversationInProject(
+            "repo",
+            title: "iOS Auto-Pin Task",
+            initialPrompt: "iOS Auto-Pin Task"
+        )
+
+        for _ in 0..<40 {
+            if pinRpcCount.get() >= 1 { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        store.disconnectStepSyncForTestingIfNeeded()
+
+        XCTAssertGreaterThanOrEqual(pinRpcCount.get(), 1, "Auto-Pin must invoke PinCascade/UpdateConversationAnnotations on backend")
+        XCTAssertEqual(serverPinned.get(), 1)
+        XCTAssertTrue(store.summaries.first(where: { $0.cascadeId == createdId })?.isPinned == true)
+
+        // Refresh while serverPinned == 1 clears the in-flight override cleanly
+        await store.refreshWorkspacesAndSummaries(forceFullSync: true, includeAutomations: false)
+        XCTAssertTrue(store.summaries.first(where: { $0.cascadeId == createdId })?.isPinned == true)
+
+        // Status-only Jetbox frame without annotations must preserve isPinned == true
+        store.applyJetboxSummaryEvent([
+            "updates": .object([
+                createdId: .object([
+                    "summary": .string("iOS Auto-Pin Task"),
+                    "stepCount": .int(3),
+                    "status": .string("CASCADE_RUN_STATUS_RUNNING")
+                ])
+            ])
+        ])
+        XCTAssertTrue(store.summaries.first(where: { $0.cascadeId == createdId })?.isPinned == true)
+
+        // Simulate unpinning on Desktop/Web -> next refresh must reconcile isPinned back to false!
+        serverPinned.set(0)
+        await store.refreshWorkspacesAndSummaries(forceFullSync: true, includeAutomations: false)
+        XCTAssertFalse(
+            store.summaries.first(where: { $0.cascadeId == createdId })?.isPinned ?? true,
+            "Remote unpin in authoritative server snapshot must reconcile back to false on iOS"
+        )
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {
@@ -5383,6 +5598,12 @@ private final class AtomicTestInt: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+
+    func set(_ newValue: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        value = newValue
     }
 
     @discardableResult

@@ -12,6 +12,7 @@ import dev.antigravity.shared.model.ConversationTurnSummary
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
+import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.StructuredQuestionStepItem
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
@@ -50,11 +51,13 @@ public data class FailedSendRequest(
     public val agentPersona: String = "Default",
     public val isCloud: Boolean = false,
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val permissionPreset: AgentPermissionPreset? = null,
     public val instanceUuidOverride: String? = null,
     public val isOptimisticDraft: Boolean = false,
     public val isModelAlias: Boolean = false,
     public val knownStepCount: Int = 0,
+    public val deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
 )
 
 public data class CascadeChatState(
@@ -896,6 +899,7 @@ public class CascadeChatDomainStore(
         cloudProjectId: String? = null,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
+        localProjectId: String? = null,
     ): String {
         val cascadeId = client.startCascade(
             workspaceUri = workspaceUri,
@@ -904,6 +908,7 @@ public class CascadeChatDomainStore(
             cloudProjectId = cloudProjectId,
             isCloud = isCloud,
             instanceUuidOverride = instanceUuidOverride,
+            localProjectId = localProjectId,
         )
         _state.update { prev ->
             prev.copy(
@@ -927,6 +932,7 @@ public class CascadeChatDomainStore(
         agentPersona: String = "Default",
         isCloud: Boolean = false,
         cloudProjectId: String? = null,
+        localProjectId: String? = null,
         permissionPreset: AgentPermissionPreset? = null,
         instanceUuidOverride: String? = null,
         isDeviceNetworkReachable: Boolean = true,
@@ -934,6 +940,8 @@ public class CascadeChatDomainStore(
         isVerificationMode: Boolean = this.isVerificationMode,
         isModelAlias: Boolean = false,
         knownStepCount: Int = 0,
+        deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+        preserveDraftInput: Boolean = false,
         onInFlightSendReadyForStream: ((String) -> Unit)? = null,
     ): SendMessageOutcome {
         val trimmed = message.trim()
@@ -968,6 +976,7 @@ public class CascadeChatDomainStore(
             userInput = effectiveMessage,
             attachedMentions = attachments.map { it.label },
             isQueuedInOutbox = !isOfflineVerification && (!isDeviceNetworkReachable || client == null),
+            deliveryStrategy = deliveryStrategy,
             recordedExecutionMode = mode,
             recordedModelId = modelId,
         )
@@ -988,7 +997,7 @@ public class CascadeChatDomainStore(
         putSteps(targetCascadeId, updatedSteps)
         _state.update { prev ->
             prev.copy(
-                draftInputText = "",
+                draftInputText = if (preserveDraftInput) prev.draftInputText else "",
                 stepLoadErrorText = if (prev.activeCascadeId == targetCascadeId) null else prev.stepLoadErrorText,
                 lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId - targetCascadeId,
             )
@@ -1009,11 +1018,13 @@ public class CascadeChatDomainStore(
             attachments = attachments,
             isCloud = isCloud,
             cloudProjectId = cloudProjectId,
+            localProjectId = if (isCloud) null else localProjectId,
             permissionPreset = permissionPreset,
             instanceUuidOverride = instanceUuidOverride,
             isOptimisticDraft = isOptimisticDraft || targetCascadeId.isEmpty() ||
                 isOptimisticLocalDraftId(targetCascadeId),
             agentPersona = agentPersona,
+            deliveryStrategy = deliveryStrategy,
         )
         if (client == null || !isDeviceNetworkReachable) {
             projectionStorage.enqueueOutbox(currentOutboxEntry)
@@ -1055,6 +1066,7 @@ public class CascadeChatDomainStore(
                         cloudProjectId = cloudProjectId,
                         isCloud = isCloud,
                         instanceUuidOverride = instanceUuidOverride,
+                        localProjectId = if (isCloud) null else localProjectId,
                     )
                 }
                 if (createdId.isNotEmpty()) {
@@ -1097,6 +1109,7 @@ public class CascadeChatDomainStore(
                         permissionPreset = permissionPreset,
                         instanceUuidOverride = instanceUuidOverride,
                         isModelAlias = isModelAlias,
+                        deliveryStrategy = deliveryStrategy,
                     )
                 } finally {
                     delayedStreamJob?.cancel()
@@ -1144,6 +1157,7 @@ public class CascadeChatDomainStore(
                                 cloudProjectId = cloudProjectId,
                                 isCloud = isCloud,
                                 instanceUuidOverride = instanceUuidOverride,
+                                localProjectId = if (isCloud) null else localProjectId,
                             )
                         }
                         if (freshId.isNotEmpty()) {
@@ -1214,11 +1228,13 @@ public class CascadeChatDomainStore(
                     agentPersona = agentPersona,
                     isCloud = isCloud,
                     cloudProjectId = cloudProjectId,
+                    localProjectId = if (isCloud) null else localProjectId,
                     permissionPreset = permissionPreset,
                     instanceUuidOverride = instanceUuidOverride,
                     isOptimisticDraft = (isOptimisticDraft || isOptimisticLocalDraftId(targetCascadeId)) && !didAllocateServerCascade,
                     isModelAlias = isModelAlias,
                     knownStepCount = knownStepCount,
+                    deliveryStrategy = deliveryStrategy,
                 )
                 _state.update { prev ->
                     prev.copy(
@@ -1295,6 +1311,7 @@ public class CascadeChatDomainStore(
             agentPersona = failed.agentPersona,
             isCloud = failed.isCloud,
             cloudProjectId = failed.cloudProjectId,
+            localProjectId = failed.localProjectId,
             permissionPreset = failed.permissionPreset,
             instanceUuidOverride = failed.instanceUuidOverride,
             isDeviceNetworkReachable = isDeviceNetworkReachable,
@@ -1302,6 +1319,7 @@ public class CascadeChatDomainStore(
             isVerificationMode = isVerificationMode,
             isModelAlias = failed.isModelAlias,
             knownStepCount = failed.knownStepCount,
+            deliveryStrategy = failed.deliveryStrategy,
             onInFlightSendReadyForStream = onInFlightSendReadyForStream,
         )
     }
@@ -1444,6 +1462,7 @@ public class CascadeChatDomainStore(
                             cloudProjectId = entry.cloudProjectId,
                             isCloud = entry.isCloud,
                             instanceUuidOverride = entry.instanceUuidOverride,
+                            localProjectId = if (entry.isCloud) null else entry.localProjectId,
                         )
                     }
                     if (createdId.isNotEmpty() && createdId != targetCascadeId) {
@@ -1467,6 +1486,7 @@ public class CascadeChatDomainStore(
                         permissionPreset = entry.permissionPreset,
                         instanceUuidOverride = entry.instanceUuidOverride,
                         isModelAlias = isModelAlias,
+                        deliveryStrategy = entry.deliveryStrategy,
                     )
                 }
                 projectionStorage.removeOutbox(entry.id)
@@ -1502,10 +1522,12 @@ public class CascadeChatDomainStore(
                         agentPersona = entry.agentPersona,
                         isCloud = entry.isCloud,
                         cloudProjectId = entry.cloudProjectId,
+                        localProjectId = entry.localProjectId,
                         permissionPreset = entry.permissionPreset,
                         instanceUuidOverride = entry.instanceUuidOverride,
                         isOptimisticDraft = needsStartCascade && !didStart,
                         isModelAlias = isModelAlias,
+                        deliveryStrategy = entry.deliveryStrategy,
                     )
                     _state.update { prev ->
                         prev.copy(
@@ -1549,7 +1571,7 @@ public class CascadeChatDomainStore(
         if (existing.isEmpty()) return incoming
         val firstIncomingIdx = incoming.first().stepIndex
         val firstExistingIdx = existing.first().stepIndex
-        if (firstIncomingIdx > 0 && firstExistingIdx < firstIncomingIdx) {
+        val baseMerged: List<CascadeStep> = if (firstIncomingIdx > 0 && firstExistingIdx < firstIncomingIdx) {
             val byIndex = LinkedHashMap<Int, CascadeStep>(existing.size + incoming.size)
             for (step in existing) {
                 if (step.stepIndex < firstIncomingIdx) {
@@ -1559,16 +1581,61 @@ public class CascadeChatDomainStore(
             for (step in incoming) {
                 byIndex[step.stepIndex] = step
             }
-            return byIndex.values.sortedBy { it.stepIndex }
+            byIndex.values.sortedBy { it.stepIndex }
+        } else {
+            incoming
         }
-        return incoming
+        val steeredExisting = existing.filter {
+            it.type == CortexStepType.USER_INPUT &&
+                it.deliveryStrategy == MessageDeliveryStrategy.NEXT_INVOCATION &&
+                !it.userInput.isNullOrBlank()
+        }
+        if (steeredExisting.isEmpty()) return baseMerged
+
+        // 1. Preserve `NEXT_INVOCATION` metadata onto server-materialized USER_INPUT steps with matching text.
+        val steeredTexts = steeredExisting.mapNotNull { it.userInput?.trim()?.takeIf(String::isNotEmpty) }.toSet()
+        val tagged = baseMerged.map { step ->
+            if (step.type == CortexStepType.USER_INPUT &&
+                step.deliveryStrategy == MessageDeliveryStrategy.UNSPECIFIED &&
+                step.userInput?.trim() in steeredTexts
+            ) {
+                step.copy(deliveryStrategy = MessageDeliveryStrategy.NEXT_INVOCATION)
+            } else {
+                step
+            }
+        }
+
+        // 2. Keep recent optimistic mid-turn Steer steps visible while the active tool finishes before
+        //    the server injects them at the next model invocation.
+        val nowMs = currentTimeMillis()
+        val taggedUserTexts = tagged
+            .filter { it.type == CortexStepType.USER_INPUT }
+            .mapNotNull { it.userInput?.trim()?.takeIf(String::isNotEmpty) }
+            .toSet()
+        val missingRecentSteers = steeredExisting.filter { localSteer ->
+            val cleanText = localSteer.userInput?.trim().orEmpty()
+            val ageMs = nowMs - localSteer.createdAtEpochMs
+            cleanText.isNotEmpty() &&
+                cleanText !in taggedUserTexts &&
+                localSteer.createdAtEpochMs > 0L &&
+                ageMs in 0L..90_000L
+        }
+        if (missingRecentSteers.isEmpty()) return tagged
+        var tailIdx = (tagged.maxOfOrNull { it.stepIndex } ?: -1) + 1
+        val preservedTail = missingRecentSteers.map { steerStep ->
+            val adjusted = steerStep.copy(stepIndex = tailIdx)
+            tailIdx += 1
+            adjusted
+        }
+        return tagged + preservedTail
     }
 
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {
-        val displayItems = CascadeDisplayItem.buildDisplayItems(steps)
+        val sanitized = steps.map { it.sanitizingLegacyCorruptedMcpStep() }
+        val displayItems = CascadeDisplayItem.buildDisplayItems(sanitized)
         _state.update { prev ->
             prev.copy(
-                stepsByCascadeId = prev.stepsByCascadeId + (cascadeId to steps),
+                stepsByCascadeId = prev.stepsByCascadeId + (cascadeId to sanitized),
                 displayItemsByCascadeId = prev.displayItemsByCascadeId + (cascadeId to displayItems),
             )
         }
