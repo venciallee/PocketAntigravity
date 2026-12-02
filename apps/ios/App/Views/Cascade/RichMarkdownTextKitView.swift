@@ -68,8 +68,8 @@ internal struct RichMarkdownInlineBlockView: View {
 
 #if canImport(UIKit)
 private extension NSAttributedString.Key {
-    static let agyInlinePillStyle = NSAttributedString.Key("com.thousandtimes.agpocket.inlinePillStyle")
-    static let agyTrailingPillKern = NSAttributedString.Key("com.thousandtimes.agpocket.trailingPillKern")
+    static let agyInlinePillStyle = NSAttributedString.Key("com.thousandtimes.pocketagy.inlinePillStyle")
+    static let agyTrailingPillKern = NSAttributedString.Key("com.thousandtimes.pocketagy.trailingPillKern")
 }
 
 internal final class InlinePillVisualStyle: NSObject, @unchecked Sendable {

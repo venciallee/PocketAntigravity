@@ -239,7 +239,7 @@ public struct AntigravityLiveActivityWidget: Widget {
             )
             .activityBackgroundTint(AntigravityTheme.surfaceCard)
             .activitySystemActionForegroundColor(AntigravityTheme.inkReading)
-            .widgetURL(URL(string: "agpocket://cascade/\(context.attributes.cascadeId)"))
+            .widgetURL(URL(string: "pocketagy://cascade/\(context.attributes.cascadeId)"))
         } dynamicIsland: { context in
             let isZh = LiveActivityLocale.isChinese
             let focusCascadeId = context.state.focusCascadeId ?? context.attributes.cascadeId
@@ -389,7 +389,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     .foregroundStyle(.white.opacity(0.88))
                                     .lineLimit(2)
 
-                                Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
+                                Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Review & Confirm", "进入确认"))
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -427,7 +427,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                             }
 
                             if context.state.phase == .completed {
-                                Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
+                                Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                     Text(LiveActivityLocale.t("Open Result", "查看结果"))
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -447,7 +447,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                                     }
                                     .buttonStyle(.plain)
 
-                                    Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
+                                    Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                                         Text(LiveActivityLocale.t("Open", "进入"))
                                             .font(.system(size: 13, weight: .bold))
                                             .foregroundStyle(LiveActivityPalette.darkCTAInk)
@@ -584,7 +584,7 @@ public struct AntigravityLiveActivityWidget: Widget {
                     .padding(1)
                 }
             }
-            .widgetURL(URL(string: "agpocket://cascade/\(focusCascadeId)"))
+            .widgetURL(URL(string: "pocketagy://cascade/\(focusCascadeId)"))
             .keylineTint(
                 context.state.phase == .waitingApproval
                     ? LiveActivityPalette.warmAmber
@@ -687,7 +687,7 @@ public struct AntigravityLiveActivityView: View {
                         }
                         .buttonStyle(.plain)
                     } else {
-                        Link(destination: URL(string: "agpocket://cascade/\(focusCascadeId)")!) {
+                        Link(destination: URL(string: "pocketagy://cascade/\(focusCascadeId)")!) {
                             Text(LiveActivityLocale.t("Review", "确认"))
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(AntigravityTheme.inkOnAmberCTA)

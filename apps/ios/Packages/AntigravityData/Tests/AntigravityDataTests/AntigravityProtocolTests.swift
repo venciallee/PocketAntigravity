@@ -762,10 +762,10 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(mockLoopback.relayOrigin, "http://127.0.0.1:18080")
         XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("http://127.0.0.1:18080"))
         XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("https://www.reddit.com/r/swift"))
-        XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("agpocket://verify/agents-home"))
-        XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("agpocket://share/share-1"))
-        XCTAssertTrue(RemoteHostInstance.isDirectLANPairingURI("agpocket://pair?url=https://192.168.1.20:8787&csrf=tok"))
-        XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("agpocket://pair?url=https://192.168.1.20:8787&csrf=tok"))
+        XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("pocketagy://verify/agents-home"))
+        XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("pocketagy://share/share-1"))
+        XCTAssertTrue(RemoteHostInstance.isDirectLANPairingURI("pocketagy://pair?url=https://192.168.1.20:8787&csrf=tok"))
+        XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("pocketagy://pair?url=https://192.168.1.20:8787&csrf=tok"))
         XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("antigravity://verify/agents-home"))
         XCTAssertTrue(RemoteHostInstance.isDirectLANPairingURI("antigravity://pair?url=https://192.168.1.20:8787&csrf=tok"))
         XCTAssertNil(RemoteHostInstance.parseRemoteControlTarget("antigravity://pair?url=https://192.168.1.20:8787&csrf=tok"))
@@ -5061,6 +5061,7 @@ final class AntigravityProtocolTests: XCTestCase {
         let store = AntigravitySessionStore.makeLiveStore()
         store.hasPairedBackend = true
         store.isLiveBackendConnected = false
+        store.isCloudOnline = true
         store.isDeviceNetworkReachable = true
         store.activeHost = offlineHost
         store.availableRelayInstances = [
@@ -5091,14 +5092,26 @@ final class AntigravityProtocolTests: XCTestCase {
             originHostName: "Mac Mini"
         )
 
+        XCTAssertTrue(store.isCloudOnlyConnected)
         XCTAssertTrue(
             store.isSummaryHostOnline(cloudSummary),
             "Cloud summary must stay Online on .cloudRelay even when all paired Desktop Macs are disconnected"
+        )
+        XCTAssertTrue(
+            store.canReplayQueuedMessageNow(for: cloudSummary),
+            "Cloud outbox turns must remain replayable when Cloud is online and all local Macs are offline"
         )
         XCTAssertFalse(
             store.isSummaryHostOnline(localMacSummary),
             "Local Desktop Mac summary must report Offline when its paired Mac is disconnected"
         )
+        XCTAssertFalse(store.canReplayQueuedMessageNow(for: localMacSummary))
+
+        // When Cloud itself is unreachable or Google auth expires, Cloud summary must truthfully report Offline
+        store.isCloudReauthRequired = true
+        XCTAssertFalse(store.isCloudOnlyConnected)
+        XCTAssertFalse(store.isSummaryHostOnline(cloudSummary))
+        XCTAssertFalse(store.canReplayQueuedMessageNow(for: cloudSummary))
     }
 
     @MainActor
@@ -5583,6 +5596,101 @@ final class AntigravityProtocolTests: XCTestCase {
             store.summaries.first(where: { $0.cascadeId == createdId })?.isPinned ?? true,
             "Remote unpin in authoritative server snapshot must reconcile back to false on iOS"
         )
+    }
+
+    func testSwiftRpcClientDecoupledCloudOnlyVerifyAndProbeWhenAllMacsOfflineOrEmptyAnd401Propagates() async throws {
+        let validKey = "AI" + "zaSySWIFTCLOUDONLY000000000000000000"
+        let offlineUuid = "offline-mac-swift-decoupled-1"
+        let mode = AtomicTestString("all_offline")
+        let cloudStatus = AtomicTestInt(200)
+
+        MockRelayURLProtocol.state.setResponder { urlString, _, _ in
+            if urlString.contains("/ListInstances") {
+                if mode.get() == "empty" {
+                    return (200, ["Content-Type": "application/json+protobuf"], Data(")]}'\n[[]]".utf8))
+                }
+                return (
+                    200,
+                    ["Content-Type": "application/json+protobuf"],
+                    Data(")]}'\n[[[\"\(offlineUuid)\",[\"Mac Mini\",\"2.36.0\",true],2,[1740000000,0]]],5]".utf8)
+                )
+            }
+            if urlString.contains("aicode.clients6.google.com") && urlString.contains("/ListProjects") {
+                let code = cloudStatus.get()
+                if code == 401 {
+                    return (401, ["Content-Type": "application/json"], Data(#"{"error":{"code":401,"message":"UNAUTHENTICATED"}}"#.utf8))
+                }
+                return (200, ["Content-Type": "application/x-protobuf"], Data())
+            }
+            if urlString.contains("aicode.clients6.google.com") && urlString.contains("/ListConversations") {
+                return (200, ["Content-Type": "application/x-protobuf"], Data())
+            }
+            return (404, [:], Data())
+        }
+        defer { MockRelayURLProtocol.state.setResponder(nil) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        // 1. All local Macs disconnected + Direct OnePlatform 200 OK
+        let host = RemoteHostInstance(
+            instanceId: offlineUuid,
+            hostname: "Mac Mini",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(offlineUuid)")!,
+            isOnline: false
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift",
+            relayApiKey: validKey,
+            urlSession: mockSession
+        )
+        let handshake = try await client.verifyConnection(timeoutInterval: 5.0, allowCrossHostFallback: true)
+        XCTAssertFalse(handshake.isSelectedHostOnline)
+        XCTAssertTrue(handshake.isCloudReachable)
+
+        let probe = try await client.probeHostReachability(allowCrossHostFallback: true, verifyEndToEnd: true)
+        XCTAssertFalse(probe.isSelectedHostOnline)
+        XCTAssertTrue(probe.isCloudReachable)
+
+        // 2. Empty ListInstances + Direct OnePlatform 200 OK -> Cloud-only fallback
+        mode.set("empty")
+        let emptyHost = RemoteHostInstance(
+            instanceId: "auto",
+            hostname: "Antigravity Cloud",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/auto")!,
+            isOnline: false
+        )
+        let emptyClient = AntigravityRPCClient(
+            host: emptyHost,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift",
+            relayApiKey: validKey,
+            urlSession: mockSession
+        )
+        let emptyHandshake = try await emptyClient.verifyConnection(timeoutInterval: 5.0, allowCrossHostFallback: true)
+        XCTAssertEqual(emptyHandshake.resolvedInstanceUuid, "antigravity-cloud")
+        XCTAssertFalse(emptyHandshake.isSelectedHostOnline)
+        XCTAssertTrue(emptyHandshake.isCloudReachable)
+
+        let emptyProbe = try await emptyClient.probeHostReachability(allowCrossHostFallback: true, verifyEndToEnd: true)
+        XCTAssertFalse(emptyProbe.isSelectedHostOnline)
+        XCTAssertTrue(emptyProbe.isCloudReachable)
+
+        // 3. Direct OnePlatform 401 propagates .unauthorized
+        cloudStatus.set(401)
+        do {
+            _ = try await emptyClient.probeHostReachability(allowCrossHostFallback: true, verifyEndToEnd: true)
+            XCTFail("Expected .unauthorized when Direct OnePlatform returns HTTP 401")
+        } catch let err as AntigravityRPCError {
+            if case .unauthorized = err {
+                // expected
+            } else {
+                XCTFail("Expected .unauthorized, got \(err)")
+            }
+        }
     }
 }
 

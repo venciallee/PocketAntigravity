@@ -4738,6 +4738,163 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testDecoupledCloudOnlyOnlineStatusOutboxReplayAndReconnectWhenAllMacsOffline() = runTest {
+        withContext(Dispatchers.Default) {
+            val offlineMacUuid = "offline-mac-decoupled-domain-1"
+            val validKey = "AI" + "zaSyCLOUDONLYDOMAIN00000000000000000"
+            val cloudCascadeId = "5b6ff006d7c7b62eed25f8029806eef9"
+            var directCloudSendCount = 0
+            var listConversationsCount = 0
+
+            val engine = MockEngine { req ->
+                val url = req.url.toString()
+                when {
+                    url.contains("ApiService/ListInstances") -> {
+                        respond(
+                            content = """[[["$offlineMacUuid",["huangjiafandemac-mini","2.36.0",true],2,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/ListProjects") -> {
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/ListConversations") -> {
+                        listConversationsCount += 1
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/SendUserCascadeMessage") -> {
+                        directCloudSendCount += 1
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val storage = dev.antigravity.shared.domain.InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$offlineMacUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = offlineMacUuid,
+                relayApiKey = validKey,
+                hostName = "huangjiafandemac-mini",
+                startSummaryStream = false,
+            )
+
+            val conn = coordinator.connectionState.value
+            assertFalse(conn.isConnected, "No local Mac is online so isConnected must stay false")
+            assertTrue(conn.isCloudOnline, "Direct OnePlatform Cloud must report isCloudOnline = true")
+            assertTrue(conn.isCloudOnlyOnline, "isCloudOnlyOnline must be true when Cloud is online and all Macs are offline")
+            assertEquals("Cloud Online · Local hosts offline", conn.statusText)
+            assertNull(conn.errorText, "Cloud-only online state must not display a scary offline error banner")
+            assertTrue(conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud))
+            assertTrue(conn.isHostScopeOnline(AgentsHostFilterScope.AllHosts))
+            assertFalse(conn.isLocalHostOnline(offlineMacUuid, "huangjiafandemac-mini"))
+
+            val cloudSummary = CascadeSummary(
+                cascadeId = cloudCascadeId,
+                title = "Cloud Task",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                status = CortexStepStatus.PENDING,
+                stepCount = 1,
+                isCloud = true,
+                originInstanceUuid = "cloud:aicode",
+                originHostName = "Antigravity",
+            )
+            val localSummary = CascadeSummary(
+                cascadeId = "local-offline-mac-chat",
+                title = "Local Task",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+                status = CortexStepStatus.PENDING,
+                stepCount = 1,
+                isCloud = false,
+                originInstanceUuid = offlineMacUuid,
+                originHostName = "huangjiafandemac-mini",
+            )
+            coordinator.conversationSyncStore.upsertSummary(cloudSummary)
+            coordinator.conversationSyncStore.upsertSummary(localSummary)
+
+            assertTrue(
+                coordinator.canReplayQueuedMessageNow(cascadeId = cloudCascadeId, summary = cloudSummary),
+                "Cloud outbox turns must be replayable even while all local Macs are offline",
+            )
+            assertFalse(
+                coordinator.canReplayQueuedMessageNow(cascadeId = localSummary.cascadeId, summary = localSummary),
+                "Offline local Mac outbox turns must stay paused while the Mac is offline",
+            )
+
+            // Queue a local Mac turn AHEAD of a Cloud turn: replayPendingOutbox must skip the offline Mac entry
+            // without starving the Cloud entry!
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-local-1",
+                    cascadeId = localSummary.cascadeId,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "Local turn waiting for Mac",
+                    workspaceUri = localSummary.workspaceUri,
+                    isCloud = false,
+                    instanceUuidOverride = offlineMacUuid,
+                )
+            )
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-cloud-2",
+                    cascadeId = cloudCascadeId,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "Cloud turn ready now",
+                    workspaceUri = cloudSummary.workspaceUri,
+                    isCloud = true,
+                )
+            )
+
+            val replayResult = coordinator.replayPendingOutbox()
+            assertEquals(1, replayResult.replayedCount, "Cloud outbox turn must replay while offline local Mac turn stays queued")
+            assertEquals(1, directCloudSendCount)
+            assertEquals(listOf("outbox-local-1"), storage.loadPendingOutbox().map { it.id })
+
+            // reconnectNow() in AllHosts must keep Cloud online, refresh Cloud summaries, and return true
+            val beforeListConvs = listConversationsCount
+            val reconnected = coordinator.reconnectNow()
+            assertTrue(reconnected, "reconnectNow() must succeed in AllHosts when Cloud is online")
+            assertTrue(listConversationsCount > beforeListConvs, "reconnectNow() must refresh Cloud conversations")
+            assertTrue(coordinator.connectionState.value.isCloudOnlyOnline)
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testCloudRelayBackgroundPreloadWarmsLocalRecentHistoryAndSurvivesOffline() = runTest {
         withContext(Dispatchers.Default) {
             val darkRayUuid = "dark-ray-preload-1"

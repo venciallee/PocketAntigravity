@@ -534,5 +534,34 @@ class CoreProtocolParityTest {
         assertNotNull(decodedJson)
         assertEquals(CortexStepType.BROWSER_SUBAGENT, decodedJson.type)
         assertEquals("execute_url · github.com", decodedJson.plannerResponse?.response)
+
+        // Legacy disk-cached synthetic placeholder `mcp · call {}` step is stripped and hidden from chat display
+        val legacyPlaceholderMcp = CascadeStep(
+            cascadeId = "cas-field133",
+            stepIndex = 11,
+            type = CortexStepType.MCP_TOOL_CALL,
+            status = CortexStepStatus.DONE,
+            mcpToolCall = dev.antigravity.shared.model.McpToolCallPayload(
+                serverName = "mcp",
+                toolName = "call",
+                argumentsPreview = "{}",
+            ),
+        )
+        val healedPlaceholder = legacyPlaceholderMcp.sanitizingLegacyCorruptedMcpStep()
+        assertEquals(CortexStepType.UNSPECIFIED, healedPlaceholder.type)
+        assertNull(healedPlaceholder.mcpToolCall)
+        assertFalse(healedPlaceholder.hasRenderableChatContent)
+        assertTrue(dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(listOf(legacyPlaceholderMcp)).isEmpty())
+
+        // Empty JSON `mcp: {}` wrapper must not fabricate a synthetic `mcp · tool {}` card
+        val emptyMcpJson = kotlinx.serialization.json.buildJsonObject {
+            put("type", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_TYPE_MCP_TOOL_CALL"))
+            put("status", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_STATUS_DONE"))
+            put("mcp", kotlinx.serialization.json.buildJsonObject {})
+        }
+        val decodedEmptyMcp = JsonStepAndSummaryDecoder.decodeJsonStep(emptyMcpJson, "cas-field133", 12)
+        assertNotNull(decodedEmptyMcp)
+        assertNull(decodedEmptyMcp.mcpToolCall)
+        assertFalse(decodedEmptyMcp.hasRenderableChatContent)
     }
 }

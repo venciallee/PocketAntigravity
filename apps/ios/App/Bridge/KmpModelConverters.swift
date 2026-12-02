@@ -188,6 +188,7 @@ enum KmpModelConverters {
             resolvedRelayApiKey: kmp.resolvedRelayApiKey,
             availableRelayInstances: kmp.availableRelayInstances.map(toSwiftRelayInstance),
             isSelectedHostOnline: kmp.isSelectedHostOnline,
+            isCloudReachable: kmp.isCloudReachable,
             succeededInstanceUuids: Array(kmp.succeededInstanceUuids).sorted(),
             initialSyncCompleted: kmp.initialSyncCompleted
         )
@@ -202,7 +203,8 @@ enum KmpModelConverters {
             activeRelayInstance: kmp.activeRelayInstance.map(toSwiftRelayInstance),
             relayTopologyChanged: kmp.relayTopologyChanged,
             relayMetadataChanged: kmp.relayMetadataChanged,
-            isSelectedHostOnline: kmp.isSelectedHostOnline
+            isSelectedHostOnline: kmp.isSelectedHostOnline,
+            isCloudReachable: kmp.isCloudReachable
         )
     }
 

@@ -332,6 +332,39 @@ final class AntigravityV233Tests: XCTestCase {
         } else {
             XCTFail("Expected single healed browser step display item")
         }
+
+        // Legacy disk-cached synthetic placeholder `mcp · call {}` step is stripped and hidden from chat display
+        let legacyPlaceholderMcp = CascadeStep(
+            cascadeId: "cas-field133",
+            stepIndex: 11,
+            type: .mcpToolCall,
+            status: .done,
+            mcpToolCall: McpToolCallPayload(
+                serverName: "mcp",
+                toolName: "call",
+                argumentsPreview: "{}"
+            )
+        )
+        let healedPlaceholder = legacyPlaceholderMcp.sanitizingLegacyCorruptedMcpStep()
+        XCTAssertEqual(healedPlaceholder.type, .unspecified)
+        XCTAssertNil(healedPlaceholder.mcpToolCall)
+        XCTAssertFalse(healedPlaceholder.hasRenderableChatContent)
+        XCTAssertTrue(CascadeDisplayItem.buildDisplayItems(from: [legacyPlaceholderMcp]).isEmpty)
+
+        // Genuine MCP call (even with empty `{}` args) is preserved
+        let genuineMcp = CascadeStep(
+            cascadeId: "cas-field133",
+            stepIndex: 12,
+            type: .mcpToolCall,
+            status: .done,
+            mcpToolCall: McpToolCallPayload(
+                serverName: "github",
+                toolName: "list_pull_requests",
+                argumentsPreview: "{}"
+            )
+        )
+        XCTAssertEqual(genuineMcp.sanitizingLegacyCorruptedMcpStep().mcpToolCall?.serverName, "github")
+        XCTAssertTrue(genuineMcp.sanitizingLegacyCorruptedMcpStep().hasRenderableChatContent)
     }
 
     // MARK: - TC-20: InteractionBuilder Scopes & Non-Auto-Accept Safety
@@ -606,7 +639,7 @@ final class AntigravityV233Tests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let bridge = SharedAppGroupBridge(
-            suiteName: "group.com.thousandtimes.agpocket.test.\(UUID().uuidString)",
+            suiteName: "group.com.thousandtimes.pocketagy.test.\(UUID().uuidString)",
             storageDirectory: tempDir
         )
 

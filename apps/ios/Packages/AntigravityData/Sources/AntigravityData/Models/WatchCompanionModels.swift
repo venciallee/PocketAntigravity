@@ -625,9 +625,9 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
 // MARK: - WatchConnectivity Wire Codec & Notification Constants
 
 public enum WatchConnectivityCodec {
-    public static let snapshotKey = "agpocket_watch_snapshot_v1"
-    public static let commandKey = "agpocket_watch_command_v1"
-    public static let handoffActivityType = "com.thousandtimes.agpocket.handoff"
+    public static let snapshotKey = "pocketagy_watch_snapshot_v1"
+    public static let commandKey = "pocketagy_watch_command_v1"
+    public static let handoffActivityType = "com.thousandtimes.pocketagy.handoff"
     public static let approvalNotificationCategory = "AGPOCKET_APPROVAL_REQUEST"
     public static let allowActionIdentifier = "AGPOCKET_APPROVAL_ALLOW"
     public static let denyActionIdentifier = "AGPOCKET_APPROVAL_DENY"
@@ -1131,7 +1131,12 @@ public enum WatchCompanionProjector {
             || store.projects.contains(where: { $0.runtime == .cloud })
             || store.activeHost.channel == .cloudRelay
         if hasCloudContext {
-            let cloudOnline = store.isDeviceNetworkReachable && (store.isLiveBackendConnected || !store.hasPairedBackend)
+            let cloudOnline = store.isDeviceNetworkReachable && (
+                !store.hasPairedBackend
+                    || (store.activeHost.channel == .cloudRelay
+                        ? (store.isCloudOnline && !store.isCloudReauthRequired)
+                        : store.isLiveBackendConnected)
+            )
             let cloudSelected: Bool = {
                 if case .antigravityCloud = selectedScope { return true }
                 return false

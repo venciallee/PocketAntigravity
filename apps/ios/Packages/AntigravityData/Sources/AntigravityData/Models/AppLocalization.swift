@@ -276,6 +276,8 @@ public enum AppLocalizationFormatter: Sendable {
             return "重连中…"
         case "offline":
             return "离线"
+        case "cloud online · local hosts offline":
+            return "云端在线 · 本地主机离线"
         default:
             if trimmed.hasPrefix("Offline · ") {
                 return "离线 · " + trimmed.dropFirst("Offline · ".count)
