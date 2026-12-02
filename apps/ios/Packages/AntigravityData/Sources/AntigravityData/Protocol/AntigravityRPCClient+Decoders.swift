@@ -937,15 +937,24 @@ extension AntigravityRPCClient {
 
         var mcpToolCallPayload: McpToolCallPayload?
         if let mcp = (obj["mcpToolCall"] ?? obj["mcp"])?.objectValue {
-            mcpToolCallPayload = McpToolCallPayload(
-                serverName: nonEmptyString(mcp["serverName"]?.stringValue) ?? "mcp",
-                toolName: nonEmptyString(mcp["toolName"]?.stringValue) ?? "tool",
-                pluginName: nonEmptyString(mcp["pluginName"]?.stringValue),
-                argumentsPreview: nonEmptyString(mcp["argumentsPreview"]?.stringValue) ?? "{}",
-                resultPreview: nonEmptyString(mcp["resultPreview"]?.stringValue),
-                isError: stepStatus == .error
-            )
-            if stepType == .unspecified { stepType = .mcpToolCall }
+            let rawServer = nonEmptyString(mcp["serverName"]?.stringValue)
+            let rawTool = nonEmptyString(mcp["toolName"]?.stringValue)
+            let rawPlugin = nonEmptyString(mcp["pluginName"]?.stringValue)
+            let rawArgs = nonEmptyString(mcp["argumentsPreview"]?.stringValue)
+            let rawResult = nonEmptyString(mcp["resultPreview"]?.stringValue)
+            let hasMeaningfulArgs = rawArgs != nil && rawArgs?.trimmingCharacters(in: .whitespacesAndNewlines) != "{}"
+            let hasRealMetadata = rawServer != nil || rawTool != nil || rawPlugin != nil || hasMeaningfulArgs || rawResult != nil
+            if hasRealMetadata {
+                mcpToolCallPayload = McpToolCallPayload(
+                    serverName: rawServer ?? "mcp",
+                    toolName: rawTool ?? "tool",
+                    pluginName: rawPlugin,
+                    argumentsPreview: rawArgs ?? "{}",
+                    resultPreview: rawResult,
+                    isError: stepStatus == .error
+                )
+                if stepType == .unspecified { stepType = .mcpToolCall }
+            }
         }
 
         var errorMessagePayload: ErrorMessagePayload?
