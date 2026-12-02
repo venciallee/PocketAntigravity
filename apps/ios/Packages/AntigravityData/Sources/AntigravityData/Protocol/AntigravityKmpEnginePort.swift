@@ -199,6 +199,16 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws -> String
 
+    func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        localProjectId: String?
+    ) async throws -> String
+
     func sendMessage(
         cascadeId: String,
         message: String,
@@ -229,6 +239,7 @@ public protocol AntigravityKmpEnginePort: Sendable {
         permissionPreset: AgentPermissionPreset?,
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool,
+        localProjectId: String?,
         deliveryStrategy: MessageDeliveryStrategy
     ) async throws -> KmpSendMessageResult
 
@@ -303,8 +314,10 @@ public extension AntigravityKmpEnginePort {
         permissionPreset: AgentPermissionPreset?,
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool,
+        localProjectId: String?,
         deliveryStrategy: MessageDeliveryStrategy
     ) async throws -> KmpSendMessageResult {
+        _ = localProjectId
         _ = deliveryStrategy
         return try await sendMessage(
             cascadeId: cascadeId,
@@ -320,6 +333,41 @@ public extension AntigravityKmpEnginePort {
             permissionPreset: permissionPreset,
             instanceUuidOverride: instanceUuidOverride,
             isOptimisticDraft: isOptimisticDraft
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil,
+            deliveryStrategy: deliveryStrategy
         )
     }
 
@@ -365,6 +413,60 @@ public extension AntigravityKmpEnginePort {
 
     func liveChatUpdatesStream() -> AsyncStream<KmpLiveChatUpdate> {
         AsyncStream { $0.finish() }
+    }
+
+    func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        localProjectId: String?
+    ) async throws -> String {
+        try await startConversation(
+            workspaceUri: workspaceUri,
+            initialPrompt: initialPrompt,
+            modelId: modelId,
+            cloudProjectId: cloudProjectId,
+            isCloud: isCloud,
+            instanceUuidOverride: instanceUuidOverride
+        )
+    }
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?
+    ) async throws -> KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: localProjectId,
+            deliveryStrategy: .unspecified
+        )
     }
 
     func connectionStateUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot> {

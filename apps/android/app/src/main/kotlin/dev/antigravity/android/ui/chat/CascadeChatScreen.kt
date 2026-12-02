@@ -384,6 +384,7 @@ fun CascadeChatScreen(
                     permissionPreset = activePermissionPreset,
                     instanceUuidOverride = activeSummary?.originInstanceUuid,
                     isOptimisticDraft = isDraft,
+                    localProjectId = if (resolvedIsCloud) null else activeSummary?.localProjectId,
                     deliveryStrategy = resolvedStrategy,
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
