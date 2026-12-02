@@ -596,7 +596,7 @@ extension AntigravitySessionStore {
                 connectionErrorText = nil
             }
 
-            if isRelay && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
+            if kmpEngine == nil && isRelay && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
                 let latestInstances = await client.currentCachedRelayInstances()
                 if !latestInstances.isEmpty {
                     syncRelayInstancesToHosts(latestInstances)

@@ -499,6 +499,8 @@ public struct CascadeChatViewController: View {
                 ) {
                     olderMessagesLoadTask?.cancel()
                     olderMessagesLoadTask = nil
+                    streamingFollowSettleTask?.cancel()
+                    streamingFollowSettleTask = nil
                     isLoadingOlderMessages = false
                     store.isAutoScrollPinnedToBottom = true
                 }
@@ -583,11 +585,19 @@ public struct CascadeChatViewController: View {
         }
         .onChange(of: store.isLiveBackendConnected) { _, nowConnected in
             if nowConnected && !store.activeCascadeId.isEmpty
-                && (store.stepsByCascadeId[store.activeCascadeId] ?? []).isEmpty
                 && !store.isUnsentLocalNewConversation(store.activeCascadeId)
-                && !store.isBrandNewEmptyCascade(store.activeCascadeId)
-                && !store.hasActiveStepSync(for: store.activeCascadeId) {
-                store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: false)
+                && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
+                store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                store.flushNextQueuedMessageIfIdle()
+            }
+        }
+        .onChange(of: isActiveSessionHostOnline) { wasOnline, nowOnline in
+            if !wasOnline && nowOnline && !store.activeCascadeId.isEmpty {
+                if !store.isUnsentLocalNewConversation(store.activeCascadeId)
+                    && !store.isBrandNewEmptyCascade(store.activeCascadeId) {
+                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                }
+                store.flushNextQueuedMessageIfIdle()
             }
         }
         .onChange(of: store.activeCascadeId) { _, newCid in
@@ -627,6 +637,9 @@ public struct CascadeChatViewController: View {
                         forceRefresh: false
                     )
                 }
+            }
+            if !store.isCascadeStreaming && isActiveSessionHostOnline {
+                store.flushNextQueuedMessageIfIdle()
             }
         }
         .onDisappear {
@@ -1087,11 +1100,26 @@ public struct CascadeChatViewController: View {
                         .accessibilityIdentifier("chat-nav-title")
                 }
 
-                Text(subtitleLine)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if store.hasPairedBackend && !isActiveSessionHostOnline {
+                    Button {
+                        triggerRetryOrReconnect()
+                    } label: {
+                        Text(subtitleLine)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Reconnect to host", "重新连接主机"))
+                    .accessibilityIdentifier("btn-chat-header-reconnect")
+                } else {
+                    Text(subtitleLine)
+                        .font(.system(size: 12))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
 
             Spacer(minLength: 4)
@@ -1152,7 +1180,7 @@ public struct CascadeChatViewController: View {
                     Label(lang.t("Permissions", "权限设置"), systemImage: "shield.lefthalf.filled")
                 }
                 Button(lang.t("Refresh Trajectory Steps", "刷新执行轨迹")) {
-                    store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                    triggerRetryOrReconnect()
                 }
             } label: {
                 Image(systemName: "ellipsis")

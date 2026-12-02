@@ -309,6 +309,7 @@ public class OrchestrationAndSideChannelStore(
     public fun enqueueFollowUp(
         text: String,
         attachments: List<ComposerAttachmentChip> = emptyList(),
+        cascadeId: String = "",
     ): QueuedMessageItem? {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return null
@@ -317,11 +318,28 @@ public class OrchestrationAndSideChannelStore(
             text = trimmed,
             attachments = attachments,
             createdAtEpochMs = currentTimeMillis(),
+            cascadeId = cascadeId,
         )
         _state.update { prev ->
             prev.copy(queuedMessages = prev.queuedMessages + item)
         }
         return item
+    }
+
+    public fun dequeueNextFollowUp(cascadeId: String): QueuedMessageItem? {
+        var popped: QueuedMessageItem? = null
+        _state.update { prev ->
+            val idx = prev.queuedMessages.indexOfFirst {
+                it.cascadeId.isEmpty() || it.cascadeId == cascadeId
+            }
+            if (idx < 0) {
+                prev
+            } else {
+                popped = prev.queuedMessages[idx]
+                prev.copy(queuedMessages = prev.queuedMessages.filterIndexed { i, _ -> i != idx })
+            }
+        }
+        return popped
     }
 
     public fun updateQueuedMessage(id: String, newText: String) {
