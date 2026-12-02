@@ -242,7 +242,7 @@ extension AntigravitySessionStore {
             }
             for p in shard.projects where !Self.esddFixtureProjectIds.contains(p.id) {
                 cachedProjects.append(p)
-                if p.runtime == .cloud {
+                if p.runtime == .cloud && !p.isNoProject {
                     cachedCloudProjects.append(p)
                 } else if !p.isNoProject && !p.workspaceUri.isEmpty {
                     let wsKey = "\(p.originInstanceUuid ?? p.hostName)|\(p.workspaceUri.lowercased())"
@@ -1292,6 +1292,8 @@ extension AntigravitySessionStore {
         hostSwitchGeneration &+= 1
         hostSwitchTask?.cancel()
         hostSwitchTask = nil
+        kmpConnectionStateTask?.cancel()
+        kmpConnectionStateTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         preloadPersistDebounceTask?.cancel()
@@ -1410,6 +1412,8 @@ extension AntigravitySessionStore {
         }
         inFlightHostRefreshTasks.removeAll()
         refreshingHostScopeKeys.removeAll()
+        kmpConnectionStateTask?.cancel()
+        kmpConnectionStateTask = nil
         cancelAllSummaryStreams()
         cancelConversationPreload()
         summaryPollingTask?.cancel()
@@ -1444,13 +1448,14 @@ extension AntigravitySessionStore {
                 if (stepsByCascadeId[cid] ?? []).isEmpty {
                     isLoadingSteps = true
                 }
-                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: (stepsByCascadeId[cid] ?? []).isEmpty)
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
             }
         }
 
         await kmpEngine?.onForeground()
         refreshTrackedPullRequestStatuses(forceRefresh: false)
         if kmpEngine != nil && (hasPairedBackend || isLiveBackendConnected) {
+            startKmpConnectionStateSubscriptionIfNeeded()
             startKmpSummarySubscriptionIfNeeded()
         }
 
@@ -1460,7 +1465,7 @@ extension AntigravitySessionStore {
         if rpcClient == nil {
             _ = await restoreSavedBackendSession()
             if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-                syncStepsForCascade(cid, pollUntilIdle: true)
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
             }
             return
         }
@@ -1490,7 +1495,7 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
 
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-            syncStepsForCascade(cid, pollUntilIdle: true)
+            syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
         }
     }
 
@@ -1538,7 +1543,7 @@ extension AntigravitySessionStore {
         startSummarySubscriptionStream()
 
         if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
-            syncStepsForCascade(cid, pollUntilIdle: true)
+            syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
         }
     }
 
@@ -1664,7 +1669,7 @@ extension AntigravitySessionStore {
                         }
                     }
                     cachedProjects.append(copy)
-                    if copy.runtime == .cloud {
+                    if copy.runtime == .cloud && !copy.isNoProject {
                         cachedCloudProjects.append(copy)
                     }
                 }
@@ -1737,6 +1742,7 @@ extension AntigravitySessionStore {
             )
         }
 
+        startKmpConnectionStateSubscriptionIfNeeded()
         startSummarySubscriptionStream()
     }
 
@@ -1919,6 +1925,14 @@ extension AntigravitySessionStore {
         if let idx = hosts.firstIndex(where: { $0.instanceId == updatedHost.instanceId }) {
             hosts[idx] = updatedHost
         }
+        if updatedHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
+            availableRelayInstances = availableRelayInstances.map { inst in
+                if inst.uuid == updatedHost.instanceId && !inst.status.isReachable {
+                    return inst.withStatus(.connected)
+                }
+                return inst
+            }
+        }
         connectionStatusText = "Connected · \(updatedHost.hostname)"
         connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
 
@@ -1927,9 +1941,10 @@ extension AntigravitySessionStore {
             settledEmptyTitleCascadeIds.removeAll()
             preloadAttemptedAtByCascadeId.removeAll()
             ensureActiveSummaryStreamRunning()
-            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty, stepPollingTask == nil {
-                syncStepsForCascade(cid, pollUntilIdle: true)
+            if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
             }
+            flushNextQueuedMessageIfIdle()
             scheduleConversationPreload()
             Task { [weak self] in
                 await self?.replayPendingOutbox()
@@ -1939,6 +1954,9 @@ extension AntigravitySessionStore {
 
     internal static func normalizeNoProjectSummary(_ s: inout CascadeSummary) {
         guard !esddFixtureCascadeIds.contains(s.cascadeId) else { return }
+        if let cpid = s.cloudProjectId, AntigravityCloudDetector.isNoProjectSlug(cpid) {
+            s.cloudProjectId = nil
+        }
         guard (s.cloudProjectId ?? "").isEmpty else { return }
         if AntigravityCloudDetector.isGenericContainerURI(s.workspaceUri) {
             s.workspaceUri = ""
@@ -1965,7 +1983,10 @@ extension AntigravitySessionStore {
     ) -> [ProjectWorkspace] {
         let nonDemoExisting = existingProjects.filter { existing in
             guard !esddFixtureProjectIds.contains(existing.id) else { return false }
-            if (existing.cloudProjectId ?? "").isEmpty && AntigravityCloudDetector.isNoProjectSlug(existing.name) {
+            if existing.isNoProject {
+                if let cpid = existing.cloudProjectId, !cpid.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(cpid) {
+                    return true
+                }
                 return existing.name == AntigravityCloudDetector.noProjectDisplayName
             }
             return true
@@ -1977,7 +1998,8 @@ extension AntigravitySessionStore {
             existingById[p.id] = p
         }
 
-        let cloudProjByName = Dictionary(grouping: cloudProjects, by: \.name)
+        let namedCloudProjects = cloudProjects.filter { !$0.isNoProject }
+        let cloudProjByName = Dictionary(grouping: namedCloudProjects, by: \.name)
 
         func baseSlug(for rawSlug: String) -> String {
             AntigravityCloudDetector.stripProjectScopePrefix(rawSlug)
@@ -2017,9 +2039,9 @@ extension AntigravitySessionStore {
         }
 
         // Link Cloud summaries (by projectId, workspaceUri, or owner/repo label) to their canonical Cloud project,
-        // and normalize unassigned / legacy `"workspace"` / scratch playground summaries to `"No Project"`.
+        // and normalize unassigned / `outside-of-project` / legacy `"No Project"` / scratch playground summaries to `"Conversations"`.
         for idx in summaries.indices {
-            if let cp = AntigravityRPCClient.matchCloudProject(for: summaries[idx], cloudProjects: cloudProjects) {
+            if let cp = AntigravityRPCClient.matchCloudProject(for: summaries[idx], cloudProjects: namedCloudProjects) {
                 summaries[idx].isCloud = true
                 summaries[idx].cloudProjectId = cp.cloudProjectId ?? cp.id
                 summaries[idx].projectSlug = cp.name
@@ -2045,7 +2067,10 @@ extension AntigravitySessionStore {
         var orderedBaseSlugs: [String] = []
         var seenBaseSlugs = Set<String>()
         for s in summaries {
-            let b = baseSlug(for: s.projectSlug)
+            let raw = baseSlug(for: s.projectSlug)
+            let b = AntigravityCloudDetector.isNoProjectSlug(raw)
+                ? AntigravityCloudDetector.noProjectDisplayName
+                : raw
             if !b.isEmpty && seenBaseSlugs.insert(b).inserted {
                 orderedBaseSlugs.append(b)
             }
@@ -2129,7 +2154,10 @@ extension AntigravitySessionStore {
         for slug in orderedBaseSlugs {
             let isNoProj = AntigravityCloudDetector.isNoProjectSlug(slug)
             let canonicalName = isNoProj ? AntigravityCloudDetector.noProjectDisplayName : slug
-            let matchingIndices = summaries.indices.filter { baseSlug(for: summaries[$0].projectSlug) == slug }
+            let matchingIndices = summaries.indices.filter {
+                let raw = baseSlug(for: summaries[$0].projectSlug)
+                return isNoProj ? AntigravityCloudDetector.isNoProjectSlug(raw) : (raw == slug)
+            }
             let cloudIndices = matchingIndices.filter { summaries[$0].isCloud }
             let localIndices = matchingIndices.filter { !summaries[$0].isCloud }
 
@@ -2138,7 +2166,7 @@ extension AntigravitySessionStore {
             let matchedCloudProj = isNoProj ? nil : cloudProjByName[slug]?.first
 
             if !cloudIndices.isEmpty && !localIndices.isEmpty {
-                // Both active local Mac chats and active Cloud chats exist for the same group (`slug` or `No Project`):
+                // Both active local Mac chats and active Cloud chats exist for the same group (`slug` or `Conversations`):
                 // keep local chats under `canonicalName` (or `host:<uuid>:<canonicalName>` across multiple Macs)
                 // and separate Cloud chats under `cloud:<canonicalName>`.
                 appendLocalHostGroups(
@@ -2287,7 +2315,7 @@ extension AntigravitySessionStore {
         }
 
         // Append any 0-conversation Antigravity Cloud (`BACKEND_TYPE_REMOTE_AICODE`) projects
-        for cp in cloudProjects {
+        for cp in namedCloudProjects {
             let cpid = cp.cloudProjectId ?? cp.id
             if let existingIdx = reconciled.firstIndex(where: {
                 $0.cloudProjectId == cpid
@@ -2753,6 +2781,7 @@ extension AntigravitySessionStore {
             }
         }
 
+        startKmpConnectionStateSubscriptionIfNeeded()
         startSummarySubscriptionStream()
         let canSyncActiveChat = hostOnline
             || (isActiveSessionCloud && isCloudRelay && isDeviceNetworkReachable)

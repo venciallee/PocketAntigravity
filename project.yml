@@ -50,7 +50,7 @@ targets:
       path: apps/ios/App/Support/Info.plist
       properties:
         CFBundleName: "AGPocket"
-        CFBundleDisplayName: "AG Pocket"
+        CFBundleDisplayName: "Pocket AGY"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
@@ -65,8 +65,8 @@ targets:
         NSUserActivityTypes:
           - com.thousandtimes.agpocket.handoff
         NSCameraUsageDescription: "Scan the Remote Control QR code from your paired desktop host."
-        NSMicrophoneUsageDescription: "Dictate prompts in AG Pocket using real-time voice transcription."
-        NSSpeechRecognitionUsageDescription: "Transcribe spoken voice prompts and live dictation directly into AG Pocket."
+        NSMicrophoneUsageDescription: "Dictate prompts in Pocket AGY using real-time voice transcription."
+        NSSpeechRecognitionUsageDescription: "Transcribe spoken voice prompts and live dictation directly into Pocket AGY."
         NSFaceIDUsageDescription: "Authorize agent terminal commands and external permissions with Face ID."
         NSLocalNetworkUsageDescription: "Connect directly to your paired desktop host or Companion Bridge over LAN and Tailscale."
         NSSupportsLiveActivities: true
@@ -85,7 +85,7 @@ targets:
       base:
         PRODUCT_NAME: AGPocket
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX)
-        INFOPLIST_KEY_CFBundleDisplayName: "AG Pocket"
+        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_DEBUG_DYLIB: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -108,11 +108,11 @@ targets:
       path: apps/ios/Watch/Support/Info.plist
       properties:
         CFBundleName: "AGPocketWatch"
-        CFBundleDisplayName: "AG Pocket"
+        CFBundleDisplayName: "Pocket AGY"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
-        NSMicrophoneUsageDescription: "Dictate prompts and voice replies directly from Apple Watch to AG Pocket."
+        NSMicrophoneUsageDescription: "Dictate prompts and voice replies directly from Apple Watch to Pocket AGY."
         NSUserActivityTypes:
           - com.thousandtimes.agpocket.handoff
         WKApplication: true
@@ -122,7 +122,7 @@ targets:
       base:
         PRODUCT_NAME: AGPocketWatch
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp
-        INFOPLIST_KEY_CFBundleDisplayName: "AG Pocket"
+        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "4"
         SKIP_INSTALL: YES
@@ -145,7 +145,7 @@ targets:
       path: apps/ios/Extensions/LiveActivity/Info.plist
       properties:
         CFBundleName: "AGPocketLiveActivity"
-        CFBundleDisplayName: "AG Pocket Live Activity"
+        CFBundleDisplayName: "Pocket AGY Live Activity"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Independent companion for Antigravity."
@@ -155,7 +155,7 @@ targets:
       base:
         PRODUCT_NAME: AGPocketLiveActivity
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).LiveActivity
-        INFOPLIST_KEY_CFBundleDisplayName: "AG Pocket Live Activity"
+        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY Live Activity"
         MARKETING_VERSION: "2.0.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
@@ -175,7 +175,7 @@ targets:
       path: apps/ios/Extensions/Share/Info.plist
       properties:
         CFBundleName: "AGPocketShare"
-        CFBundleDisplayName: "Send to AG Pocket"
+        CFBundleDisplayName: "Send to Pocket AGY"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Independent companion for Antigravity."
@@ -192,7 +192,7 @@ targets:
       base:
         PRODUCT_NAME: AGPocketShare
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).Share
-        INFOPLIST_KEY_CFBundleDisplayName: "Send to AG Pocket"
+        INFOPLIST_KEY_CFBundleDisplayName: "Send to Pocket AGY"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ANTIGRAVITY_SHARE_EXTENSION"
         MARKETING_VERSION: "2.0.0"
         CURRENT_PROJECT_VERSION: "1"

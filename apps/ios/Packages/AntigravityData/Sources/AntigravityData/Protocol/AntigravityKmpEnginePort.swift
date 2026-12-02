@@ -55,6 +55,42 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
     }
 }
 
+/// Snapshot of KMP `ConnectionDomainStore.state` bridged to Swift so iOS UI & recovery loops
+/// stay in lockstep with KMP's live online/offline reachability and `availableRelayInstances`.
+public struct KmpConnectionStateSnapshot: Sendable, Equatable {
+    public let hasPairedBackend: Bool
+    public let isConnected: Bool
+    public let isConnecting: Bool
+    public let activeHostInstanceId: String?
+    public let activeHostName: String?
+    public let activeHostIsOnline: Bool
+    public let isCloudRelay: Bool
+    public let availableRelayInstances: [RelayInstanceInfo]
+    public let lastPingLatencyMs: Int?
+
+    public init(
+        hasPairedBackend: Bool,
+        isConnected: Bool,
+        isConnecting: Bool,
+        activeHostInstanceId: String? = nil,
+        activeHostName: String? = nil,
+        activeHostIsOnline: Bool = false,
+        isCloudRelay: Bool = false,
+        availableRelayInstances: [RelayInstanceInfo] = [],
+        lastPingLatencyMs: Int? = nil
+    ) {
+        self.hasPairedBackend = hasPairedBackend
+        self.isConnected = isConnected
+        self.isConnecting = isConnecting
+        self.activeHostInstanceId = activeHostInstanceId
+        self.activeHostName = activeHostName
+        self.activeHostIsOnline = activeHostIsOnline
+        self.isCloudRelay = isCloudRelay
+        self.availableRelayInstances = availableRelayInstances
+        self.lastPingLatencyMs = lastPingLatencyMs
+    }
+}
+
 /// Incremental real-time step and status update delivered by KMP `StreamAgentStateUpdates` or progressive sync.
 public struct KmpLiveChatUpdate: Sendable, Equatable {
     public let cascadeId: String
@@ -201,6 +237,12 @@ public protocol AntigravityKmpEnginePort: Sendable {
 
     func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]>
 
+    /// Real-time stream of KMP `ConnectionState` changes (`isConnected`, `activeHost`, `availableRelayInstances`).
+    func connectionStateUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot>
+
+    /// Authoritative liveness of KMP's underlying `JetboxSubscribeToSummaries` push stream.
+    var isSummaryStreamHealthy: Bool { get }
+
     func onBackground()
     func onForeground() async
     func disconnectAndClearCredentials() async
@@ -273,6 +315,12 @@ public extension AntigravityKmpEnginePort {
     func liveChatUpdatesStream() -> AsyncStream<KmpLiveChatUpdate> {
         AsyncStream { $0.finish() }
     }
+
+    func connectionStateUpdatesStream() -> AsyncStream<KmpConnectionStateSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    var isSummaryStreamHealthy: Bool { false }
 
     func preloadSteps(
         cascadeId: String,

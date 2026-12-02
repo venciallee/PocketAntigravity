@@ -41,12 +41,39 @@ extension AntigravitySessionStore {
         if activeHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
             if !trimmedId.isEmpty,
                let exact = availableRelayInstances.first(where: { $0.uuid == trimmedId }) {
-                return exact.status.isReachable
+                if exact.status.isReachable {
+                    return true
+                }
+                // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation:
+                // Require a rotated name (`!= exactName`) so duplicate plain display names preserve strict per-UUID status.
+                let exactName = exact.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let exactNameLower = exactName.lowercased()
+                if !exactName.isEmpty,
+                   availableRelayInstances.contains(where: {
+                       $0.uuid != exact.uuid && $0.status.isReachable
+                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != exactNameLower
+                           && $0.sameHostFamily(as: exactName)
+                   }) {
+                    return true
+                }
+                let trimmedNameLower = trimmedName.lowercased()
+                if !trimmedName.isEmpty && trimmedNameLower != exactNameLower,
+                   availableRelayInstances.contains(where: {
+                       $0.uuid != exact.uuid && $0.status.isReachable
+                           && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != trimmedNameLower
+                           && $0.sameHostFamily(as: trimmedName)
+                   }) {
+                    return true
+                }
+                return false
             }
             if !trimmedName.isEmpty {
                 let byNameMatches = availableRelayInstances.filter { $0.name == trimmedName }
-                if !byNameMatches.isEmpty {
-                    return byNameMatches.contains(where: \.status.isReachable)
+                if byNameMatches.contains(where: \.status.isReachable) {
+                    return true
+                }
+                if availableRelayInstances.contains(where: { $0.status.isReachable && $0.sameHostFamily(as: trimmedName) }) {
+                    return true
                 }
             }
             if !trimmedId.isEmpty || !trimmedName.isEmpty {
@@ -711,7 +738,7 @@ extension AntigravitySessionStore {
                     shouldMarkOffline = consecutiveSyncFailures >= threshold
                 }
                 if shouldMarkOffline {
-                    if let client = rpcClient {
+                    if kmpEngine == nil, let client = rpcClient {
                         let latestInstances = await client.currentCachedRelayInstances()
                         if !latestInstances.isEmpty {
                             let downgraded = latestInstances.map { $0.withStatus(.disconnected) }

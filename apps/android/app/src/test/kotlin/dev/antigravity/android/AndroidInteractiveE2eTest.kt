@@ -26,6 +26,8 @@ import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
+import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
@@ -654,6 +656,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
     }
 
     @Test
@@ -667,6 +670,7 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-welcome-scan-qr").performClick()
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
@@ -1115,7 +1119,7 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("chat-offline-status-pill").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("Ready for Prompt", substring = true, useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("No Project · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Conversations · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. When host goes offline with 1 queued message, header shows Offline prefix and canvas shows only a compact pill
         coordinator.connectionStore.markInstanceOffline(
@@ -1124,7 +1128,7 @@ class AndroidInteractiveE2eTest {
         )
         val queuedDraftId = coordinator.createLocalDraftConversation(
             workspaceUri = "",
-            projectSlug = "No Project",
+            projectSlug = "outside-of-project",
             title = "Queued follow-up",
         )
         kotlinx.coroutines.runBlocking {
@@ -1141,7 +1145,7 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("chat-offline-status-pill").assertIsDisplayed()
         composeRule.onNodeWithText("Host offline · 1 queued", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("No Project · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Conversations · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
 
@@ -1947,6 +1951,186 @@ class AndroidInteractiveE2eTest {
             0,
             composeRule.onAllNodesWithTag("chat-loading-steps").fetchSemanticsNodes().size,
         )
+    }
+
+    @Test
+    fun atc39_offlineChatHeaderIsTappableToReconnectAndQueuedFollowUpWaitsUntilHostOnline() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val hostUuid = "uuid-fvtj1w3x2h-v2"
+        val hostName = "fvtj1w3x2h-dark-ray"
+        val cid = "cid-android-offline-queue"
+        val offlineHost = RemoteHostInstance(
+            instanceId = hostUuid,
+            hostname = hostName,
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = offlineHost,
+            knownHosts = listOf(offlineHost),
+            statusText = "Offline · $hostName",
+        )
+        coordinator.connectionStore.markInstanceOffline(
+            instanceUuid = hostUuid,
+            errorMessage = "$hostName is offline",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = emptyList(),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "语音输入删除后重试 Bug",
+                    projectSlug = "PocketAntigravity",
+                    workspaceUri = "file:///Users/dev/PocketAntigravity",
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_740_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = hostUuid,
+                    originHostName = hostName,
+                    hasResolvedTitle = true,
+                )
+            ),
+        )
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(
+                cid to listOf(
+                    CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Turn 1"),
+                    CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "Turn 1 reply")),
+                )
+            ),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.orchestrationStore.enqueueFollowUp(text = "预期", cascadeId = cid)
+        coordinator.isVerificationMode = false
+
+        var reconnectClickCount = 0
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    onRetryLoadSteps = { reconnectClickCount += 1 },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Offline header subtitle is tappable to trigger reconnect, and Queued strip stays visible while offline
+        composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
+        assertEquals(1, reconnectClickCount)
+        composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
+        composeRule.onNodeWithText("Queued: 预期", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
+    }
+
+    @Test
+    fun atc42_outsideOfProjectAndNoProjectUnifyUnderConversationsHeaderInSidebarDrawer() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val cloudHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "mac-mini-1",
+            hostname = "Mac Mini",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/mac-mini-1",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = cloudHost,
+            knownHosts = listOf(cloudHost),
+            statusText = "Connected · Cloud",
+        )
+        coordinator.connectionStore.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
+        kotlinx.coroutines.runBlocking {
+            coordinator.conversationSyncStore.applyHandshake(
+                host = cloudHost,
+                handshake = dev.antigravity.shared.protocol.BackendHandshakeResult(
+                    latencyMs = 30,
+                    workspaces = emptyList(),
+                    summaries = listOf(
+                        dev.antigravity.shared.model.CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-outside",
+                            title = "AI Providers Connection Issues",
+                            projectSlug = "outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                            stepCount = 4,
+                            isCloud = true,
+                            cloudProjectId = "outside-of-project",
+                            originHostName = "Antigravity",
+                        ),
+                        dev.antigravity.shared.model.CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-noproj",
+                            title = "Autojump Installation And Zsh Configuration",
+                            projectSlug = "No Project",
+                            workspaceUri = "",
+                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                            stepCount = 3,
+                            isCloud = true,
+                            originHostName = "Antigravity",
+                        ),
+                    ),
+                    cloudProjects = listOf(
+                        dev.antigravity.shared.model.ProjectWorkspace(
+                            id = "outside-of-project",
+                            name = "outside-of-project",
+                            pathDisplay = "cloud://outside-of-project",
+                            workspaceUri = "cloud://outside-of-project",
+                            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+                            hostName = "Antigravity",
+                            cloudProjectId = "outside-of-project",
+                        ),
+                    ),
+                    resolvedHostname = "Mac Mini",
+                    resolvedInstanceUuid = "mac-mini-1",
+                    isSelectedHostOnline = true,
+                    succeededInstanceUuids = listOf("mac-mini-1"),
+                    initialSyncCompleted = true,
+                ),
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("project-header-Conversations").assertIsDisplayed()
+        composeRule.onNodeWithText("Conversations", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("outside-of-project", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("No Project", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("AI Providers Connection Issues", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Autojump Installation And Zsh Configuration", useUnmergedTree = true).assertIsDisplayed()
     }
 }
 

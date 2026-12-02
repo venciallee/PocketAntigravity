@@ -541,6 +541,7 @@ public data class QueuedMessageItem(
     public val text: String,
     public val attachments: List<ComposerAttachmentChip> = emptyList(),
     public val createdAtEpochMs: Long = 0L,
+    public val cascadeId: String = "",
 )
 
 @Serializable

@@ -333,7 +333,7 @@ def build_watch_overview_sheet(out_dir: Path, device_label: str) -> Path | None:
     draw = ImageDraw.Draw(board)
     draw.text(
         (pad_x, 24),
-        f"AG Pocket Watch — Real watchOS Simulator All 8 Native SwiftUI Screens ({device_label})",
+        f"Pocket AGY Watch — Real watchOS Simulator All 8 Native SwiftUI Screens ({device_label})",
         fill=(245, 247, 250),
     )
     draw.text(
@@ -399,7 +399,7 @@ def build_ref_vs_sim_comparison_sheet(
     draw = ImageDraw.Draw(board)
     draw.text(
         (outer_pad, 22),
-        f"AG Pocket Watch — Reference Mockup (Left) vs Real watchOS Simulator (Right) ({device_label})",
+        f"Pocket AGY Watch — Reference Mockup (Left) vs Real watchOS Simulator (Right) ({device_label})",
         fill=(245, 247, 250),
     )
     draw.text(

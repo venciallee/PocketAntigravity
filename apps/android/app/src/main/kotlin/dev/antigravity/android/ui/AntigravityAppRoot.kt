@@ -299,15 +299,28 @@ fun AntigravityAppRoot(
         connectionState.hasPairedBackend &&
         connectionState.isDeviceNetworkReachable &&
         connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY
+    val isActiveChatHostOnline = remember(activeChatRouteId, activeChatSummary, isCloudChatActive, connectionState) {
+        if (activeChatRouteId.isNullOrBlank()) {
+            false
+        } else if (isCloudChatActive) {
+            connectionState.isHostScopeOnline(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
+        } else {
+            coordinator.isHostOnlineForSummary(activeChatSummary)
+        }
+    }
     var lastHandledStepRetryNonce by remember { mutableStateOf(0) }
+    var wasActiveChatHostOnline by remember(activeChatRouteId) { mutableStateOf(isActiveChatHostOnline) }
     LaunchedEffect(
         activeChatRouteId,
         connectionState.isConnected,
         hasAnyReachableRelayHost,
+        isActiveChatHostOnline,
         canSyncCloudDirectly,
         stepSyncRetryNonce,
     ) {
         val cid = activeChatRouteId ?: return@LaunchedEffect
+        val recoveredHostOnline = !wasActiveChatHostOnline && isActiveChatHostOnline
+        wasActiveChatHostOnline = isActiveChatHostOnline
         if (coordinator.isVerificationMode) return@LaunchedEffect
         if (coordinator.isUnsentLocalNewConversation(cid)) {
             coordinator.chatStore.clearLoadingState(cid)
@@ -315,7 +328,7 @@ fun AntigravityAppRoot(
         }
         val isManualRetry = stepSyncRetryNonce != lastHandledStepRetryNonce
         lastHandledStepRetryNonce = stepSyncRetryNonce
-        if (!isManualRetry && coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) {
+        if (!isManualRetry && !recoveredHostOnline && coordinator.chatState.value.lastFailedSendByCascadeId.containsKey(cid)) {
             return@LaunchedEffect
         }
         val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == cid }
@@ -323,12 +336,18 @@ fun AntigravityAppRoot(
         runCatching {
             if (isManualRetry) {
                 if (!resolvedIsCloud &&
-                    !connectionState.isConnected &&
-                    !hasAnyReachableRelayHost &&
+                    !isActiveChatHostOnline &&
                     connectionState.hasPairedBackend
                 ) {
                     runCatching { coordinator.reconnectNow() }
                 }
+                coordinator.forceSyncSteps(
+                    cascadeId = cid,
+                    knownStepCount = summary?.stepCount ?: 0,
+                    isCloud = resolvedIsCloud,
+                    instanceUuidOverride = summary?.originInstanceUuid,
+                )
+            } else if (recoveredHostOnline) {
                 coordinator.forceSyncSteps(
                     cascadeId = cid,
                     knownStepCount = summary?.stepCount ?: 0,
@@ -403,10 +422,10 @@ fun AntigravityAppRoot(
     val shouldRunLiveChatStream = !coordinator.isVerificationMode &&
         !activeChatRouteId.isNullOrBlank() &&
         !activeChatRouteId.startsWith("cascade-new-") &&
-        (connectionState.isConnected || canSyncCloudDirectly) &&
+        (isActiveChatHostOnline || connectionState.isConnected || canSyncCloudDirectly) &&
         !isInitialUncachedChatLoad
 
-    DisposableEffect(activeChatRouteId, shouldRunLiveChatStream) {
+    DisposableEffect(activeChatRouteId, shouldRunLiveChatStream, isActiveChatHostOnline) {
         val cid = activeChatRouteId
         if (shouldRunLiveChatStream && !cid.isNullOrBlank()) {
             val summary = activeChatSummary

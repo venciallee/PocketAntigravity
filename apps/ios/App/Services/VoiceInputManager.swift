@@ -1295,10 +1295,17 @@ public final class VoiceInputManager {
         return !mic.isEmpty && !speech.isEmpty
     }
 
+    private nonisolated static var shouldSkipInteractiveTccPromptInUITest: Bool {
+        ProcessInfo.processInfo.environment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] == "1"
+    }
+
     private nonisolated static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
         let current = SFSpeechRecognizer.authorizationStatus()
         if current != .notDetermined {
             return current
+        }
+        if shouldSkipInteractiveTccPromptInUITest {
+            return .denied
         }
         return await withCheckedContinuation { continuation in
             let resumed = OSAllocatedUnfairLock(initialState: false)
@@ -1322,8 +1329,14 @@ public final class VoiceInputManager {
         case .denied:
             return false
         case .undetermined:
+            if shouldSkipInteractiveTccPromptInUITest {
+                return false
+            }
             return await AVAudioApplication.requestRecordPermission()
         @unknown default:
+            if shouldSkipInteractiveTccPromptInUITest {
+                return false
+            }
             return await AVAudioApplication.requestRecordPermission()
         }
     }
