@@ -1215,11 +1215,17 @@ class AndroidInteractiveE2eTest {
 
         // Tap collapsed gray row to expand full error message, Copy debug info (still no Retry), and Show details
         composeRule.onNodeWithTag("row-step-error-collapsed-101", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
+        }
         composeRule.onNodeWithTag("btn-step-error-copy-101", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-101", useUnmergedTree = true).fetchSemanticsNodes().size)
 
         // Expand technical details inside the expanded disclosure card
         composeRule.onNodeWithText("Show details", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
+        }
         composeRule.onNodeWithText("rpc error: code = ResourceExhausted", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
 
