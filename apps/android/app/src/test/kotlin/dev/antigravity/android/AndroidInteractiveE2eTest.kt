@@ -2729,7 +2729,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-reconnect-host").assertIsDisplayed()
         composeRule.onNodeWithText("Host Offline: Mac Mini", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Mac Mini", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Offline · 2.36.0", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
