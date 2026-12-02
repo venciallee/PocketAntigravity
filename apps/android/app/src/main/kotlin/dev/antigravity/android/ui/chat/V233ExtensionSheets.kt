@@ -1121,7 +1121,10 @@ fun VoiceModeSheet(
                         }
                         BasicTextField(
                             value = turnDraft,
-                            onValueChange = { turnDraft = it },
+                            onValueChange = { updated ->
+                                voiceController.handleUserDraftChanged(updated)
+                                turnDraft = updated
+                            },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.inkReading),
                             cursorBrush = SolidColor(colors.accentPeriwinkle),
                             modifier = Modifier.fillMaxWidth(),

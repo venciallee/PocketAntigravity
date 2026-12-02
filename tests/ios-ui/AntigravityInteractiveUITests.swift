@@ -160,6 +160,25 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                         "gitBranch": "main"
                     ]
                 ]
+            ],
+            // Standalone conversations (`outside-of-project` and `No Project`) that MUST unify under `Conversations`
+            "cid-standalone-outside": [
+                "summary": "AI Providers Connection Issues",
+                "stepCount": 2,
+                "status": "CASCADE_RUN_STATUS_DONE",
+                "lastModifiedTime": "2026-11-11T06:50:00.000000000Z",
+                "projectId": "outside-of-project",
+                "workspaces": []
+            ],
+            "cid-standalone-noproj": [
+                "summary": "Autojump Installation And Zsh Configuration",
+                "stepCount": 2,
+                "status": "CASCADE_RUN_STATUS_DONE",
+                "lastModifiedTime": "2026-11-11T06:40:00.000000000Z",
+                "annotations": [
+                    "lastUserViewTime": "2026-11-11T07:00:00.000000Z"
+                ],
+                "workspaces": []
             ]
         ]
 
@@ -569,6 +588,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         app.launchEnvironment["ANTIGRAVITY_BACKEND_URL"] = "http://127.0.0.1:\(serverPort)"
         app.launchEnvironment["ANTIGRAVITY_CSRF_TOKEN"] = "uitest-csrf-token"
         app.launchEnvironment["ANTIGRAVITY_HOST_NAME"] = hostName
+        app.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
         app.launchEnvironment["NO_PROXY"] = "127.0.0.1,localhost,::1"
         app.launchEnvironment["no_proxy"] = "127.0.0.1,localhost,::1"
         app.launch()
@@ -666,6 +686,23 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
+        )
+        let recentsHeader = app.buttons["project-header-Recents"]
+        XCTAssertTrue(
+            recentsHeader.waitForExistence(timeout: 5),
+            "Standalone outside-of-project and No Project sessions must unify under 'Recents' section"
+        )
+        XCTAssertFalse(
+            app.buttons["project-header-Conversations"].exists,
+            "Legacy 'Conversations' project folder header must not appear in Sidebar Drawer"
+        )
+        XCTAssertFalse(
+            app.buttons["project-header-outside-of-project"].exists,
+            "Legacy 'outside-of-project' header must not appear in Sidebar Drawer"
+        )
+        XCTAssertFalse(
+            app.buttons["project-header-No Project"].exists,
+            "Legacy 'No Project' header must not appear in Sidebar Drawer"
         )
         let fourDotIndicator = app.descendants(matching: .any)["loading-four-dots-cid-arch-research"].firstMatch
         XCTAssertTrue(
@@ -784,23 +821,23 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForNonExistence(scrollToBottomButton, timeout: 5),
             "Tapping btn-scroll-to-bottom must scroll back to bottom and dismiss the floating button"
         )
-        XCTAssertTrue(
-            waitForTextContaining("第 4 轮回复完成", in: app, timeout: 5),
-            "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
-        )
-        let replyPredicate = NSPredicate(
+        let latestReplyPredicate = NSPredicate(
             format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
             "第 4 轮回复完成",
             "第 4 轮回复完成"
         )
         let latestReplyAfterTap = app.descendants(matching: .any)
-            .matching(replyPredicate)
+            .matching(latestReplyPredicate)
             .firstMatch
-        let existsAfterTap = latestReplyAfterTap.waitForExistence(timeout: 3)
+        let existsAfterTap = latestReplyAfterTap.waitForExistence(timeout: 5)
+        XCTAssertTrue(
+            existsAfterTap,
+            "Latest history reply MUST remain visibly rendered (no blank white screen) after tapping btn-scroll-to-bottom"
+        )
         let replyFrame = existsAfterTap ? latestReplyAfterTap.frame : .zero
         XCTAssertTrue(
             existsAfterTap && replyFrame.height > 0 && replyFrame.maxY > 0 && replyFrame.minY < app.frame.height,
-            "Latest reply must have an on-screen frame inside the viewport after scrolling to bottom (exists=\(existsAfterTap), got \(replyFrame))"
+            "Latest reply must remain visibly rendered inside the viewport after scrolling to bottom (exists=\(existsAfterTap), got \(replyFrame))"
         )
 
         // Also reproduce scrolling up + tapping btn-scroll-to-bottom while the composer text field is focused (keyboard up)
@@ -1155,7 +1192,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Create with Prompt must NOT immediately start streaming before user taps Send"
         )
         XCTAssertFalse(
-            app.descendants(matching: .any)["chat-inline-four-dot-loading"].firstMatch.exists,
+            app.descendants(matching: .any)["chat-inline-working-indicator"].firstMatch.exists,
             "Create with Prompt must NOT immediately start agent execution"
         )
         attachScreenshot(named: "03d_Automations_CreateWithPrompt_Draft")
@@ -1200,13 +1237,11 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // Tap composer mic button to exercise real VoiceInputManager (Speech/Mic TCC + AVAudioSession/AVAudioEngine)
         // and verify Swift 6 isolation & audio-format guards never crash on tap.
         defer {
-            dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 1.5, subsequentTimeout: 1.0)
+            dismissSpringboardAlerts(maxRounds: 1, firstAlertTimeout: 0.5, subsequentTimeout: 0.5)
         }
         micButton.tap()
-        dismissSpringboardAlerts(maxRounds: 3, firstAlertTimeout: 10.0, subsequentTimeout: 6.0)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
-        // Catch any late-arriving secondary TCC alert (e.g. Microphone dialog after Speech dialog).
-        dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 2.0, subsequentTimeout: 2.0)
+        dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 1.5, subsequentTimeout: 1.0)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         XCTAssertEqual(app.state, .runningForeground, "Tapping composer mic button must never crash AGPocket")
         XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Composer mic button must stay responsive after tapping voice")
         XCTAssertFalse(
@@ -1292,6 +1327,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             waitForTextContaining("收到来自 iOS 真模拟器的实时指令", in: app, timeout: 20),
             "Sending a message in Composer must dispatch StartCascade + SendUserCascadeMessage and render streamed reply"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-user-copy-0"].waitForExistence(timeout: 5),
+            "Live user prompt bubble must render Remote Control Copy footer action"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-user-revert-0"].waitForExistence(timeout: 5),
+            "Live user prompt bubble must render Remote Control Revert footer action"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-assistant-copy-1"].waitForExistence(timeout: 5),
+            "Completed assistant reply must render Remote Control Copy footer action"
         )
         attachScreenshot(named: "04_Live_Composed_And_Streamed_Reply")
     }

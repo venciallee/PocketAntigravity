@@ -90,6 +90,10 @@ data class AntigravityExtendedColors(
     val surfaceInput: Color = if (isDark) Color(0xFF161820) else Color(0xFFFFFFFF),
     val surfaceBadge: Color = if (isDark) Color(0xFF22252F) else Color(0xFFE7EBF3),
     val sheetHandle: Color = if (isDark) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.18f),
+    val composerStopBackground: Color = if (isDark) Color(0xFF232429) else Color(0xFFECEEF3),
+    val composerStopIcon: Color = if (isDark) Color(0xFFE5534B) else Color(0xFFCF372E),
+    val composerOuterRim: Color = if (isDark) Color.White.copy(alpha = 0.055f) else Color.Black.copy(alpha = 0.06f),
+    val composerUserBubble: Color = if (isDark) Color(0xFF18191D) else Color(0xFFE8ECF4),
 ) {
     val canvasBackgroundHex: Int
         get() = canvasObsidian.toArgb()

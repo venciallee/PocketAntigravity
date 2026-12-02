@@ -169,6 +169,7 @@ public object AntigravityCloudDetector {
     )
 
     public const val NO_PROJECT_DISPLAY_NAME: String = "Recents"
+    public const val STANDALONE_PROJECT_ID: String = "outside-of-project"
 
     public val genericContainerRoots: Set<String> = setOf(
         "/home/antigravity",
@@ -193,8 +194,18 @@ public object AntigravityCloudDetector {
         return trimmed
     }
 
+    public fun isStandaloneProjectId(rawId: String?): Boolean {
+        val lower = rawId?.trim()?.removePrefix("projects/")?.lowercase().orEmpty()
+        return lower == STANDALONE_PROJECT_ID ||
+            lower == "outside of project" ||
+            lower == "outside_of_project" ||
+            lower == "out-of-project" ||
+            lower == "out of project" ||
+            lower == "out_of_project"
+    }
+
     public fun isNoProjectSlug(rawSlug: String): Boolean {
-        val cleaned = stripProjectScopePrefix(rawSlug)
+        val cleaned = stripProjectScopePrefix(rawSlug).trim('/')
         var lower = cleaned.lowercase()
         if (lower.startsWith("projects/")) {
             lower = lower.removePrefix("projects/").trim()
@@ -202,11 +213,12 @@ public object AntigravityCloudDetector {
         return lower.isEmpty() ||
             lower == "recents" ||
             lower == "recent" ||
+            lower == "conversations" ||
             lower == "no project" ||
             lower == "no-project" ||
             lower == "no_project" ||
             lower == "noproject" ||
-            lower == "outside-of-project" ||
+            lower == STANDALONE_PROJECT_ID ||
             lower == "outside_of_project" ||
             lower == "outside of project" ||
             lower == "outsideofproject" ||
@@ -413,6 +425,7 @@ public data class ProjectWorkspace(
     public val isExpandedInHome: Boolean = true,
     public val rulesAndSkillsCount: Int = 4,
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
 ) {
     public val isNoProject: Boolean
@@ -912,6 +925,7 @@ public data class WorkspaceInfo(
     public val activeCascadeCount: Int = 0,
     public val indexedFiles: List<String> = emptyList(),
     public val isCloud: Boolean = AntigravityCloudDetector.isCloudWorkspaceUri(workspaceUri),
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
     public val originHostName: String? = null,
 ) {

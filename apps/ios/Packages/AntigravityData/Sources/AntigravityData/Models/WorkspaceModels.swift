@@ -263,6 +263,7 @@ public enum AntigravityCloudDetector {
     ]
 
     public static let noProjectDisplayName = "Recents"
+    public static let standaloneProjectId = "outside-of-project"
 
     public static let genericContainerRoots: Set<String> = [
         "/home/antigravity",
@@ -287,8 +288,23 @@ public enum AntigravityCloudDetector {
         return trimmed
     }
 
+    public static func isStandaloneProjectId(_ rawId: String?) -> Bool {
+        guard let rawId else { return false }
+        var lower = rawId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("projects/") {
+            lower = String(lower.dropFirst("projects/".count))
+        }
+        return lower == standaloneProjectId
+            || lower == "outside of project"
+            || lower == "outside_of_project"
+            || lower == "out-of-project"
+            || lower == "out of project"
+            || lower == "out_of_project"
+    }
+
     public static func isNoProjectSlug(_ rawSlug: String) -> Bool {
         let cleaned = stripProjectScopePrefix(rawSlug)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         var lower = cleaned.lowercased()
         if lower.hasPrefix("projects/") {
             lower = String(lower.dropFirst("projects/".count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -296,11 +312,12 @@ public enum AntigravityCloudDetector {
         return lower.isEmpty
             || lower == "recents"
             || lower == "recent"
+            || lower == "conversations"
             || lower == "no project"
             || lower == "no-project"
             || lower == "no_project"
             || lower == "noproject"
-            || lower == "outside-of-project"
+            || lower == standaloneProjectId
             || lower == "outside_of_project"
             || lower == "outside of project"
             || lower == "outsideofproject"
@@ -542,6 +559,7 @@ public struct ProjectWorkspace: Codable, Sendable, Equatable, Identifiable {
     public var isExpandedInHome: Bool
     public var rulesAndSkillsCount: Int
     public var cloudProjectId: String?
+    public var localProjectId: String?
     public var originInstanceUuid: String?
 
     public init(
@@ -556,6 +574,7 @@ public struct ProjectWorkspace: Codable, Sendable, Equatable, Identifiable {
         isExpandedInHome: Bool = true,
         rulesAndSkillsCount: Int = 4,
         cloudProjectId: String? = nil,
+        localProjectId: String? = nil,
         originInstanceUuid: String? = nil
     ) {
         self.id = id
@@ -569,6 +588,7 @@ public struct ProjectWorkspace: Codable, Sendable, Equatable, Identifiable {
         self.isExpandedInHome = isExpandedInHome
         self.rulesAndSkillsCount = rulesAndSkillsCount
         self.cloudProjectId = cloudProjectId
+        self.localProjectId = localProjectId
         self.originInstanceUuid = originInstanceUuid
     }
 
@@ -1213,6 +1233,7 @@ public struct WorkspaceInfo: Codable, Sendable, Equatable, Identifiable {
     public var activeCascadeCount: Int
     public var indexedFiles: [String]
     public var isCloud: Bool
+    public var localProjectId: String?
     public var originInstanceUuid: String?
     public var originHostName: String?
 
@@ -1224,6 +1245,7 @@ public struct WorkspaceInfo: Codable, Sendable, Equatable, Identifiable {
         activeCascadeCount: Int = 0,
         indexedFiles: [String] = [],
         isCloud: Bool? = nil,
+        localProjectId: String? = nil,
         originInstanceUuid: String? = nil,
         originHostName: String? = nil
     ) {
@@ -1234,6 +1256,7 @@ public struct WorkspaceInfo: Codable, Sendable, Equatable, Identifiable {
         self.activeCascadeCount = activeCascadeCount
         self.indexedFiles = indexedFiles
         self.isCloud = isCloud ?? AntigravityCloudDetector.isCloudWorkspaceURI(workspaceUri)
+        self.localProjectId = localProjectId
         self.originInstanceUuid = originInstanceUuid
         self.originHostName = originHostName
     }
@@ -1246,6 +1269,7 @@ public struct WorkspaceInfo: Codable, Sendable, Equatable, Identifiable {
         case activeCascadeCount
         case indexedFiles
         case isCloud
+        case localProjectId
         case originInstanceUuid
         case originHostName
     }
@@ -1261,6 +1285,7 @@ public struct WorkspaceInfo: Codable, Sendable, Equatable, Identifiable {
         self.indexedFiles = try container.decodeIfPresent([String].self, forKey: .indexedFiles) ?? []
         self.isCloud = try container.decodeIfPresent(Bool.self, forKey: .isCloud)
             ?? AntigravityCloudDetector.isCloudWorkspaceURI(uri)
+        self.localProjectId = try container.decodeIfPresent(String.self, forKey: .localProjectId)
         self.originInstanceUuid = try container.decodeIfPresent(String.self, forKey: .originInstanceUuid)
         self.originHostName = try container.decodeIfPresent(String.self, forKey: .originHostName)
     }

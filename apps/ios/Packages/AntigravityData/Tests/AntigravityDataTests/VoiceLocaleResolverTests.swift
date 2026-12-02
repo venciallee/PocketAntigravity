@@ -357,4 +357,52 @@ final class VoiceLocaleResolverTests: XCTestCase {
         XCTAssertEqual(VoiceLocaleResolver.inferLocaleTag(fromText: "안녕하세요 테스트"), "ko-KR")
         XCTAssertNil(VoiceLocaleResolver.inferLocaleTag(fromText: "ok"))
     }
+
+    func testDraftSessionDropsStaleTranscriptAfterUserDeletesAndStartsCleanNextSession() {
+        var session = VoiceDictationDraftSession()
+
+        // 1. First dictation session writes partial transcript
+        let s1 = session.beginSession(existingDraft: "")
+        XCTAssertEqual(session.applyTranscript(sessionId: s1, transcript: "帮我查一下日志"), "帮我查一下日志")
+        XCTAssertTrue(session.isActive)
+
+        // Matching programmatic SwiftUI onChange echo must NOT cancel the session
+        XCTAssertFalse(session.handleDraftChanged("帮我查一下日志"))
+        XCTAssertTrue(session.isActive)
+
+        // 2. User deletes dictated text -> session cancels immediately
+        XCTAssertTrue(session.handleDraftChanged(""))
+        XCTAssertFalse(session.isActive)
+
+        // 3. Delayed cumulative partial, final flush, or offline alternate probe from s1 MUST be dropped
+        XCTAssertNil(session.applyTranscript(sessionId: s1, transcript: "帮我查一下日志 新的内容"))
+        XCTAssertNil(session.applyTranscript(sessionId: s1, transcript: "帮我查一下日志。"))
+
+        // 4. New dictation session starts cleanly from empty draft without restoring old transcript
+        let s2 = session.beginSession(existingDraft: "")
+        XCTAssertEqual(session.applyTranscript(sessionId: s2, transcript: "重跑一下单元测试"), "重跑一下单元测试")
+        session.finishSession(sessionId: s2)
+        XCTAssertFalse(session.isActive)
+    }
+
+    func testDraftSessionPreservesPrefixUntilUserEditsAndSupportsMidSessionLanguageSwitch() {
+        var session = VoiceDictationDraftSession()
+
+        let s1 = session.beginSession(existingDraft: "Fix bug")
+        XCTAssertEqual(session.applyTranscript(sessionId: s1, transcript: "knee how"), "Fix bug knee how")
+        XCTAssertFalse(session.handleDraftChanged("Fix bug knee how"))
+
+        // Mid-session live language switch replaces garbled transcript while keeping prefix
+        session.resetLiveTranscript(sessionId: s1)
+        XCTAssertEqual(session.applyTranscript(sessionId: s1, transcript: "你好"), "Fix bug 你好")
+        XCTAssertFalse(session.handleDraftChanged("Fix bug 你好"))
+
+        // Partial user deletion cancels session and blocks late finalization callback
+        XCTAssertTrue(session.handleDraftChanged("Fix bug"))
+        XCTAssertNil(session.applyTranscript(sessionId: s1, transcript: "你好世界"))
+
+        // Next session appends only new speech onto the remaining prefix
+        let s2 = session.beginSession(existingDraft: "Fix bug")
+        XCTAssertEqual(session.applyTranscript(sessionId: s2, transcript: "in login"), "Fix bug in login")
+    }
 }

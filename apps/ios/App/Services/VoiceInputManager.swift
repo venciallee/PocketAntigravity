@@ -75,9 +75,15 @@ public final class VoiceInputManager {
 
     private var activeAppLanguage: AppLanguage = .english
     private var activeContextTextHint: String? = nil
-    private var activeTranscriptCallback: (@MainActor (String) -> Void)? = nil
+    private var activeDraftUpdateCallback: (@MainActor (String) -> Void)? = nil
+    private var draftSession = VoiceDictationDraftSession()
+    private var activeDraftSessionId: UInt64 = 0
     private var startTask: Task<Void, Never>?
     private var recordingSessionToken: UUID = UUID()
+
+    public var hasActiveOrFinalizingSession: Bool {
+        isRecording || isStarting || isRefining || draftSession.isActive
+    }
 
     public init() {
         let savedRaw = UserDefaults.standard.string(forKey: Self.preferredLanguageDefaultsKey)
@@ -90,15 +96,22 @@ public final class VoiceInputManager {
 
     /// Appends live dictation text onto any existing user draft cleanly without wiping typed content.
     public nonisolated static func mergeTranscript(prefix: String, transcript: String) -> String {
-        let trimmedTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedTranscript.isEmpty else { return prefix }
-        if prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return trimmedTranscript
+        VoiceDictationDraftSession.mergeTranscript(prefix: prefix, transcript: transcript)
+    }
+
+    /// Called whenever the host text field's draft changes.
+    /// Programmatic updates emitted by this manager match `lastAppliedDraft` and keep the session
+    /// running; any genuine user edit/deletion while starting, recording, finalizing, or refining
+    /// immediately cancels the active dictation session so stale transcripts can never overwrite
+    /// deleted text.
+    public func handleDraftTextChanged(_ newDraft: String) {
+        if draftSession.handleDraftChanged(newDraft) {
+            stopRecording()
+            return
         }
-        if let last = prefix.last, last.isWhitespace || last.isNewline {
-            return prefix + trimmedTranscript
+        if !newDraft.isEmpty && !hasActiveOrFinalizingSession && errorMessage != nil {
+            clearError()
         }
-        return prefix + " " + trimmedTranscript
     }
 
     public func activeLanguageBadgeLabel(
@@ -134,19 +147,21 @@ public final class VoiceInputManager {
 
     public func selectLanguage(
         _ language: VoiceDictationLanguage,
+        existingDraft: String = "",
         appLanguage: AppLanguage = .english,
         contextTextHint: String? = nil,
-        restartOnTranscriptUpdate: (@MainActor (String) -> Void)? = nil
+        onDraftUpdated: (@MainActor (String) -> Void)? = nil
     ) {
         preferredLanguage = language
         UserDefaults.standard.set(language.rawValue, forKey: Self.preferredLanguageDefaultsKey)
         activeLocaleIdentifier = language.bcp47Tag
-        if (isRecording || isStarting || isRefining), let restartOnTranscriptUpdate {
+        if hasActiveOrFinalizingSession, let onDraftUpdated {
             stopRecording()
             toggleRecording(
+                existingDraft: existingDraft,
                 appLanguage: appLanguage,
                 contextTextHint: contextTextHint ?? activeContextTextHint,
-                onTranscriptUpdate: restartOnTranscriptUpdate
+                onDraftUpdated: onDraftUpdated
             )
         }
     }
@@ -156,9 +171,10 @@ public final class VoiceInputManager {
     }
 
     public func toggleRecording(
+        existingDraft: String = "",
         appLanguage: AppLanguage = .english,
         contextTextHint: String? = nil,
-        onTranscriptUpdate: @escaping @MainActor (String) -> Void
+        onDraftUpdated: @escaping @MainActor (String) -> Void
     ) {
         if isRecording {
             #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
@@ -166,63 +182,89 @@ public final class VoiceInputManager {
             #else
             stopRecording()
             #endif
-        } else if isStarting || isRefining {
+        } else if isStarting {
             stopRecording()
         } else {
+            // If a previous session is still finalizing/refining in the background, tear it down
+            // immediately so its delayed callbacks can never overwrite the new session.
+            tearDownActiveAudio()
             let sessionToken = UUID()
             recordingSessionToken = sessionToken
+            let draftSessionId = draftSession.beginSession(existingDraft: existingDraft)
+            activeDraftSessionId = draftSessionId
             isStarting = true
             isRefining = false
             errorMessage = nil
             liveTranscript = ""
             activeAppLanguage = appLanguage
             activeContextTextHint = contextTextHint
-            activeTranscriptCallback = onTranscriptUpdate
+            activeDraftUpdateCallback = onDraftUpdated
             startTask?.cancel()
             startTask = Task { @MainActor [weak self] in
                 await self?.startRecordingInternal(
                     sessionToken: sessionToken,
+                    draftSessionId: draftSessionId,
                     appLanguage: appLanguage,
-                    contextTextHint: contextTextHint,
-                    onTranscriptUpdate: onTranscriptUpdate
+                    contextTextHint: contextTextHint
                 )
             }
         }
     }
 
     public func startRecording(
+        existingDraft: String = "",
         appLanguage: AppLanguage = .english,
         contextTextHint: String? = nil,
-        onTranscriptUpdate: @escaping @MainActor (String) -> Void
+        onDraftUpdated: @escaping @MainActor (String) -> Void
     ) async {
+        tearDownActiveAudio()
         let sessionToken = UUID()
         recordingSessionToken = sessionToken
+        let draftSessionId = draftSession.beginSession(existingDraft: existingDraft)
+        activeDraftSessionId = draftSessionId
         isStarting = true
         isRefining = false
         errorMessage = nil
         liveTranscript = ""
         activeAppLanguage = appLanguage
         activeContextTextHint = contextTextHint
-        activeTranscriptCallback = onTranscriptUpdate
+        activeDraftUpdateCallback = onDraftUpdated
         startTask?.cancel()
         startTask = nil
         await startRecordingInternal(
             sessionToken: sessionToken,
+            draftSessionId: draftSessionId,
             appLanguage: appLanguage,
-            contextTextHint: contextTextHint,
-            onTranscriptUpdate: onTranscriptUpdate
+            contextTextHint: contextTextHint
         )
+    }
+
+    private func applyTranscriptUpdate(
+        _ transcript: String,
+        sessionToken: UUID,
+        draftSessionId: UInt64
+    ) {
+        guard recordingSessionToken == sessionToken,
+              let callback = activeDraftUpdateCallback,
+              let merged = draftSession.applyTranscript(sessionId: draftSessionId, transcript: transcript) else {
+            return
+        }
+        callback(merged)
     }
 
     private func startRecordingInternal(
         sessionToken: UUID,
+        draftSessionId: UInt64,
         appLanguage: AppLanguage,
-        contextTextHint: String?,
-        onTranscriptUpdate: @escaping @MainActor (String) -> Void
+        contextTextHint: String?
     ) async {
         defer {
             if recordingSessionToken == sessionToken {
                 isStarting = false
+                if !isRecording {
+                    draftSession.finishSession(sessionId: draftSessionId)
+                    activeDraftUpdateCallback = nil
+                }
             }
         }
 
@@ -357,8 +399,8 @@ public final class VoiceInputManager {
                 recognizer: recognizer,
                 request: request,
                 sessionToken: sessionToken,
-                appLanguage: appLanguage,
-                onTranscriptUpdate: onTranscriptUpdate
+                draftSessionId: draftSessionId,
+                appLanguage: appLanguage
             )
 
             Self.installRealtimeAudioTap(
@@ -398,8 +440,8 @@ public final class VoiceInputManager {
             if preferredLanguage == .auto, alternateLocaleIdentifier != nil {
                 startAutoDetectWatchdog(
                     sessionToken: sessionToken,
-                    appLanguage: appLanguage,
-                    onTranscriptUpdate: onTranscriptUpdate
+                    draftSessionId: draftSessionId,
+                    appLanguage: appLanguage
                 )
             }
         } catch {
@@ -420,11 +462,13 @@ public final class VoiceInputManager {
 
     public func stopRecording() {
         recordingSessionToken = UUID()
+        draftSession.cancelSession()
         startTask?.cancel()
         startTask = nil
         isStarting = false
         isRefining = false
-        activeTranscriptCallback = nil
+        liveTranscript = ""
+        activeDraftUpdateCallback = nil
         tearDownActiveAudio()
         isRecording = false
     }
@@ -434,8 +478,8 @@ public final class VoiceInputManager {
         recognizer: SFSpeechRecognizer,
         request: SFSpeechAudioBufferRecognitionRequest,
         sessionToken: UUID,
-        appLanguage: AppLanguage,
-        onTranscriptUpdate: @escaping @MainActor (String) -> Void
+        draftSessionId: UInt64,
+        appLanguage: AppLanguage
     ) {
         let taskToken = UUID()
         activeRecognitionTaskToken = taskToken
@@ -456,7 +500,11 @@ public final class VoiceInputManager {
                         self.latestConfidenceAvg = avgConfidence
                         self.latestHasPopulatedConfidence = true
                     }
-                    onTranscriptUpdate(text)
+                    self.applyTranscriptUpdate(
+                        text,
+                        sessionToken: sessionToken,
+                        draftSessionId: draftSessionId
+                    )
                 }
 
                 if isFinal {
@@ -490,8 +538,8 @@ public final class VoiceInputManager {
                         self.hasRetriedColdStart = true
                         self.retryRecognitionTaskOnRunningEngine(
                             sessionToken: sessionToken,
-                            appLanguage: appLanguage,
-                            onTranscriptUpdate: onTranscriptUpdate
+                            draftSessionId: draftSessionId,
+                            appLanguage: appLanguage
                         )
                         return
                     }
@@ -506,8 +554,8 @@ public final class VoiceInputManager {
                        self.isRecording {
                         let switched = self.switchLiveSessionToAlternate(
                             sessionToken: sessionToken,
-                            appLanguage: appLanguage,
-                            onTranscriptUpdate: onTranscriptUpdate
+                            draftSessionId: draftSessionId,
+                            appLanguage: appLanguage
                         )
                         if switched {
                             return
@@ -533,8 +581,8 @@ public final class VoiceInputManager {
 
     private func retryRecognitionTaskOnRunningEngine(
         sessionToken: UUID,
-        appLanguage: AppLanguage,
-        onTranscriptUpdate: @escaping @MainActor (String) -> Void
+        draftSessionId: UInt64,
+        appLanguage: AppLanguage
     ) {
         guard recordingSessionToken == sessionToken,
               let recognizer = speechRecognizer,
@@ -556,8 +604,8 @@ public final class VoiceInputManager {
             recognizer: recognizer,
             request: retryRequest,
             sessionToken: sessionToken,
-            appLanguage: appLanguage,
-            onTranscriptUpdate: onTranscriptUpdate
+            draftSessionId: draftSessionId,
+            appLanguage: appLanguage
         )
         captureStore.swapLiveRequestAndReplay(retryBox)
     }
@@ -609,8 +657,8 @@ public final class VoiceInputManager {
 
     private func startAutoDetectWatchdog(
         sessionToken: UUID,
-        appLanguage: AppLanguage,
-        onTranscriptUpdate: @escaping @MainActor (String) -> Void
+        draftSessionId: UInt64,
+        appLanguage: AppLanguage
     ) {
         watchdogTask?.cancel()
         watchdogTask = Task { @MainActor [weak self] in
@@ -641,8 +689,8 @@ public final class VoiceInputManager {
                 ) {
                     _ = self.switchLiveSessionToAlternate(
                         sessionToken: sessionToken,
-                        appLanguage: appLanguage,
-                        onTranscriptUpdate: onTranscriptUpdate
+                        draftSessionId: draftSessionId,
+                        appLanguage: appLanguage
                     )
                     return
                 }
@@ -653,8 +701,8 @@ public final class VoiceInputManager {
     @discardableResult
     private func switchLiveSessionToAlternate(
         sessionToken: UUID,
-        appLanguage: AppLanguage,
-        onTranscriptUpdate: @escaping @MainActor (String) -> Void
+        draftSessionId: UInt64,
+        appLanguage: AppLanguage
     ) -> Bool {
         guard recordingSessionToken == sessionToken,
               !hasSwitchedLiveToAlternate,
@@ -682,6 +730,7 @@ public final class VoiceInputManager {
         self.activeLocaleIdentifier = altRecognizer.locale.identifier
         self.activeRequestBox = newBox
         self.liveTranscript = ""
+        self.draftSession.resetLiveTranscript(sessionId: draftSessionId)
         self.latestConfidenceAvg = 0.0
         self.latestHasPopulatedConfidence = false
 
@@ -689,8 +738,8 @@ public final class VoiceInputManager {
             recognizer: altRecognizer,
             request: newRequest,
             sessionToken: sessionToken,
-            appLanguage: appLanguage,
-            onTranscriptUpdate: onTranscriptUpdate
+            draftSessionId: draftSessionId,
+            appLanguage: appLanguage
         )
         captureStore.swapLiveRequestAndReplay(newBox)
         oldTask?.cancel()
@@ -702,6 +751,7 @@ public final class VoiceInputManager {
     /// and (in `.auto` mode) verifying against the alternate language using buffered PCM if needed.
     private func finishRecordingGracefully(alreadyReceivedFinal: Bool = false) {
         let sessionToken = recordingSessionToken
+        let draftSessionId = activeDraftSessionId
         guard !isFinalizingGracefully else { return }
         isFinalizingGracefully = true
         didReceiveFinalForGracefulStop = alreadyReceivedFinal
@@ -716,7 +766,6 @@ public final class VoiceInputManager {
         let capturedLocale = activeLocaleIdentifier ?? "en-US"
         let altLocale = alternateLocaleIdentifier
         let allowAutoProbe = (preferredLanguage == .auto && !hasSwitchedLiveToAlternate && altLocale != nil)
-        let callback = activeTranscriptCallback
         let captureSnapshot: (buffers: [AVAudioPCMBuffer], activeSpeechMs: Int) =
             audioCaptureStore?.snapshotBuffersForOfflineProbe() ?? (buffers: [], activeSpeechMs: 0)
 
@@ -731,6 +780,8 @@ public final class VoiceInputManager {
                     self.isRefining = false
                     self.isFinalizingGracefully = false
                     self.didReceiveFinalForGracefulStop = false
+                    self.activeDraftUpdateCallback = nil
+                    self.draftSession.finishSession(sessionId: draftSessionId)
                     self.cleanUpRecognitionObjectsOnly()
                 }
             }
@@ -793,7 +844,11 @@ public final class VoiceInputManager {
                         if winner.localeTag == alternateCandidate.localeTag {
                             self.liveTranscript = trimmedWinner
                             self.activeLocaleIdentifier = winner.localeTag
-                            callback?(trimmedWinner)
+                            self.applyTranscriptUpdate(
+                                trimmedWinner,
+                                sessionToken: sessionToken,
+                                draftSessionId: draftSessionId
+                            )
                         }
                     }
                     return
@@ -927,6 +982,7 @@ public final class VoiceInputManager {
         refineTask?.cancel()
         refineTask = nil
         isFinalizingGracefully = false
+        didReceiveFinalForGracefulStop = false
         stopAudioCaptureEngineOnly()
         cleanUpRecognitionObjectsOnly()
         #endif
@@ -1239,10 +1295,17 @@ public final class VoiceInputManager {
         return !mic.isEmpty && !speech.isEmpty
     }
 
+    private nonisolated static var shouldSkipInteractiveTccPromptInUITest: Bool {
+        ProcessInfo.processInfo.environment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] == "1"
+    }
+
     private nonisolated static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
         let current = SFSpeechRecognizer.authorizationStatus()
         if current != .notDetermined {
             return current
+        }
+        if shouldSkipInteractiveTccPromptInUITest {
+            return .denied
         }
         return await withCheckedContinuation { continuation in
             let resumed = OSAllocatedUnfairLock(initialState: false)
@@ -1266,8 +1329,14 @@ public final class VoiceInputManager {
         case .denied:
             return false
         case .undetermined:
+            if shouldSkipInteractiveTccPromptInUITest {
+                return false
+            }
             return await AVAudioApplication.requestRecordPermission()
         @unknown default:
+            if shouldSkipInteractiveTccPromptInUITest {
+                return false
+            }
             return await AVAudioApplication.requestRecordPermission()
         }
     }

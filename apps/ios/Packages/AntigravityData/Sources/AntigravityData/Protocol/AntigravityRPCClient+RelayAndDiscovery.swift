@@ -1548,8 +1548,10 @@ extension AntigravityRPCClient {
             return lhs.cascadeId < rhs.cascadeId
         }
         let sortedWorkspaces = Array(mergedWorkspacesByKey.values).sorted { $0.displayName < $1.displayName }
+        recordObservedLocalProjects(workspaces: sortedWorkspaces, summaries: sortedSummaries)
+        let enrichedWorkspaces = enrichLocalWorkspacesFromCache(sortedWorkspaces)
         return (
-            sortedWorkspaces,
+            enrichedWorkspaces,
             sortedSummaries,
             cloudProjects,
             cloudProjectOutcome.warmingUp,
@@ -2136,6 +2138,7 @@ extension AntigravityRPCClient {
         merged.isCloud = existing.isCloud || resolved.isCloud
         merged.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(resolved.cloudProjectId)
             ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
+        merged.localProjectId = nonEmptyString(resolved.localProjectId) ?? nonEmptyString(existing.localProjectId)
         if merged.isCloud {
             merged.originHostName = "Antigravity"
         }
@@ -2418,7 +2421,7 @@ extension AntigravityRPCClient {
                                 fallbackId: pid,
                                 originInstanceUuid: targetUuid
                             )
-                            return (idx, parsed)
+                            return (idx, parsed?.isNoProject == false ? parsed : nil)
                         }
                     }
                     for await (idx, parsed) in group {

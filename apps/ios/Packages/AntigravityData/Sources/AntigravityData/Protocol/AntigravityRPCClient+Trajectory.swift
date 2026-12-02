@@ -4691,11 +4691,20 @@ extension AntigravityRPCClient {
         modelId: String = "MODEL_PLACEHOLDER_M37",
         cloudProjectId: String? = nil,
         isCloud: Bool = false,
-        instanceUuidOverride: String? = nil
+        instanceUuidOverride: String? = nil,
+        localProjectId: String? = nil
     ) async throws -> String {
+        let effectiveCloudProjectId: String? = {
+            guard let raw = cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  !AntigravityCloudDetector.isNoProjectSlug(raw) else {
+                return nil
+            }
+            return raw
+        }()
         let protoModel = Self.normalizeProtoModelEnum(modelId)
         let clientCid = UUID().uuidString.lowercased()
-        let isCloudRequest = isCloud || (cloudProjectId?.isEmpty == false)
+        let isCloudRequest = isCloud || (effectiveCloudProjectId != nil)
 
         // Direct OnePlatform 1-hop `StartCascade` for Antigravity Cloud:
         // completely bypasses the Mac mini Relay tunnel and never falls back to Desktop Relay
@@ -4722,14 +4731,14 @@ extension AntigravityRPCClient {
                 let bodyWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
                     initialPrompt: initialPrompt,
                     workspaceUris: wsUris,
-                    projectId: cloudProjectId,
+                    projectId: effectiveCloudProjectId,
                     modelProtoName: protoModel,
                     includeConfigOverrides: true
                 )
                 let bodyWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
                     initialPrompt: initialPrompt,
                     workspaceUris: wsUris,
-                    projectId: cloudProjectId,
+                    projectId: effectiveCloudProjectId,
                     modelProtoName: nil,
                     includeConfigOverrides: false
                 )
@@ -4800,7 +4809,36 @@ extension AntigravityRPCClient {
             }
         }
 
-        func buildStartPayload(cloudField: CloudTrajectoryBackendField?) -> [String: JSONValue] {
+        let effectiveLocalProjectId: String?
+        if !isCloudRequest,
+           !workspaceUri.isEmpty,
+           !AntigravityCloudDetector.isGenericContainerURI(workspaceUri),
+           !AntigravityCloudDetector.isPlaygroundScratchURI(workspaceUri) {
+            if let explicitLocal = Self.nonEmptyString(localProjectId),
+               explicitLocal.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame {
+                effectiveLocalProjectId = explicitLocal
+            } else {
+                effectiveLocalProjectId = await resolveLocalProjectIdForWorkspace(
+                    workspaceUri,
+                    instanceUuidOverride: instanceUuidOverride
+                )
+            }
+        } else {
+            effectiveLocalProjectId = nil
+        }
+        let localProjEnvUnsupported: Bool = {
+            guard !isCloudRequest, effectiveLocalProjectId != nil else { return false }
+            let hostKey = capabilityHostKey(for: instanceUuidOverride)
+            return capabilityProfilesByHost[hostKey]?
+                .strippedFieldsByMethod["StartCascade"]?
+                .contains(where: { $0.caseInsensitiveCompare("projectEnvConfig") == .orderedSame }) ?? false
+        }()
+        let shouldTryLocalProjectEnv = !isCloudRequest && effectiveLocalProjectId != nil && !localProjEnvUnsupported
+
+        func buildStartPayload(
+            cloudField: CloudTrajectoryBackendField?,
+            useLocalProjectEnv: Bool = shouldTryLocalProjectEnv
+        ) -> [String: JSONValue] {
             var payload: [String: JSONValue] = [
                 "metadata": .object([
                     "ideName": .string("antigravity-ios"),
@@ -4811,18 +4849,23 @@ extension AntigravityRPCClient {
             if channel != .cloudRelay {
                 payload["cascadeId"] = .string(clientCid)
             }
-            if let cloudProjectId, !cloudProjectId.isEmpty {
+            if let effectiveCloudProjectId, !effectiveCloudProjectId.isEmpty {
                 if let key = cloudField?.jsonKey {
                     payload[key] = .string("BACKEND_TYPE_REMOTE_AICODE")
                 }
                 payload["projectEnvConfig"] = .object([
-                    "projectId": .string(cloudProjectId),
+                    "projectId": .string(effectiveCloudProjectId),
                     "defaultProjectEnvironment": .object([:])
                 ])
             } else if isCloud {
                 if let key = cloudField?.jsonKey {
                     payload[key] = .string("BACKEND_TYPE_REMOTE_AICODE")
                 }
+            } else if useLocalProjectEnv, let effectiveLocalProjectId {
+                payload["projectEnvConfig"] = .object([
+                    "projectId": .string(effectiveLocalProjectId),
+                    "defaultProjectEnvironment": .object([:])
+                ])
             } else if !workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri) {
                 payload["workspaceUris"] = .array([.string(workspaceUri)])
             }
@@ -4840,10 +4883,69 @@ extension AntigravityRPCClient {
         var res: [String: JSONValue]? = nil
         var succeededCloudVariant: CloudTrajectoryBackendField? = nil
         for variant in candidates {
+            if !isCloudRequest && shouldTryLocalProjectEnv {
+                var localEnvError: AntigravityRPCError? = nil
+                var attempt = 0
+                while attempt < 2 {
+                    attempt += 1
+                    do {
+                        res = try await callUnaryJSON(
+                            method: "StartCascade",
+                            body: buildStartPayload(cloudField: nil, useLocalProjectEnv: true),
+                            instanceUuidOverride: instanceUuidOverride,
+                            allowCrossHostFailover: false,
+                            timeoutInterval: 45.0,
+                            allowStripUnknownFields: false
+                        )
+                        localEnvError = nil
+                        break
+                    } catch let AntigravityRPCError.unauthorized(msg) {
+                        throw AntigravityRPCError.unauthorized(msg)
+                    } catch let AntigravityRPCError.httpError(statusCode, errBody) {
+                        let httpErr = AntigravityRPCError.httpError(statusCode: statusCode, body: errBody)
+                        if ProtocolCompatibilityEngine.isInstanceNotRegisteredResponse(statusCode: statusCode, body: errBody)
+                            || ![400, 404, 422].contains(statusCode) {
+                            throw httpErr
+                        }
+                        if let unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(from: errBody) {
+                            mutateCapabilityProfile(for: instanceUuidOverride) { profile in
+                                profile.recordStrippedField(unknownField, forMethod: "StartCascade")
+                            }
+                            if unknownField.caseInsensitiveCompare("projectEnvConfig") != .orderedSame && attempt < 2 {
+                                continue
+                            }
+                        } else if let effectiveLocalProjectId {
+                            evictLocalProjectId(effectiveLocalProjectId, instanceUuidOverride: instanceUuidOverride)
+                        }
+                        localEnvError = httpErr
+                        break
+                    } catch {
+                        throw error
+                    }
+                }
+                if res != nil {
+                    break
+                }
+                if let localEnvError {
+                    if !workspaceUri.isEmpty && !AntigravityCloudDetector.isGenericContainerURI(workspaceUri) {
+                        res = try await callUnaryJSON(
+                            method: "StartCascade",
+                            body: buildStartPayload(cloudField: nil, useLocalProjectEnv: false),
+                            instanceUuidOverride: instanceUuidOverride,
+                            allowCrossHostFailover: false,
+                            timeoutInterval: 45.0,
+                            allowStripUnknownFields: true
+                        )
+                        break
+                    } else {
+                        throw localEnvError
+                    }
+                }
+            }
             do {
                 res = try await callUnaryJSON(
                     method: "StartCascade",
-                    body: buildStartPayload(cloudField: variant),
+                    body: buildStartPayload(cloudField: variant, useLocalProjectEnv: false),
                     instanceUuidOverride: instanceUuidOverride,
                     allowCrossHostFailover: isCloudRequest,
                     timeoutInterval: 45.0,
@@ -4870,7 +4972,7 @@ extension AntigravityRPCClient {
                     if !isBackendKey, isCloudRequest, let variant, variant != .none {
                         res = try await callUnaryJSON(
                             method: "StartCascade",
-                            body: buildStartPayload(cloudField: variant),
+                            body: buildStartPayload(cloudField: variant, useLocalProjectEnv: false),
                             instanceUuidOverride: instanceUuidOverride,
                             allowCrossHostFailover: true,
                             timeoutInterval: 45.0,
@@ -5127,8 +5229,19 @@ extension AntigravityRPCClient {
         isModelAlias: Bool = false,
         isCloud: Bool = false,
         permissionPreset: AgentPermissionPreset? = nil,
-        instanceUuidOverride: String? = nil
+        instanceUuidOverride: String? = nil,
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
+        clientMessageId: String? = nil
     ) async throws {
+        let resolvedClientMessageId: String? = {
+            if let explicit = clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            if deliveryStrategy != .unspecified {
+                return "msg-\(UUID().uuidString.lowercased())"
+            }
+            return nil
+        }()
         var items: [JSONValue] = [.object(["text": .string(message)])]
         var mediaItems: [JSONValue] = []
         for chip in attachments {
@@ -5262,6 +5375,8 @@ extension AntigravityRPCClient {
                             attachments: attachments,
                             modelId: isModelAlias ? modelId : protoModel,
                             isModelAlias: isModelAlias,
+                            deliveryStrategy: deliveryStrategy.protoInt,
+                            clientMessageId: resolvedClientMessageId,
                             includeConfigOverrides: true
                         )
                         let bodyWithoutConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
@@ -5270,6 +5385,8 @@ extension AntigravityRPCClient {
                             attachments: attachments,
                             modelId: nil,
                             isModelAlias: false,
+                            deliveryStrategy: 0,
+                            clientMessageId: nil,
                             includeConfigOverrides: false
                         )
                         do {
@@ -5398,6 +5515,12 @@ extension AntigravityRPCClient {
         ]
         if !mediaItems.isEmpty {
             requestBody["media"] = .array(mediaItems)
+        }
+        if deliveryStrategy != .unspecified {
+            requestBody["deliveryStrategy"] = .string(deliveryStrategy.protoWireName)
+        }
+        if let resolvedClientMessageId, !resolvedClientMessageId.isEmpty {
+            requestBody["clientMessageId"] = .string(resolvedClientMessageId)
         }
 
         if channel != .cloudRelay {

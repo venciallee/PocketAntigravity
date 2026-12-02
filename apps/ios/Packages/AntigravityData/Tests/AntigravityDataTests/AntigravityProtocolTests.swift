@@ -1361,12 +1361,13 @@ final class AntigravityProtocolTests: XCTestCase {
             AntigravityRPCClient.parseProtoTimestamp(.string("2026-11-12T10:00:00Z"))
         )
 
-        // 1. Local unassigned trajectory (`workspaces: []`) -> "Recents", empty URI & empty branch
+        // 1. Local unassigned trajectory (`workspaces: []`, `projectId: "outside-of-project"`) -> "Recents", empty URI & empty branch
         let localUnassignedJSON: JSONValue = .object([
             "summary": .string("Explain Swift 6 actor isolation"),
             "stepCount": .int(6),
             "status": .string("CASCADE_RUN_STATUS_DONE"),
             "lastModifiedTime": .string("2026-11-12T09:58:00Z"),
+            "projectId": .string("outside-of-project"),
             "workspaces": .array([])
         ])
         let localNoProj = try XCTUnwrap(
@@ -1377,6 +1378,7 @@ final class AntigravityProtocolTests: XCTestCase {
             )
         )
         XCTAssertFalse(localNoProj.isCloud)
+        XCTAssertNil(localNoProj.cloudProjectId)
         XCTAssertEqual(localNoProj.projectSlug, "Recents")
         XCTAssertEqual(localNoProj.workspaceUri, "")
         XCTAssertEqual(localNoProj.branchName, "")
@@ -1430,7 +1432,7 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(decodedOutside.branchName, "")
 
         // 3. Cloud `BACKEND_TYPE_REMOTE_AICODE` `JetboxSubscribeToSummaries` (`forceCloud: true`) with:
-        //    - UUID key & empty `workspaces` (Cloud `Recents`) -> MUST NOT be dropped!
+        //    - UUID key & empty `workspaces` + `projectId: "outside-of-project"` (Cloud `Recents`) -> MUST NOT be dropped or kept as outside-of-project!
         //    - `v1/...` key & container root `file:///home/antigravity` -> "Recents", `isCloud == true`
         //    - Echoed local `file:///Users/dev/code/game_loop` -> filtered out cleanly
         let jetboxCloudEvent: [String: JSONValue] = [
@@ -1440,6 +1442,7 @@ final class AntigravityProtocolTests: XCTestCase {
                     "stepCount": .int(5),
                     "status": .string("CASCADE_RUN_STATUS_DONE"),
                     "lastModifiedTime": .string("2026-11-12T09:59:00Z"),
+                    "projectId": .string("outside-of-project"),
                     "workspaces": .array([])
                 ]),
                 "v1/default/jetski_remote_agents_3p/11223344-5566-7788-99aa-bbccddeeff00": .object([
@@ -1470,13 +1473,14 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(cloudBatch.upserts.count, 2, "Both Cloud Recents sessions must survive while echoed local repo is filtered out")
         for s in cloudBatch.upserts {
             XCTAssertTrue(s.isCloud)
+            XCTAssertNil(s.cloudProjectId)
             XCTAssertEqual(s.originHostName, "Antigravity")
             XCTAssertEqual(s.projectSlug, "Recents")
             XCTAssertEqual(s.workspaceUri, "")
             XCTAssertEqual(s.branchName, "")
         }
 
-        // 4. Legacy cached `"workspace"` / `"outside-of-project"` summary migration & project ordering (named projects first, `Recents` at bottom)
+        // 4. Legacy cached `"workspace"`, `"No Project"`, and `"outside-of-project"` summary migration & project ordering (named projects first, `Recents` at bottom)
         let namedRepoSummary = CascadeSummary(
             cascadeId: "cid-game-loop",
             title: "Optimize render frame pacing",
@@ -1490,7 +1494,7 @@ final class AntigravityProtocolTests: XCTestCase {
         let legacyCachedWorkspaceSummary = CascadeSummary(
             cascadeId: "cid-legacy-cached",
             title: "Cached unassigned chat from older build",
-            projectSlug: "workspace",
+            projectSlug: "No Project",
             workspaceUri: "file:///Users/wl/code/workspace",
             branchName: "main",
             status: .done,
@@ -1526,7 +1530,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 WorkspaceInfo(workspaceUri: "file:///Users/dev/code/game_loop", displayName: "game_loop", activeBranch: "main", isCloud: false)
             ],
             summaries: &allSummaries,
-            existingProjects: [],
+            existingProjects: [bogusOutsideCloudProject],
             hostName: "Mac Mini",
             cloudProjects: [bogusOutsideCloudProject]
         )
@@ -1536,6 +1540,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let localNoProjSection = try XCTUnwrap(reconciled.first(where: { $0.id == "Recents" }))
         XCTAssertTrue(localNoProjSection.isNoProject)
+        XCTAssertEqual(localNoProjSection.name, "Recents")
         XCTAssertEqual(localNoProjSection.homeSubtitle(isHostOnline: true), "Local · Mac Mini")
         XCTAssertEqual(localNoProjSection.homeSubtitle(isHostOnline: false), "Offline · Mac Mini")
         XCTAssertEqual(localNoProjSection.activeBranch, "")
@@ -3126,14 +3131,16 @@ final class AntigravityProtocolTests: XCTestCase {
     func testMultiHostProjectIsolationAndScopedCounters() throws {
         XCTAssertEqual(AntigravityCloudDetector.stripProjectScopePrefix("host:uuid-1:No Project"), "No Project")
         XCTAssertEqual(AntigravityCloudDetector.stripProjectScopePrefix("host:uuid-1:iOSAntigravity"), "iOSAntigravity")
-        XCTAssertEqual(AntigravityCloudDetector.stripProjectScopePrefix("cloud:No Project"), "No Project")
+        XCTAssertEqual(AntigravityCloudDetector.stripProjectScopePrefix("cloud:Conversations"), "Conversations")
         XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("host:uuid-1:No Project"))
+        XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("host:uuid-1:Conversations"))
         XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("outside-of-project"))
         XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("out-of-project"))
         XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("projects/outside-of-project"))
         XCTAssertTrue(AntigravityCloudDetector.isNoProjectSlug("Recents"))
         XCTAssertEqual(AntigravityCloudDetector.displayProjectLabel("cloud:outside-of-project"), "Recents")
         XCTAssertEqual(AntigravityCloudDetector.displayProjectLabel("host:uuid-1:No Project"), "Recents")
+        XCTAssertEqual(AntigravityCloudDetector.displayProjectLabel("cloud:Conversations"), "Recents")
         XCTAssertFalse(AntigravityCloudDetector.isNoProjectSlug("host:uuid-1:iOSAntigravity"))
 
         let now = Date()
@@ -5114,6 +5121,87 @@ final class AntigravityProtocolTests: XCTestCase {
             store.isSummaryHostOnline(localMacSummary),
             "Local Desktop Mac summary must report Offline when its paired Mac is disconnected"
         )
+    }
+
+    @MainActor
+    func testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() {
+        let store = AntigravitySessionStore.makeLiveStore()
+        let onlineHost = RemoteHostInstance(
+            instanceId: "online-mac-1",
+            hostname: "MacBook Pro",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
+            isOnline: true
+        )
+        let offlineHost = RemoteHostInstance(
+            instanceId: "offline-pc-2",
+            hostname: "fvtj1w3x2h-pc",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/offline-pc-2")!,
+            isOnline: false
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.activeHost = onlineHost
+        store.hosts = [onlineHost, offlineHost]
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "online-mac-1", name: "MacBook Pro", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: "offline-pc-2", name: "fvtj1w3x2h-pc", version: "2.36.0", status: .disconnected)
+        ]
+
+        let offlineLocalSummary = CascadeSummary(
+            cascadeId: "cas-offline-pc",
+            title: "Offline PC Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: false,
+            originInstanceUuid: "offline-pc-2",
+            originHostName: "fvtj1w3x2h-pc"
+        )
+        let onlineLocalSummary = CascadeSummary(
+            cascadeId: "cas-online-mac",
+            title: "Online Mac Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: false,
+            originInstanceUuid: "online-mac-1",
+            originHostName: "MacBook Pro"
+        )
+        let cloudSummary = CascadeSummary(
+            cascadeId: "cas-cloud-task",
+            title: "Cloud Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: true,
+            originInstanceUuid: "cloud:aicode",
+            originHostName: "Antigravity"
+        )
+        store.summaries = [offlineLocalSummary, onlineLocalSummary, cloudSummary]
+
+        // Offline local PC behind an online Cloud Relay + online peer must NOT allow "Send now"
+        store.activeCascadeId = offlineLocalSummary.cascadeId
+        XCTAssertFalse(
+            store.canReplayQueuedMessageNow(),
+            "Offline target host behind online Cloud Relay must hide Retrying / Send now"
+        )
+
+        // Online local Mac and Cloud conversations still allow "Send now"
+        store.activeCascadeId = onlineLocalSummary.cascadeId
+        XCTAssertTrue(store.canReplayQueuedMessageNow())
+
+        store.activeCascadeId = cloudSummary.cascadeId
+        XCTAssertTrue(store.canReplayQueuedMessageNow())
+
+        // No device internet disables "Send now" everywhere
+        store.isDeviceNetworkReachable = false
+        XCTAssertFalse(store.canReplayQueuedMessageNow())
     }
 
     @MainActor
