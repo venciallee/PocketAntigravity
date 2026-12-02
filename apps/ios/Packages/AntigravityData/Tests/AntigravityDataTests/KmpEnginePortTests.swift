@@ -1878,10 +1878,11 @@ final class KmpEnginePortTests: XCTestCase {
     @MainActor
     func testKmpConnectionStateSnapshotBridgesDecoupledCloudOnlyOnlineState() async throws {
         let macUuid = "uuid-cloud-only-mac-1"
+        let offlineInst = RelayInstanceInfo(uuid: macUuid, name: "Mac Mini", version: "2.36.0", status: .disconnected)
         let double = RelayStatusSyncKmpEngineDouble(
-            initialInstances: [
-                RelayInstanceInfo(uuid: macUuid, name: "Mac Mini", version: "2.36.0", status: .disconnected)
-            ]
+            initialInstances: [offlineInst],
+            probeInstances: [offlineInst],
+            cascadeId: "cas-cloud-only-1"
         )
         let store = AntigravitySessionStore.makeLiveStore(kmpEngine: double)
         store.hasPairedBackend = true
@@ -1896,7 +1897,7 @@ final class KmpEnginePortTests: XCTestCase {
             isOnline: true
         )
         store.hosts = [store.activeHost]
-        store.selectedHostScope = .allHosts
+        store.selectedHostScope = AgentsHostFilterScope.allHosts
         store.startKmpConnectionStateSubscriptionIfNeeded()
 
         double.emitConnectionSnapshot(

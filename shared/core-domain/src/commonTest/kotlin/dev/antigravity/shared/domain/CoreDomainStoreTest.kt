@@ -4749,7 +4749,7 @@ class CoreDomainStoreTest {
                 when {
                     url.contains("ApiService/ListInstances") -> {
                         respond(
-                            content = """[[["$offlineMacUuid","huangjiafandemac-mini","2.36.0",true,2]]]""",
+                            content = """[[["$offlineMacUuid",["huangjiafandemac-mini","2.36.0",true],2,[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
@@ -4786,7 +4786,7 @@ class CoreDomainStoreTest {
                 projectionStorage = storage,
                 autoPreloadConversations = false,
                 enableForegroundHeartbeatLoop = false,
-                rpcClientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
                     AntigravityKmpRpcClient(
                         host = host,
                         csrfToken = csrf,

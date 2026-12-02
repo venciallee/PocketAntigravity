@@ -3151,7 +3151,7 @@ public class AntigravityKmpRpcClient(
             cloudProjects = cloudProjects,
             availableRelayInstances = latestRelaySnapshot,
             succeededInstanceUuids = succeededUuids,
-            cloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || cloudProjects.isNotEmpty() || sortedSummaries.any { it.isCloud }),
+            cloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud }),
             latencyMs = elapsedMs,
         )
     }

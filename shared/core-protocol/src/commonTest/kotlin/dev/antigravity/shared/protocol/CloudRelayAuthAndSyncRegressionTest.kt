@@ -1443,7 +1443,7 @@ class CloudRelayAuthAndSyncRegressionTest {
                         val body = if (listInstancesMode == "empty") {
                             "[[]]"
                         } else {
-                            """[[["$offlineUuid","huangjiafandemac-mini","2.36.0",true,2]]]"""
+                            """[[["$offlineUuid",["huangjiafandemac-mini","2.36.0",true],2,[1740000000,0]]],5]"""
                         }
                         respond(
                             content = body,

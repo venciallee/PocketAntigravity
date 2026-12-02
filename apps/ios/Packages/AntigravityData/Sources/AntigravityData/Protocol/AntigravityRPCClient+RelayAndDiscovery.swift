@@ -1584,7 +1584,7 @@ extension AntigravityRPCClient {
                 }
             }
 
-            if includeCloud && (cloudOutcome.succeeded || !cloudOutcome.summaries.isEmpty || !cloudProjects.isEmpty) {
+            if includeCloud && (cloudOutcome.succeeded || !cloudOutcome.summaries.isEmpty) {
                 cloudSucceeded = true
                 if !cloudOutcome.summaries.isEmpty {
                     anyInstanceSucceeded = true
