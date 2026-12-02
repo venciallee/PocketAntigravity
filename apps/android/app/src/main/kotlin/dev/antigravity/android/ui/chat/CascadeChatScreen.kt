@@ -383,40 +383,6 @@ fun CascadeChatScreen(
         coordinator.workspaceStore.clearComposerChips()
     }
 
-    val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
-    val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
-        orchState.queuedMessages.filter { it.cascadeId.isEmpty() || it.cascadeId == activeCascadeId }
-    }
-    LaunchedEffect(
-        activeCascadeId,
-        isCascadeStreaming,
-        isActiveSessionHostOnline,
-        connectionState.isDeviceNetworkReachable,
-        activeQueuedMessages.size,
-    ) {
-        if (coordinator.isVerificationMode) return@LaunchedEffect
-        if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
-        if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
-        val next = coordinator.orchestrationStore.dequeueNextFollowUp(activeCascadeId) ?: return@LaunchedEffect
-        runCatching {
-            coordinator.sendMessage(
-                cascadeId = activeCascadeId,
-                message = next.text,
-                workspaceUri = activeSummary?.workspaceUri.orEmpty(),
-                attachments = next.attachments,
-                modelId = settingsState.selectedModelId,
-                effort = settingsState.selectedEffort,
-                mode = settingsState.selectedMode,
-                agentPersona = settingsState.selectedAgentPersona,
-                isCloud = resolvedIsCloud,
-                cloudProjectId = activeSummary?.cloudProjectId,
-                permissionPreset = activePermissionPreset,
-                instanceUuidOverride = activeSummary?.originInstanceUuid,
-                isOptimisticDraft = activeCascadeId.startsWith("cascade-new-"),
-            )
-        }
-    }
-
     Scaffold(
         modifier = modifier
             .fillMaxSize()
