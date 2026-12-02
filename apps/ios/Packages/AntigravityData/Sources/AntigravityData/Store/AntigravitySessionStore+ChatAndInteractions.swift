@@ -129,6 +129,8 @@ extension AntigravitySessionStore {
             composerWorkflowCommand = nil
             composerDraftText = ""
             composerAttachments.removeAll()
+            isAutoScrollPinnedToBottom = true
+            userScrollToBottomNonce &+= 1
             return
         } else if resolvedDeliveryStrategy == .whenIdle && bypassStreamingQueue {
             resolvedDeliveryStrategy = .unspecified
@@ -222,18 +224,33 @@ extension AntigravitySessionStore {
         }
         let skipUpgradeWait = materializedDirectly || skipUpgradeWait
 
+        let isBrandNewOptimisticSession = materializedDirectly
+            || locallyCreatedEmptyCascadeIds.contains(activeCascadeId)
+            || (activeCascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(activeCascadeId))
+        let existingSummaryBeforeSend = summaries.first(where: { $0.cascadeId == activeCascadeId })
+        let knownStepCountBeforeSend = isBrandNewOptimisticSession ? 0 : (existingSummaryBeforeSend?.stepCount ?? 0)
         var currentSteps = stepsByCascadeId[activeCascadeId] ?? []
-        let hasNoPriorServerTurns = currentSteps.isEmpty || currentSteps.allSatisfy { $0.type == .userInput }
-        let nextIndex = (currentSteps.map(\.stepIndex).max() ?? -1) + 1
+        let hasNoPriorServerTurns: Bool = {
+            if currentSteps.isEmpty {
+                return knownStepCountBeforeSend <= 0
+            }
+            return currentSteps.allSatisfy { $0.type == .userInput } && knownStepCountBeforeSend <= currentSteps.count
+        }()
+        let baselineMaxStepIndex = max(
+            currentSteps.map(\.stepIndex).max() ?? -1,
+            knownStepCountBeforeSend - 1
+        )
+        let nextIndex = baselineMaxStepIndex + 1
         stepLoadErrorText = nil
         lastFailedSendByCascadeId.removeValue(forKey: activeCascadeId)
 
+        let now = Date()
         let userStep = CascadeStep(
             cascadeId: activeCascadeId,
             stepIndex: nextIndex,
             type: .userInput,
             status: .done,
-            createdAt: Date(),
+            createdAt: now,
             userInput: messageBody,
             attachedMentions: mentionLabels,
             isQueuedInOutbox: false,
@@ -241,6 +258,17 @@ extension AntigravitySessionStore {
             recordedExecutionMode: selectedModelConfig.mode,
             recordedModelId: selectedModelConfig.modelId
         )
+        if (hasPairedBackend || isLiveBackendConnected) && !activeCascadeId.isEmpty {
+            let pendingTurn = PendingOptimisticUserTurn(
+                id: UUID().uuidString,
+                baselineMaxStepIndex: baselineMaxStepIndex,
+                normalizedPrompt: Self.normalizeOptimisticPrompt(messageBody),
+                isBrandNewSession: isBrandNewOptimisticSession,
+                step: userStep,
+                expiresAt: now.addingTimeInterval(90)
+            )
+            pendingOptimisticTurnsByCascadeId[activeCascadeId, default: []].append(pendingTurn)
+        }
         currentSteps.append(userStep)
         if !activeCascadeId.isEmpty {
             syncedConfigCascadeIds.insert(activeCascadeId)
@@ -281,11 +309,11 @@ extension AntigravitySessionStore {
         let previousPinned = (materializedDirectly || isOptimisticCid) ? false : (currentSummary?.isPinned ?? false)
 
         if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
-            summaries[sumIdx].stepCount = currentSteps.count
+            summaries[sumIdx].stepCount = max(summaries[sumIdx].stepCount, max(currentSteps.count, nextIndex + 1))
             summaries[sumIdx].status = .inProgress
             summaries[sumIdx].lastMessagePreview = messageBody
             summaries[sumIdx].relativeTimeLabel = "now"
-            summaries[sumIdx].updatedAt = Date()
+            summaries[sumIdx].updatedAt = now
             if summaries[sumIdx].needsTitleHydration {
                 if let clean = CascadeSummaryTitleResolver.cleanSingleLine(messageBody) {
                     summaries[sumIdx].title = CascadeSummaryTitleResolver.truncateTitle(clean, maxLength: 64)
@@ -307,6 +335,7 @@ extension AntigravitySessionStore {
         composerAttachments.removeAll()
         isSlashPopupDismissedManually = false
         isAutoScrollPinnedToBottom = true
+        userScrollToBottomNonce &+= 1
 
         let cid = activeCascadeId
         let cfg = selectedModelConfig
@@ -723,6 +752,18 @@ extension AntigravitySessionStore {
             }
             return
         }
+        let normalizedFailedPrompt = Self.normalizeOptimisticPrompt(failed.message)
+        if var existingPending = pendingOptimisticTurnsByCascadeId[cid],
+           let pendingIdx = existingPending.lastIndex(where: {
+               $0.step.stepIndex == failed.stepIndex || $0.normalizedPrompt == normalizedFailedPrompt
+           }) {
+            existingPending.remove(at: pendingIdx)
+            if existingPending.isEmpty {
+                pendingOptimisticTurnsByCascadeId.removeValue(forKey: cid)
+            } else {
+                pendingOptimisticTurnsByCascadeId[cid] = existingPending
+            }
+        }
         if var existing = stepsByCascadeId[cid],
            let last = existing.last,
            last.stepIndex == failed.stepIndex,
@@ -796,6 +837,15 @@ extension AntigravitySessionStore {
         if let activeUntil = optimisticActiveUntilByCascadeId.removeValue(forKey: oldId) {
             optimisticActiveUntilByCascadeId[newId] = activeUntil
         }
+        if let migratedTurns = pendingOptimisticTurnsByCascadeId.removeValue(forKey: oldId), !migratedTurns.isEmpty {
+            let updatedTurns = migratedTurns.map { turn in
+                var copy = turn
+                copy.isBrandNewSession = true
+                copy.step.cascadeId = newId
+                return copy
+            }
+            pendingOptimisticTurnsByCascadeId[newId, default: []].append(contentsOf: updatedTurns)
+        }
         if knownCloudCascadeIds.remove(oldId) != nil {
             knownCloudCascadeIds.insert(newId)
         }
@@ -835,6 +885,12 @@ extension AntigravitySessionStore {
     }
 
     internal func markStepQueuedInOutbox(cascadeId: String, stepIndex: Int) {
+        if var pendingTurns = pendingOptimisticTurnsByCascadeId[cascadeId] {
+            for idx in pendingTurns.indices where pendingTurns[idx].step.stepIndex == stepIndex {
+                pendingTurns[idx].step.isQueuedInOutbox = true
+            }
+            pendingOptimisticTurnsByCascadeId[cascadeId] = pendingTurns
+        }
         guard var steps = stepsByCascadeId[cascadeId],
               let idx = steps.lastIndex(where: { $0.stepIndex == stepIndex && $0.type == .userInput }) else {
             return
@@ -908,6 +964,16 @@ extension AntigravitySessionStore {
             )
             if replayedByKmp > 0 {
                 lastBackendActivityAt = Date()
+                let refreshedExpiry = Date().addingTimeInterval(90)
+                for cid in Array(pendingOptimisticTurnsByCascadeId.keys) {
+                    if var pendingTurns = pendingOptimisticTurnsByCascadeId[cid] {
+                        for idx in pendingTurns.indices where pendingTurns[idx].step.isQueuedInOutbox {
+                            pendingTurns[idx].step.isQueuedInOutbox = false
+                            pendingTurns[idx].expiresAt = refreshedExpiry
+                        }
+                        pendingOptimisticTurnsByCascadeId[cid] = pendingTurns
+                    }
+                }
                 for cid in Array(stepsByCascadeId.keys) {
                     if var steps = stepsByCascadeId[cid], steps.contains(where: \.isQueuedInOutbox) {
                         for idx in steps.indices where steps[idx].isQueuedInOutbox {
@@ -1806,6 +1872,7 @@ extension AntigravitySessionStore {
 
     public func revertConversationToStep(_ stepIndex: Int) {
         guard let previousSteps = stepsByCascadeId[activeCascadeId] else { return }
+        let previousPending = pendingOptimisticTurnsByCascadeId.removeValue(forKey: activeCascadeId)
         syncedStepsMarkerByCascadeId.removeValue(forKey: activeCascadeId)
         var steps = previousSteps
         steps.removeAll { $0.stepIndex > stepIndex }
@@ -1822,6 +1889,9 @@ extension AntigravitySessionStore {
                 await self?.refreshHostCapabilitiesFromClient()
             } catch {
                 guard let self, isLive else { return }
+                if let previousPending, !previousPending.isEmpty {
+                    self.pendingOptimisticTurnsByCascadeId[cid] = previousPending
+                }
                 self.stepsByCascadeId[cid] = previousSteps
                 await storeRef.saveProjectedSteps(previousSteps, for: cid)
                 await self.handleLiveCapabilityWriteError(

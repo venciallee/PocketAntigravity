@@ -826,6 +826,7 @@ public class ConversationSyncStore(
         isCloudHint: Boolean = false,
         defaultProjectSlug: String = "",
         defaultWorkspaceUri: String = "",
+        withinOptimisticSendWindow: Boolean = false,
     ): Boolean {
         if (cascadeId.isEmpty()) return false
         val terminalTurnStatus = CascadeStep.latestTurnTerminalStatus(steps)
@@ -859,8 +860,11 @@ public class ConversationSyncStore(
             terminalTurnStatus == CortexStepStatus.CANCELLED -> CortexStepStatus.CANCELLED
             waitingStep != null -> CortexStepStatus.WAITING
             hasInProgressStep -> CortexStepStatus.IN_PROGRESS
+            withinOptimisticSendWindow && endsWithPendingUserTurn && parsedRunStatus == CortexStepStatus.DONE ->
+                CortexStepStatus.IN_PROGRESS
             parsedRunStatus != null -> parsedRunStatus
             terminalTurnStatus == CortexStepStatus.DONE -> CortexStepStatus.DONE
+            withinOptimisticSendWindow && endsWithPendingUserTurn -> CortexStepStatus.IN_PROGRESS
             endsWithPendingUserTurn -> null
             steps.isNotEmpty() -> CortexStepStatus.DONE
             else -> null
