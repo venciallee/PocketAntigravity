@@ -204,15 +204,26 @@ public struct WatchSessionsListView: View {
     }
 
     private var emptyStateCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(store.hasSyncedFromPhone ? "No active agents" : "Waiting for iPhone")
+        let isUnpairedOnPhone = store.hasSyncedFromPhone && store.snapshot.devices.isEmpty
+        let titleText: String = {
+            if !store.hasSyncedFromPhone { return "Waiting for iPhone" }
+            if isUnpairedOnPhone { return "Sign in on iPhone" }
+            return "No active agents"
+        }()
+        let bodyText: String = {
+            if !store.hasSyncedFromPhone {
+                return "Open Pocket AGY on iPhone to sync hosts and sessions."
+            }
+            if isUnpairedOnPhone {
+                return "Open Pocket AGY on iPhone to sign in or pair a desktop host."
+            }
+            return "Tap the mic above to start a task, or open Pocket AGY on iPhone."
+        }()
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(titleText)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(WatchTheme.inkPrimary)
-            Text(
-                store.hasSyncedFromPhone
-                    ? "Tap the mic above to start a task, or open Pocket AGY on iPhone."
-                    : "Open Pocket AGY on iPhone to sync hosts and sessions."
-            )
+            Text(bodyText)
                 .font(.system(size: 12))
                 .foregroundStyle(WatchTheme.inkSecondary)
             Button {

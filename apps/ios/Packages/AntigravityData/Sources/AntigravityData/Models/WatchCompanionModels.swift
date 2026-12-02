@@ -548,6 +548,32 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
             activeApproval: nil
         )
     }
+
+    /// Snapshot projected when iPhone is reachable and synced, but has not signed in to Cloud Relay or paired any desktop host yet.
+    public static var unpairedOnPhone: WatchCompanionSnapshot {
+        WatchCompanionSnapshot(
+            activeDeviceId: "unpaired",
+            activeDeviceName: "Not paired",
+            activeDeviceKind: .laptop,
+            activeDeviceOnline: false,
+            devices: [],
+            sessions: [],
+            activeApproval: nil
+        )
+    }
+
+    /// Compares semantic snapshot content while ignoring `generatedAt`, so `WatchConnectivityBridge`
+    /// deduplicates identical bursts without suppressing real device online/offline or session updates.
+    public func contentEquals(_ other: WatchCompanionSnapshot) -> Bool {
+        version == other.version
+            && activeDeviceId == other.activeDeviceId
+            && activeDeviceName == other.activeDeviceName
+            && activeDeviceKind == other.activeDeviceKind
+            && activeDeviceOnline == other.activeDeviceOnline
+            && devices == other.devices
+            && sessions == other.sessions
+            && activeApproval == other.activeApproval
+    }
 }
 
 /// Command sent from Apple Watch `AGPocketWatch` → iPhone `AGPocket`.
@@ -1124,14 +1150,18 @@ public enum WatchCompanionProjector {
             )
         }
 
-        // Always include Cloud runtime entry when Cloud projects/sessions exist or connected via Relay
+        // Include Cloud runtime entry only when Cloud projects/sessions exist or a real/verified Cloud Relay backend is configured
+        let hasActiveRelayOrVerification = store.hasPairedBackend
+            || store.isLiveBackendConnected
+            || store.isVerificationMode
         let cloudRunning = store.runningCount(for: .antigravityCloud)
         let hasCloudContext = cloudRunning > 0
             || store.summaries.contains(where: \.isCloud)
             || store.projects.contains(where: { $0.runtime == .cloud })
-            || store.activeHost.channel == .cloudRelay
+            || (store.activeHost.channel == .cloudRelay && hasActiveRelayOrVerification)
         if hasCloudContext {
-            let cloudOnline = store.isDeviceNetworkReachable && (store.isLiveBackendConnected || !store.hasPairedBackend)
+            let cloudOnline = store.isDeviceNetworkReachable
+                && (store.isLiveBackendConnected || store.isVerificationMode)
             let cloudSelected: Bool = {
                 if case .antigravityCloud = selectedScope { return true }
                 return false
@@ -1150,16 +1180,20 @@ public enum WatchCompanionProjector {
         }
 
         if devices.isEmpty {
-            devices.append(
-                WatchDeviceSnapshot(
-                    id: store.activeHost.instanceId,
-                    name: store.activeHost.hostname,
-                    kind: .laptop,
-                    isOnline: store.activeHost.isOnline,
-                    runningCount: store.runningCount,
-                    isSelected: true
+            if store.activeHost.instanceId != "unpaired" && hasActiveRelayOrVerification {
+                devices.append(
+                    WatchDeviceSnapshot(
+                        id: store.activeHost.instanceId,
+                        name: store.activeHost.hostname,
+                        kind: .laptop,
+                        isOnline: store.activeHost.isOnline,
+                        runningCount: store.runningCount,
+                        isSelected: true
+                    )
                 )
-            )
+            } else {
+                return .unpairedOnPhone
+            }
         }
 
         let activeDevice = devices.first(where: \.isSelected) ?? devices[0]

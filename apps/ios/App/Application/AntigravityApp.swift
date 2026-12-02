@@ -76,6 +76,7 @@ public struct AntigravityApp: App {
                     await performInitialLaunchTask()
                 }
                 .modifier(WatchCompanionSyncModifier(store: store, isVerifyMode: activeVerifyCase != nil))
+                .modifier(WatchHostConnectivitySyncModifier(store: store, isVerifyMode: activeVerifyCase != nil))
                 .onChange(of: scenePhase) { oldPhase, newPhase in
                     handleScenePhaseChange(from: oldPhase, to: newPhase)
                 }
@@ -405,6 +406,38 @@ private struct WatchCompanionSyncModifier: ViewModifier {
                 if let userInfo = activity.userInfo {
                     WatchConnectivityBridge.shared.handleHandoffUserInfo(userInfo, in: store)
                 }
+            }
+    }
+}
+
+/// Keeps Apple Watch updated in real time whenever any paired host, Cloud Relay peer,
+/// pairing status, or iPhone network reachability changes (split into its own `ViewModifier`
+/// to keep Swift 6 type-checking fast).
+private struct WatchHostConnectivitySyncModifier: ViewModifier {
+    let store: AntigravitySessionStore
+    let isVerifyMode: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: store.hosts) { _, _ in
+                guard !isVerifyMode else { return }
+                WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.availableRelayInstances) { _, _ in
+                guard !isVerifyMode else { return }
+                WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.isLiveBackendConnected) { _, _ in
+                guard !isVerifyMode else { return }
+                WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.isDeviceNetworkReachable) { _, _ in
+                guard !isVerifyMode else { return }
+                WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.hasPairedBackend) { _, _ in
+                guard !isVerifyMode else { return }
+                WatchConnectivityBridge.shared.sync(with: store)
             }
     }
 }
