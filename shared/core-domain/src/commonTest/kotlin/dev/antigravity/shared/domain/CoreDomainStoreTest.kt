@@ -4679,8 +4679,8 @@ class CoreDomainStoreTest {
             )
 
             // Seed a Cloud conversation alongside the local Mac conversation and trigger preload on Wi-Fi/normal power.
-            coordinator.conversationSyncStore.replaceSummaries(
-                coordinator.syncState.value.summaries + CascadeSummary(
+            coordinator.conversationSyncStore.updateSummaries { current ->
+                current + CascadeSummary(
                     cascadeId = cloudCid,
                     title = "Cloud Session",
                     projectSlug = "cloud-repo",
@@ -4691,7 +4691,7 @@ class CoreDomainStoreTest {
                     originHostName = "Antigravity",
                     hasResolvedTitle = true,
                 )
-            )
+            }
             coordinator.scheduleConversationPreload()
 
             // Wait for background preloader to warm the recent local Mac conversation onto disk.
@@ -4797,7 +4797,7 @@ class CoreDomainStoreTest {
             )
 
             // Seed a cached summary for offline peer dark-ray (uncached steps)
-            coordinator.conversationSyncStore.replaceSummaries(
+            coordinator.conversationSyncStore.updateSummaries {
                 listOf(
                     CascadeSummary(
                         cascadeId = darkRayCid,
@@ -4812,7 +4812,7 @@ class CoreDomainStoreTest {
                         hasResolvedTitle = true,
                     )
                 )
-            )
+            }
             assertFalse(coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
 
             // 1. While dark-ray is still offline, syncSteps short-circuits without sending dead ProxyCommand to dark-ray

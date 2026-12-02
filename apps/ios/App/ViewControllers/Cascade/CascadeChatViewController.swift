@@ -101,15 +101,22 @@ public struct CascadeChatViewController: View {
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
-    private var effectiveHeaderHostLabel: String {
+    private var activeHostDisplayName: String {
         if isActiveSessionCloud {
             return (store.hasPairedBackend || store.isLiveBackendConnected) ? "Antigravity" : lang.t("Cloud", "云端")
         }
         let originUuid = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid
-        let hostTitle = store.resolvedHostName(
+        return store.resolvedHostName(
             forInstanceUuid: originUuid,
             fallback: store.activeSummary?.originHostName ?? activeProjectWorkspace?.hostName
         )
+    }
+
+    private var effectiveHeaderHostLabel: String {
+        let hostTitle = activeHostDisplayName
+        if isActiveSessionCloud {
+            return hostTitle
+        }
         if store.hasPairedBackend && !isActiveSessionHostOnline {
             if !store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting) {
                 return lang.t("Connecting · \(hostTitle)", "连接中 · \(hostTitle)")
@@ -806,7 +813,7 @@ public struct CascadeChatViewController: View {
                         Text(
                             isNoInternet
                                 ? lang.t("No internet connection", "无网络连接")
-                                : lang.t("\(effectiveHeaderHostLabel) is offline", "\(effectiveHeaderHostLabel) 已离线")
+                                : lang.t("\(activeHostDisplayName) is offline", "\(activeHostDisplayName) 已离线")
                         )
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(AntigravityTheme.inkReading)
@@ -818,8 +825,8 @@ public struct CascadeChatViewController: View {
                                 "此对话尚未缓存在当前设备，网络恢复后将自动加载历史记录。"
                             )
                             : lang.t(
-                                "This conversation isn't cached on this device yet. History will load automatically when \(effectiveHeaderHostLabel) reconnects.",
-                                "此对话尚未缓存在当前设备，\(effectiveHeaderHostLabel) 重新上线后将自动加载历史记录。"
+                                "This conversation isn't cached on this device yet. History will load automatically when \(activeHostDisplayName) reconnects.",
+                                "此对话尚未缓存在当前设备，\(activeHostDisplayName) 重新上线后将自动加载历史记录。"
                             )
                     )
                         .font(.system(size: 13))

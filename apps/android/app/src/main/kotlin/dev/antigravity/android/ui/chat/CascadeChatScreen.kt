@@ -1084,7 +1084,7 @@ fun CascadeChatScreen(
                                     text = if (isNoInternet) {
                                         tr("No internet connection", "无网络连接")
                                     } else {
-                                        tr("$effectiveHeaderHostLabel is offline", "$effectiveHeaderHostLabel 已离线")
+                                        tr("$cleanHostLabel is offline", "$cleanHostLabel 已离线")
                                     },
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.inkReading,
@@ -1098,8 +1098,8 @@ fun CascadeChatScreen(
                                     )
                                 } else {
                                     tr(
-                                        "This conversation isn't cached on this device yet. History will load automatically when $effectiveHeaderHostLabel reconnects.",
-                                        "此对话尚未缓存在当前设备，$effectiveHeaderHostLabel 重新上线后将自动加载历史记录。",
+                                        "This conversation isn't cached on this device yet. History will load automatically when $cleanHostLabel reconnects.",
+                                        "此对话尚未缓存在当前设备，$cleanHostLabel 重新上线后将自动加载历史记录。",
                                     )
                                 },
                                 style = MaterialTheme.typography.bodySmall,

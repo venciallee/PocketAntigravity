@@ -777,7 +777,7 @@ class AndroidInteractiveE2eTest {
             instanceUuid = offlineHost.instanceId,
             errorMessage = "fvtj1w3x2h-dark-ray is offline",
         )
-        coordinator.conversationSyncStore.replaceSummaries(
+        coordinator.conversationSyncStore.updateSummaries {
             listOf(
                 dev.antigravity.shared.model.CascadeSummary(
                     cascadeId = cid,
@@ -792,8 +792,8 @@ class AndroidInteractiveE2eTest {
                     originHostName = offlineHost.hostname,
                     hasResolvedTitle = true,
                 ),
-            ),
-        )
+            )
+        }
         coordinator.chatStore.setActiveCascade(cid)
         coordinator.chatStore.setStepLoadError(
             "fvtj1w3x2h-dark-ray is currently offline and this conversation has not been cached on this device yet.",
