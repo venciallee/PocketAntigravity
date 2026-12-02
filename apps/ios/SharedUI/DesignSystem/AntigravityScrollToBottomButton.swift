@@ -326,6 +326,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     var onBeforeScrollToBottom: (() -> Void)?
 
     @State private var settleTask: Task<Void, Never>?
+    @State private var liveIsVisible: Bool = false
 
     func body(content: Content) -> some View {
         content
@@ -339,11 +340,11 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
             ) {
                 triggerScrollToBottom()
             }
+            .onAppear {
+                liveIsVisible = isVisible
+            }
             .onChange(of: isVisible) { _, visible in
-                if !visible {
-                    settleTask?.cancel()
-                    settleTask = nil
-                }
+                liveIsVisible = visible
             }
             .onChange(of: isUserScrolling) { _, userDriving in
                 if userDriving {
@@ -375,19 +376,22 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     @MainActor
     private func triggerScrollToBottom() {
         onBeforeScrollToBottom?()
+        liveIsVisible = isVisible
         settleTask?.cancel()
         settleTask = Task { @MainActor in
             scrollToAnchor(animated: isAnimated, duration: 0.24)
 
             // If the ScrollView was still decelerating when tapped or variable-height LazyVStack
-            // rows expanded mid-scroll, run up to 3 bounded settle passes. Live cancellation is
-            // driven by `.onChange(of: isVisible)` (once at bottom) and `.onChange(of: isUserScrolling)`
-            // (if the user touches the scroll view) rather than stale struct-captured booleans.
+            // rows expanded mid-scroll, run up to 3 bounded settle passes using @State liveIsVisible
+            // while cancelling immediately if the user touches the scroll view.
             let delaysMs = [260, 180, 160]
             for (attempt, delayMs) in delaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled else {
                     return
+                }
+                guard liveIsVisible else {
+                    continue
                 }
                 scrollToAnchor(animated: isAnimated && attempt == 0, duration: 0.16)
             }

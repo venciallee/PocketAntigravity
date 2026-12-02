@@ -102,12 +102,19 @@ public object JsonStepAndSummaryDecoder {
         if (AntigravityCloudDetector.isNoProjectSlug(name)) return null
         val branch = obj.str("activeBranch") ?: obj.str("gitBranch") ?: "main"
         val files = obj.arr("indexedFiles")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+        val rawLocalProjectId = listOf(
+            obj.str("localProjectId"),
+            obj.str("projectId"),
+            obj.str("project_id"),
+        ).firstNotNullOfOrNull { nonEmpty(it) }
+            ?.takeUnless { it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true) }
         return WorkspaceInfo(
             workspaceUri = uri,
             displayName = name,
             activeBranch = branch,
             indexedFiles = files,
             isCloud = isCloud,
+            localProjectId = if (!isCloud) rawLocalProjectId else null,
             originInstanceUuid = originInstanceUuid,
             originHostName = if (isCloud) "Antigravity" else originHostName,
         )
@@ -157,7 +164,7 @@ public object JsonStepAndSummaryDecoder {
         }
 
         val stepCount = obj.int("stepCount") ?: obj.int("stepTotal") ?: 0
-        val cloudProjectId = listOf(
+        val rawProjectId = listOf(
             trajMeta?.str("projectId"),
             trajMeta?.str("project_id"),
             obj.str("projectId"),
@@ -165,7 +172,12 @@ public object JsonStepAndSummaryDecoder {
             annotations?.str("projectId"),
             obj.obj("projectEnvConfig")?.str("projectId"),
             obj.obj("metadata")?.str("projectId"),
-        ).firstNotNullOfOrNull { nonEmpty(it) }
+        ).firstNotNullOfOrNull { candidate ->
+            nonEmpty(candidate)?.takeIf {
+                !AntigravityCloudDetector.isNoProjectSlug(it) &&
+                    !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+            }
+        }
 
         val explicitCloudBool = (obj.bool("cloud") == true) ||
             (obj.bool("isCloud") == true) ||
@@ -243,7 +255,10 @@ public object JsonStepAndSummaryDecoder {
             AntigravityCloudDetector.isCloudWorkspaceUri(rawUri, cascadeId = cascadeId, sourceHint = sourceHint)
 
         val isScratch = AntigravityCloudDetector.isPlaygroundScratchUri(rawUri)
-        val isUnassigned = cloudProjectId.isNullOrEmpty() && (rawUri.isEmpty() || isScratch)
+        val hasConcreteLocalUri = !isCloud && rawUri.isNotEmpty() && !isScratch
+        val cloudProjectId = if (isCloud || (!hasConcreteLocalUri && rawUri.isEmpty())) rawProjectId else null
+        val localProjectId = if (hasConcreteLocalUri) rawProjectId else null
+        val isUnassigned = cloudProjectId.isNullOrEmpty() && localProjectId.isNullOrEmpty() && (rawUri.isEmpty() || isScratch)
 
         val uri = when {
             isUnassigned -> if (isScratch) rawUri else ""
@@ -362,6 +377,7 @@ public object JsonStepAndSummaryDecoder {
             totalDeletions = obj.int("diffDeletions") ?: obj.int("totalDeletions") ?: 0,
             isCloud = isCloud,
             cloudProjectId = cloudProjectId,
+            localProjectId = localProjectId,
             originInstanceUuid = originInstanceUuid,
             originHostName = if (isCloud) "Antigravity" else originHostName,
             lastUserViewTimeEpochMs = lastViewedEpochMs,
@@ -888,6 +904,55 @@ public object JsonStepAndSummaryDecoder {
             }
         }
 
+        if (plannerPayload == null) {
+            val genImg = obj.obj("generateImage")
+            val readUrl = obj.obj("readUrlContent")
+            val browser = obj.obj("browserSubagent")
+            val executeUrl = obj.obj("executeUrl") ?: obj.obj("browserAction")
+            when {
+                genImg != null -> {
+                    val imgPath = nonEmpty(genImg.str("imagePath"))
+                        ?: nonEmpty(genImg.str("outputPath"))
+                        ?: nonEmpty(genImg.str("savedPath"))
+                        ?: nonEmpty(genImg.str("artifactUri"))
+                    val prompt = nonEmpty(genImg.str("prompt")) ?: "Generated image"
+                    if (imgPath != null) {
+                        val fileUri = if (imgPath.contains("://")) imgPath else "file://$imgPath"
+                        plannerPayload = PlannerResponsePayload(
+                            response = "![$prompt]($fileUri)",
+                            referencedFiles = listOf(fileUri),
+                        )
+                        stepType = CortexStepType.GENERATE_IMAGE
+                    }
+                }
+                readUrl != null -> {
+                    val targetUrl = nonEmpty(readUrl.str("url")) ?: nonEmpty(readUrl.str("uri"))
+                    if (targetUrl != null) {
+                        plannerPayload = PlannerResponsePayload(response = targetUrl)
+                        stepType = CortexStepType.READ_URL_CONTENT
+                    }
+                }
+                browser != null -> {
+                    val taskSummary = nonEmpty(browser.str("taskName"))
+                        ?: nonEmpty(browser.str("task"))
+                        ?: "Browser automation task"
+                    plannerPayload = PlannerResponsePayload(response = taskSummary)
+                    stepType = CortexStepType.BROWSER_SUBAGENT
+                }
+                executeUrl != null -> {
+                    val target = nonEmpty(executeUrl.str("domain"))
+                        ?: nonEmpty(executeUrl.str("url"))
+                        ?: nonEmpty(executeUrl.str("target"))
+                    val action = nonEmpty(executeUrl.str("action")) ?: "execute_url"
+                    val summary = listOfNotNull(action, target).distinct().joinToString(" · ")
+                    if (summary.isNotEmpty()) {
+                        plannerPayload = PlannerResponsePayload(response = summary)
+                        stepType = CortexStepType.BROWSER_SUBAGENT
+                    }
+                }
+            }
+        }
+
         var taskBoundaryPayload: TaskBoundaryPayload? = null
         obj.obj("taskBoundary")?.let { tb ->
             taskBoundaryPayload = TaskBoundaryPayload(
@@ -1400,6 +1465,9 @@ public object JsonStepAndSummaryDecoder {
             raw.contains("LIST_DIR") -> CortexStepType.LIST_DIRECTORY
             raw.contains("SEARCH") || raw.contains("GREP") || raw.contains("FIND") -> CortexStepType.SEARCH
             raw.contains("TASK_BOUNDARY") -> CortexStepType.TASK_BOUNDARY
+            raw.contains("READ_URL_CONTENT") -> CortexStepType.READ_URL_CONTENT
+            raw.contains("BROWSER_SUBAGENT") || raw.contains("BROWSER_") || raw.contains("EXECUTE_URL") ->
+                CortexStepType.BROWSER_SUBAGENT
             raw.contains("SUBAGENT") -> CortexStepType.SUBAGENT_INVOCATION
             raw.contains("DYNAMIC_WORKFLOW") -> CortexStepType.DYNAMIC_WORKFLOW
             raw.contains("SWARM") -> CortexStepType.SWARM_BOARD

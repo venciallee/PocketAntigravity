@@ -253,6 +253,26 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         isCloud: Bool,
         instanceUuidOverride: String?
     ) async throws -> String {
+        try await startConversation(
+            workspaceUri: workspaceUri,
+            initialPrompt: initialPrompt,
+            modelId: modelId,
+            cloudProjectId: cloudProjectId,
+            isCloud: isCloud,
+            instanceUuidOverride: instanceUuidOverride,
+            localProjectId: nil
+        )
+    }
+
+    public func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        localProjectId: String?
+    ) async throws -> String {
         do {
             return try await coordinator.startConversation(
                 workspaceUri: workspaceUri,
@@ -260,7 +280,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 modelId: modelId,
                 cloudProjectId: cloudProjectId,
                 isCloud: isCloud,
-                instanceUuidOverride: instanceUuidOverride
+                instanceUuidOverride: instanceUuidOverride,
+                localProjectId: localProjectId
             )
         } catch {
             throw KmpModelConverters.mapKmpError(error)
@@ -282,11 +303,48 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool
     ) async throws -> AntigravityData.KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil,
+            deliveryStrategy: .unspecified
+        )
+    }
+
+    public func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [AntigravityData.ComposerAttachmentChip],
+        modelId: String,
+        effort: AntigravityData.ThinkingEffortLevel,
+        mode: AntigravityData.CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AntigravityData.AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        localProjectId: String?,
+        deliveryStrategy: AntigravityData.MessageDeliveryStrategy
+    ) async throws -> AntigravityData.KmpSendMessageResult {
         do {
             let kmpAttachments = attachments.map(KmpModelConverters.toKmpAttachment)
             let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
             let kmpMode = KmpBridgeHelpers.shared.executionModeFromIsPlanning(isPlanning: mode == .planning)
             let kmpPreset = KmpBridgeHelpers.shared.permissionPresetFromRaw(rawValue: permissionPreset?.rawValue)
+            let kmpDelivery = KmpBridgeHelpers.shared.messageDeliveryStrategyFromRaw(rawValue: deliveryStrategy.protoWireName)
 
             let outcome = try await coordinator.sendMessage(
                 cascadeId: cascadeId,
@@ -301,7 +359,10 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 cloudProjectId: cloudProjectId,
                 permissionPreset: kmpPreset,
                 instanceUuidOverride: instanceUuidOverride,
-                isOptimisticDraft: isOptimisticDraft
+                isOptimisticDraft: isOptimisticDraft,
+                localProjectId: localProjectId,
+                deliveryStrategy: kmpDelivery,
+                preserveDraftInput: false
             )
             return AntigravityData.KmpSendMessageResult(
                 resolvedCascadeId: outcome.resolvedCascadeId,
@@ -388,6 +449,41 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 task.cancel()
             }
         }
+    }
+
+    public func connectionStateUpdatesStream() -> AsyncStream<AntigravityData.KmpConnectionStateSnapshot> {
+        return AsyncStream { continuation in
+            let task = Task { [self] in
+                for await connState in self.coordinator.connectionState {
+                    if Task.isCancelled { break }
+                    let activeHost = connState.activeHost
+                    let isRelay = activeHost.map {
+                        KmpBridgeHelpers.shared.isCloudRelayChannel(channel: $0.channel)
+                    } ?? false
+                    continuation.yield(
+                        AntigravityData.KmpConnectionStateSnapshot(
+                            hasPairedBackend: connState.hasPairedBackend,
+                            isConnected: connState.isConnected,
+                            isConnecting: connState.isConnecting,
+                            activeHostInstanceId: activeHost?.instanceId,
+                            activeHostName: activeHost?.hostname,
+                            activeHostIsOnline: activeHost?.isOnline ?? false,
+                            isCloudRelay: isRelay,
+                            availableRelayInstances: connState.availableRelayInstances.map(KmpModelConverters.toSwiftRelayInstance),
+                            lastPingLatencyMs: connState.lastPingLatencyMs.map { Int($0.int32Value) }
+                        )
+                    )
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    public var isSummaryStreamHealthy: Bool {
+        coordinator.isSummaryStreamHealthy()
     }
 
     public func onBackground() {
