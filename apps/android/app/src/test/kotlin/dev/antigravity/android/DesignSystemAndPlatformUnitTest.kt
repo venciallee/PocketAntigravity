@@ -479,4 +479,74 @@ class DesignSystemAndPlatformUnitTest {
         assertTrue("Relay origin guard must execute before wrapping XMLHttpRequest", guardIdx < xhrWrapIdx)
         assertTrue("Relay origin guard must execute before wrapping fetch", guardIdx < fetchWrapIdx)
     }
+
+    @Test
+    fun voiceDictationControllerCancelsSessionOnUserDeleteAndNeverRestoresStaleTranscript() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val controller = dev.antigravity.android.ui.chat.VoiceDictationController(context)
+        var draft = ""
+
+        // Simulate a shared callback like ChatComposerCard (where onDraftChange invokes handleUserDraftChanged)
+        val onDraftChange: (String) -> Unit = { updated ->
+            controller.handleUserDraftChanged(updated)
+            draft = updated
+        }
+
+        val (gen1, sid1) = controller.simulateActiveSessionForTest(
+            existingDraft = draft,
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(controller.isRecording)
+        assertTrue(controller.hasActiveSession)
+
+        // Programmatic partial transcript updates draft without self-cancelling via re-entrant callback
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen1,
+                draftSessionId = sid1,
+                transcript = "帮我查一下登录日志",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("帮我查一下登录日志", draft)
+        assertTrue(controller.isRecording)
+
+        // No-op IME callback with identical text keeps dictation active
+        controller.handleUserDraftChanged("帮我查一下登录日志")
+        assertTrue(controller.isRecording)
+
+        // User deletes all text -> active dictation cancels immediately
+        onDraftChange("")
+        assertEquals("", draft)
+        assertFalse(controller.isRecording)
+        assertFalse(controller.hasActiveSession)
+
+        // Late cumulative partial or final result from the cancelled session MUST be ignored
+        assertFalse(
+            controller.dispatchTranscriptUpdate(
+                generation = gen1,
+                draftSessionId = sid1,
+                transcript = "帮我查一下登录日志 顺便看下超时",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("", draft)
+
+        // Starting a fresh dictation session after deletion uses empty prefix and never restores old speech
+        val (gen2, sid2) = controller.simulateActiveSessionForTest(
+            existingDraft = draft,
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen2,
+                draftSessionId = sid2,
+                transcript = "只跑一下单元测试",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("只跑一下单元测试", draft)
+        controller.stopRecording()
+        assertFalse(controller.hasActiveSession)
+    }
 }
