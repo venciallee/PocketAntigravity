@@ -313,6 +313,7 @@ fun AgentsHomeScreen(
             originInstanceUuid = selectedProject?.originInstanceUuid,
             originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
             branchName = selectedProject?.activeBranch,
+            localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
         scope.launch {
             runCatching {
@@ -330,6 +331,7 @@ fun AgentsHomeScreen(
                     permissionPreset = activePermissionPreset,
                     instanceUuidOverride = selectedProject?.originInstanceUuid,
                     isOptimisticDraft = true,
+                    localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
             }
         }
@@ -1016,10 +1018,8 @@ fun AgentsHomeScreen(
                                 BasicTextField(
                                     value = draftText,
                                     onValueChange = { updated ->
+                                        voiceController.handleUserDraftChanged(updated)
                                         draftText = updated
-                                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                                            voiceController.clearError()
-                                        }
                                         if (updated == "/") {
                                             onOpenSlashMenu()
                                         }
@@ -1671,7 +1671,7 @@ fun AgentsSidebarDrawerContent(
             }.toMutableList()
 
             val ungroupedItems = visibleSummaries.filter { s ->
-                s.cascadeId !in consumedIds && (!s.isPinned || s.cascadeId == activeHighlightCascadeId)
+                s.cascadeId !in consumedIds && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
             }
             if (ungroupedItems.isNotEmpty()) {
                 val fallbackIsCloud = ungroupedItems.all { it.isCloud }

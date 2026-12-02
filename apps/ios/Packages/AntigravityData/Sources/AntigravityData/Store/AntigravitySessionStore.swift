@@ -392,17 +392,20 @@ public final class AntigravitySessionStore {
         public let stepIndex: Int
         public let message: String
         public let attachments: [ComposerAttachmentChip]
+        public let deliveryStrategy: MessageDeliveryStrategy
 
         public init(
             cascadeId: String,
             stepIndex: Int,
             message: String,
-            attachments: [ComposerAttachmentChip] = []
+            attachments: [ComposerAttachmentChip] = [],
+            deliveryStrategy: MessageDeliveryStrategy = .unspecified
         ) {
             self.cascadeId = cascadeId
             self.stepIndex = stepIndex
             self.message = message
             self.attachments = attachments
+            self.deliveryStrategy = deliveryStrategy
         }
     }
 
@@ -580,6 +583,7 @@ public final class AntigravitySessionStore {
     internal var pendingPinOverrideByCascadeId: [String: PendingPinOverride] = [:]
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
+    internal var kmpConnectionStateTask: Task<Void, Never>? = nil
     internal var liveStepPersistDebounceTasks: [String: Task<Void, Never>] = [:]
     internal var rpcClient: AntigravityRPCClient?
     internal var isOptimisticInitialPairing: Bool = false
@@ -648,8 +652,8 @@ public final class AntigravitySessionStore {
     internal var summaryStreamGeneration: UInt64 = 0
 
     internal var isSummaryStreamHealthy: Bool {
-        if kmpSummaryStreamTask != nil && hasReceivedLocalStreamEvent {
-            return true
+        if let engine = kmpEngine {
+            return kmpSummaryStreamTask != nil && engine.isSummaryStreamHealthy
         }
         if activeHost.channel == .cloudRelay {
             return (!localSummaryStreamTasks.isEmpty && hasReceivedLocalStreamEvent)
@@ -681,6 +685,86 @@ public final class AntigravitySessionStore {
 
     public func stopLiveChatStream() {
         kmpEngine?.stopLiveChatStream()
+    }
+
+    internal func startKmpConnectionStateSubscriptionIfNeeded() {
+        guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
+        if kmpConnectionStateTask != nil { return }
+        let stream = engine.connectionStateUpdatesStream()
+        kmpConnectionStateTask = Task { [weak self] in
+            defer {
+                if let self {
+                    self.kmpConnectionStateTask = nil
+                }
+            }
+            for await snapshot in stream {
+                guard let self, !Task.isCancelled, !self.isNetworkingSuspended else { break }
+                self.applyKmpConnectionStateSnapshot(snapshot)
+            }
+        }
+    }
+
+    internal func applyKmpConnectionStateSnapshot(_ snapshot: KmpConnectionStateSnapshot) {
+        guard !isVerificationMode,
+              !isNetworkingSuspended,
+              !isConnectingToBackend,
+              !isSwitchingHost else {
+            return
+        }
+        guard snapshot.hasPairedBackend || snapshot.isConnected || !snapshot.availableRelayInstances.isEmpty else {
+            return
+        }
+
+        let wasOffline = !isLiveBackendConnected || !activeHost.isOnline
+        let wasActiveChatHostOnline = isSummaryHostOnline(activeSummary)
+
+        if snapshot.isCloudRelay && !snapshot.availableRelayInstances.isEmpty {
+            let preferredActive: RelayInstanceInfo? = {
+                guard let activeId = snapshot.activeHostInstanceId, !activeId.isEmpty else { return nil }
+                let allowPromotion = (selectedHostScope == .allHosts || selectedHostScope == .antigravityCloud)
+                    || activeId == activeHost.instanceId
+                guard allowPromotion else { return nil }
+                return snapshot.availableRelayInstances.first(where: { $0.uuid == activeId })
+            }()
+            if snapshot.availableRelayInstances != availableRelayInstances
+                || (preferredActive != nil && preferredActive?.uuid != activeHost.instanceId) {
+                syncRelayInstancesToHosts(
+                    snapshot.availableRelayInstances,
+                    latencyMs: snapshot.lastPingLatencyMs,
+                    preferredActiveInstance: preferredActive,
+                    persistKeychainIfChanged: false
+                )
+            }
+        }
+
+        if snapshot.isConnected && snapshot.activeHostIsOnline {
+            let activeMatchesOrAllowed = !snapshot.isCloudRelay
+                || snapshot.activeHostInstanceId == nil
+                || snapshot.activeHostInstanceId == activeHost.instanceId
+                || selectedHostScope == .allHosts
+                || selectedHostScope == .antigravityCloud
+            if activeMatchesOrAllowed && wasOffline {
+                markBackendReconnected(forceReconnectedActions: true)
+            } else if !wasActiveChatHostOnline && isSummaryHostOnline(activeSummary) {
+                if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                    syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                }
+                flushNextQueuedMessageIfIdle()
+            }
+        } else if !snapshot.isConnected
+            && !snapshot.isConnecting
+            && snapshot.hasPairedBackend
+            && !snapshot.isCloudRelay
+            && isLiveBackendConnected {
+            isLiveBackendConnected = false
+            var offlineHost = activeHost
+            offlineHost.isOnline = false
+            activeHost = offlineHost
+            if let idx = hosts.firstIndex(where: { $0.instanceId == offlineHost.instanceId }) {
+                hosts[idx] = offlineHost
+            }
+            connectionStatusText = "Offline · \(offlineHost.hostname)"
+        }
     }
 
     internal func startKmpLiveChatSubscriptionIfNeeded() {
@@ -866,6 +950,9 @@ public final class AntigravitySessionStore {
             if summaryDidMutate {
                 self.scheduleDebouncedHostProjectionPersist(for: self.summaries[sumIdx])
             }
+            if !reconciled.stillActive && cid == self.activeCascadeId {
+                self.flushNextQueuedMessageIfIdle()
+            }
         } else if !currentSteps.isEmpty || parsedRunStatus != nil {
             let withinOptimistic = (self.optimisticActiveUntilByCascadeId[cid].map { $0 > Date() } ?? false)
             let reconciled = Self.reconcileSummaryStreamingStatus(
@@ -923,6 +1010,7 @@ public final class AntigravitySessionStore {
 
     internal func startKmpSummarySubscriptionIfNeeded() {
         guard let engine = kmpEngine, !isVerificationMode, !isNetworkingSuspended else { return }
+        startKmpConnectionStateSubscriptionIfNeeded()
         startKmpLiveChatSubscriptionIfNeeded()
         kmpSummaryStreamTask?.cancel()
         let generation = summaryStreamGeneration

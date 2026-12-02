@@ -155,6 +155,14 @@ public enum AntigravityTheme {
     )
     public static let surfaceInput = dynamicColor(dark: RGB(0x161619), light: RGB(0xFFFFFF))
     public static let surfaceBadge = dynamicColor(dark: RGB(0x222329), light: RGB(0xE7EBF3))
+    /// Sleek dark-circle + coral-red square Stop button tokens aligned with Antigravity Remote Control.
+    public static let composerStopBackground = dynamicColor(dark: RGB(0x232429), light: RGB(0xECEEF3))
+    public static let composerStopIcon = dynamicColor(dark: RGB(0xE5534B), light: RGB(0xCF372E))
+    public static let composerOuterRim = dynamicColor(
+        dark: RGB(white: 1.0, alpha: 0.055),
+        light: RGB(white: 0.0, alpha: 0.06)
+    )
+    public static let composerUserBubble = dynamicColor(dark: RGB(0x18191D), light: RGB(0xE8ECF4))
 
     // MARK: - Syntax Highlighting Palette (Dark & Light)
     public static let syntaxComment = dynamicColor(dark: RGB(0x6E768A), light: RGB(0x6A737D))

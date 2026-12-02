@@ -1548,8 +1548,10 @@ extension AntigravityRPCClient {
             return lhs.cascadeId < rhs.cascadeId
         }
         let sortedWorkspaces = Array(mergedWorkspacesByKey.values).sorted { $0.displayName < $1.displayName }
+        recordObservedLocalProjects(workspaces: sortedWorkspaces, summaries: sortedSummaries)
+        let enrichedWorkspaces = enrichLocalWorkspacesFromCache(sortedWorkspaces)
         return (
-            sortedWorkspaces,
+            enrichedWorkspaces,
             sortedSummaries,
             cloudProjects,
             cloudProjectOutcome.warmingUp,
@@ -2140,6 +2142,7 @@ extension AntigravityRPCClient {
         // 2. Cloud identity & canonical project binding
         merged.isCloud = existing.isCloud || resolved.isCloud
         merged.cloudProjectId = nonEmptyString(resolved.cloudProjectId) ?? nonEmptyString(existing.cloudProjectId)
+        merged.localProjectId = nonEmptyString(resolved.localProjectId) ?? nonEmptyString(existing.localProjectId)
         if merged.isCloud {
             merged.originHostName = "Antigravity"
         }

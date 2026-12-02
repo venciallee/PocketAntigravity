@@ -254,6 +254,7 @@ public data class CascadeStep(
     public val userInput: String? = null,
     public val attachedMentions: List<String> = emptyList(),
     public val isQueuedInOutbox: Boolean = false,
+    public val deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
     public val plannerResponse: PlannerResponsePayload? = null,
     public val taskBoundary: TaskBoundaryPayload? = null,
     public val runCommand: RunCommandPayload? = null,
@@ -273,6 +274,9 @@ public data class CascadeStep(
     public val fallbackSummary: String? = null,
 ) {
     public val id: String get() = "$cascadeId-$stepIndex"
+
+    public val isWaitingForUser: Boolean
+        get() = status == CortexStepStatus.WAITING || status == CortexStepStatus.BLOCKED
 
     public val isErrorMessageStep: Boolean
         get() = type == CortexStepType.ERROR_MESSAGE ||
@@ -368,7 +372,152 @@ public data class CascadeStep(
         }
     }.trim()
 
+    /**
+     * Self-heals legacy disk-cached steps that were mis-decoded before field 133 / binary string
+     * validation hardened `ProtobufStepCodec` (where an upstream nested protobuf submessage such as
+     * `execute_url` / `github.com` was dumped as raw UTF-8 wire bytes into `mcpToolCall.toolName`).
+     */
+    public fun sanitizingLegacyCorruptedMcpStep(): CascadeStep {
+        val mcp = mcpToolCall ?: return this
+        val corrupted = hasBinaryWireControlChars(mcp.toolName) || hasBinaryWireControlChars(mcp.serverName)
+        if (!corrupted) return this
+        val tokens = extractCleanTokensFromCorruptedWireText(mcp.toolName, mcp.serverName)
+        val browserIdx = tokens.indexOfFirst { isBrowserActionToken(it) }
+        if (browserIdx >= 0) {
+            val action = tokens[browserIdx]
+            val target = tokens.drop(browserIdx + 1).firstOrNull { !isBrowserActionToken(it) }
+            val summary = listOfNotNull(action, target).joinToString(" · ").take(240)
+            return copy(
+                type = CortexStepType.BROWSER_SUBAGENT,
+                mcpToolCall = null,
+                plannerResponse = plannerResponse ?: PlannerResponsePayload(response = summary),
+                rawTypeName = null,
+                fallbackSummary = null,
+            )
+        }
+        val fallback = tokens.take(3).joinToString(" · ").take(240).ifEmpty { null }
+        return copy(
+            type = if (type == CortexStepType.MCP_TOOL_CALL) CortexStepType.UNSPECIFIED else type,
+            mcpToolCall = null,
+            rawTypeName = rawTypeName ?: "STEP_TYPE_133",
+            fallbackSummary = fallbackSummary ?: fallback,
+        )
+    }
+
     public companion object {
+        private fun hasBinaryWireControlChars(text: String): Boolean {
+            for (ch in text) {
+                val code = ch.code
+                if (code < 0x20 || code == 0x7F || code == 0xFFFD) return true
+            }
+            return false
+        }
+
+        private fun isBrowserActionToken(token: String): Boolean {
+            val lower = token.trim().lowercase()
+            if (lower.isEmpty()) return false
+            return lower == "execute_url" ||
+                lower == "open_browser_url" ||
+                lower == "browser_action" ||
+                lower == "execute_browser_javascript" ||
+                lower == "capture_browser_screenshot" ||
+                lower == "click_browser_pixel" ||
+                lower == "open_browser_setup" ||
+                lower == "confirm_browser_setup" ||
+                lower == "download_url" ||
+                lower == "browser_upload" ||
+                lower == "read_url_content" ||
+                lower == "fetch_url" ||
+                lower == "navigate" ||
+                lower.startsWith("browser_")
+        }
+
+        private fun extractProtoReadableStrings(bytes: ByteArray, depth: Int = 3): List<String> {
+            if (bytes.isEmpty() || bytes.size > 65_536) return emptyList()
+            var offset = 0
+            val found = mutableListOf<Pair<Int, String>>()
+            fun readVarint(): ULong? {
+                var result = 0UL
+                var shift = 0
+                while (offset < bytes.size) {
+                    val b = bytes[offset].toInt() and 0xFF
+                    offset += 1
+                    result = result or ((b and 0x7F).toULong() shl shift)
+                    if ((b and 0x80) == 0) return result
+                    shift += 7
+                    if (shift >= 64) return null
+                }
+                return null
+            }
+            while (offset < bytes.size) {
+                val tag = readVarint() ?: return emptyList()
+                val fieldNumber = (tag shr 3).toInt()
+                val wireType = (tag and 0x07UL).toInt()
+                if (fieldNumber <= 0 || fieldNumber > 536_870_911) return emptyList()
+                when (wireType) {
+                    0 -> readVarint() ?: return emptyList()
+                    1 -> {
+                        if (offset + 8 > bytes.size) return emptyList()
+                        offset += 8
+                    }
+                    2 -> {
+                        val len = readVarint()?.toInt() ?: return emptyList()
+                        if (len < 0 || offset + len > bytes.size) return emptyList()
+                        val slice = bytes.copyOfRange(offset, offset + len)
+                        offset += len
+                        if (fieldNumber in 1..32 && slice.isNotEmpty()) {
+                            val str = try {
+                                slice.decodeToString(throwOnInvalidSequence = true)
+                            } catch (_: Throwable) {
+                                null
+                            }?.trim()
+                            if (str != null && str.length >= 2 && !hasBinaryWireControlChars(str)) {
+                                found.add(fieldNumber to str)
+                            } else if (depth > 0) {
+                                for (sub in extractProtoReadableStrings(slice, depth - 1)) {
+                                    found.add(fieldNumber to sub)
+                                }
+                            }
+                        }
+                    }
+                    5 -> {
+                        if (offset + 4 > bytes.size) return emptyList()
+                        offset += 4
+                    }
+                    else -> return emptyList()
+                }
+            }
+            return found.sortedBy { it.first }.map { it.second }.distinct()
+        }
+
+        private fun extractCleanTokensFromCorruptedWireText(toolName: String, serverName: String): List<String> {
+            val protoTokens = extractProtoReadableStrings(toolName.encodeToByteArray(), depth = 3)
+            if (protoTokens.isNotEmpty()) return protoTokens
+            val fallback = mutableListOf<String>()
+            val combined = buildString {
+                if (serverName.isNotBlank() && !serverName.equals("mcp", ignoreCase = true)) {
+                    append(serverName).append('\n')
+                }
+                append(toolName)
+            }
+            val current = StringBuilder()
+            fun flush() {
+                val token = current.toString().trim()
+                if (token.length >= 2) fallback.add(token)
+                current.clear()
+            }
+            for (ch in combined) {
+                val code = ch.code
+                if (code < 0x20 || code == 0x7F || code == 0xFFFD) {
+                    flush()
+                } else {
+                    current.append(ch)
+                }
+            }
+            flush()
+            return fallback.distinct()
+        }
+
         public fun isInternalHousekeepingRawTypeName(rawTypeName: String?): Boolean {
             val upper = rawTypeName?.trim()?.uppercase().orEmpty()
             if (upper.isEmpty()) return false
@@ -535,7 +684,8 @@ public sealed interface CascadeDisplayItem {
                 buffer.clear()
             }
 
-            for (step in steps) {
+            for (rawStep in steps) {
+                val step = rawStep.sanitizingLegacyCorruptedMcpStep()
                 if (!step.hasRenderableChatContent) continue
                 if (step.type == CortexStepType.TASK_BOUNDARY) {
                     flushBuffer()
@@ -638,6 +788,7 @@ public data class CascadeSummary(
     public val totalDeletions: Int = 0,
     public val isCloud: Boolean = AntigravityCloudDetector.isCloudWorkspaceUri(workspaceUri, cascadeId),
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
     public val originHostName: String? = null,
     public val lastUserViewTimeEpochMs: Long? = null,

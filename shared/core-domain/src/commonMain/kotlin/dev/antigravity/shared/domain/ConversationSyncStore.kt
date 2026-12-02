@@ -21,6 +21,7 @@ import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.Throws
 
 public data class ConversationSyncState(
@@ -383,53 +386,91 @@ public class ConversationSyncStore(
     public fun startSummarySubscriptionStream(
         client: AntigravityKmpRpcClient,
         host: RemoteHostInstance,
+        relayTargets: List<Pair<String, String>> = emptyList(),
         onStreamActivity: (() -> Unit)? = null,
         onStreamError: ((Throwable) -> Unit)? = null,
     ) {
         stopSummarySubscriptionStream()
         val isRelay = host.channel == RemoteConnectionChannel.CLOUD_RELAY
         val cleanEofDelayMs = if (isRelay) 5_000L else 2_000L
+        val effectiveTargets: List<Pair<String?, String>> = if (isRelay && relayTargets.isNotEmpty()) {
+            relayTargets.distinctBy { it.first }.take(2).map { (uuid, name) ->
+                uuid.takeIf { it.isNotBlank() } to name.ifBlank { host.hostname }
+            }
+        } else {
+            listOf((if (isRelay) host.instanceId.takeIf { it.isNotBlank() && it != "unpaired" } else null) to host.hostname)
+        }
+        val healthMutex = Mutex()
+        val healthyTargetKeys = mutableSetOf<String>()
+
         summaryStreamJob = scope.launch {
-            var consecutiveErrors = 0
-            while (isActive) {
-                var receivedFrame = false
-                try {
-                    client.subscribeEnvelopeStream("JetboxSubscribeToSummaries")
-                        .collect { jsonObj ->
-                            receivedFrame = true
-                            consecutiveErrors = 0
-                            onStreamActivity?.invoke()
-                            val event = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
-                                obj = jsonObj,
-                                originInstanceUuid = host.instanceId,
-                                originHostName = host.hostname,
-                            )
-                            if (event.summaries.isNotEmpty() || event.removedCascadeIds.isNotEmpty()) {
-                                applyStreamEvent(event)
-                            } else {
-                                _state.update { prev -> prev.copy(isStreamHealthy = true) }
+            try {
+                coroutineScope {
+                    for ((targetUuid, targetHostName) in effectiveTargets) {
+                        val targetKey = targetUuid ?: "direct"
+                        launch {
+                            var consecutiveErrors = 0
+                            while (isActive) {
+                                var receivedFrame = false
+                                try {
+                                    client.subscribeEnvelopeStream(
+                                        method = "JetboxSubscribeToSummaries",
+                                        instanceUuidOverride = targetUuid,
+                                        allowCrossHostFailover = false,
+                                    ).collect { jsonObj ->
+                                        receivedFrame = true
+                                        consecutiveErrors = 0
+                                        onStreamActivity?.invoke()
+                                        healthMutex.withLock { healthyTargetKeys.add(targetKey) }
+                                        val event = JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
+                                            obj = jsonObj,
+                                            originInstanceUuid = targetUuid ?: host.instanceId,
+                                            originHostName = targetHostName,
+                                        )
+                                        if (event.summaries.isNotEmpty() || event.removedCascadeIds.isNotEmpty()) {
+                                            applyStreamEvent(event)
+                                        } else {
+                                            _state.update { prev -> prev.copy(isStreamHealthy = true) }
+                                        }
+                                    }
+                                    if (!isActive) break
+                                    if (!receivedFrame) {
+                                        val anyHealthy = healthMutex.withLock {
+                                            healthyTargetKeys.remove(targetKey)
+                                            healthyTargetKeys.isNotEmpty()
+                                        }
+                                        _state.update { prev -> prev.copy(isStreamHealthy = anyHealthy) }
+                                    }
+                                    delay(cleanEofDelayMs)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    val anyHealthy = healthMutex.withLock {
+                                        healthyTargetKeys.remove(targetKey)
+                                        healthyTargetKeys.isNotEmpty()
+                                    }
+                                    _state.update { prev -> prev.copy(isStreamHealthy = anyHealthy) }
+                                    if (targetUuid == null || targetUuid == host.instanceId) {
+                                        onStreamError?.invoke(e)
+                                    }
+                                    if (!isActive) break
+                                    consecutiveErrors += 1
+                                    val backoffMs = when {
+                                        consecutiveErrors <= 1 -> 3_000L
+                                        consecutiveErrors == 2 -> 6_000L
+                                        consecutiveErrors == 3 -> 12_000L
+                                        else -> 30_000L
+                                    }
+                                    delay(backoffMs)
+                                }
                             }
                         }
-                    if (!isActive) break
-                    if (!receivedFrame) {
-                        _state.update { prev -> prev.copy(isStreamHealthy = false) }
                     }
-                    delay(cleanEofDelayMs)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    _state.update { prev -> prev.copy(isStreamHealthy = false) }
-                    onStreamError?.invoke(e)
-                    if (!isActive) break
-                    consecutiveErrors += 1
-                    val backoffMs = when {
-                        consecutiveErrors <= 1 -> 3_000L
-                        consecutiveErrors == 2 -> 6_000L
-                        consecutiveErrors == 3 -> 12_000L
-                        else -> 30_000L
-                    }
-                    delay(backoffMs)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                _state.update { prev -> prev.copy(isStreamHealthy = false) }
             }
         }
     }
@@ -579,6 +620,17 @@ public class ConversationSyncStore(
         } else {
             existing.isArchived || incoming.isArchived
         }
+        val resolvedIsCloud = existing.isCloud || incoming.isCloud
+        val resolvedOriginUuid = if (resolvedIsCloud) {
+            incoming.originInstanceUuid ?: existing.originInstanceUuid
+        } else {
+            incoming.originInstanceUuid?.takeIf { it.isNotBlank() } ?: existing.originInstanceUuid
+        }
+        val resolvedOriginHostName = if (resolvedIsCloud) {
+            "Antigravity"
+        } else {
+            incoming.originHostName?.takeIf { it.isNotBlank() } ?: existing.originHostName
+        }
         return existing.copy(
             title = resolvedTitle,
             hasResolvedTitle = resolvedHasTitle,
@@ -592,6 +644,9 @@ public class ConversationSyncStore(
             isPinned = resolvedPinned,
             isArchived = resolvedArchived,
             isUnread = effectiveUnread,
+            isCloud = resolvedIsCloud,
+            originInstanceUuid = resolvedOriginUuid,
+            originHostName = resolvedOriginHostName,
             lastUserViewTimeEpochMs = latestViewed,
             pendingInteractionTitle = incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle,
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || incoming.hasAuthoritativeAnnotations,
@@ -1504,6 +1559,7 @@ public class ConversationSyncStore(
                     hostName = resolvedHost,
                     activeBranch = ws.activeBranch,
                     worktrees = ws.worktrees,
+                    localProjectId = if (!isCloud) ws.localProjectId else null,
                     originInstanceUuid = resolvedUuid,
                 )
             }
@@ -1568,6 +1624,7 @@ public class ConversationSyncStore(
                             hostName = resolvedHost,
                             activeBranch = effectiveBranch,
                             cloudProjectId = if (isNoProj) null else cleanedCloudProjId,
+                            localProjectId = if (isNoProj || s.isCloud) null else s.localProjectId,
                             originInstanceUuid = resolvedUuid,
                         )
                     }
@@ -1575,12 +1632,20 @@ public class ConversationSyncStore(
                     id
                 }
 
+            if (!isNoProj && !s.isCloud && !s.localProjectId.isNullOrBlank()) {
+                val existingProj = byId[matchedProjectId]
+                if (existingProj != null && existingProj.localProjectId.isNullOrBlank()) {
+                    byId[matchedProjectId] = existingProj.copy(localProjectId = s.localProjectId)
+                }
+            }
+
             val cleanedSummaryUri = if (isNoProj && AntigravityCloudDetector.isGenericContainerUri(s.workspaceUri)) "" else s.workspaceUri
             s.copy(
                 projectSlug = matchedProjectId,
                 workspaceUri = cleanedSummaryUri,
                 branchName = effectiveBranch,
                 cloudProjectId = if (isNoProj) null else cleanedCloudProjId,
+                localProjectId = if (isNoProj || s.isCloud) null else s.localProjectId,
             )
         }
         val (unassignedProjects, namedProjects) = byId.values.partition { it.isNoProject }

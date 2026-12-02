@@ -20,9 +20,11 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var workspaceUri: String?
     public var isCloud: Bool?
     public var cloudProjectId: String?
+    public var localProjectId: String?
     public var permissionPresetRaw: String?
     public var instanceUuidOverride: String?
     public var isOptimisticDraft: Bool
+    public var deliveryStrategy: MessageDeliveryStrategy
 
     public init(
         id: UUID = UUID(),
@@ -34,9 +36,11 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         workspaceUri: String? = nil,
         isCloud: Bool? = nil,
         cloudProjectId: String? = nil,
+        localProjectId: String? = nil,
         permissionPresetRaw: String? = nil,
         instanceUuidOverride: String? = nil,
-        isOptimisticDraft: Bool = false
+        isOptimisticDraft: Bool = false,
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified
     ) {
         self.id = id
         self.cascadeId = cascadeId
@@ -47,15 +51,17 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.workspaceUri = workspaceUri
         self.isCloud = isCloud
         self.cloudProjectId = cloudProjectId
+        self.localProjectId = localProjectId
         self.permissionPresetRaw = permissionPresetRaw
         self.instanceUuidOverride = instanceUuidOverride
         self.isOptimisticDraft = isOptimisticDraft
+        self.deliveryStrategy = deliveryStrategy
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, cascadeId, kind, messageText, createdAt
-        case attachments, workspaceUri, isCloud, cloudProjectId
-        case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft
+        case attachments, workspaceUri, isCloud, cloudProjectId, localProjectId
+        case permissionPresetRaw, instanceUuidOverride, isOptimisticDraft, deliveryStrategy
     }
 
     public init(from decoder: Decoder) throws {
@@ -69,9 +75,11 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
         self.workspaceUri = try c.decodeIfPresent(String.self, forKey: .workspaceUri)
         self.isCloud = try c.decodeIfPresent(Bool.self, forKey: .isCloud)
         self.cloudProjectId = try c.decodeIfPresent(String.self, forKey: .cloudProjectId)
+        self.localProjectId = try c.decodeIfPresent(String.self, forKey: .localProjectId)
         self.permissionPresetRaw = try c.decodeIfPresent(String.self, forKey: .permissionPresetRaw)
         self.instanceUuidOverride = try c.decodeIfPresent(String.self, forKey: .instanceUuidOverride)
         self.isOptimisticDraft = try c.decodeIfPresent(Bool.self, forKey: .isOptimisticDraft) ?? false
+        self.deliveryStrategy = try c.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .deliveryStrategy) ?? .unspecified
     }
 }
 
@@ -338,8 +346,9 @@ public actor LocalProjectionStore {
               let decoded = try? JSONDecoder().decode([CascadeStep].self, from: data) else {
             return []
         }
-        cachedStepsByCascade[cascadeId] = decoded
-        return decoded
+        let sanitized = decoded.map { $0.sanitizingLegacyCorruptedMcpStep() }
+        cachedStepsByCascade[cascadeId] = sanitized
+        return sanitized
     }
 
     public func saveProjectedSteps(_ steps: [CascadeStep], for cascadeId: String) {
