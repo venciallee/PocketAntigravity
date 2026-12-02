@@ -2128,6 +2128,12 @@ extension AntigravitySessionStore {
                 let effectiveBranch = isNoProj ? "" : (matchedLocalWs?.activeBranch ?? firstLocal.branchName)
                 let resolvedLocalHost = groupOriginHost ?? matchedLocalWs?.originHostName ?? hostName
                 let resolvedOriginUuid = groupOriginUuid ?? matchedLocalWs?.originInstanceUuid
+                let resolvedLocalProjId: String? = (isNoProj || isWsCloudOnly)
+                    ? nil
+                    : (groupIndices.compactMap { summaries[$0].localProjectId }.first(where: { !$0.isEmpty })
+                        ?? matchedLocalWs?.localProjectId
+                        ?? existingById[projectId]?.localProjectId
+                        ?? existingById[canonicalName]?.localProjectId)
                 let pathDisplay = isNoProj
                     ? "Unassigned · \(resolvedLocalHost)"
                     : effectiveUri.replacingOccurrences(of: "file://", with: "")
@@ -2144,6 +2150,7 @@ extension AntigravitySessionStore {
                             activeBranch: effectiveBranch,
                             worktrees: isNoProj ? [] : (matchedLocalWs?.worktrees.isEmpty == false ? matchedLocalWs!.worktrees : [effectiveBranch]),
                             isExpandedInHome: expandedById[projectId] ?? expandedById[canonicalName] ?? true,
+                            localProjectId: resolvedLocalProjId,
                             originInstanceUuid: resolvedOriginUuid
                         )
                     )
@@ -2257,7 +2264,7 @@ extension AntigravitySessionStore {
                 continue
             }
             let isCloud = ws.isCloud || AntigravityCloudDetector.isCloudWorkspaceURI(ws.workspaceUri)
-            if reconciled.contains(where: { existing in
+            if let existingIdx = reconciled.firstIndex(where: { existing in
                 guard !existing.workspaceUri.isEmpty,
                       existing.workspaceUri.caseInsensitiveCompare(ws.workspaceUri) == .orderedSame,
                       (existing.runtime == .cloud) == isCloud else {
@@ -2274,6 +2281,10 @@ extension AntigravitySessionStore {
                 }
                 return true
             }) {
+                if !isCloud && (reconciled[existingIdx].localProjectId ?? "").isEmpty,
+                   let wsLocalId = ws.localProjectId, !wsLocalId.isEmpty {
+                    reconciled[existingIdx].localProjectId = wsLocalId
+                }
                 continue
             }
             let targetId: String
@@ -2309,6 +2320,7 @@ extension AntigravitySessionStore {
                     activeBranch: ws.activeBranch,
                     worktrees: ws.worktrees.isEmpty ? [ws.activeBranch] : ws.worktrees,
                     isExpandedInHome: expandedById[targetId] ?? expandedById[slug] ?? true,
+                    localProjectId: isCloud ? nil : (ws.localProjectId ?? existingById[targetId]?.localProjectId ?? existingById[slug]?.localProjectId),
                     originInstanceUuid: ws.originInstanceUuid
                 )
             )

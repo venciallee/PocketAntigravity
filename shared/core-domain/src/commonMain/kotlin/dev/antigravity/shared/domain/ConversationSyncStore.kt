@@ -1452,6 +1452,7 @@ public class ConversationSyncStore(
                     hostName = resolvedHost,
                     activeBranch = ws.activeBranch,
                     worktrees = ws.worktrees,
+                    localProjectId = if (!isCloud) ws.localProjectId else null,
                     originInstanceUuid = resolvedUuid,
                 )
             }
@@ -1516,6 +1517,7 @@ public class ConversationSyncStore(
                             hostName = resolvedHost,
                             activeBranch = effectiveBranch,
                             cloudProjectId = if (isNoProj) null else cleanedCloudProjId,
+                            localProjectId = if (isNoProj || s.isCloud) null else s.localProjectId,
                             originInstanceUuid = resolvedUuid,
                         )
                     }
@@ -1523,12 +1525,20 @@ public class ConversationSyncStore(
                     id
                 }
 
+            if (!isNoProj && !s.isCloud && !s.localProjectId.isNullOrBlank()) {
+                val existingProj = byId[matchedProjectId]
+                if (existingProj != null && existingProj.localProjectId.isNullOrBlank()) {
+                    byId[matchedProjectId] = existingProj.copy(localProjectId = s.localProjectId)
+                }
+            }
+
             val cleanedSummaryUri = if (isNoProj && AntigravityCloudDetector.isGenericContainerUri(s.workspaceUri)) "" else s.workspaceUri
             s.copy(
                 projectSlug = matchedProjectId,
                 workspaceUri = cleanedSummaryUri,
                 branchName = effectiveBranch,
                 cloudProjectId = if (isNoProj) null else cleanedCloudProjId,
+                localProjectId = if (isNoProj || s.isCloud) null else s.localProjectId,
             )
         }
         val (unassignedProjects, namedProjects) = byId.values.partition { it.isNoProject }

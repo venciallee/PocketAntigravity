@@ -51,6 +51,7 @@ public data class FailedSendRequest(
     public val agentPersona: String = "Default",
     public val isCloud: Boolean = false,
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val permissionPreset: AgentPermissionPreset? = null,
     public val instanceUuidOverride: String? = null,
     public val isOptimisticDraft: Boolean = false,
@@ -862,6 +863,7 @@ public class CascadeChatDomainStore(
         cloudProjectId: String? = null,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
+        localProjectId: String? = null,
     ): String {
         val cascadeId = client.startCascade(
             workspaceUri = workspaceUri,
@@ -870,6 +872,7 @@ public class CascadeChatDomainStore(
             cloudProjectId = cloudProjectId,
             isCloud = isCloud,
             instanceUuidOverride = instanceUuidOverride,
+            localProjectId = localProjectId,
         )
         _state.update { prev ->
             prev.copy(
@@ -893,6 +896,7 @@ public class CascadeChatDomainStore(
         agentPersona: String = "Default",
         isCloud: Boolean = false,
         cloudProjectId: String? = null,
+        localProjectId: String? = null,
         permissionPreset: AgentPermissionPreset? = null,
         instanceUuidOverride: String? = null,
         isDeviceNetworkReachable: Boolean = true,
@@ -956,6 +960,7 @@ public class CascadeChatDomainStore(
             attachments = attachments,
             isCloud = isCloud,
             cloudProjectId = cloudProjectId,
+            localProjectId = if (isCloud) null else localProjectId,
             permissionPreset = permissionPreset,
             instanceUuidOverride = instanceUuidOverride,
             isOptimisticDraft = isOptimisticDraft || targetCascadeId.isEmpty() ||
@@ -1003,6 +1008,7 @@ public class CascadeChatDomainStore(
                         cloudProjectId = cloudProjectId,
                         isCloud = isCloud,
                         instanceUuidOverride = instanceUuidOverride,
+                        localProjectId = if (isCloud) null else localProjectId,
                     )
                 }
                 if (createdId.isNotEmpty()) {
@@ -1093,6 +1099,7 @@ public class CascadeChatDomainStore(
                                 cloudProjectId = cloudProjectId,
                                 isCloud = isCloud,
                                 instanceUuidOverride = instanceUuidOverride,
+                                localProjectId = if (isCloud) null else localProjectId,
                             )
                         }
                         if (freshId.isNotEmpty()) {
@@ -1163,6 +1170,7 @@ public class CascadeChatDomainStore(
                     agentPersona = agentPersona,
                     isCloud = isCloud,
                     cloudProjectId = cloudProjectId,
+                    localProjectId = if (isCloud) null else localProjectId,
                     permissionPreset = permissionPreset,
                     instanceUuidOverride = instanceUuidOverride,
                     isOptimisticDraft = (isOptimisticDraft || isOptimisticLocalDraftId(targetCascadeId)) && !didAllocateServerCascade,
@@ -1231,6 +1239,7 @@ public class CascadeChatDomainStore(
             agentPersona = failed.agentPersona,
             isCloud = failed.isCloud,
             cloudProjectId = failed.cloudProjectId,
+            localProjectId = failed.localProjectId,
             permissionPreset = failed.permissionPreset,
             instanceUuidOverride = failed.instanceUuidOverride,
             isDeviceNetworkReachable = isDeviceNetworkReachable,
@@ -1380,6 +1389,7 @@ public class CascadeChatDomainStore(
                             cloudProjectId = entry.cloudProjectId,
                             isCloud = entry.isCloud,
                             instanceUuidOverride = entry.instanceUuidOverride,
+                            localProjectId = if (entry.isCloud) null else entry.localProjectId,
                         )
                     }
                     if (createdId.isNotEmpty() && createdId != targetCascadeId) {
@@ -1439,6 +1449,7 @@ public class CascadeChatDomainStore(
                         agentPersona = entry.agentPersona,
                         isCloud = entry.isCloud,
                         cloudProjectId = entry.cloudProjectId,
+                        localProjectId = entry.localProjectId,
                         permissionPreset = entry.permissionPreset,
                         instanceUuidOverride = entry.instanceUuidOverride,
                         isOptimisticDraft = needsStartCascade && !didStart,

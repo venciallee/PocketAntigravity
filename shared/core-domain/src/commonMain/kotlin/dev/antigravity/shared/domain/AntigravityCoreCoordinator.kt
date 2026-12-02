@@ -372,6 +372,7 @@ public class AntigravityCoreCoordinator(
         originInstanceUuid: String? = null,
         originHostName: String? = null,
         branchName: String? = null,
+        localProjectId: String? = null,
     ): String {
         val draftId = "cascade-new-${dev.antigravity.shared.protocol.currentTimeMillis()}"
         val activeHost = connectionStore.state.value.activeHost
@@ -418,6 +419,12 @@ public class AntigravityCoreCoordinator(
             cloudProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
                 ?: matchedProject?.cloudProjectId
         }
+        val resolvedLocalProjectId = if (isStandaloneDraft || resolvedIsCloud) {
+            null
+        } else {
+            localProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
+                ?: matchedProject?.localProjectId
+        }
         val resolvedOriginUuid = originInstanceUuid?.takeIf { it.isNotBlank() }
             ?: if (resolvedIsCloud) {
                 matchedProject?.takeIf { it.runtime == ProjectRuntimeTarget.CLOUD }?.originInstanceUuid
@@ -452,6 +459,7 @@ public class AntigravityCoreCoordinator(
                 statusSubtitle = "New conversation",
                 isCloud = resolvedIsCloud,
                 cloudProjectId = resolvedCloudProjectId,
+                localProjectId = resolvedLocalProjectId,
                 originInstanceUuid = resolvedOriginUuid,
                 originHostName = resolvedOriginHostName,
                 updatedAtEpochMs = dev.antigravity.shared.protocol.currentTimeMillis(),
@@ -2119,9 +2127,16 @@ public class AntigravityCoreCoordinator(
         cloudProjectId: String? = null,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
+        localProjectId: String? = null,
     ): String {
         val client = connectionStore.activeClient()
             ?: throw AntigravityRpcError.HttpError(503, "No active backend connection")
+        val resolvedLocalProjectId = if (isCloud || !cloudProjectId.isNullOrBlank()) {
+            null
+        } else {
+            localProjectId?.takeIf { it.isNotBlank() }
+                ?: resolveLocalProjectIdFromStores(workspaceUri = workspaceUri, instanceUuid = instanceUuidOverride)
+        }
         return chatStore.startConversation(
             client = client,
             workspaceUri = workspaceUri,
@@ -2130,7 +2145,37 @@ public class AntigravityCoreCoordinator(
             cloudProjectId = cloudProjectId,
             isCloud = isCloud,
             instanceUuidOverride = instanceUuidOverride,
+            localProjectId = resolvedLocalProjectId,
         )
+    }
+
+    private fun resolveLocalProjectIdFromStores(
+        cascadeId: String = "",
+        workspaceUri: String = "",
+        instanceUuid: String? = null,
+    ): String? {
+        if (cascadeId.isNotBlank()) {
+            val sumMatch = conversationSyncStore.state.value.summaries.firstOrNull {
+                !it.isCloud &&
+                    (it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId))
+            }?.localProjectId?.takeIf { it.isNotBlank() }
+            if (sumMatch != null) return sumMatch
+        }
+        val cleanUri = workspaceUri.trim().trimEnd('/').lowercase()
+        if (cleanUri.isEmpty()) return null
+        val allProjects = workspaceStore.state.value.projects + conversationSyncStore.state.value.projects
+        return allProjects.firstOrNull { proj ->
+            proj.runtime != ProjectRuntimeTarget.CLOUD &&
+                !proj.localProjectId.isNullOrBlank() &&
+                proj.workspaceUri.trim().trimEnd('/').equals(cleanUri, ignoreCase = true) &&
+                (instanceUuid.isNullOrBlank() || proj.originInstanceUuid.isNullOrBlank() || proj.originInstanceUuid == instanceUuid)
+        }?.localProjectId
+            ?: conversationSyncStore.state.value.summaries.firstOrNull { s ->
+                !s.isCloud &&
+                    !s.localProjectId.isNullOrBlank() &&
+                    s.workspaceUri.trim().trimEnd('/').equals(cleanUri, ignoreCase = true) &&
+                    (instanceUuid.isNullOrBlank() || s.originInstanceUuid.isNullOrBlank() || s.originInstanceUuid == instanceUuid)
+            }?.localProjectId
     }
 
     public fun isHostOnlineForSummary(summary: CascadeSummary?): Boolean {
@@ -2269,10 +2314,21 @@ public class AntigravityCoreCoordinator(
         permissionPreset: AgentPermissionPreset? = null,
         instanceUuidOverride: String? = null,
         isOptimisticDraft: Boolean = false,
+        localProjectId: String? = null,
         deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
         preserveDraftInput: Boolean = false,
     ): SendMessageOutcome {
         val effectiveIsCloud = isCloud || !cloudProjectId.isNullOrBlank()
+        val effectiveLocalProjectId = if (effectiveIsCloud) {
+            null
+        } else {
+            localProjectId?.takeIf { it.isNotBlank() }
+                ?: resolveLocalProjectIdFromStores(
+                    cascadeId = cascadeId,
+                    workspaceUri = workspaceUri,
+                    instanceUuid = instanceUuidOverride,
+                )
+        }
         if (cascadeId.isNotBlank()) {
             if (effectiveIsCloud) {
                 knownCloudCascadeIds.update { it + cascadeId }
@@ -2297,6 +2353,7 @@ public class AntigravityCoreCoordinator(
             agentPersona = agentPersona,
             isCloud = effectiveIsCloud,
             cloudProjectId = cloudProjectId,
+            localProjectId = effectiveLocalProjectId,
             permissionPreset = permissionPreset,
             instanceUuidOverride = instanceUuidOverride,
             isDeviceNetworkReachable = isReachable,
@@ -2522,6 +2579,7 @@ public class AntigravityCoreCoordinator(
         val resolvedCloud = isCloud || (summary != null && isSummaryCloud(summary)) || effectiveCid in knownCloudCascadeIds.value
         val resolvedWorkspace = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() }
         val resolvedCloudProjectId = cloudProjectId ?: summary?.cloudProjectId
+        val resolvedLocalProjectId = if (resolvedCloud) null else summary?.localProjectId
         val resolvedInstanceUuid = instanceUuidOverride ?: summary?.originInstanceUuid
         val preservedDraft = chatStore.state.value.draftInputText
         return try {
@@ -2539,6 +2597,7 @@ public class AntigravityCoreCoordinator(
                 permissionPreset = permissionPreset,
                 instanceUuidOverride = resolvedInstanceUuid,
                 isOptimisticDraft = false,
+                localProjectId = resolvedLocalProjectId,
             )
         } finally {
             if (preservedDraft.isNotEmpty() && chatStore.state.value.draftInputText.isEmpty()) {

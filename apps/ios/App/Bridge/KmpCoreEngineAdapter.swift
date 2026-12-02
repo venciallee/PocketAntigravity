@@ -253,6 +253,26 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         isCloud: Bool,
         instanceUuidOverride: String?
     ) async throws -> String {
+        try await startConversation(
+            workspaceUri: workspaceUri,
+            initialPrompt: initialPrompt,
+            modelId: modelId,
+            cloudProjectId: cloudProjectId,
+            isCloud: isCloud,
+            instanceUuidOverride: instanceUuidOverride,
+            localProjectId: nil
+        )
+    }
+
+    public func startConversation(
+        workspaceUri: String,
+        initialPrompt: String,
+        modelId: String,
+        cloudProjectId: String?,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        localProjectId: String?
+    ) async throws -> String {
         do {
             return try await coordinator.startConversation(
                 workspaceUri: workspaceUri,
@@ -260,7 +280,8 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 modelId: modelId,
                 cloudProjectId: cloudProjectId,
                 isCloud: isCloud,
-                instanceUuidOverride: instanceUuidOverride
+                instanceUuidOverride: instanceUuidOverride,
+                localProjectId: localProjectId
             )
         } catch {
             throw KmpModelConverters.mapKmpError(error)
@@ -296,6 +317,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
             permissionPreset: permissionPreset,
             instanceUuidOverride: instanceUuidOverride,
             isOptimisticDraft: isOptimisticDraft,
+            localProjectId: nil,
             deliveryStrategy: .unspecified
         )
     }
@@ -314,6 +336,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         permissionPreset: AntigravityData.AgentPermissionPreset?,
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool,
+        localProjectId: String?,
         deliveryStrategy: AntigravityData.MessageDeliveryStrategy
     ) async throws -> AntigravityData.KmpSendMessageResult {
         do {
@@ -337,6 +360,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 permissionPreset: kmpPreset,
                 instanceUuidOverride: instanceUuidOverride,
                 isOptimisticDraft: isOptimisticDraft,
+                localProjectId: localProjectId,
                 deliveryStrategy: kmpDelivery,
                 preserveDraftInput: false
             )

@@ -270,6 +270,7 @@ extension AntigravitySessionStore {
         let currentProj = projects.first(where: { $0.id == (currentSummary?.projectSlug ?? selectedProjectId) })
         let summaryIsCloud = currentSummary.map { isSummaryCloudRuntime($0) } ?? (currentProj?.runtime == .cloud)
         let summaryCloudProjId = currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
+        let summaryLocalProjId = summaryIsCloud ? nil : (currentSummary?.localProjectId ?? currentProj?.localProjectId)
         let summaryOriginUuid = currentSummary?.originInstanceUuid ?? currentProj?.originInstanceUuid
 
         if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
@@ -346,6 +347,7 @@ extension AntigravitySessionStore {
             workspaceUri: workspaceUri,
             isCloud: summaryIsCloud,
             cloudProjectId: summaryCloudProjId,
+            localProjectId: summaryLocalProjId,
             permissionPresetRaw: effectivePreset.rawValue,
             instanceUuidOverride: summaryOriginUuid,
             isOptimisticDraft: isOptimisticCid,
@@ -376,11 +378,9 @@ extension AntigravitySessionStore {
             }
 
             var targetCascadeId = cid
-            if !skipUpgradeWait && targetCascadeId.hasPrefix("cas-") {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                if let upgraded = self?.activeCascadeId, !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
-                    targetCascadeId = upgraded
-                }
+            if !skipUpgradeWait && targetCascadeId.hasPrefix("cas-"),
+               let upgraded = self?.activeCascadeId, !upgraded.isEmpty, !upgraded.hasPrefix("cas-") {
+                targetCascadeId = upgraded
             }
 
             do {
@@ -401,6 +401,7 @@ extension AntigravitySessionStore {
                         permissionPreset: effectivePreset,
                         instanceUuidOverride: summaryOriginUuid,
                         isOptimisticDraft: isOptimistic,
+                        localProjectId: summaryLocalProjId,
                         deliveryStrategy: resolvedDeliveryStrategy
                     )
                     let resolvedId = outcome.resolvedCascadeId
@@ -500,7 +501,8 @@ extension AntigravitySessionStore {
                                 modelId: cfg.modelId,
                                 cloudProjectId: summaryCloudProjId,
                                 isCloud: summaryIsCloud,
-                                instanceUuidOverride: summaryOriginUuid
+                                instanceUuidOverride: summaryOriginUuid,
+                                localProjectId: summaryLocalProjId
                             )
                         }
                         if let self, !createdId.isEmpty && createdId != targetCascadeId {
@@ -587,7 +589,8 @@ extension AntigravitySessionStore {
                                         modelId: cfg.modelId,
                                         cloudProjectId: summaryCloudProjId,
                                         isCloud: summaryIsCloud,
-                                        instanceUuidOverride: summaryOriginUuid
+                                        instanceUuidOverride: summaryOriginUuid,
+                                        localProjectId: summaryLocalProjId
                                     )
                                 }
                                 if let self, !freshId.isEmpty && freshId != targetCascadeId {
@@ -922,6 +925,9 @@ extension AntigravitySessionStore {
                 ?? currentSummary.map { isSummaryCloudRuntime($0) }
                 ?? (currentProj?.runtime == .cloud)
             let summaryCloudProjId = entry.cloudProjectId ?? currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
+            let summaryLocalProjId = summaryIsCloud
+                ? nil
+                : (entry.localProjectId ?? currentSummary?.localProjectId ?? currentProj?.localProjectId)
             let summaryOriginUuid = entry.instanceUuidOverride ?? currentSummary?.originInstanceUuid ?? currentProj?.originInstanceUuid
             let workspaceUri = entry.workspaceUri ?? currentSummary?.workspaceUri ?? currentProj?.workspaceUri ?? selectedWorkspaceUri
             let replayPreset: AgentPermissionPreset = {
@@ -951,6 +957,7 @@ extension AntigravitySessionStore {
                         permissionPreset: replayPreset,
                         instanceUuidOverride: summaryOriginUuid,
                         isOptimisticDraft: isOptimistic,
+                        localProjectId: summaryLocalProjId,
                         deliveryStrategy: entry.deliveryStrategy
                     )
                     let resolvedId = outcome.resolvedCascadeId
@@ -1016,7 +1023,8 @@ extension AntigravitySessionStore {
                                 modelId: cfg.modelId,
                                 cloudProjectId: summaryCloudProjId,
                                 isCloud: summaryIsCloud,
-                                instanceUuidOverride: summaryOriginUuid
+                                instanceUuidOverride: summaryOriginUuid,
+                                localProjectId: summaryLocalProjId
                             )
                         }
                         if !createdId.isEmpty && createdId != targetCascadeId {
