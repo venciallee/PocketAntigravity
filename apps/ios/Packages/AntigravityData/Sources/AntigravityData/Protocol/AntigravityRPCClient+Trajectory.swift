@@ -5132,8 +5132,19 @@ extension AntigravityRPCClient {
         isModelAlias: Bool = false,
         isCloud: Bool = false,
         permissionPreset: AgentPermissionPreset? = nil,
-        instanceUuidOverride: String? = nil
+        instanceUuidOverride: String? = nil,
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
+        clientMessageId: String? = nil
     ) async throws {
+        let resolvedClientMessageId: String? = {
+            if let explicit = clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            if deliveryStrategy != .unspecified {
+                return "msg-\(UUID().uuidString.lowercased())"
+            }
+            return nil
+        }()
         var items: [JSONValue] = [.object(["text": .string(message)])]
         var mediaItems: [JSONValue] = []
         for chip in attachments {
@@ -5267,6 +5278,8 @@ extension AntigravityRPCClient {
                             attachments: attachments,
                             modelId: isModelAlias ? modelId : protoModel,
                             isModelAlias: isModelAlias,
+                            deliveryStrategy: deliveryStrategy.protoInt,
+                            clientMessageId: resolvedClientMessageId,
                             includeConfigOverrides: true
                         )
                         let bodyWithoutConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
@@ -5275,6 +5288,8 @@ extension AntigravityRPCClient {
                             attachments: attachments,
                             modelId: nil,
                             isModelAlias: false,
+                            deliveryStrategy: 0,
+                            clientMessageId: nil,
                             includeConfigOverrides: false
                         )
                         do {
@@ -5403,6 +5418,12 @@ extension AntigravityRPCClient {
         ]
         if !mediaItems.isEmpty {
             requestBody["media"] = .array(mediaItems)
+        }
+        if deliveryStrategy != .unspecified {
+            requestBody["deliveryStrategy"] = .string(deliveryStrategy.protoWireName)
+        }
+        if let resolvedClientMessageId, !resolvedClientMessageId.isEmpty {
+            requestBody["clientMessageId"] = .string(resolvedClientMessageId)
         }
 
         if channel != .cloudRelay {

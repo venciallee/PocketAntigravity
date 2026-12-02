@@ -124,7 +124,8 @@ public struct CascadeChatViewController: View {
     }
 
     /// Tracks only the tail of the conversation (last step index, streaming lengths, status, waiting gate,
-    /// active streaming flag, and final display item ID) so backfilling older pages at the top never triggers bogus scroll jumps.
+    /// active streaming flag, and final display item ID) so backfilling older pages at the top
+    /// never triggers bogus scroll jumps.
     private var streamingFollowSignature: Int {
         let lastStep = store.activeSteps.last
         let lastIdx = lastStep?.stepIndex ?? -1
@@ -133,14 +134,14 @@ public struct CascadeChatViewController: View {
         let statusRaw = lastStep?.status.rawValue ?? 0
         let waitingIdx = store.pendingWaitingStep?.stepIndex ?? -1
         let lastDisplayHash = store.displayItems.last?.id.hashValue ?? 0
-        let streamingFlag = store.isCascadeStreaming ? 1 : 0
+        let streamingBit = store.isCascadeStreaming ? 1 : 0
         return (lastIdx &* 1_000_003)
             &+ (proseLen &* 31)
             &+ (thoughtLen &* 7)
             &+ statusRaw
             &+ (waitingIdx &* 97)
             &+ (lastDisplayHash &* 13)
-            &+ (streamingFlag &* 257)
+            &+ (streamingBit &* 257)
     }
 
     private var isShowingHistoryLoadPill: Bool {
@@ -395,6 +396,22 @@ public struct CascadeChatViewController: View {
                         ) { isPinned in
                             store.isAutoScrollPinnedToBottom = isPinned
                         }
+                        .onScrollGeometryChange(for: Int.self) { geometry in
+                            Int(geometry.containerSize.height.rounded())
+                        } action: { oldHeight, newHeight in
+                            guard !isStaticESDDFixtureView,
+                                  oldHeight > 0,
+                                  newHeight > 0,
+                                  newHeight < oldHeight,
+                                  hasSettledInitialScroll,
+                                  !isUserScrolling,
+                                  store.isAutoScrollPinnedToBottom else { return }
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                            }
+                        }
                         .onAppear {
                             if isStaticESDDFixtureView {
                                 scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
@@ -460,8 +477,22 @@ public struct CascadeChatViewController: View {
                                 streamingFollowSettleTask = nil
                             }
                         }
+                        .onDisappear {
+                            streamingFollowSettleTask?.cancel()
+                            streamingFollowSettleTask = nil
+                        }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                             if wasStreaming && !nowStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .onChange(of: store.isLiveBackendConnected) { _, connected in
+                            if connected && !store.isCascadeStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .onAppear {
+                            if !store.isCascadeStreaming {
                                 store.flushNextQueuedMessageIfIdle()
                             }
                         }

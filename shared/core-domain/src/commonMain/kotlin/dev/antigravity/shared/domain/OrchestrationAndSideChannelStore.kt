@@ -326,6 +326,26 @@ public class OrchestrationAndSideChannelStore(
         return item
     }
 
+    public fun queuedMessagesFor(cascadeId: String): List<QueuedMessageItem> {
+        if (cascadeId.isBlank()) return emptyList()
+        return _state.value.queuedMessages.filter {
+            it.cascadeId.isEmpty() || it.cascadeId == cascadeId
+        }
+    }
+
+    public fun takeQueuedMessage(id: String): QueuedMessageItem? {
+        var popped: QueuedMessageItem? = null
+        _state.update { prev ->
+            val idx = prev.queuedMessages.indexOfFirst { it.id == id }
+            if (idx < 0) {
+                prev
+            } else {
+                popped = prev.queuedMessages[idx]
+                prev.copy(queuedMessages = prev.queuedMessages.filterIndexed { i, _ -> i != idx })
+            }
+        }
+        return popped
+    }
     public fun dequeueNextFollowUp(cascadeId: String): QueuedMessageItem? {
         var popped: QueuedMessageItem? = null
         _state.update { prev ->

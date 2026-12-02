@@ -421,4 +421,118 @@ class CoreProtocolParityTest {
             (turboCmdCfg?.get("autoExecutionPolicy") as? kotlinx.serialization.json.JsonPrimitive)?.content,
         )
     }
+
+    @Test
+    fun testUpstreamField133NestedSubmessageDecodesCleanBrowserStepWithoutMcpWireCorruption() {
+        fun protoTag(field: Int, wire: Int): ByteArray =
+            ProtobufStepCodec.encodeVarint(((field.toULong() shl 3) or wire.toULong()))
+
+        fun encodeString(field: Int, value: String): ByteArray {
+            val payload = value.encodeToByteArray()
+            return protoTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+        }
+
+        fun encodeMsg(field: Int, payload: ByteArray): ByteArray =
+            protoTag(field, 2) + ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
+
+        fun encodeVarint(field: Int, value: Int): ByteArray =
+            protoTag(field, 0) + ProtobufStepCodec.encodeVarint(value.toULong())
+
+        // Exact upstream field 133 binary wire layout observed on iPhone screenshot:
+        // field 133 -> field 2 (nested submessage) -> { field 1: { 1: "execute_url", 2: "github.com" }, 5: "execute_url", 6: "github.com" }
+        val permKey = encodeString(1, "execute_url") + encodeString(2, "github.com")
+        val field2Submessage = encodeMsg(1, permKey) +
+            encodeString(5, "execute_url") +
+            encodeString(6, "github.com")
+        val field133Payload = encodeVarint(1, 1) + encodeMsg(2, field2Submessage)
+
+        val browserStepBytes = encodeVarint(1, 120) +
+            encodeVarint(4, 3) + // DONE
+            encodeMsg(133, field133Payload)
+
+        // Non-browser upstream field 133 submessage must also never fabricate fake `mcp · ... {}`
+        val nonBrowserInner = encodeString(1, "write_file") + encodeString(2, "/etc/hosts")
+        val nonBrowserStepBytes = encodeVarint(1, 133) +
+            encodeVarint(4, 3) +
+            encodeMsg(133, encodeMsg(2, nonBrowserInner))
+
+        // Valid synthetic v2.33 MCP tool call on field 133 still decodes as MCP_TOOL_CALL
+        val validMcpPayload = encodeString(1, "github") +
+            encodeString(2, "create_pull_request") +
+            encodeString(3, """{"title":"fix"}""") +
+            encodeString(5, "GitHub")
+        val validMcpStepBytes = encodeVarint(4, 3) + encodeMsg(133, validMcpPayload)
+
+        // Upstream field 130 nested submessage without string subagentId+role must not fabricate fake SubagentPayload
+        val nonSubagent130Bytes = encodeVarint(1, 130) +
+            encodeVarint(4, 3) +
+            encodeMsg(130, encodeMsg(2, encodeString(1, "audit_check")))
+
+        val response = encodeMsg(1, browserStepBytes) +
+            encodeMsg(1, nonBrowserStepBytes) +
+            encodeMsg(1, validMcpStepBytes) +
+            encodeMsg(1, nonSubagent130Bytes)
+
+        val decoded = ProtobufStepCodec.decodeStepsResponse(response, cascadeId = "cas-field133")
+        assertEquals(4, decoded.size)
+
+        // Step 0: Browser execute_url step decoded cleanly — never misclassified as MCP with raw wire bytes
+        assertEquals(CortexStepType.BROWSER_SUBAGENT, decoded[0].type)
+        assertNull(decoded[0].mcpToolCall)
+        assertEquals("execute_url · github.com", decoded[0].plannerResponse?.response)
+        assertFalse(decoded[0].plannerResponse?.response.orEmpty().contains("*execute_url2"))
+
+        // Step 1: Non-browser field 133 falls back cleanly without fake MCP card
+        assertEquals(CortexStepType.UNSPECIFIED, decoded[1].type)
+        assertNull(decoded[1].mcpToolCall)
+        assertEquals("STEP_TYPE_133", decoded[1].rawTypeName)
+        assertEquals("write_file · /etc/hosts", decoded[1].fallbackSummary)
+
+        // Step 2: Genuine v2.33 MCP tool call keeps working
+        assertEquals(CortexStepType.MCP_TOOL_CALL, decoded[2].type)
+        assertEquals("github", decoded[2].mcpToolCall?.serverName)
+        assertEquals("create_pull_request", decoded[2].mcpToolCall?.toolName)
+        assertEquals("GitHub", decoded[2].mcpToolCall?.pluginName)
+
+        // Step 3: Non-subagent field 130 does not fabricate a synthetic SubagentPayload
+        assertEquals(CortexStepType.UNSPECIFIED, decoded[3].type)
+        assertNull(decoded[3].subagent)
+        assertEquals("audit_check", decoded[3].fallbackSummary)
+
+        // Legacy disk-cached corrupted MCP step self-heals immediately via sanitizingLegacyCorruptedMcpStep + buildDisplayItems
+        val legacyCorrupted = CascadeStep(
+            cascadeId = "cas-field133",
+            stepIndex = 9,
+            type = CortexStepType.MCP_TOOL_CALL,
+            status = CortexStepStatus.DONE,
+            mcpToolCall = dev.antigravity.shared.model.McpToolCallPayload(
+                serverName = "mcp",
+                toolName = field2Submessage.decodeToString(),
+                argumentsPreview = "{}",
+            ),
+        )
+        val healed = legacyCorrupted.sanitizingLegacyCorruptedMcpStep()
+        assertEquals(CortexStepType.BROWSER_SUBAGENT, healed.type)
+        assertNull(healed.mcpToolCall)
+        assertEquals("execute_url · github.com", healed.plannerResponse?.response)
+
+        val displayItems = dev.antigravity.shared.model.CascadeDisplayItem.buildDisplayItems(listOf(legacyCorrupted))
+        assertEquals(1, displayItems.size)
+        val single = displayItems.first() as dev.antigravity.shared.model.CascadeDisplayItem.Single
+        assertEquals(CortexStepType.BROWSER_SUBAGENT, single.step.type)
+        assertEquals("execute_url · github.com", single.step.plannerResponse?.response)
+
+        // JSON decoder parity for browserSubagent & executeUrl steps
+        val executeUrlJson = kotlinx.serialization.json.buildJsonObject {
+            put("type", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_TYPE_EXECUTE_URL"))
+            put("status", kotlinx.serialization.json.JsonPrimitive("CORTEX_STEP_STATUS_DONE"))
+            put("executeUrl", kotlinx.serialization.json.buildJsonObject {
+                put("domain", kotlinx.serialization.json.JsonPrimitive("github.com"))
+            })
+        }
+        val decodedJson = JsonStepAndSummaryDecoder.decodeJsonStep(executeUrlJson, "cas-field133", 10)
+        assertNotNull(decodedJson)
+        assertEquals(CortexStepType.BROWSER_SUBAGENT, decodedJson.type)
+        assertEquals("execute_url · github.com", decodedJson.plannerResponse?.response)
+    }
 }

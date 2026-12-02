@@ -21,8 +21,10 @@ import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.LiveProgressAgentSummary
 import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
+import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
+import dev.antigravity.shared.model.QueuedMessageItem
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.ThinkingEffortLevel
@@ -2221,6 +2223,37 @@ public class AntigravityCoreCoordinator(
         return connectionStore.activeClient()
     }
 
+    /**
+     * `true` when [cascadeId] is actively streaming model/tool execution (and NOT paused at a waiting
+     * approval/question gate), so mid-turn Steer vs Queue composer controls should be shown.
+     */
+    public fun isMidTurnStreamingForComposer(cascadeId: String): Boolean {
+        if (!isCascadeActivelyStreaming(cascadeId)) return false
+        val steps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
+        return steps.none { it.isWaitingForUser }
+    }
+
+    public fun enqueueFollowUpMessage(
+        cascadeId: String,
+        text: String,
+        attachments: List<ComposerAttachmentChip> = emptyList(),
+    ): QueuedMessageItem? {
+        val effectiveCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        return orchestrationStore.enqueueFollowUp(
+            text = text,
+            attachments = attachments,
+            cascadeId = effectiveCid,
+        )
+    }
+
+    public fun updateQueuedMessage(id: String, newText: String) {
+        orchestrationStore.updateQueuedMessage(id = id, newText = newText)
+    }
+
+    public fun removeQueuedMessage(id: String) {
+        orchestrationStore.removeQueuedMessage(id = id)
+    }
+
     @Throws(Throwable::class)
     public suspend fun sendMessage(
         cascadeId: String,
@@ -2236,6 +2269,8 @@ public class AntigravityCoreCoordinator(
         permissionPreset: AgentPermissionPreset? = null,
         instanceUuidOverride: String? = null,
         isOptimisticDraft: Boolean = false,
+        deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+        preserveDraftInput: Boolean = false,
     ): SendMessageOutcome {
         val effectiveIsCloud = isCloud || !cloudProjectId.isNullOrBlank()
         if (cascadeId.isNotBlank()) {
@@ -2268,6 +2303,8 @@ public class AntigravityCoreCoordinator(
             isOptimisticDraft = isOptimisticDraft,
             isVerificationMode = isVerificationMode,
             isModelAlias = resolvedIsAlias,
+            deliveryStrategy = deliveryStrategy,
+            preserveDraftInput = preserveDraftInput,
             onInFlightSendReadyForStream = { readyCid ->
                 optimisticSendActiveUntilMsByCascadeId.update { it + (readyCid to (currentTimeMillis() + 60_000L)) }
                 conversationSyncStore.protectSummaryTemporarily(readyCid)
@@ -2281,6 +2318,147 @@ public class AntigravityCoreCoordinator(
             instanceUuidOverride = instanceUuidOverride,
         )
         return outcome
+    }
+
+    /**
+     * Mid-turn Steer (`MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION`): dispatches the user's message
+     * immediately so the backend injects it before the next model invocation without hard-killing
+     * the currently running tool call.
+     */
+    @Throws(Throwable::class)
+    public suspend fun steerMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String = "",
+        attachments: List<ComposerAttachmentChip> = emptyList(),
+        modelId: String = settingsStore.state.value.selectedModelId,
+        effort: ThinkingEffortLevel = settingsStore.state.value.selectedEffort,
+        mode: CascadeExecutionMode = settingsStore.state.value.selectedMode,
+        agentPersona: String = settingsStore.state.value.selectedAgentPersona,
+        isCloud: Boolean = false,
+        cloudProjectId: String? = null,
+        permissionPreset: AgentPermissionPreset? = null,
+        instanceUuidOverride: String? = null,
+        preserveDraftInput: Boolean = false,
+    ): SendMessageOutcome = sendMessage(
+        cascadeId = cascadeId,
+        message = message,
+        workspaceUri = workspaceUri,
+        attachments = attachments,
+        modelId = modelId,
+        effort = effort,
+        mode = mode,
+        agentPersona = agentPersona,
+        isCloud = isCloud,
+        cloudProjectId = cloudProjectId,
+        permissionPreset = permissionPreset,
+        instanceUuidOverride = instanceUuidOverride,
+        isOptimisticDraft = false,
+        deliveryStrategy = MessageDeliveryStrategy.NEXT_INVOCATION,
+        preserveDraftInput = preserveDraftInput,
+    )
+
+    /**
+     * Promotes a queued follow-up item out of the local queue and immediately dispatches it:
+     * uses `MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION` (Steer) if the conversation is currently
+     * streaming, or standard immediate delivery if the conversation is already idle.
+     * Always preserves any in-progress text in the composer draft.
+     */
+    @Throws(Throwable::class)
+    public suspend fun steerQueuedMessage(
+        queuedId: String,
+        cascadeId: String = chatStore.state.value.activeCascadeId,
+        workspaceUri: String = "",
+        modelId: String = settingsStore.state.value.selectedModelId,
+        effort: ThinkingEffortLevel = settingsStore.state.value.selectedEffort,
+        mode: CascadeExecutionMode = settingsStore.state.value.selectedMode,
+        agentPersona: String = settingsStore.state.value.selectedAgentPersona,
+        isCloud: Boolean? = null,
+        cloudProjectId: String? = null,
+        permissionPreset: AgentPermissionPreset? = null,
+        instanceUuidOverride: String? = null,
+    ): SendMessageOutcome? {
+        val queued = orchestrationStore.takeQueuedMessage(queuedId) ?: return null
+        val targetCid = queued.cascadeId.ifBlank { cascadeId.ifBlank { chatStore.state.value.activeCascadeId } }
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+        }
+        val resolvedCloud = isCloud ?: isSummaryCloudRuntime(targetCid, summary)
+        val strategy = if (isCascadeActivelyStreaming(targetCid)) {
+            MessageDeliveryStrategy.NEXT_INVOCATION
+        } else {
+            MessageDeliveryStrategy.UNSPECIFIED
+        }
+        return sendMessage(
+            cascadeId = targetCid,
+            message = queued.text,
+            workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
+            attachments = queued.attachments,
+            modelId = modelId,
+            effort = effort,
+            mode = mode,
+            agentPersona = agentPersona,
+            isCloud = resolvedCloud,
+            cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
+            permissionPreset = permissionPreset ?: settingsStore.state.value.permissionPresetFor(isRemote = resolvedCloud),
+            instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
+            isOptimisticDraft = false,
+            deliveryStrategy = strategy,
+            preserveDraftInput = true,
+        )
+    }
+
+    /**
+     * Automatically flushes the next queued follow-up for [cascadeId] once the turn becomes idle
+     * and the target host is online, without disturbing any in-progress draft in the composer.
+     */
+    @Throws(Throwable::class)
+    public suspend fun flushNextQueuedMessageIfIdle(
+        cascadeId: String = chatStore.state.value.activeCascadeId,
+        workspaceUri: String = "",
+        modelId: String = settingsStore.state.value.selectedModelId,
+        effort: ThinkingEffortLevel = settingsStore.state.value.selectedEffort,
+        mode: CascadeExecutionMode = settingsStore.state.value.selectedMode,
+        agentPersona: String = settingsStore.state.value.selectedAgentPersona,
+        isCloud: Boolean? = null,
+        cloudProjectId: String? = null,
+        permissionPreset: AgentPermissionPreset? = null,
+        instanceUuidOverride: String? = null,
+    ): SendMessageOutcome? {
+        val targetCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        if (targetCid.isBlank() || isCascadeActivelyStreaming(targetCid)) return null
+        val connState = connectionStore.state.value
+        if (!connState.isDeviceNetworkReachable) return null
+        val summary = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == targetCid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, targetCid)
+        }
+        val resolvedCloud = isCloud ?: isSummaryCloudRuntime(targetCid, summary)
+        if (!isVerificationMode && connState.hasPairedBackend) {
+            val hostOnline = if (resolvedCloud) {
+                connState.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+            } else {
+                isHostOnlineForSummary(summary)
+            }
+            if (!hostOnline) return null
+        }
+        val next = orchestrationStore.dequeueNextFollowUp(targetCid) ?: return null
+        return sendMessage(
+            cascadeId = targetCid,
+            message = next.text,
+            workspaceUri = workspaceUri.ifBlank { summary?.workspaceUri.orEmpty() },
+            attachments = next.attachments,
+            modelId = modelId,
+            effort = effort,
+            mode = mode,
+            agentPersona = agentPersona,
+            isCloud = resolvedCloud,
+            cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
+            permissionPreset = permissionPreset ?: settingsStore.state.value.permissionPresetFor(isRemote = resolvedCloud),
+            instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
+            isOptimisticDraft = false,
+            deliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+            preserveDraftInput = true,
+        )
     }
 
     @Throws(Throwable::class)
