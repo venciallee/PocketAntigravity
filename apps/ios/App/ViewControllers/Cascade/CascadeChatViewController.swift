@@ -998,7 +998,7 @@ public struct CascadeChatViewController: View {
 
     private func draftTargetSelectorBar(draft: PendingDraftConversation) -> some View {
         let isNoProj = AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
-        let localizedNoProject = AntigravityCloudDetector.noProjectDisplayName
+        let localizedNoProject = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
         let currentLabel = isNoProj
             ? localizedNoProject
             : (activeProjectWorkspace?.name ?? AntigravityCloudDetector.stripProjectScopePrefix(draft.projectSlug))
@@ -1082,7 +1082,7 @@ public struct CascadeChatViewController: View {
         let strippedProjectLabel = AntigravityCloudDetector.stripProjectScopePrefix(rawProjectLabel)
         let isNoProjChat = (activePendingDraft != nil || isLiveOrPaired)
             && ((activeProjectWorkspace?.isNoProject == true) || AntigravityCloudDetector.isNoProjectSlug(strippedProjectLabel))
-        let projectLabel = isNoProjChat ? AntigravityCloudDetector.noProjectDisplayName : strippedProjectLabel
+        let projectLabel = isNoProjChat ? lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近") : strippedProjectLabel
         let branchLabel: String = {
             if isNoProjChat { return "" }
             return store.activeSummary?.branchName ?? activeProjectWorkspace?.activeBranch ?? "main"

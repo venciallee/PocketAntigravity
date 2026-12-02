@@ -392,34 +392,34 @@ public class AntigravityCoreCoordinator(
                 ?: allProjects.firstOrNull()?.id
                 ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         }
-        val isStandaloneDraft = (matchedProject?.isNoProject == true) ||
+        val isUnassigned = (matchedProject?.isNoProject == true) ||
             (matchedProject == null && AntigravityCloudDetector.isNoProjectSlug(rawResolvedProject))
-        val resolvedProject = when {
-            matchedProject != null -> matchedProject.id
-            isStandaloneDraft && rawResolvedProject.lowercase().startsWith("cloud:") ->
+        val canonicalProject = when {
+            isUnassigned && rawResolvedProject.lowercase().startsWith("cloud:") ->
                 "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
-            isStandaloneDraft -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+            isUnassigned -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+            matchedProject != null -> matchedProject.id
             else -> rawResolvedProject
         }
-        val resolvedWorkspace = if (isStandaloneDraft) {
+        val resolvedWorkspace = if (isUnassigned) {
             ""
         } else {
             trimmedWorkspace.ifBlank {
                 matchedProject?.workspaceUri
-                    ?: allProjects.firstOrNull { it.id == resolvedProject }?.workspaceUri.orEmpty()
+                    ?: allProjects.firstOrNull { it.id == canonicalProject }?.workspaceUri.orEmpty()
             }
         }
         val resolvedIsCloud = isCloud
             ?: ((matchedProject?.runtime == ProjectRuntimeTarget.CLOUD)
                 || AntigravityCloudDetector.isCloudWorkspaceUri(resolvedWorkspace)
-                || resolvedProject.lowercase().startsWith("cloud:"))
-        val resolvedCloudProjectId = if (isStandaloneDraft) {
+                || canonicalProject.lowercase().startsWith("cloud:"))
+        val resolvedCloudProjectId = if (isUnassigned) {
             null
         } else {
-            cloudProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
-                ?: matchedProject?.cloudProjectId
+            AntigravityCloudDetector.nonSentinelCloudProjectId(cloudProjectId)
+                ?: AntigravityCloudDetector.nonSentinelCloudProjectId(matchedProject?.cloudProjectId)
         }
-        val resolvedLocalProjectId = if (isStandaloneDraft || resolvedIsCloud) {
+        val resolvedLocalProjectId = if (isUnassigned || resolvedIsCloud) {
             null
         } else {
             localProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
@@ -438,7 +438,7 @@ public class AntigravityCoreCoordinator(
                 matchedProject?.hostName?.takeIf { it.isNotBlank() && it != "Cloud" }
                     ?: activeHost?.hostname
             }
-        val resolvedBranch = if (isStandaloneDraft) {
+        val resolvedBranch = if (isUnassigned) {
             ""
         } else {
             branchName?.takeIf { it.isNotBlank() }
@@ -450,7 +450,7 @@ public class AntigravityCoreCoordinator(
             CascadeSummary(
                 cascadeId = draftId,
                 title = title,
-                projectSlug = resolvedProject,
+                projectSlug = canonicalProject,
                 workspaceUri = resolvedWorkspace,
                 branchName = resolvedBranch,
                 status = CortexStepStatus.UNSPECIFIED,
@@ -1425,6 +1425,12 @@ public class AntigravityCoreCoordinator(
         liveChatStreamIsCloud = false
         liveChatStreamInstanceUuidOverride = null
         suspendedLiveChatTarget = null
+    }
+
+    internal suspend fun stopAndJoinLiveChatStream() {
+        val activeJob = liveChatStreamJob
+        stopLiveChatStream()
+        activeJob?.cancelAndJoin()
     }
 
     private fun hasTerminalTurnOutcomeAfterLastUser(steps: List<CascadeStep>): Boolean =
@@ -3033,6 +3039,10 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    internal suspend fun awaitPendingHostScopeJobs() {
+        awaitBackgroundSyncJobsForTesting()
+    }
+
     private fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
         val connState = connectionStore.state.value
         val combined = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
@@ -4236,7 +4246,7 @@ public class AntigravityCoreCoordinator(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
+                        if (hostSwitchGeneration == generation && ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
                             connectionStore.markInstanceOffline(
                                 instanceUuid = host.instanceId,
                                 errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),

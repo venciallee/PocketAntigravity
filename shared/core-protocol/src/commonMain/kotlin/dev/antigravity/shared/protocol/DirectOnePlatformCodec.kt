@@ -377,9 +377,8 @@ public object DirectOnePlatformCodec {
         if (killed && rawRunStatus == 0) return null
 
         val effectiveStepCount = max(stepCount, if (lastUserInputStepIndex > 0) lastUserInputStepIndex + 1 else 0)
-        val rawProjectId = (annotProjectId ?: metaProjectId)?.takeIf {
-            it.isNotEmpty() && !it.equals(STANDALONE_PROJECT_ID, ignoreCase = true)
-        }
+        val rawProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(annotProjectId)
+            ?: AntigravityCloudDetector.nonSentinelCloudProjectId(metaProjectId)
         val matchedProject = resolveCloudProject(
             cloudProjectId = rawProjectId,
             workspaceUri = primaryWorkspaceUri,
@@ -395,9 +394,12 @@ public object DirectOnePlatformCodec {
         val effectiveProjectSlug = matchedProject?.name
             ?: effectiveWorkspaceUri.takeIf { it.isNotEmpty() }?.let { uri ->
                 AntigravityCloudDetector.extractCloudLocationLabel(uri)
-                    ?: uri.substringAfterLast('/').takeIf { it.isNotEmpty() }
+                    ?: uri.substringAfterLast('/').takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(it) }
             }
             ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        val isUnassigned = matchedProject == null &&
+            rawProjectId == null &&
+            AntigravityCloudDetector.isNoProjectSlug(effectiveProjectSlug)
 
         val chosenTitle = annotTitle?.takeIf { it.isNotEmpty() }
             ?: summaryText.takeIf { it.isNotEmpty() }
@@ -433,9 +435,9 @@ public object DirectOnePlatformCodec {
         return CascadeSummary(
             cascadeId = trajectoryId,
             title = displayTitle,
-            workspaceUri = effectiveWorkspaceUri,
+            workspaceUri = if (isUnassigned) "" else effectiveWorkspaceUri,
             projectSlug = effectiveProjectSlug,
-            branchName = branchName ?: matchedProject?.activeBranch ?: "main",
+            branchName = if (isUnassigned) "" else (branchName ?: matchedProject?.activeBranch ?: "main"),
             stepCount = effectiveStepCount,
             status = status,
             updatedAtEpochMs = updatedMs,
@@ -447,7 +449,7 @@ public object DirectOnePlatformCodec {
             currentStepIndex = max(1, effectiveStepCount),
             totalSteps = max(1, effectiveStepCount),
             isCloud = true,
-            cloudProjectId = matchedProject?.cloudProjectId ?: matchedProject?.id ?: rawProjectId,
+            cloudProjectId = if (isUnassigned) null else (matchedProject?.cloudProjectId ?: matchedProject?.id ?: rawProjectId),
             originInstanceUuid = null,
             originHostName = "Antigravity",
             hasResolvedTitle = hasResolvedTitle,
@@ -479,23 +481,25 @@ public object DirectOnePlatformCodec {
         workspaceUri: String,
         cloudProjectsById: Map<String, ProjectWorkspace>,
     ): ProjectWorkspace? {
-        val namedProjects = cloudProjectsById.filterValues { !it.isNoProject }
+        if (cloudProjectsById.isEmpty()) return null
+        val namedProjects = cloudProjectsById.values.filter { !it.isNoProject }
         if (namedProjects.isEmpty()) return null
-        if (!cloudProjectId.isNullOrEmpty() && !AntigravityCloudDetector.isNoProjectSlug(cloudProjectId)) {
-            namedProjects[cloudProjectId]?.let { return it }
-            val norm = cloudProjectId.removePrefix("projects/").lowercase()
-            namedProjects.values.firstOrNull { cp ->
+        val sanitizedProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(cloudProjectId)
+        if (!sanitizedProjectId.isNullOrEmpty()) {
+            cloudProjectsById[sanitizedProjectId]?.takeIf { !it.isNoProject }?.let { return it }
+            val norm = sanitizedProjectId.removePrefix("projects/").lowercase()
+            namedProjects.firstOrNull { cp ->
                 val cid = (cp.cloudProjectId ?: cp.id).removePrefix("projects/").lowercase()
                 cid == norm || cp.id.removePrefix("projects/").lowercase() == norm
             }?.let { return it }
         }
         if (workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)) {
-            namedProjects.values.firstOrNull {
+            namedProjects.firstOrNull {
                 it.workspaceUri.equals(workspaceUri, ignoreCase = true)
             }?.let { return it }
             val label = AntigravityCloudDetector.extractCloudLocationLabel(workspaceUri)
             if (!label.isNullOrEmpty()) {
-                namedProjects.values.firstOrNull { cp ->
+                namedProjects.firstOrNull { cp ->
                     cp.name.equals(label, ignoreCase = true) ||
                         AntigravityCloudDetector.extractCloudLocationLabel(cp.workspaceUri).equals(label, ignoreCase = true)
                 }?.let { return it }
@@ -621,11 +625,12 @@ public object DirectOnePlatformCodec {
                 else -> r.skipField(wire)
             }
         }
-        if (projectId.isEmpty() || archived || AntigravityCloudDetector.isStandaloneProjectId(projectId)) return null
-        val displayName = title.ifEmpty { repoDisplay?.substringAfterLast('/') ?: projectId }
-        if (repoDisplay.isNullOrEmpty() && AntigravityCloudDetector.isNoProjectSlug(projectId) && AntigravityCloudDetector.isNoProjectSlug(displayName)) {
+        if (projectId.isEmpty() || archived || AntigravityCloudDetector.isNoProjectSlug(projectId)) return null
+        if (repoDisplay.isNullOrEmpty() && title.isNotEmpty() && AntigravityCloudDetector.isNoProjectSlug(title)) {
             return null
         }
+        val displayName = title.ifEmpty { repoDisplay?.substringAfterLast('/') ?: projectId }
+        if (AntigravityCloudDetector.isNoProjectSlug(displayName)) return null
         val slug = repoDisplay ?: projectId
         val workspaceUri = "cloud://$slug"
         return ProjectWorkspace(
@@ -946,9 +951,8 @@ public object DirectOnePlatformCodec {
                 }
                 field == 13 && wire == 2 -> summary = r.readString().orEmpty().trim()
                 field == 15 && wire == 2 -> {
-                    val p = r.readString()?.trim()
-                    if (!p.isNullOrEmpty() && !p.equals(STANDALONE_PROJECT_ID, ignoreCase = true)) {
-                        projectId = p
+                    AntigravityCloudDetector.nonSentinelCloudProjectId(r.readString())?.let {
+                        projectId = it
                     }
                 }
                 field == 16 && wire == 2 -> {
@@ -1097,8 +1101,8 @@ public object DirectOnePlatformCodec {
         prepareSpare: Boolean = false,
     ): ByteArray {
         val aceBytes = ProtoWriter().apply {
-            if (!projectId.isNullOrBlank() && !projectId.equals(STANDALONE_PROJECT_ID, ignoreCase = true)) {
-                writeStringField(1, projectId.trim())
+            AntigravityCloudDetector.nonSentinelCloudProjectId(projectId)?.let {
+                writeStringField(1, it)
             }
             writeStringField(2, vmId?.trim())
             writeStringField(3, cascadeId?.trim())
@@ -1183,9 +1187,7 @@ public object DirectOnePlatformCodec {
             for (item in encodedItems) {
                 writeMessageField(7, item)
             }
-            val effectiveProj = projectId?.trim()
-                ?.takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(it) }
-                ?: STANDALONE_PROJECT_ID
+            val effectiveProj = AntigravityCloudDetector.nonSentinelCloudProjectId(projectId) ?: STANDALONE_PROJECT_ID
             writeStringField(9, effectiveProj)
             writeStringField(10, aceVmId?.trim())
             for (media in encodeInlineMedia(attachments)) {
