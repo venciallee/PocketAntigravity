@@ -1618,6 +1618,163 @@ public enum VoiceLocaleResolver {
     }
 }
 
+/// Upstream `exa.cortex_pb.MessageDeliveryStrategy` controlling how follow-up messages are delivered
+/// while an agent is actively running a turn.
+/// - `nextInvocation` (`1`): Non-destructive step-boundary steering ("Steer" / "Send Immediately").
+/// - `whenIdle` (`2`): FIFO queue ("Queue") held until the active turn completes.
+public enum MessageDeliveryStrategy: String, ResilientStringEnum, CaseIterable, Hashable {
+    case unspecified = "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED"
+    case nextInvocation = "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"
+    case whenIdle = "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE"
+
+    public static var unknownFallback: MessageDeliveryStrategy { .unspecified }
+
+    public var protoInt: Int {
+        switch self {
+        case .unspecified: return 0
+        case .nextInvocation: return 1
+        case .whenIdle: return 2
+        }
+    }
+
+    public var protoWireName: String { rawValue }
+
+    public var isSteer: Bool { self == .nextInvocation }
+
+    public static func fromProtoInt(_ value: Int) -> MessageDeliveryStrategy {
+        switch value {
+        case 1: return .nextInvocation
+        case 2: return .whenIdle
+        default: return .unspecified
+        }
+    }
+
+    public static func fromRawOrWire(_ raw: String?) -> MessageDeliveryStrategy {
+        let cleaned = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !cleaned.isEmpty else { return .unspecified }
+        if let exact = MessageDeliveryStrategy(rawValue: cleaned) { return exact }
+        if cleaned.contains("NEXT_INVOCATION") || cleaned.contains("STEER") || cleaned.contains("IMMEDIATE") {
+            return .nextInvocation
+        }
+        if cleaned.contains("WHEN_IDLE") || cleaned.contains("QUEUE") {
+            return .whenIdle
+        }
+        return .unspecified
+    }
+
+    public func localizedTitle(for lang: AppLanguage) -> String {
+        switch self {
+        case .nextInvocation:
+            return lang.t("Steer (Send Immediately)", "即时引导 (Steer)")
+        case .whenIdle:
+            return lang.t("Queue", "排队等待 (Queue)")
+        case .unspecified:
+            return lang.t("Default", "默认")
+        }
+    }
+
+    public func localizedDescription(for lang: AppLanguage) -> String {
+        switch self {
+        case .nextInvocation:
+            return lang.t(
+                "Inject at the next step boundary without stopping active tools.",
+                "不中断正在执行的工具，在下一步模型推理前即时注入你的引导消息。"
+            )
+        case .whenIdle:
+            return lang.t(
+                "Hold follow-up messages until the current turn completes.",
+                "保留待发消息，等待当前轮次完全结束后按顺序自动发送。"
+            )
+        case .unspecified:
+            return ""
+        }
+    }
+}
+
+/// Pure cross-platform dictation draft synchronization state machine mirroring
+/// `shared/core-model/VoiceDictationLanguage.kt` (`VoiceDictationDraftSession`).
+///
+/// Prevents deleted or manually edited text from ever being overwritten by cumulative
+/// `SFSpeechRecognizer` callbacks or delayed graceful-finalization / alternate-language refine
+/// results.
+public struct VoiceDictationDraftSession: Sendable, Equatable {
+    public private(set) var sessionId: UInt64 = 0
+    public private(set) var isActive: Bool = false
+    public private(set) var draftPrefix: String = ""
+    public private(set) var lastAppliedDraft: String? = nil
+    public private(set) var latestTranscript: String = ""
+
+    public init() {}
+
+    public static func mergeTranscript(prefix: String, transcript: String) -> String {
+        let trimmedTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTranscript.isEmpty else { return prefix }
+        if prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return trimmedTranscript
+        }
+        if let last = prefix.last, last.isWhitespace || last.isNewline {
+            return prefix + trimmedTranscript
+        }
+        return prefix + " " + trimmedTranscript
+    }
+
+    @discardableResult
+    public mutating func beginSession(existingDraft: String) -> UInt64 {
+        sessionId &+= 1
+        isActive = true
+        draftPrefix = existingDraft
+        lastAppliedDraft = existingDraft
+        latestTranscript = ""
+        return sessionId
+    }
+
+    public mutating func applyTranscript(sessionId: UInt64, transcript: String) -> String? {
+        guard isActive, sessionId == self.sessionId else { return nil }
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        latestTranscript = trimmed
+        let merged = Self.mergeTranscript(prefix: draftPrefix, transcript: trimmed)
+        guard merged != lastAppliedDraft else { return nil }
+        lastAppliedDraft = merged
+        return merged
+    }
+
+    public mutating func resetLiveTranscript(sessionId: UInt64) {
+        if isActive && sessionId == self.sessionId {
+            latestTranscript = ""
+        }
+    }
+
+    /// Evaluates a draft text change observed from the UI text field.
+    /// Returns `true` when the change represents a genuine user edit/deletion during an active or
+    /// finalizing session (cancelling the session immediately so stale callbacks are dropped).
+    @discardableResult
+    public mutating func handleDraftChanged(_ newDraft: String) -> Bool {
+        guard isActive else { return false }
+        if newDraft == lastAppliedDraft {
+            return false
+        }
+        cancelSession()
+        return true
+    }
+
+    public mutating func cancelSession() {
+        sessionId &+= 1
+        isActive = false
+        draftPrefix = ""
+        lastAppliedDraft = nil
+        latestTranscript = ""
+    }
+
+    public mutating func finishSession(sessionId: UInt64) {
+        guard self.sessionId == sessionId else { return }
+        isActive = false
+        draftPrefix = ""
+        lastAppliedDraft = nil
+        latestTranscript = ""
+    }
+}
+
 public struct AppAppearancePreferences: Codable, Sendable, Equatable {
     public var interfaceLayout: InterfaceLayoutMode
     public var appearanceMode: AppAppearanceMode
@@ -1630,6 +1787,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
     public var liveUpdatesEnabled: Bool
     public var globalPermissionPreset: AgentPermissionPreset
     public var terminalSandboxEnabled: Bool
+    public var queuedMessageDeliveryStrategy: MessageDeliveryStrategy
 
     public init(
         interfaceLayout: InterfaceLayoutMode = .softwareEngineering,
@@ -1642,7 +1800,8 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         suppressManualStopNotification: Bool = true,
         liveUpdatesEnabled: Bool = true,
         globalPermissionPreset: AgentPermissionPreset = .defaultSandbox,
-        terminalSandboxEnabled: Bool = true
+        terminalSandboxEnabled: Bool = true,
+        queuedMessageDeliveryStrategy: MessageDeliveryStrategy = .whenIdle
     ) {
         self.interfaceLayout = interfaceLayout
         self.appearanceMode = appearanceMode
@@ -1655,6 +1814,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         self.liveUpdatesEnabled = liveUpdatesEnabled
         self.globalPermissionPreset = globalPermissionPreset
         self.terminalSandboxEnabled = terminalSandboxEnabled
+        self.queuedMessageDeliveryStrategy = queuedMessageDeliveryStrategy == .unspecified ? .whenIdle : queuedMessageDeliveryStrategy
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1669,6 +1829,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         case liveUpdatesEnabled
         case globalPermissionPreset
         case terminalSandboxEnabled
+        case queuedMessageDeliveryStrategy
     }
 
     public init(from decoder: Decoder) throws {
@@ -1690,6 +1851,7 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
         let decodedLiveUpdates = try container.decodeIfPresent(Bool.self, forKey: .liveUpdatesEnabled) ?? true
         let decodedPermission = try container.decodeIfPresent(AgentPermissionPreset.self, forKey: .globalPermissionPreset) ?? .defaultSandbox
         let decodedSandbox = try container.decodeIfPresent(Bool.self, forKey: .terminalSandboxEnabled) ?? true
+        let decodedDelivery = try container.decodeIfPresent(MessageDeliveryStrategy.self, forKey: .queuedMessageDeliveryStrategy) ?? .whenIdle
 
         self.init(
             interfaceLayout: decodedLayout,
@@ -1702,7 +1864,8 @@ public struct AppAppearancePreferences: Codable, Sendable, Equatable {
             suppressManualStopNotification: decodedSuppressStop,
             liveUpdatesEnabled: decodedLiveUpdates,
             globalPermissionPreset: decodedPermission,
-            terminalSandboxEnabled: decodedSandbox
+            terminalSandboxEnabled: decodedSandbox,
+            queuedMessageDeliveryStrategy: decodedDelivery
         )
     }
 }

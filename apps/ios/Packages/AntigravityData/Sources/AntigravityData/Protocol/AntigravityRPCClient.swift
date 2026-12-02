@@ -57,6 +57,10 @@ public actor AntigravityRPCClient {
     internal var cachedCloudProjectsById: [String: ProjectWorkspace] = [:]
     internal var cachedLocalProjectNameById: [String: String] = [:]
     internal var cachedLocalProjectIdByName: [String: String] = [:]
+    internal var cachedLocalProjectIdByHostAndUri: [String: String] = [:]
+    internal var cachedLocalProjectIdByHostAndName: [String: String] = [:]
+    internal var observedLocalProjectUpdatedAtByHostAndUri: [String: Date] = [:]
+    internal var lastLocalProjectFetchAtByHost: [String: Date] = [:]
     internal var lastLocalProjectFetchAt: Date? = nil
     internal var wokenInstanceCascadeKeys: Set<String> = []
     internal var pinnedInstanceByCascadeId: [String: String] = [:]

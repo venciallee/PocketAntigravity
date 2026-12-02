@@ -383,6 +383,7 @@ public data class ProjectWorkspace(
     public val isExpandedInHome: Boolean = true,
     public val rulesAndSkillsCount: Int = 4,
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
 ) {
     public val isNoProject: Boolean
@@ -880,6 +881,7 @@ public data class WorkspaceInfo(
     public val activeCascadeCount: Int = 0,
     public val indexedFiles: List<String> = emptyList(),
     public val isCloud: Boolean = AntigravityCloudDetector.isCloudWorkspaceUri(workspaceUri),
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
     public val originHostName: String? = null,
 ) {

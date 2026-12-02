@@ -14,6 +14,7 @@ import dev.antigravity.shared.model.ExecuteUrlInteractionSpec
 import dev.antigravity.shared.model.FilePermissionInteractionSpec
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
+import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.PermissionInteractionSpec
 import dev.antigravity.shared.model.PersistSuggestionType
 import dev.antigravity.shared.model.ProjectRuntimeTarget
@@ -350,6 +351,9 @@ public object KmpBridgeHelpers {
 
     public fun permissionPresetFromRaw(rawValue: String?): AgentPermissionPreset? =
         rawValue?.let { AgentPermissionPreset.fromRaw(it) }
+
+    public fun messageDeliveryStrategyFromRaw(rawValue: String?): MessageDeliveryStrategy =
+        MessageDeliveryStrategy.fromRawOrWire(rawValue)
 
     public fun attachmentKindFromName(rawName: String): ComposerAttachmentChip.Kind =
         ComposerAttachmentChip.Kind.entries.firstOrNull { it.name.equals(rawName, ignoreCase = true) }

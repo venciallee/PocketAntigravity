@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -26,6 +27,8 @@ import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
+import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
@@ -653,8 +656,13 @@ class AndroidInteractiveE2eTest {
         // Open Permissions, notifications & about subpage
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
-        composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
-        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
+        composeRule.onNodeWithTag("option-midturn-steer").performScrollTo().performClick()
+        assertEquals(
+            dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+            coordinator.settingsStore.state.value.appearance.queuedMessageDeliveryStrategy,
+        )
+        composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -1048,8 +1056,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithText("权限").assertIsDisplayed()
-        composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-settings-more-back").performClick()
+        composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-settings-more-back").performScrollTo().performClick()
 
         // 4. Switch back to English -> UI immediately restores English labels
         composeRule.onNodeWithTag("row-settings-language").performClick()
@@ -1952,6 +1960,188 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc38_midTurnSteerBarQueuedPromotionStopButtonAndSettingsPreference() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val cid = "cas-steer-e2e"
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Mid-turn Steer test",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+                branchName = "main",
+                status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 2,
+                currentStepIndex = 2,
+                totalSteps = 2,
+                updatedAtEpochMs = 1_735_000_000_000L,
+                relativeTimeLabel = "now",
+                statusSubtitle = "Running",
+                modelLabel = "Gemini 4 Neon",
+                lastMessagePreview = "Running",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Investigate voice dictation bug",
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 1,
+                    type = CortexStepType.RUN_COMMAND,
+                    status = CortexStepStatus.IN_PROGRESS,
+                ),
+            ),
+        )
+        coordinator.chatStore.setDraftInputText("")
+        coordinator.workspaceStore.clearComposerChips()
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS)
+        composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
+
+        // 2. Typing while streaming displays the Mid-Turn Queue/Steer action bar
+        coordinator.chatStore.setDraftInputText("预期")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+
+        // 3. Tapping Queue enqueues the message and shows the Queued strip with 1-tap Steer button
+        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
+        val queuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
+        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").assertIsDisplayed()
+
+        // 4. Typing another draft then tapping Steer on the queued item promotes it without losing the current draft
+        coordinator.chatStore.setDraftInputText("Keep my active draft")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals("Keep my active draft", coordinator.chatState.value.draftInputText)
+        assertTrue(
+            coordinator.chatState.value.stepsByCascadeId[cid].orEmpty().any {
+                it.userInput == "预期" &&
+                    it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
+            },
+        )
+    }
+
+    @Test
+    fun atc39_offlineChatHeaderIsTappableToReconnectAndQueuedFollowUpWaitsUntilHostOnline() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val hostUuid = "uuid-fvtj1w3x2h-v2"
+        val hostName = "fvtj1w3x2h-dark-ray"
+        val cid = "cid-android-offline-queue"
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = hostUuid,
+            hostname = hostName,
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = offlineHost,
+            knownHosts = listOf(offlineHost),
+            statusText = "Offline · $hostName",
+        )
+        coordinator.connectionStore.markInstanceOffline(
+            instanceUuid = hostUuid,
+            errorMessage = "$hostName is offline",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = emptyList(),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "语音输入删除后重试 Bug",
+                    projectSlug = "PocketAntigravity",
+                    workspaceUri = "file:///Users/dev/PocketAntigravity",
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_740_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = hostUuid,
+                    originHostName = hostName,
+                    hasResolvedTitle = true,
+                )
+            ),
+        )
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(
+                cid to listOf(
+                    CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Turn 1"),
+                    CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "Turn 1 reply")),
+                )
+            ),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.orchestrationStore.enqueueFollowUp(text = "预期", cascadeId = cid)
+        coordinator.isVerificationMode = false
+
+        var reconnectClickCount = 0
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    onRetryLoadSteps = { reconnectClickCount += 1 },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Offline header subtitle is tappable to trigger reconnect, and Queued strip stays visible while offline
+        composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
+        assertEquals(1, reconnectClickCount)
+        composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
+        composeRule.onNodeWithText("Queued: 预期", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
+    }
+
+    @Test
     fun atc42_outsideOfProjectAndNoProjectUnifyUnderConversationsHeaderInSidebarDrawer() {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
@@ -2042,6 +2232,290 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("No Project", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("AI Providers Connection Issues", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Autojump Installation And Zsh Configuration", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun atc43_queuedUserBubbleHidesSendNowWhenSessionHostOfflineBehindOnlineRelay() {
+        val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
+        val offlineHostUuid = "fvtj1w3x2h-offline-host"
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val onlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = onlineHostUuid,
+            hostname = "MacBook Pro",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$onlineHostUuid",
+            isOnline = true,
+        )
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = offlineHostUuid,
+            hostname = offlineHostUuid,
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$offlineHostUuid",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · MacBook Pro",
+        )
+        coordinator.isVerificationMode = false
+
+        val cid = "cas-offline-host-queued"
+        val offlineSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = cid,
+            title = "Queued offline turn",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = false,
+            originInstanceUuid = offlineHostUuid,
+            originHostName = offlineHostUuid,
+        )
+        coordinator.conversationSyncStore.upsertSummary(offlineSummary)
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Queued prompt while target PC is offline",
+                    isQueuedInOutbox = true,
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Target host is offline even though Cloud Relay & MacBook Pro are online -> must hide "Send now"
+        composeRule.onNodeWithText("PocketAntigravity · Offline · $offlineHostUuid", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("step-user-queued-badge").assertIsDisplayed()
+        composeRule.onNodeWithText("Queued offline · will sync automatically", useUnmergedTree = true)
+            .assertIsDisplayed()
+        assertEquals(
+            "Offline target host must NOT render 'Send now' button",
+            0,
+            composeRule.onAllNodesWithTag("btn-user-queued-send-now").fetchSemanticsNodes().size,
+        )
+
+        // 2. When target host comes back online -> badge flips to "Queued · Retrying…" with "Send now"
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost.copy(isOnline = true)),
+            statusText = "Connected · MacBook Pro",
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Queued · Retrying…", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-user-queued-send-now").assertIsDisplayed()
+    }
+
+    @Test
+    fun atc45_field133BrowserActionAndLegacyCachedCorruptedMcpStepRenderCleanly() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 24ms",
+        )
+        coordinator.isVerificationMode = false
+
+        val cid = "field133-sanitization-e2e"
+        val rawCorruptedWireToolName = "\n\u0019\n\u000Bexecute_url\u0012\ngithub.com*\u000Bexecute_url2\ngithub.com"
+        val steps = listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.MCP_TOOL_CALL,
+                status = CortexStepStatus.DONE,
+                mcpToolCall = dev.antigravity.shared.model.McpToolCallPayload(
+                    serverName = "mcp",
+                    toolName = rawCorruptedWireToolName,
+                    argumentsPreview = "{}",
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.MCP_TOOL_CALL,
+                status = CortexStepStatus.DONE,
+                mcpToolCall = dev.antigravity.shared.model.McpToolCallPayload(
+                    serverName = "github",
+                    toolName = "list_pull_requests",
+                    pluginName = "GitHub",
+                    argumentsPreview = "{}",
+                ),
+            ),
+        )
+        coordinator.chatStore.seedCachedSteps(cid, steps)
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Corrupted legacy cached MCP step self-heals into clean BrowserActivityStepCard
+        composeRule.onNodeWithTag("card-browser-step-0").assertIsDisplayed()
+        composeRule.onNodeWithText("execute_url · github.com", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("github.com*execute_url2", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
+        // Genuine MCP tool step renders cleanly with plugin badge and hides meaningless `{}` args
+        composeRule.onNodeWithText("github · list_pull_requests", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("GitHub", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("{}", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun atc52_remoteControlChatWorkingShimmerComposerStopAndMessageFooters() {
+        val coordinator = AntigravityCoreCoordinator()
+        val nowMs = System.currentTimeMillis()
+        val cascadeId = "cas-remote-control-ui"
+
+        // Default model is Gemini 4 Neon with Extra High effort; ensure effort is explicitly set.
+        coordinator.settingsStore.selectModel("MODEL_GOOGLE_GEMINI_4_NEON")
+        coordinator.settingsStore.selectThinkingEffort(ThinkingEffortLevel.EXTRA)
+
+        coordinator.chatStore.setActiveCascade(cascadeId)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    createdAtEpochMs = nowMs - 120_000L,
+                    userInput = "方案A 吧",
+                    attachedMentions = listOf("photo-1.jpg"),
+                ),
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 1,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    createdAtEpochMs = nowMs - 110_000L,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "好的，按方案 A 执行。",
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 2,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    createdAtEpochMs = nowMs - 5_000L,
+                    userInput = "继续检查一下",
+                ),
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 3,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    createdAtEpochMs = nowMs - 2_000L,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = ""),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenPermissionsPreset = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Borderless Working indicator replaces old boxed loading card while streaming
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+        composeRule.onNodeWithText("Working", useUnmergedTree = true).assertIsDisplayed()
+
+        // 2. Composer shows full inline model + effort (never squished), compact shield icon, and Stop button
+        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        val modelNameNode = composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true)
+        modelNameNode.assertIsDisplayed()
+        val modelBounds = modelNameNode.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Model name must have full horizontal width (not squished by Spacer), got ${modelBounds.width}px",
+            modelBounds.width >= 60f,
+        )
+        composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-pill-permissions").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
+
+        // 3. User bubble displays attached chip + Copy/Revert footer, completed assistant displays Copy footer
+        composeRule.onNodeWithText("photo-1.jpg", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-user-copy-0").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-user-revert-0").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-assistant-copy-1").assertIsDisplayed()
+        composeRule.onNodeWithText("just now", useUnmergedTree = true).assertIsDisplayed()
+
+        // 4. Typing text while streaming flips primary action from Stop -> Send, clearing restores Stop
+        composeRule.onNodeWithTag("composer-text-input").performTextInput("followup")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
+        coordinator.chatStore.setDraftInputText("")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
+
+        // 5. Tapping Stop cancels active turn, dismisses Working indicator, and restores disabled Send button
+        composeRule.onNodeWithTag("composer-btn-stop").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.isCascadeActivelyStreaming(cascadeId))
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
     }
 }
 

@@ -992,70 +992,94 @@ public enum ProtobufStepCodec {
                 }
             case (130, 2): // SubagentInvocation
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    let subId = nonEmpty(extractStringField(nested, targetField: 1)) ?? "sub-\(defaultIndex)"
-                    let role = nonEmpty(extractStringField(nested, targetField: 2)) ?? "Subagent"
-                    let typeName = nonEmpty(extractStringField(nested, targetField: 3)) ?? "self"
-                    let summary = nonEmpty(extractStringField(nested, targetField: 4)) ?? ""
-                    let modelLbl = nonEmpty(extractStringField(nested, targetField: 5)) ?? "Gemini 4 Hydrogen"
-                    let waitingTitle = nonEmpty(extractStringField(nested, targetField: 6))
-                    subagentPayload = SubagentPayload(
-                        subagentId: subId,
-                        role: role,
-                        typeName: typeName,
-                        modelLabel: modelLbl,
-                        status: stepStatus == .done ? .done : (stepStatus == .error ? .error : .inProgress),
-                        summary: summary,
-                        waitingApprovalTitle: waitingTitle
-                    )
-                    stepType = .subagentInvocation
+                    if (rawType == 0 || rawType == 130),
+                       let subId = extractSingleLineStringField(nested, targetField: 1),
+                       let role = extractSingleLineStringField(nested, targetField: 2) {
+                        let typeName = extractSingleLineStringField(nested, targetField: 3) ?? "self"
+                        let summary = nonEmpty(extractStringField(nested, targetField: 4)) ?? ""
+                        let modelLbl = extractSingleLineStringField(nested, targetField: 5) ?? "Gemini 4 Hydrogen"
+                        let waitingTitle = nonEmpty(extractStringField(nested, targetField: 6))
+                        subagentPayload = SubagentPayload(
+                            subagentId: subId,
+                            role: role,
+                            typeName: typeName,
+                            modelLabel: modelLbl,
+                            status: stepStatus == .done ? .done : (stepStatus == .error ? .error : .inProgress),
+                            summary: summary,
+                            waitingApprovalTitle: waitingTitle
+                        )
+                        stepType = .subagentInvocation
+                    } else if unknownPayloadSummary == nil {
+                        unknownPayloadSummary = extractReadableSummaryFromUnknownSubmessage(nested)
+                    }
                 }
             case (131, 2): // DynamicWorkflow
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    let wfId = nonEmpty(extractStringField(nested, targetField: 1)) ?? "wf-\(defaultIndex)"
-                    let desc = nonEmpty(extractStringField(nested, targetField: 2)) ?? "Dynamic Workflow"
-                    let script = nonEmpty(extractStringField(nested, targetField: 3)) ?? ""
-                    let phaseNames = extractRepeatedStringField(nested, targetField: 4)
-                    let phases = phaseNames.enumerated().map { idx, name in
-                        WorkflowPhaseItem(id: "phase-\(idx)", name: name, isCompleted: false)
+                    if (rawType == 0 || rawType == 131),
+                       let wfId = extractSingleLineStringField(nested, targetField: 1),
+                       let desc = nonEmpty(extractStringField(nested, targetField: 2)) {
+                        let script = nonEmpty(extractStringField(nested, targetField: 3)) ?? ""
+                        let phaseNames = extractRepeatedStringField(nested, targetField: 4)
+                        let phases = phaseNames.enumerated().map { idx, name in
+                            WorkflowPhaseItem(id: "phase-\(idx)", name: name, isCompleted: false)
+                        }
+                        dynamicWorkflowPayload = DynamicWorkflowPayload(
+                            workflowId: wfId,
+                            description: desc,
+                            pythonScript: script,
+                            currentPhase: phaseNames.first ?? "Phase 1",
+                            completedAgents: 0,
+                            totalAgents: max(1, phaseNames.count),
+                            phases: phases
+                        )
+                        stepType = .dynamicWorkflow
+                    } else if unknownPayloadSummary == nil {
+                        unknownPayloadSummary = extractReadableSummaryFromUnknownSubmessage(nested)
                     }
-                    dynamicWorkflowPayload = DynamicWorkflowPayload(
-                        workflowId: wfId,
-                        description: desc,
-                        pythonScript: script,
-                        currentPhase: phaseNames.first ?? "Phase 1",
-                        completedAgents: 0,
-                        totalAgents: max(1, phaseNames.count),
-                        phases: phases
-                    )
-                    stepType = .dynamicWorkflow
                 }
             case (132, 2): // SwarmBoard
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    let swId = nonEmpty(extractStringField(nested, targetField: 1)) ?? "swarm-\(defaultIndex)"
-                    let title = nonEmpty(extractStringField(nested, targetField: 2)) ?? "Swarm Team"
-                    let memberNames = extractRepeatedStringField(nested, targetField: 3)
-                    let members = memberNames.map { name in
-                        SwarmMemberItem(name: name, role: "Specialist", status: .inProgress)
+                    if (rawType == 0 || rawType == 132),
+                       let swId = extractSingleLineStringField(nested, targetField: 1),
+                       let title = extractSingleLineStringField(nested, targetField: 2) {
+                        let memberNames = extractRepeatedStringField(nested, targetField: 3)
+                        let members = memberNames.map { name in
+                            SwarmMemberItem(name: name, role: "Specialist", status: .inProgress)
+                        }
+                        swarmBoardPayload = SwarmBoardPayload(swarmId: swId, title: title, members: members, posts: [])
+                        stepType = .swarmBoard
+                    } else if unknownPayloadSummary == nil {
+                        unknownPayloadSummary = extractReadableSummaryFromUnknownSubmessage(nested)
                     }
-                    swarmBoardPayload = SwarmBoardPayload(swarmId: swId, title: title, members: members, posts: [])
-                    stepType = .swarmBoard
                 }
-            case (133, 2): // McpToolCall
+            case (133, 2): // McpToolCall (synthetic v2.33) or upstream browser/permission action submessage
                 if let nested = readLengthDelimited(from: data, offset: &offset) {
-                    let server = nonEmpty(extractStringField(nested, targetField: 1)) ?? "mcp"
-                    let tool = nonEmpty(extractStringField(nested, targetField: 2)) ?? "call"
-                    let args = nonEmpty(extractStringField(nested, targetField: 3)) ?? "{}"
-                    let out = nonEmpty(extractStringField(nested, targetField: 4))
-                    let plugin = nonEmpty(extractStringField(nested, targetField: 5))
-                    mcpToolCallPayload = McpToolCallPayload(
-                        serverName: server,
-                        toolName: tool,
-                        pluginName: plugin,
-                        argumentsPreview: args,
-                        resultPreview: out,
-                        isError: stepStatus == .error
-                    )
-                    stepType = .mcpToolCall
+                    if (rawType == 0 || rawType == 133),
+                       let server = extractSingleLineStringField(nested, targetField: 1),
+                       let tool = extractSingleLineStringField(nested, targetField: 2) {
+                        let args = nonEmpty(extractStringField(nested, targetField: 3)) ?? "{}"
+                        let out = nonEmpty(extractStringField(nested, targetField: 4))
+                        let plugin = extractSingleLineStringField(nested, targetField: 5)
+                        mcpToolCallPayload = McpToolCallPayload(
+                            serverName: server,
+                            toolName: tool,
+                            pluginName: plugin,
+                            argumentsPreview: args,
+                            resultPreview: out,
+                            isError: stepStatus == .error
+                        )
+                        stepType = .mcpToolCall
+                    } else if let decodedAction = decodeUpstreamField133ActionStep(nested), decodedAction.isBrowser {
+                        if plannerPayload == nil {
+                            plannerPayload = PlannerResponsePayload(response: decodedAction.summary)
+                        }
+                        if stepType == .unspecified || stepType == .browserSubagent || rawType == 133 {
+                            stepType = .browserSubagent
+                        }
+                    } else if unknownPayloadSummary == nil {
+                        unknownPayloadSummary = decodeUpstreamField133ActionStep(nested)?.summary
+                            ?? extractReadableSummaryFromUnknownSubmessage(nested)
+                    }
                 }
             default:
                 if wireType == 2 {
@@ -1073,6 +1097,12 @@ public enum ProtobufStepCodec {
         // Legacy mock_language_server compatibility: rawType 17 with no error payload stays .generateImage
         if rawType == 17 && errorMessagePayload == nil && plannerPayload == nil {
             stepType = .generateImage
+        }
+        if (rawType == 130 && subagentPayload == nil && stepType == .subagentInvocation)
+            || (rawType == 131 && dynamicWorkflowPayload == nil && stepType == .dynamicWorkflow)
+            || (rawType == 132 && swarmBoardPayload == nil && stepType == .swarmBoard)
+            || (rawType == 133 && mcpToolCallPayload == nil && stepType == .mcpToolCall) {
+            stepType = .unspecified
         }
         if (stepType == .plannerResponse || stepType == .notifyUser)
             && plannerPayload == nil
@@ -1275,12 +1305,12 @@ public enum ProtobufStepCodec {
         let cmdId = nonEmpty(extractStringField(data, targetField: 13)) ?? "cmd-\(fallbackStepIndex)"
         let exitCodeRaw = extractVarintField(data, targetField: 6)
         let exitCode = exitCodeRaw.map { Int(Int32(truncatingIfNeeded: $0)) }
-        let stdout = nonEmpty(extractStringField(data, targetField: 4))
-            ?? nonEmpty(extractStringField(data, targetField: 7))
-            ?? nonEmpty(extractNestedStringField(data, outerField: 21, innerField: 1))
+        let stdout = nonEmpty(extractStringField(data, targetField: 4, allowAnsiEscape: true))
+            ?? nonEmpty(extractStringField(data, targetField: 7, allowAnsiEscape: true))
+            ?? nonEmpty(extractNestedStringField(data, outerField: 21, innerField: 1, allowAnsiEscape: true))
             ?? ""
-        let stderr = nonEmpty(extractStringField(data, targetField: 5))
-            ?? nonEmpty(extractStringField(data, targetField: 8))
+        let stderr = nonEmpty(extractStringField(data, targetField: 5, allowAnsiEscape: true))
+            ?? nonEmpty(extractStringField(data, targetField: 8, allowAnsiEscape: true))
             ?? ""
         let combined = [stdout, stderr].filter { !$0.isEmpty }.joined(separator: "\n")
 
@@ -1580,14 +1610,97 @@ public enum ProtobufStepCodec {
             .filter { seen.insert($0).inserted }
     }
 
-    /// Safely extracts the first short printable UTF-8 string from an unknown Protobuf submessage
-    /// (fields 1..8, plus 1 nested submessage level) so future Desktop step/interaction types display
-    /// meaningful context instead of vanishing.
-    private static func extractReadableSummaryFromUnknownSubmessage(_ data: Data, depth: Int = 1) -> String? {
+    private static func extractOrderedReadableStringsDeep(_ data: Data, maxDepth: Int = 3) -> [String] {
+        guard !data.isEmpty, data.count <= 65_536 else { return [] }
+        var offset = 0
+        var found: [(Int, String)] = []
+        while offset < data.count {
+            guard let tag = readVarint(from: data, offset: &offset) else { return [] }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            guard fieldNumber > 0 && fieldNumber <= 536_870_911 else { return [] }
+            switch wireType {
+            case 0:
+                guard readVarint(from: data, offset: &offset) != nil else { return [] }
+            case 1:
+                guard offset + 8 <= data.count else { return [] }
+                offset += 8
+            case 2:
+                guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return [] }
+                if (1...32).contains(fieldNumber), !bytes.isEmpty {
+                    if let direct = decodeValidatedUtf8String(bytes, allowNewlines: true)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       isHumanReadableText(direct) {
+                        found.append((fieldNumber, direct))
+                    } else if maxDepth > 0 {
+                        for nestedStr in extractOrderedReadableStringsDeep(bytes, maxDepth: maxDepth - 1) {
+                            found.append((fieldNumber, nestedStr))
+                        }
+                    }
+                }
+            case 5:
+                guard offset + 4 <= data.count else { return [] }
+                offset += 4
+            default:
+                return []
+            }
+        }
+        var seen: Set<String> = []
+        return found
+            .sorted { $0.0 < $1.0 }
+            .map(\.1)
+            .filter { seen.insert($0).inserted }
+    }
+
+    private static func isBrowserOrUrlActionToken(_ token: String) -> Bool {
+        let lower = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return lower == "execute_url"
+            || lower == "open_browser_url"
+            || lower == "browser_action"
+            || lower == "execute_browser_javascript"
+            || lower == "capture_browser_screenshot"
+            || lower == "click_browser_pixel"
+            || lower == "open_browser_setup"
+            || lower == "confirm_browser_setup"
+            || lower == "download_url"
+            || lower == "browser_upload"
+            || lower == "read_url_content"
+            || lower == "fetch_url"
+            || lower == "navigate"
+            || lower.hasPrefix("browser_")
+    }
+
+    private static func decodeUpstreamField133ActionStep(_ nested: Data) -> (isBrowser: Bool, summary: String)? {
+        let tokens = extractOrderedReadableStringsDeep(nested, maxDepth: 3)
+        guard !tokens.isEmpty else { return nil }
+        if let browserIdx = tokens.firstIndex(where: { isBrowserOrUrlActionToken($0) }) {
+            let action = tokens[browserIdx]
+            let target = tokens.dropFirst(browserIdx + 1).first(where: { !isBrowserOrUrlActionToken($0) })
+            let parts = [action, target].compactMap { $0 }
+            let joined = parts.joined(separator: " · ")
+            let summary = joined.count > 240 ? String(joined.prefix(240)) : joined
+            return summary.isEmpty ? nil : (true, summary)
+        }
+        let joined = tokens.prefix(3).joined(separator: " · ")
+        let summary = joined.count > 240 ? String(joined.prefix(240)) : joined
+        return summary.isEmpty ? nil : (false, summary)
+    }
+
+    /// Safely extracts readable UTF-8 strings from an unknown Protobuf submessage
+    /// (up to 3 nested submessage levels) so future Desktop step/interaction types display
+    /// meaningful context instead of raw binary wire bytes or vanishing.
+    private static func extractReadableSummaryFromUnknownSubmessage(_ data: Data, depth: Int = 3) -> String? {
         guard !data.isEmpty, data.count <= 65_536 else { return nil }
+        let deepTokens = extractOrderedReadableStringsDeep(data, maxDepth: depth)
+        if !deepTokens.isEmpty {
+            let joined = deepTokens.prefix(3).joined(separator: " · ")
+            if !joined.isEmpty {
+                return joined.count > 240 ? String(joined.prefix(240)) : joined
+            }
+        }
         for field in 1...8 {
             guard let bytes = extractMessageField(data, targetField: field) else { continue }
-            if let candidate = nonEmpty(String(data: bytes, encoding: .utf8)),
+            if let candidate = nonEmpty(decodeValidatedUtf8String(bytes, allowNewlines: true)),
                isHumanReadableText(candidate) {
                 return candidate.count > 240 ? String(candidate.prefix(240)) : candidate
             }
@@ -1595,11 +1708,58 @@ public enum ProtobufStepCodec {
                 return nested
             }
         }
-        if let direct = nonEmpty(String(data: data, encoding: .utf8)),
+        if let direct = nonEmpty(decodeValidatedUtf8String(data, allowNewlines: true)),
            isHumanReadableText(direct) {
             return direct.count > 240 ? String(direct.prefix(240)) : direct
         }
         return nil
+    }
+
+    private static func looksLikeEmbeddedProtobufSubmessage(_ bytes: Data) -> Bool {
+        guard bytes.count >= 3, bytes[bytes.startIndex] == 0x0A else { return false }
+        var offset = 0
+        var wireType2Count = 0
+        while offset < bytes.count {
+            guard let tag = readVarint(from: bytes, offset: &offset) else { return false }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            guard (1...32).contains(fieldNumber) else { return false }
+            switch wireType {
+            case 0:
+                guard readVarint(from: bytes, offset: &offset) != nil else { return false }
+            case 2:
+                guard let lenRaw = readVarint(from: bytes, offset: &offset) else { return false }
+                let len = Int(lenRaw)
+                guard len >= 1, offset + len <= bytes.count else { return false }
+                offset += len
+                wireType2Count += 1
+            default:
+                return false
+            }
+        }
+        return offset == bytes.count && wireType2Count >= 1
+    }
+
+    private static func decodeValidatedUtf8String(
+        _ bytes: Data,
+        allowNewlines: Bool = true,
+        allowAnsiEscape: Bool = false
+    ) -> String? {
+        guard !bytes.isEmpty, let decoded = String(data: bytes, encoding: .utf8) else { return nil }
+        for scalar in decoded.unicodeScalars {
+            let v = scalar.value
+            if v == 0x7F || v == 0xFFFD { return nil }
+            if v < 0x20 {
+                let allowed = v == 0x09
+                    || (allowNewlines && (v == 0x0A || v == 0x0D))
+                    || (allowAnsiEscape && v == 0x1B)
+                if !allowed { return nil }
+            }
+        }
+        if allowNewlines && !allowAnsiEscape && looksLikeEmbeddedProtobufSubmessage(bytes) {
+            return nil
+        }
+        return decoded
     }
 
     private static func isHumanReadableText(_ text: String) -> Bool {
@@ -1688,12 +1848,32 @@ public enum ProtobufStepCodec {
         return Date(timeIntervalSince1970: epoch)
     }
 
-    private static func extractNestedStringField(_ data: Data, outerField: Int, innerField: Int) -> String? {
+    private static func extractNestedStringField(
+        _ data: Data,
+        outerField: Int,
+        innerField: Int,
+        allowNewlines: Bool = true,
+        allowAnsiEscape: Bool = false
+    ) -> String? {
         guard let nested = extractMessageField(data, targetField: outerField) else { return nil }
-        return extractStringField(nested, targetField: innerField)
+        return extractStringField(
+            nested,
+            targetField: innerField,
+            allowNewlines: allowNewlines,
+            allowAnsiEscape: allowAnsiEscape
+        )
     }
 
-    private static func extractStringField(_ data: Data, targetField: Int) -> String? {
+    private static func extractSingleLineStringField(_ data: Data, targetField: Int) -> String? {
+        nonEmpty(extractStringField(data, targetField: targetField, allowNewlines: false))
+    }
+
+    private static func extractStringField(
+        _ data: Data,
+        targetField: Int,
+        allowNewlines: Bool = true,
+        allowAnsiEscape: Bool = false
+    ) -> String? {
         var offset = 0
         while offset < data.count {
             guard let tag = readVarint(from: data, offset: &offset) else { break }
@@ -1701,7 +1881,7 @@ public enum ProtobufStepCodec {
             let wireType = Int(tag & 0x07)
             if fieldNumber == targetField && wireType == 2 {
                 guard let bytes = readLengthDelimited(from: data, offset: &offset) else { return nil }
-                return String(data: bytes, encoding: .utf8)
+                return decodeValidatedUtf8String(bytes, allowNewlines: allowNewlines, allowAnsiEscape: allowAnsiEscape)
             } else {
                 skipField(wireType: wireType, data: data, offset: &offset)
             }
@@ -1709,7 +1889,11 @@ public enum ProtobufStepCodec {
         return nil
     }
 
-    private static func extractRepeatedStringField(_ data: Data, targetField: Int) -> [String] {
+    private static func extractRepeatedStringField(
+        _ data: Data,
+        targetField: Int,
+        allowNewlines: Bool = true
+    ) -> [String] {
         var offset = 0
         var results: [String] = []
         while offset < data.count {
@@ -1718,7 +1902,7 @@ public enum ProtobufStepCodec {
             let wireType = Int(tag & 0x07)
             if fieldNumber == targetField && wireType == 2 {
                 if let bytes = readLengthDelimited(from: data, offset: &offset),
-                   let s = String(data: bytes, encoding: .utf8),
+                   let s = decodeValidatedUtf8String(bytes, allowNewlines: allowNewlines),
                    !s.isEmpty {
                     results.append(s)
                 }

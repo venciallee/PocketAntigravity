@@ -336,4 +336,55 @@ class VoiceLocaleResolverTest {
         assertEquals("ko-KR", VoiceLocaleResolver.inferLocaleTagFromText("안녕하세요 테스트"))
         assertNull(VoiceLocaleResolver.inferLocaleTagFromText("ok"))
     }
+
+    @Test
+    fun draftSessionDropsStaleTranscriptAfterUserDeletesAndStartsCleanNextSession() {
+        val session = VoiceDictationDraftSession()
+
+        // 1. First dictation session writes partial transcript
+        val s1 = session.beginSession(existingDraft = "")
+        val firstDraft = session.applyTranscript(sessionId = s1, transcript = "帮我查一下日志")
+        assertEquals("帮我查一下日志", firstDraft)
+        assertTrue(session.isActive)
+
+        // Programmatic echo of the same draft must NOT cancel the session
+        assertFalse(session.handleDraftChanged("帮我查一下日志"))
+        assertTrue(session.isActive)
+
+        // 2. User deletes the dictated text -> session cancels immediately
+        assertTrue(session.handleDraftChanged(""))
+        assertFalse(session.isActive)
+
+        // 3. Delayed cumulative partial, final, or alternate-language probe from s1 MUST be dropped
+        assertNull(session.applyTranscript(sessionId = s1, transcript = "帮我查一下日志 新的内容"))
+        assertNull(session.applyTranscript(sessionId = s1, transcript = "帮我查一下日志。"))
+
+        // 4. New dictation session starts cleanly from empty draft without copying old history
+        val s2 = session.beginSession(existingDraft = "")
+        assertEquals("重跑一下单元测试", session.applyTranscript(sessionId = s2, transcript = "重跑一下单元测试"))
+        session.finishSession(s2)
+        assertFalse(session.isActive)
+    }
+
+    @Test
+    fun draftSessionPreservesPrefixUntilUserEditsAndSupportsMidSessionLanguageSwitch() {
+        val session = VoiceDictationDraftSession()
+
+        val s1 = session.beginSession(existingDraft = "Fix bug")
+        assertEquals("Fix bug knee how", session.applyTranscript(sessionId = s1, transcript = "knee how"))
+        assertFalse(session.handleDraftChanged("Fix bug knee how"))
+
+        // Mid-session alternate-language switch replaces garbled transcript cleanly while keeping prefix
+        session.resetLiveTranscript(s1)
+        assertEquals("Fix bug 你好", session.applyTranscript(sessionId = s1, transcript = "你好"))
+        assertFalse(session.handleDraftChanged("Fix bug 你好"))
+
+        // Partial user deletion cancels session and blocks stale flush
+        assertTrue(session.handleDraftChanged("Fix bug"))
+        assertNull(session.applyTranscript(sessionId = s1, transcript = "你好世界"))
+
+        // Next session appends only new speech onto the remaining prefix
+        val s2 = session.beginSession(existingDraft = "Fix bug")
+        assertEquals("Fix bug in login", session.applyTranscript(sessionId = s2, transcript = "in login"))
+    }
 }

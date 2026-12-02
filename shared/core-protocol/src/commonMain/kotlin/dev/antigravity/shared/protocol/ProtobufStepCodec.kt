@@ -1001,59 +1001,97 @@ public object ProtobufStepCodec {
                 }
                 fieldNumber == 130 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
-                        subagentPayload = SubagentPayload(
-                            subagentId = nonEmpty(extractStringField(nested, 1)) ?: "sub-$defaultIndex",
-                            role = nonEmpty(extractStringField(nested, 2)) ?: "Subagent",
-                            typeName = nonEmpty(extractStringField(nested, 3)) ?: "self",
-                            modelLabel = nonEmpty(extractStringField(nested, 5)) ?: "Gemini 4 Hydrogen",
-                            status = when (stepStatus) {
-                                CortexStepStatus.DONE -> CortexStepStatus.DONE
-                                CortexStepStatus.ERROR -> CortexStepStatus.ERROR
-                                else -> CortexStepStatus.IN_PROGRESS
-                            },
-                            summary = nonEmpty(extractStringField(nested, 4)) ?: "",
-                            waitingApprovalTitle = nonEmpty(extractStringField(nested, 6)),
-                        )
-                        stepType = CortexStepType.SUBAGENT_INVOCATION
+                        val subId = extractSingleLineStringField(nested, 1)
+                        val role = extractSingleLineStringField(nested, 2)
+                        if ((rawType == 0 || rawType == 130) && subId != null && role != null) {
+                            subagentPayload = SubagentPayload(
+                                subagentId = subId,
+                                role = role,
+                                typeName = extractSingleLineStringField(nested, 3) ?: "self",
+                                modelLabel = extractSingleLineStringField(nested, 5) ?: "Gemini 4 Hydrogen",
+                                status = when (stepStatus) {
+                                    CortexStepStatus.DONE -> CortexStepStatus.DONE
+                                    CortexStepStatus.ERROR -> CortexStepStatus.ERROR
+                                    else -> CortexStepStatus.IN_PROGRESS
+                                },
+                                summary = nonEmpty(extractStringField(nested, 4)) ?: "",
+                                waitingApprovalTitle = nonEmpty(extractStringField(nested, 6)),
+                            )
+                            stepType = CortexStepType.SUBAGENT_INVOCATION
+                        } else if (fallbackSummary == null) {
+                            fallbackSummary = extractReadableSummaryFromUnknownSubmessage(nested)?.take(240)
+                        }
                     }
                 }
                 fieldNumber == 131 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
-                        val phaseNames = extractRepeatedStringField(nested, 4)
-                        dynamicWorkflowPayload = DynamicWorkflowPayload(
-                            workflowId = nonEmpty(extractStringField(nested, 1)) ?: "wf-$defaultIndex",
-                            description = nonEmpty(extractStringField(nested, 2)) ?: "Dynamic Workflow",
-                            pythonScript = nonEmpty(extractStringField(nested, 3)) ?: "",
-                            currentPhase = phaseNames.firstOrNull() ?: "Phase 1",
-                            completedAgents = 0,
-                            totalAgents = max(1, phaseNames.size),
-                            phases = phaseNames.mapIndexed { idx, name -> WorkflowPhaseItem("phase-$idx", name) },
-                        )
-                        stepType = CortexStepType.DYNAMIC_WORKFLOW
+                        val wfId = extractSingleLineStringField(nested, 1)
+                        val desc = nonEmpty(extractStringField(nested, 2))
+                        if ((rawType == 0 || rawType == 131) && wfId != null && desc != null) {
+                            val phaseNames = extractRepeatedStringField(nested, 4)
+                            dynamicWorkflowPayload = DynamicWorkflowPayload(
+                                workflowId = wfId,
+                                description = desc,
+                                pythonScript = nonEmpty(extractStringField(nested, 3)) ?: "",
+                                currentPhase = phaseNames.firstOrNull() ?: "Phase 1",
+                                completedAgents = 0,
+                                totalAgents = max(1, phaseNames.size),
+                                phases = phaseNames.mapIndexed { idx, name -> WorkflowPhaseItem("phase-$idx", name) },
+                            )
+                            stepType = CortexStepType.DYNAMIC_WORKFLOW
+                        } else if (fallbackSummary == null) {
+                            fallbackSummary = extractReadableSummaryFromUnknownSubmessage(nested)?.take(240)
+                        }
                     }
                 }
                 fieldNumber == 132 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
-                        val memberNames = extractRepeatedStringField(nested, 3)
-                        swarmBoardPayload = SwarmBoardPayload(
-                            swarmId = nonEmpty(extractStringField(nested, 1)) ?: "swarm-$defaultIndex",
-                            title = nonEmpty(extractStringField(nested, 2)) ?: "Swarm Team",
-                            members = memberNames.map { SwarmMemberItem(name = it, role = "Specialist") },
-                        )
-                        stepType = CortexStepType.SWARM_BOARD
+                        val swId = extractSingleLineStringField(nested, 1)
+                        val title = extractSingleLineStringField(nested, 2)
+                        if ((rawType == 0 || rawType == 132) && swId != null && title != null) {
+                            val memberNames = extractRepeatedStringField(nested, 3)
+                            swarmBoardPayload = SwarmBoardPayload(
+                                swarmId = swId,
+                                title = title,
+                                members = memberNames.map { SwarmMemberItem(name = it, role = "Specialist") },
+                            )
+                            stepType = CortexStepType.SWARM_BOARD
+                        } else if (fallbackSummary == null) {
+                            fallbackSummary = extractReadableSummaryFromUnknownSubmessage(nested)?.take(240)
+                        }
                     }
                 }
                 fieldNumber == 133 && wireType == 2 -> {
                     readLengthDelimited(data, cursor)?.let { nested ->
-                        mcpToolCallPayload = McpToolCallPayload(
-                            serverName = nonEmpty(extractStringField(nested, 1)) ?: "mcp",
-                            toolName = nonEmpty(extractStringField(nested, 2)) ?: "call",
-                            pluginName = nonEmpty(extractStringField(nested, 5)),
-                            argumentsPreview = nonEmpty(extractStringField(nested, 3)) ?: "{}",
-                            resultPreview = nonEmpty(extractStringField(nested, 4)),
-                            isError = stepStatus == CortexStepStatus.ERROR,
-                        )
-                        stepType = CortexStepType.MCP_TOOL_CALL
+                        val server = extractSingleLineStringField(nested, 1)
+                        val tool = extractSingleLineStringField(nested, 2)
+                        if ((rawType == 0 || rawType == 133) && server != null && tool != null) {
+                            mcpToolCallPayload = McpToolCallPayload(
+                                serverName = server,
+                                toolName = tool,
+                                pluginName = extractSingleLineStringField(nested, 5),
+                                argumentsPreview = nonEmpty(extractStringField(nested, 3)) ?: "{}",
+                                resultPreview = nonEmpty(extractStringField(nested, 4)),
+                                isError = stepStatus == CortexStepStatus.ERROR,
+                            )
+                            stepType = CortexStepType.MCP_TOOL_CALL
+                        } else {
+                            val decodedAction = decodeUpstreamField133ActionStep(nested)
+                            if (decodedAction != null && decodedAction.first) {
+                                if (plannerPayload == null) {
+                                    plannerPayload = PlannerResponsePayload(response = decodedAction.second)
+                                }
+                                if (stepType == CortexStepType.UNSPECIFIED ||
+                                    stepType == CortexStepType.BROWSER_SUBAGENT ||
+                                    rawType == 133
+                                ) {
+                                    stepType = CortexStepType.BROWSER_SUBAGENT
+                                }
+                            } else if (fallbackSummary == null) {
+                                fallbackSummary = (decodedAction?.second ?: extractReadableSummaryFromUnknownSubmessage(nested))
+                                    ?.take(240)
+                            }
+                        }
                     }
                 }
                 else -> {
@@ -1072,6 +1110,14 @@ public object ProtobufStepCodec {
 
         if (rawType == 17 && errorMessagePayload == null && plannerPayload == null) {
             stepType = CortexStepType.GENERATE_IMAGE
+        }
+        if ((rawType == 130 && subagentPayload == null && stepType == CortexStepType.SUBAGENT_INVOCATION) ||
+            (rawType == 131 && dynamicWorkflowPayload == null && stepType == CortexStepType.DYNAMIC_WORKFLOW) ||
+            (rawType == 132 && swarmBoardPayload == null && stepType == CortexStepType.SWARM_BOARD) ||
+            (rawType == 133 && mcpToolCallPayload == null && stepType == CortexStepType.MCP_TOOL_CALL)
+        ) {
+            stepType = CortexStepType.UNSPECIFIED
+            rawTypeName = "STEP_TYPE_$rawType"
         }
         if ((stepType == CortexStepType.PLANNER_RESPONSE || stepType == CortexStepType.NOTIFY_USER) &&
             plannerPayload == null &&
@@ -1224,12 +1270,12 @@ public object ProtobufStepCodec {
         val cwd = nonEmpty(extractStringField(data, 2)) ?: ""
         val cmdId = nonEmpty(extractStringField(data, 13)) ?: "cmd-$fallbackStepIndex"
         val exitCode = extractVarintField(data, 6)?.toInt()
-        val stdout = nonEmpty(extractStringField(data, 4))
-            ?: nonEmpty(extractStringField(data, 7))
-            ?: nonEmpty(extractNestedStringField(data, 21, 1))
+        val stdout = nonEmpty(extractStringField(data, 4, allowAnsiEscape = true))
+            ?: nonEmpty(extractStringField(data, 7, allowAnsiEscape = true))
+            ?: nonEmpty(extractNestedStringField(data, 21, 1, allowAnsiEscape = true))
             ?: ""
-        val stderr = nonEmpty(extractStringField(data, 5))
-            ?: nonEmpty(extractStringField(data, 8))
+        val stderr = nonEmpty(extractStringField(data, 5, allowAnsiEscape = true))
+            ?: nonEmpty(extractStringField(data, 8, allowAnsiEscape = true))
             ?: ""
         val combined = listOf(stdout, stderr).filter { it.isNotEmpty() }.joinToString("\n")
         return RunCommandPayload(
@@ -1432,11 +1478,87 @@ public object ProtobufStepCodec {
         return found.sortedBy { it.first }.map { it.second }.distinct()
     }
 
-    private fun extractReadableSummaryFromUnknownSubmessage(data: ByteArray, depth: Int = 1): String? {
+    private fun extractOrderedReadableStringsDeep(data: ByteArray, maxDepth: Int = 3): List<String> {
+        if (data.isEmpty() || data.size > 65_536) return emptyList()
+        val cursor = Cursor()
+        val found = mutableListOf<Pair<Int, String>>()
+        while (cursor.offset < data.size) {
+            val tag = readVarint(data, cursor) ?: return emptyList()
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            if (fieldNumber <= 0 || fieldNumber > 536_870_911) return emptyList()
+            when (wireType) {
+                0 -> readVarint(data, cursor) ?: return emptyList()
+                1 -> {
+                    if (cursor.offset + 8 > data.size) return emptyList()
+                    cursor.offset += 8
+                }
+                2 -> {
+                    val bytes = readLengthDelimited(data, cursor) ?: return emptyList()
+                    if (fieldNumber in 1..32 && bytes.isNotEmpty()) {
+                        val direct = decodeValidatedUtf8String(bytes, allowNewlines = true)?.trim()
+                        if (direct != null && isHumanReadableText(direct)) {
+                            found.add(fieldNumber to direct)
+                        } else if (maxDepth > 0) {
+                            for (nestedStr in extractOrderedReadableStringsDeep(bytes, maxDepth - 1)) {
+                                found.add(fieldNumber to nestedStr)
+                            }
+                        }
+                    }
+                }
+                5 -> {
+                    if (cursor.offset + 4 > data.size) return emptyList()
+                    cursor.offset += 4
+                }
+                else -> return emptyList()
+            }
+        }
+        return found.sortedBy { it.first }.map { it.second }.distinct()
+    }
+
+    private fun isBrowserOrUrlActionToken(token: String): Boolean {
+        val lower = token.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return lower == "execute_url" ||
+            lower == "open_browser_url" ||
+            lower == "browser_action" ||
+            lower == "execute_browser_javascript" ||
+            lower == "capture_browser_screenshot" ||
+            lower == "click_browser_pixel" ||
+            lower == "open_browser_setup" ||
+            lower == "confirm_browser_setup" ||
+            lower == "download_url" ||
+            lower == "browser_upload" ||
+            lower == "read_url_content" ||
+            lower == "fetch_url" ||
+            lower == "navigate" ||
+            lower.startsWith("browser_")
+    }
+
+    private fun decodeUpstreamField133ActionStep(nested: ByteArray): Pair<Boolean, String>? {
+        val tokens = extractOrderedReadableStringsDeep(nested, maxDepth = 3)
+        if (tokens.isEmpty()) return null
+        val browserIdx = tokens.indexOfFirst { isBrowserOrUrlActionToken(it) }
+        if (browserIdx >= 0) {
+            val action = tokens[browserIdx]
+            val target = tokens.drop(browserIdx + 1).firstOrNull { !isBrowserOrUrlActionToken(it) }
+            val summary = listOfNotNull(action, target).joinToString(" · ").take(240)
+            return if (summary.isNotEmpty()) true to summary else null
+        }
+        val summary = tokens.take(3).joinToString(" · ").take(240)
+        return if (summary.isNotEmpty()) false to summary else null
+    }
+
+    private fun extractReadableSummaryFromUnknownSubmessage(data: ByteArray, depth: Int = 3): String? {
         if (data.isEmpty() || data.size > 65_536) return null
+        val deepTokens = extractOrderedReadableStringsDeep(data, maxDepth = depth)
+        if (deepTokens.isNotEmpty()) {
+            val summary = deepTokens.take(3).joinToString(" · ").take(240)
+            if (summary.isNotEmpty()) return summary
+        }
         for (field in 1..8) {
             val bytes = extractMessageField(data, field) ?: continue
-            val candidate = nonEmpty(bytes.decodeToString())
+            val candidate = nonEmpty(decodeValidatedUtf8String(bytes, allowNewlines = true))
             if (candidate != null && isHumanReadableText(candidate)) {
                 return candidate.take(240)
             }
@@ -1444,11 +1566,61 @@ public object ProtobufStepCodec {
                 extractReadableSummaryFromUnknownSubmessage(bytes, depth - 1)?.let { return it }
             }
         }
-        val direct = nonEmpty(data.decodeToString())
+        val direct = nonEmpty(decodeValidatedUtf8String(data, allowNewlines = true))
         if (direct != null && isHumanReadableText(direct)) {
             return direct.take(240)
         }
         return null
+    }
+
+    private fun looksLikeEmbeddedProtobufSubmessage(bytes: ByteArray): Boolean {
+        if (bytes.size < 3 || bytes[0] != 0x0A.toByte()) return false
+        val cursor = Cursor()
+        var wireType2Count = 0
+        while (cursor.offset < bytes.size) {
+            val tag = readVarint(bytes, cursor) ?: return false
+            val fieldNumber = (tag shr 3).toInt()
+            val wireType = (tag and 0x07UL).toInt()
+            if (fieldNumber !in 1..32) return false
+            when (wireType) {
+                0 -> readVarint(bytes, cursor) ?: return false
+                2 -> {
+                    val len = readVarint(bytes, cursor)?.toInt() ?: return false
+                    if (len < 1 || cursor.offset + len > bytes.size) return false
+                    cursor.offset += len
+                    wireType2Count += 1
+                }
+                else -> return false
+            }
+        }
+        return cursor.offset == bytes.size && wireType2Count >= 1
+    }
+
+    private fun decodeValidatedUtf8String(
+        bytes: ByteArray,
+        allowNewlines: Boolean = true,
+        allowAnsiEscape: Boolean = false,
+    ): String? {
+        if (bytes.isEmpty()) return null
+        val decoded = try {
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: Throwable) {
+            return null
+        }
+        for (ch in decoded) {
+            val code = ch.code
+            if (code == 0x7F || code == 0xFFFD) return null
+            if (code < 0x20) {
+                val allowed = code == 0x09 ||
+                    (allowNewlines && (code == 0x0A || code == 0x0D)) ||
+                    (allowAnsiEscape && code == 0x1B)
+                if (!allowed) return null
+            }
+        }
+        if (allowNewlines && !allowAnsiEscape && looksLikeEmbeddedProtobufSubmessage(bytes)) {
+            return null
+        }
+        return decoded
     }
 
     private fun isHumanReadableText(text: String): Boolean {
@@ -1521,24 +1693,45 @@ public object ProtobufStepCodec {
         return secs * 1000L + nanos / 1_000_000L
     }
 
-    private fun extractNestedStringField(data: ByteArray, outerField: Int, innerField: Int): String? =
-        extractMessageField(data, outerField)?.let { extractStringField(it, innerField) }
+    private fun extractNestedStringField(
+        data: ByteArray,
+        outerField: Int,
+        innerField: Int,
+        allowNewlines: Boolean = true,
+        allowAnsiEscape: Boolean = false,
+    ): String? =
+        extractMessageField(data, outerField)?.let {
+            extractStringField(it, innerField, allowNewlines = allowNewlines, allowAnsiEscape = allowAnsiEscape)
+        }
 
-    private fun extractStringField(data: ByteArray, targetField: Int): String? {
+    private fun extractSingleLineStringField(data: ByteArray, targetField: Int): String? =
+        nonEmpty(extractStringField(data, targetField, allowNewlines = false))
+
+    private fun extractStringField(
+        data: ByteArray,
+        targetField: Int,
+        allowNewlines: Boolean = true,
+        allowAnsiEscape: Boolean = false,
+    ): String? {
         val cursor = Cursor()
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
             val fieldNumber = (tag shr 3).toInt()
             val wireType = (tag and 0x07UL).toInt()
             if (fieldNumber == targetField && wireType == 2) {
-                return readLengthDelimited(data, cursor)?.decodeToString()
+                val bytes = readLengthDelimited(data, cursor) ?: return null
+                return decodeValidatedUtf8String(bytes, allowNewlines = allowNewlines, allowAnsiEscape = allowAnsiEscape)
             }
             skipField(wireType, data, cursor)
         }
         return null
     }
 
-    private fun extractRepeatedStringField(data: ByteArray, targetField: Int): List<String> {
+    private fun extractRepeatedStringField(
+        data: ByteArray,
+        targetField: Int,
+        allowNewlines: Boolean = true,
+    ): List<String> {
         val cursor = Cursor()
         val results = mutableListOf<String>()
         while (cursor.offset < data.size) {
@@ -1546,7 +1739,8 @@ public object ProtobufStepCodec {
             val fieldNumber = (tag shr 3).toInt()
             val wireType = (tag and 0x07UL).toInt()
             if (fieldNumber == targetField && wireType == 2) {
-                val str = readLengthDelimited(data, cursor)?.decodeToString()
+                val bytes = readLengthDelimited(data, cursor)
+                val str = bytes?.let { decodeValidatedUtf8String(it, allowNewlines = allowNewlines) }
                 if (!str.isNullOrEmpty()) results.add(str)
             } else {
                 skipField(wireType, data, cursor)

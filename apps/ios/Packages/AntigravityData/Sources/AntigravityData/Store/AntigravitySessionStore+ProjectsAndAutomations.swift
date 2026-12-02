@@ -135,6 +135,7 @@ extension AntigravitySessionStore {
             return trimmedSlug
         }()
         let cloudProjId = isUnassigned ? nil : project?.cloudProjectId
+        let localProjId = (isUnassigned || isCloudProj) ? nil : project?.localProjectId
         let originUuid: String? = {
             if isCloudProj { return project?.originInstanceUuid }
             if let projUuid = project?.originInstanceUuid, !projUuid.isEmpty {
@@ -196,6 +197,7 @@ extension AntigravitySessionStore {
             lastMessagePreview: initialPreviewText,
             isCloud: isCloudProj,
             cloudProjectId: cloudProjId,
+            localProjectId: localProjId,
             originInstanceUuid: originUuid,
             originHostName: resolvedOriginHostName,
             hasResolvedTitle: true
@@ -239,101 +241,10 @@ extension AntigravitySessionStore {
             return optimisticId
         }
 
-        // Keep empty Cloud drafts lazy (`cas-*`) until the user submits their first prompt/photo,
-        // matching Android `createLocalDraftConversation` so the first Send dispatches via atomic
-        // 1-hop `tryStartAndSendDirectCloudCascade` instead of eagerly falling back to a bare Mac Relay UUID.
-        if isCloudProj {
-            return optimisticId
-        }
-
-        let clientRef = rpcClient
-        let engineRef = kmpEngine
-        let modelId = selectedModelConfig.modelId
-        let shouldCallLiveBackend = isLiveBackendConnected || (hasPairedBackend && !isConnectingToBackend)
-        let isLive = isLiveBackendActive
-
-        Task { [weak self] in
-            var createdCascadeId: String? = nil
-            if shouldCallLiveBackend {
-                do {
-                    if let engineRef {
-                        createdCascadeId = try await engineRef.startConversation(
-                            workspaceUri: workspaceUri,
-                            initialPrompt: "",
-                            modelId: modelId,
-                            cloudProjectId: cloudProjId,
-                            isCloud: isCloudProj,
-                            instanceUuidOverride: originUuid
-                        )
-                    } else if let clientRef {
-                        createdCascadeId = try await clientRef.startCascade(
-                            workspaceUri: workspaceUri,
-                            initialPrompt: "",
-                            modelId: modelId,
-                            cloudProjectId: cloudProjId,
-                            isCloud: isCloudProj,
-                            instanceUuidOverride: originUuid
-                        )
-                    }
-                } catch {
-                    if let self, isLive {
-                        if Self.isBackendOfflineError(error) {
-                            if !isCloudProj {
-                                self.markLocalHostOffline(
-                                    instanceUuid: originUuid,
-                                    hostname: resolvedOriginHostName,
-                                    error: error
-                                )
-                            }
-                        } else {
-                            await self.handleLiveCapabilityWriteError(
-                                error,
-                                capability: .conversationAnnotations,
-                                fallbackActionLabel: "Starting conversation"
-                            )
-                        }
-                    }
-                }
-            }
-            if let realCascadeId = createdCascadeId, !realCascadeId.isEmpty {
-                guard let self else { return }
-                let belongsToActiveHost = !isCloudProj && (
-                    originUuid == nil
-                        || originUuid?.isEmpty == true
-                        || originUuid == self.activeHost.instanceId
-                )
-                if belongsToActiveHost && self.hasPairedBackend && (!self.isLiveBackendConnected || !self.activeHost.isOnline) {
-                    self.markBackendReconnected()
-                }
-                let wasEmptyNew = self.locallyCreatedEmptyCascadeIds.remove(optimisticId) != nil
-                self.recentlyCreatedCascadeExpiryById.removeValue(forKey: optimisticId)
-                self.recentlyCreatedCascadeExpiryById[realCascadeId] = Date().addingTimeInterval(120)
-                if isCloudProj || self.knownCloudCascadeIds.remove(optimisticId) != nil {
-                    self.knownCloudCascadeIds.insert(realCascadeId)
-                }
-                let existingSteps = self.stepsByCascadeId.removeValue(forKey: optimisticId) ?? []
-                if wasEmptyNew && existingSteps.isEmpty {
-                    self.locallyCreatedEmptyCascadeIds.insert(realCascadeId)
-                }
-                self.stepsByCascadeId[realCascadeId] = existingSteps.map { step in
-                    var copy = step
-                    copy.cascadeId = realCascadeId
-                    return copy
-                }
-                if let idx = self.summaries.firstIndex(where: { $0.cascadeId == optimisticId }) {
-                    self.summaries[idx].cascadeId = realCascadeId
-                }
-                if self.activeCascadeId == optimisticId {
-                    self.activeCascadeId = realCascadeId
-                    if case .cascadeChat = self.activeRoute {
-                        self.activeRoute = .cascadeChat(realCascadeId)
-                    }
-                }
-                if !self.locallyCreatedEmptyCascadeIds.contains(realCascadeId) {
-                    self.syncStepsForCascade(realCascadeId, pollUntilIdle: false)
-                }
-            }
-        }
+        // Keep empty drafts lazy (`cas-*`) for both Local and Cloud projects until the user submits
+        // their first prompt/attachment, matching Android `createLocalDraftConversation` so opening
+        // a blank chat never creates orphan `Untitled Conversation` entries on Antigravity Desktop
+        // and the first Send dispatches `StartCascade` + `SendUserCascadeMessage` once cleanly.
         return optimisticId
     }
 
@@ -596,7 +507,7 @@ extension AntigravitySessionStore {
                 connectionErrorText = nil
             }
 
-            if isRelay && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
+            if kmpEngine == nil && isRelay && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
                 let latestInstances = await client.currentCachedRelayInstances()
                 if !latestInstances.isEmpty {
                     syncRelayInstancesToHosts(latestInstances)
