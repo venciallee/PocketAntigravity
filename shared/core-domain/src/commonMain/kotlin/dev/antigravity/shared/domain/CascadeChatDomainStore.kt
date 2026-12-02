@@ -1489,10 +1489,11 @@ public class CascadeChatDomainStore(
     }
 
     private fun putSteps(cascadeId: String, steps: List<CascadeStep>) {
-        val displayItems = CascadeDisplayItem.buildDisplayItems(steps)
+        val sanitized = steps.map { it.sanitizingLegacyCorruptedMcpStep() }
+        val displayItems = CascadeDisplayItem.buildDisplayItems(sanitized)
         _state.update { prev ->
             prev.copy(
-                stepsByCascadeId = prev.stepsByCascadeId + (cascadeId to steps),
+                stepsByCascadeId = prev.stepsByCascadeId + (cascadeId to sanitized),
                 displayItemsByCascadeId = prev.displayItemsByCascadeId + (cascadeId to displayItems),
             )
         }

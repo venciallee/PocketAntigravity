@@ -27,7 +27,9 @@ extension AntigravityRPCClient {
         if upper.contains("GREP_SEARCH") || upper.contains("FIND_BY_NAME") || upper.contains("SEARCH") { return .search }
         if upper.contains("LIST_DIRECTORY") { return .listDirectory }
         if upper.contains("READ_URL_CONTENT") { return .readUrlContent }
-        if upper.contains("BROWSER_SUBAGENT") || upper.contains("BROWSER_") { return .browserSubagent }
+        if upper.contains("BROWSER_SUBAGENT") || upper.contains("BROWSER_") || upper.contains("EXECUTE_URL") {
+            return .browserSubagent
+        }
         if upper.contains("SUBAGENT") { return .subagentInvocation }
         if upper.contains("WORKFLOW") { return .dynamicWorkflow }
         if upper.contains("SWARM") { return .swarmBoard }
@@ -858,6 +860,18 @@ extension AntigravityRPCClient {
                     ?? "Browser automation task"
                 plannerPayload = PlannerResponsePayload(response: taskSummary)
                 stepType = .browserSubagent
+            } else if let executeUrl = (obj["executeUrl"] ?? obj["browserAction"])?.objectValue {
+                let target = nonEmptyString(executeUrl["domain"]?.stringValue)
+                    ?? nonEmptyString(executeUrl["url"]?.stringValue)
+                    ?? nonEmptyString(executeUrl["target"]?.stringValue)
+                let action = nonEmptyString(executeUrl["action"]?.stringValue) ?? "execute_url"
+                let parts = [action, target].compactMap { $0 }
+                var seen: Set<String> = []
+                let summary = parts.filter { seen.insert($0).inserted }.joined(separator: " · ")
+                if !summary.isEmpty {
+                    plannerPayload = PlannerResponsePayload(response: summary)
+                    stepType = .browserSubagent
+                }
             }
         }
 

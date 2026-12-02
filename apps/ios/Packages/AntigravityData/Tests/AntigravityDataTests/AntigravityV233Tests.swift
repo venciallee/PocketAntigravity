@@ -247,6 +247,93 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(decoded[3].requestedInteraction?.browserUpload?.fileNames, ["invoice.pdf"])
     }
 
+    func testUpstreamField133NestedSubmessageDecodesCleanBrowserStepAndSelfHealsCachedCorruption() throws {
+        // Exact upstream field 133 binary wire layout observed on iPhone screenshot:
+        // field 133 -> field 2 (nested submessage) -> { 1: { 1: "execute_url", 2: "github.com" }, 5: "execute_url", 6: "github.com" }
+        var permKey = Data()
+        permKey.append(encodeStringField(1, string: "execute_url"))
+        permKey.append(encodeStringField(2, string: "github.com"))
+
+        var field2Submessage = Data()
+        field2Submessage.append(encodeLengthField(1, payload: permKey))
+        field2Submessage.append(encodeStringField(5, string: "execute_url"))
+        field2Submessage.append(encodeStringField(6, string: "github.com"))
+
+        var field133Payload = Data()
+        field133Payload.append(encodeVarintField(1, value: 1))
+        field133Payload.append(encodeLengthField(2, payload: field2Submessage))
+
+        var browserStep = Data()
+        browserStep.append(encodeVarintField(1, value: 120))
+        browserStep.append(encodeVarintField(4, value: 3)) // DONE
+        browserStep.append(encodeLengthField(133, payload: field133Payload))
+
+        var nonBrowserInner = Data()
+        nonBrowserInner.append(encodeStringField(1, string: "write_file"))
+        nonBrowserInner.append(encodeStringField(2, string: "/etc/hosts"))
+
+        var nonBrowserStep = Data()
+        nonBrowserStep.append(encodeVarintField(1, value: 133))
+        nonBrowserStep.append(encodeVarintField(4, value: 3))
+        nonBrowserStep.append(encodeLengthField(133, payload: encodeLengthField(2, payload: nonBrowserInner)))
+
+        var nonSubagent130 = Data()
+        nonSubagent130.append(encodeVarintField(1, value: 130))
+        nonSubagent130.append(encodeVarintField(4, value: 3))
+        nonSubagent130.append(encodeLengthField(130, payload: encodeLengthField(2, payload: encodeStringField(1, string: "audit_check"))))
+
+        var response = Data()
+        response.append(encodeLengthField(1, payload: browserStep))
+        response.append(encodeLengthField(1, payload: nonBrowserStep))
+        response.append(encodeLengthField(1, payload: nonSubagent130))
+
+        let decoded = ProtobufStepCodec.decodeStepsResponse(response, cascadeId: "cas-field133")
+        XCTAssertEqual(decoded.count, 3)
+
+        // Step 0: Clean browser action — never misdecoded as `mcp · \n\nexecute_url\ngithub.com*execute_url2\ngithub.com`
+        XCTAssertEqual(decoded[0].type, .browserSubagent)
+        XCTAssertNil(decoded[0].mcpToolCall)
+        XCTAssertEqual(decoded[0].plannerResponse?.response, "execute_url · github.com")
+
+        // Step 1: Non-browser field 133 does not fabricate MCP payload
+        XCTAssertEqual(decoded[1].type, .unspecified)
+        XCTAssertNil(decoded[1].mcpToolCall)
+        XCTAssertEqual(decoded[1].rawTypeName, "STEP_TYPE_133")
+        XCTAssertEqual(decoded[1].fallbackSummary, "write_file · /etc/hosts")
+
+        // Step 2: Non-subagent field 130 does not fabricate SubagentPayload
+        XCTAssertEqual(decoded[2].type, .unspecified)
+        XCTAssertNil(decoded[2].subagent)
+        XCTAssertEqual(decoded[2].fallbackSummary, "audit_check")
+
+        // Legacy disk-cached corrupted MCP step self-heals immediately
+        let corruptedToolName = try XCTUnwrap(String(data: field2Submessage, encoding: .utf8))
+        let legacyCorrupted = CascadeStep(
+            cascadeId: "cas-field133",
+            stepIndex: 9,
+            type: .mcpToolCall,
+            status: .done,
+            mcpToolCall: McpToolCallPayload(
+                serverName: "mcp",
+                toolName: corruptedToolName,
+                argumentsPreview: "{}"
+            )
+        )
+        let healed = legacyCorrupted.sanitizingLegacyCorruptedMcpStep()
+        XCTAssertEqual(healed.type, .browserSubagent)
+        XCTAssertNil(healed.mcpToolCall)
+        XCTAssertEqual(healed.plannerResponse?.response, "execute_url · github.com")
+
+        let displayItems = CascadeDisplayItem.buildDisplayItems(from: [legacyCorrupted])
+        XCTAssertEqual(displayItems.count, 1)
+        if case .single(let step) = displayItems[0] {
+            XCTAssertEqual(step.type, .browserSubagent)
+            XCTAssertEqual(step.plannerResponse?.response, "execute_url · github.com")
+        } else {
+            XCTFail("Expected single healed browser step display item")
+        }
+    }
+
     // MARK: - TC-20: InteractionBuilder Scopes & Non-Auto-Accept Safety
 
     func testTC20_InteractionBuilderV233ScopesAndSafetyGates() throws {

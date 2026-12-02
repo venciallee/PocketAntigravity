@@ -338,8 +338,9 @@ public actor LocalProjectionStore {
               let decoded = try? JSONDecoder().decode([CascadeStep].self, from: data) else {
             return []
         }
-        cachedStepsByCascade[cascadeId] = decoded
-        return decoded
+        let sanitized = decoded.map { $0.sanitizingLegacyCorruptedMcpStep() }
+        cachedStepsByCascade[cascadeId] = sanitized
+        return sanitized
     }
 
     public func saveProjectedSteps(_ steps: [CascadeStep], for cascadeId: String) {
