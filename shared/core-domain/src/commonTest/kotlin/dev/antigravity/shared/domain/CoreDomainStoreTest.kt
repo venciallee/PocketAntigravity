@@ -42,6 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
@@ -4687,25 +4689,25 @@ class CoreDomainStoreTest {
             val darkRayUuid = "dark-ray-uuid-v2"
             val macMiniUuid = "mac-mini-uuid-v2"
             val vencialUuid = "venciallee-uuid-v2"
-            var macMiniCode = 1
-            var vencialCode = 2
-            var listInstancesCount = 0
-            var streamShouldFailUnregistered = false
+            val macMiniCode = MutableStateFlow(1)
+            val vencialCode = MutableStateFlow(2)
+            val listInstancesCount = MutableStateFlow(0)
+            val streamShouldFailUnregistered = MutableStateFlow(false)
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
 
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/ListInstances") -> {
-                        listInstancesCount += 1
+                        listInstancesCount.update { it + 1 }
                         respond(
-                            content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["huangjiafandemac-mini","2.36.0",true],$macMiniCode,[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],$vencialCode,[1740000000,0]]],5]""",
+                            content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["huangjiafandemac-mini","2.36.0",true],${macMiniCode.value},[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],${vencialCode.value},[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
                     }
                     path.endsWith("/StreamProxyCommand") -> {
-                        if (streamShouldFailUnregistered) {
+                        if (streamShouldFailUnregistered.value) {
                             respond(
                                 content = boqUnregistered,
                                 status = HttpStatusCode.BadRequest,
@@ -4758,18 +4760,18 @@ class CoreDomainStoreTest {
                 hostName = "fvtj1w3x2h-dark-ray",
                 startSummaryStream = false,
             )
-            val listCountAfterHandshake = listInstancesCount
+            val listCountAfterHandshake = listInstancesCount.value
             assertTrue(coordinator.isLocalHostOnline(macMiniUuid, "huangjiafandemac-mini"))
             assertFalse(coordinator.isLocalHostOnline(vencialUuid, "Venciallee"))
 
             // 2. Throttled refreshAvailableRelayHostsIfStale skips redundant probe within minIntervalMs
             val skipped = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 60_000L, verifyEndToEnd = false)
             assertNull(skipped, "Fresh handshake must skip redundant ListInstances within minIntervalMs")
-            assertEquals(listCountAfterHandshake, listInstancesCount)
+            assertEquals(listCountAfterHandshake, listInstancesCount.value)
 
             // 3. Once stale (minIntervalMs = 0), refreshAvailableRelayHostsIfStale reflects live server flips immediately
-            macMiniCode = 2
-            vencialCode = 1
+            macMiniCode.value = 2
+            vencialCode.value = 1
             val refreshed = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 0L, verifyEndToEnd = false)
             assertNotNull(refreshed)
             assertFalse(
@@ -4783,7 +4785,7 @@ class CoreDomainStoreTest {
 
             // 4. Even with enableForegroundHeartbeatLoop = false (iOS mode), a summary stream INSTANCE_NOT_REGISTERED
             //    error MUST reconcile connectionStore immediately instead of being dropped.
-            streamShouldFailUnregistered = true
+            streamShouldFailUnregistered.value = true
             coordinator.connectCloudRelay(
                 relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
