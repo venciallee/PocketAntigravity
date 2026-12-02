@@ -1266,65 +1266,6 @@ public class ConversationSyncStore(
         refreshedHostKeys: Set<String>,
         preserveOlderCloudTailBeforeMs: Long? = null,
     ) {
-        val prev = _state.value
-        val existingById = prev.summaries.associateBy { it.cascadeId }
-        val matchedExistingIds = HashSet<String>()
-        val reconciledIncomingSummaries = incomingSummaries.map { incoming ->
-            val exact = existingById[incoming.cascadeId]
-            val existing = exact ?: if (incoming.isCloud) {
-                prev.summaries.firstOrNull { cand ->
-                    cand.isCloud && AntigravityCloudDetector.matchesCascadeIdentifier(cand.cascadeId, incoming.cascadeId)
-                }
-            } else {
-                null
-            }
-            if (existing != null) {
-                matchedExistingIds.add(existing.cascadeId)
-            }
-            val canonicalId = if (existing != null && incoming.isCloud) {
-                AntigravityCloudDetector.preferCanonicalCascadeId(existing.cascadeId, incoming.cascadeId)
-            } else {
-                incoming.cascadeId
-            }
-            val normalizedIncoming = if (canonicalId == incoming.cascadeId) incoming else incoming.copy(cascadeId = canonicalId)
-            mergeIncomingSummary(existing = existing, incoming = normalizedIncoming).let { merged ->
-                if (merged.cascadeId == canonicalId) merged else merged.copy(cascadeId = canonicalId)
-            }
-        }
-        val incomingIds = reconciledIncomingSummaries.map { it.cascadeId }.toSet()
-        val nowMs = currentTimeMillis()
-        protectedSummaryExpiryMs.update { map ->
-            map.filter { (cid, expiry) -> cid !in incomingIds && cid !in matchedExistingIds && expiry > nowMs }
-        }
-        val activeProtectedIds = protectedSummaryExpiryMs.value.keys
-        val viewedId = activeViewedCascadeId.value
-
-        // Preserve local optimistic drafts, recently created/migrated conversations, the currently open conversation,
-        // older paged Cloud conversations beyond page 0, and summaries belonging to offline/unrefreshed host shards.
-        val preservedSummaries = prev.summaries.filter { existing ->
-            if (existing.cascadeId in incomingIds || existing.cascadeId in matchedExistingIds) return@filter false
-            if (existing.cascadeId.startsWith("cas-") || existing.cascadeId.startsWith("cascade-new-")) return@filter true
-            if (existing.cascadeId in activeProtectedIds) return@filter true
-            if (viewedId.isNotEmpty() && AntigravityCloudDetector.matchesCascadeIdentifier(existing.cascadeId, viewedId)) {
-                return@filter true
-            }
-            if (existing.isCloud && preserveOlderCloudTailBeforeMs != null && existing.updatedAtEpochMs <= preserveOlderCloudTailBeforeMs) {
-                return@filter true
-            }
-            val key = HostProjectionKey.compute(
-                isCloud = existing.isCloud,
-                instanceId = existing.originInstanceUuid,
-                hostname = existing.originHostName,
-                fallbackHostId = host.instanceId,
-                fallbackHostName = host.hostname,
-            )
-            key !in refreshedHostKeys
-        }
-
-        val mergedSummaries = (reconciledIncomingSummaries + preservedSummaries)
-            .distinctBy { it.cascadeId }
-            .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
-
         fun workspaceCompositeKey(ws: WorkspaceInfo): String {
             val hostKey = HostProjectionKey.compute(
                 isCloud = ws.isCloud,
@@ -1336,76 +1277,152 @@ public class ConversationSyncStore(
             return "$hostKey|${ws.workspaceUri.lowercase()}"
         }
 
-        val incomingWsKeys = incomingWorkspaces.map(::workspaceCompositeKey).toSet()
-        val preservedWorkspaces = prev.workspaces.filter { ws ->
-            if (workspaceCompositeKey(ws) in incomingWsKeys) return@filter false
-            val key = HostProjectionKey.compute(
-                isCloud = ws.isCloud,
-                instanceId = ws.originInstanceUuid,
-                hostname = ws.originHostName,
-                fallbackHostId = host.instanceId,
-                fallbackHostName = host.hostname,
-            )
-            key !in refreshedHostKeys
-        }.toMutableList()
+        val nowMs = currentTimeMillis()
+        var committedIncomingIds: Set<String> = emptySet()
+        var committedMatchedExistingIds: Set<String> = emptySet()
+        var committedMergedProjects: List<ProjectWorkspace> = emptyList()
+        var committedNormalizedSummaries: List<CascadeSummary> = emptyList()
 
-        // Preserve unrefreshed local hosts' 0-conversation projects even when prev.workspaces wasn't populated (e.g., cache hydration)
-        val keptWsKeySet = (incomingWorkspaces + preservedWorkspaces).map(::workspaceCompositeKey).toMutableSet()
-        for (existingProj in prev.projects) {
-            if (existingProj.runtime == ProjectRuntimeTarget.CLOUD || existingProj.isNoProject || existingProj.workspaceUri.isBlank()) {
-                continue
+        // Compute the entire merge atomically inside `_state.update` so concurrent mutations
+        // (such as outbox draft `replaceCascadeId` / `upsertSummary` racing with `postConnectSyncJob`)
+        // trigger CAS retry instead of losing migrated summaries to a stale snapshot.
+        _state.update { prev ->
+            val existingById = prev.summaries.associateBy { it.cascadeId }
+            val matchedExistingIds = HashSet<String>()
+            val reconciledIncomingSummaries = incomingSummaries.map { incoming ->
+                val exact = existingById[incoming.cascadeId]
+                val existing = exact ?: if (incoming.isCloud) {
+                    prev.summaries.firstOrNull { cand ->
+                        cand.isCloud && AntigravityCloudDetector.matchesCascadeIdentifier(cand.cascadeId, incoming.cascadeId)
+                    }
+                } else {
+                    null
+                }
+                if (existing != null) {
+                    matchedExistingIds.add(existing.cascadeId)
+                }
+                val canonicalId = if (existing != null && incoming.isCloud) {
+                    AntigravityCloudDetector.preferCanonicalCascadeId(existing.cascadeId, incoming.cascadeId)
+                } else {
+                    incoming.cascadeId
+                }
+                val normalizedIncoming = if (canonicalId == incoming.cascadeId) incoming else incoming.copy(cascadeId = canonicalId)
+                mergeIncomingSummary(existing = existing, incoming = normalizedIncoming).let { merged ->
+                    if (merged.cascadeId == canonicalId) merged else merged.copy(cascadeId = canonicalId)
+                }
             }
-            val projHostKey = HostProjectionKey.compute(
-                isCloud = false,
-                instanceId = existingProj.originInstanceUuid,
-                hostname = existingProj.hostName,
-                fallbackHostId = host.instanceId,
-                fallbackHostName = host.hostname,
-            )
-            if (projHostKey in refreshedHostKeys) continue
-            val candidate = WorkspaceInfo(
-                workspaceUri = existingProj.workspaceUri,
-                displayName = existingProj.name,
-                activeBranch = existingProj.activeBranch,
-                worktrees = existingProj.worktrees,
-                isCloud = false,
-                originInstanceUuid = existingProj.originInstanceUuid,
-                originHostName = existingProj.hostName,
-            )
-            val ck = workspaceCompositeKey(candidate)
-            if (keptWsKeySet.add(ck)) {
-                preservedWorkspaces.add(candidate)
+            val incomingIds = reconciledIncomingSummaries.map { it.cascadeId }.toSet()
+            val activeProtectedIds = protectedSummaryExpiryMs.value
+                .filter { (cid, expiry) -> cid !in incomingIds && cid !in matchedExistingIds && expiry > nowMs }
+                .keys
+            val viewedId = activeViewedCascadeId.value
+
+            // Preserve local optimistic drafts, recently created/migrated conversations, the currently open conversation,
+            // older paged Cloud conversations beyond page 0, and summaries belonging to offline/unrefreshed host shards.
+            val preservedSummaries = prev.summaries.filter { existing ->
+                if (existing.cascadeId in incomingIds || existing.cascadeId in matchedExistingIds) return@filter false
+                if (existing.cascadeId.startsWith("cas-") || existing.cascadeId.startsWith("cascade-new-")) return@filter true
+                if (existing.cascadeId in activeProtectedIds) return@filter true
+                if (viewedId.isNotEmpty() && AntigravityCloudDetector.matchesCascadeIdentifier(existing.cascadeId, viewedId)) {
+                    return@filter true
+                }
+                if (existing.isCloud && preserveOlderCloudTailBeforeMs != null && existing.updatedAtEpochMs <= preserveOlderCloudTailBeforeMs) {
+                    return@filter true
+                }
+                val key = HostProjectionKey.compute(
+                    isCloud = existing.isCloud,
+                    instanceId = existing.originInstanceUuid,
+                    hostname = existing.originHostName,
+                    fallbackHostId = host.instanceId,
+                    fallbackHostName = host.hostname,
+                )
+                key !in refreshedHostKeys
             }
-        }
 
-        val mergedWorkspaces = (incomingWorkspaces + preservedWorkspaces).distinctBy(::workspaceCompositeKey)
-        val effectiveCloudProjects = if ("cloud" in refreshedHostKeys || incomingCloudProjects.isNotEmpty()) {
-            incomingCloudProjects
-        } else {
-            prev.projects.filter { it.runtime == ProjectRuntimeTarget.CLOUD && !it.isNoProject }
-        }
-        val (mergedProjects, normalizedSummaries) = reconcileProjects(
-            workspaces = mergedWorkspaces,
-            summaries = mergedSummaries,
-            cloudProjects = effectiveCloudProjects,
-            defaultHostName = host.hostname,
-            defaultInstanceUuid = host.instanceId,
-        )
-        recordObservedCloudIds(normalizedSummaries)
+            val mergedSummaries = (reconciledIncomingSummaries + preservedSummaries)
+                .distinctBy { it.cascadeId }
+                .sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
 
-        _state.update {
-            it.copy(
+            val incomingWsKeys = incomingWorkspaces.map(::workspaceCompositeKey).toSet()
+            val preservedWorkspaces = prev.workspaces.filter { ws ->
+                if (workspaceCompositeKey(ws) in incomingWsKeys) return@filter false
+                val key = HostProjectionKey.compute(
+                    isCloud = ws.isCloud,
+                    instanceId = ws.originInstanceUuid,
+                    hostname = ws.originHostName,
+                    fallbackHostId = host.instanceId,
+                    fallbackHostName = host.hostname,
+                )
+                key !in refreshedHostKeys
+            }.toMutableList()
+
+            // Preserve unrefreshed local hosts' 0-conversation projects even when prev.workspaces wasn't populated (e.g., cache hydration)
+            val keptWsKeySet = (incomingWorkspaces + preservedWorkspaces).map(::workspaceCompositeKey).toMutableSet()
+            for (existingProj in prev.projects) {
+                if (existingProj.runtime == ProjectRuntimeTarget.CLOUD || existingProj.isNoProject || existingProj.workspaceUri.isBlank()) {
+                    continue
+                }
+                val projHostKey = HostProjectionKey.compute(
+                    isCloud = false,
+                    instanceId = existingProj.originInstanceUuid,
+                    hostname = existingProj.hostName,
+                    fallbackHostId = host.instanceId,
+                    fallbackHostName = host.hostname,
+                )
+                if (projHostKey in refreshedHostKeys) continue
+                val candidate = WorkspaceInfo(
+                    workspaceUri = existingProj.workspaceUri,
+                    displayName = existingProj.name,
+                    activeBranch = existingProj.activeBranch,
+                    worktrees = existingProj.worktrees,
+                    isCloud = false,
+                    originInstanceUuid = existingProj.originInstanceUuid,
+                    originHostName = existingProj.hostName,
+                )
+                val ck = workspaceCompositeKey(candidate)
+                if (keptWsKeySet.add(ck)) {
+                    preservedWorkspaces.add(candidate)
+                }
+            }
+
+            val mergedWorkspaces = (incomingWorkspaces + preservedWorkspaces).distinctBy(::workspaceCompositeKey)
+            val effectiveCloudProjects = if ("cloud" in refreshedHostKeys || incomingCloudProjects.isNotEmpty()) {
+                incomingCloudProjects
+            } else {
+                prev.projects.filter { it.runtime == ProjectRuntimeTarget.CLOUD && !it.isNoProject }
+            }
+            val (mergedProjects, normalizedSummaries) = reconcileProjects(
+                workspaces = mergedWorkspaces,
+                summaries = mergedSummaries,
+                cloudProjects = effectiveCloudProjects,
+                defaultHostName = host.hostname,
+                defaultInstanceUuid = host.instanceId,
+            )
+
+            committedIncomingIds = incomingIds
+            committedMatchedExistingIds = matchedExistingIds
+            committedMergedProjects = mergedProjects
+            committedNormalizedSummaries = normalizedSummaries
+
+            prev.copy(
                 workspaces = mergedWorkspaces,
                 projects = mergedProjects,
                 summaries = normalizedSummaries,
-                lastSyncedAtEpochMs = currentTimeMillis(),
+                lastSyncedAtEpochMs = nowMs,
             )
         }
+
+        protectedSummaryExpiryMs.update { map ->
+            map.filter { (cid, expiry) ->
+                cid !in committedIncomingIds && cid !in committedMatchedExistingIds && expiry > nowMs
+            }
+        }
+        recordObservedCloudIds(committedNormalizedSummaries)
 
         // Persist ONLY refreshed host shards so offline host shards on disk stay intact.
         // Never rewrite shards when a failed/deferred handshake returned empty data.
         if (refreshedHostKeys.isNotEmpty() || incomingWorkspaces.isNotEmpty() || incomingSummaries.isNotEmpty() || incomingCloudProjects.isNotEmpty()) {
-            persistShards(host, normalizedSummaries, mergedProjects, refreshedHostKeys)
+            persistShards(host, committedNormalizedSummaries, committedMergedProjects, refreshedHostKeys)
         }
     }
 

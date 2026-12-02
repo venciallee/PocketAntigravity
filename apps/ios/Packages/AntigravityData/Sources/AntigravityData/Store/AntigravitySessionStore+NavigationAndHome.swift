@@ -20,12 +20,14 @@ extension AntigravitySessionStore {
     public var pairedLocalHosts: [RemoteHostInstance] {
         var seen = Set<String>()
         var result: [RemoteHostInstance] = []
-        for host in hosts where host.instanceId != "unpaired" && host.hostname.lowercased() != "cloud" {
+        for host in hosts where host.instanceId != "unpaired"
+            && host.instanceId != "antigravity-cloud"
+            && host.hostname.lowercased() != "cloud" {
             if seen.insert(host.instanceId).inserted {
                 result.append(host)
             }
         }
-        if result.isEmpty && hasPairedBackend && activeHost.instanceId != "unpaired" {
+        if result.isEmpty && hasPairedBackend && activeHost.instanceId != "unpaired" && activeHost.instanceId != "antigravity-cloud" {
             result.append(activeHost)
         }
         return result
@@ -101,7 +103,7 @@ extension AntigravitySessionStore {
         guard isDeviceNetworkReachable else { return false }
         if let summary, isSummaryCloudRuntime(summary) {
             if activeHost.channel == .cloudRelay {
-                return true
+                return (isCloudOnline || hasAnyOnlineLocalHost) && !isCloudReauthRequired
             }
             return isLiveBackendConnected && activeHost.isOnline
         }
@@ -114,19 +116,26 @@ extension AntigravitySessionStore {
     /// Evaluates whether queued Outbox turns for `summary` (defaults to `activeSummary`) can be
     /// replayed right now. Resolves the specific conversation's target host (Cloud vs local Desktop
     /// instance) rather than only checking `activeHost.isOnline`, so an offline local PC behind an
-    /// online Cloud Relay never falsely displays "Queued · Retrying…" / "Send now".
+    /// online Cloud Relay never falsely displays "Queued · Retrying…" / "Send now", while Antigravity
+    /// Cloud outbox turns still replay when all local Macs are offline.
     public func canReplayQueuedMessageNow(for summary: CascadeSummary? = nil) -> Bool {
-        guard hasPairedBackend, isDeviceNetworkReachable, isLiveBackendConnected else {
+        guard hasPairedBackend, isDeviceNetworkReachable else {
             return false
         }
         let resolvedSummary = summary ?? activeSummary
         if let resolvedSummary {
-            return isSummaryHostOnline(resolvedSummary)
+            if isSummaryCloudRuntime(resolvedSummary) {
+                return isSummaryHostOnline(resolvedSummary)
+            }
+            return isLiveBackendConnected && isSummaryHostOnline(resolvedSummary)
         }
         if isActiveSessionCloud {
-            return activeHost.channel == .cloudRelay || activeHost.isOnline
+            if activeHost.channel == .cloudRelay {
+                return (isCloudOnline || hasAnyOnlineLocalHost) && !isCloudReauthRequired
+            }
+            return isLiveBackendConnected && activeHost.isOnline
         }
-        return isLocalHostOnline(
+        return isLiveBackendConnected && isLocalHostOnline(
             instanceId: selectedProject?.originInstanceUuid,
             hostname: selectedProject?.hostName
         )
@@ -750,7 +759,8 @@ extension AntigravitySessionStore {
                         statusCode: 503,
                         body: "\(activeHost.hostname) is offline"
                     ),
-                    preservePeerOnlineStates: hasReachablePeers
+                    preservePeerOnlineStates: hasReachablePeers,
+                    preserveCloudOnline: probe.isCloudReachable
                 )
             }
             let localHostsSnapshot = pairedLocalHosts
