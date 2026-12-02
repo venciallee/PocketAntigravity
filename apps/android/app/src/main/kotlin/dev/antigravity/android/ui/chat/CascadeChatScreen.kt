@@ -11,6 +11,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1379,6 +1380,8 @@ fun CascadeChatScreen(
                 val listState = rememberLazyListState()
                 var anchoredCascadeId by remember { mutableStateOf<String?>(null) }
                 val isContentOccludedBelowComposer by rememberIsLazyListContentOccludedBelow(listState)
+                val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+                var isProgrammaticAutoScrolling by remember(activeCascadeId, listState) { mutableStateOf(false) }
                 val occlusionThresholdPx = with(LocalDensity.current) {
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
@@ -1418,43 +1421,63 @@ fun CascadeChatScreen(
                     Triple(renderedItems.size, hiddenPrefixCount, hasWorkingFooter),
                 )
 
-                suspend fun snapListToBottom(maxPasses: Int = 2) {
-                    for (pass in 0 until maxPasses) {
-                        if (listState.isScrollInProgress) break
-                        val (renderedCount, hiddenCount, workingFooter) = latestScrollCounts.value
-                        if (renderedCount <= 0) return
-                        val expectedLastIdx = (renderedCount - 1) +
-                            (if (hiddenCount > 0) 1 else 0) +
-                            (if (workingFooter) 1 else 0)
-                        val layoutLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                        val targetIdx = maxOf(expectedLastIdx, layoutLastIdx)
-                        listState.scrollToItem(targetIdx)
-                        val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
-                            listState.layoutInfo,
-                        )
-                        if (remainingPx in 1 until Int.MAX_VALUE) {
-                            listState.scrollBy(remainingPx.toFloat())
-                        }
-                        if (pass + 1 < maxPasses) {
-                            withFrameNanos { }
-                            val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                suspend fun snapListToBottom(
+                    maxPasses: Int = 2,
+                    requiredSettledFrames: Int = 1,
+                ) {
+                    isProgrammaticAutoScrolling = true
+                    try {
+                        var consecutiveSettledFrames = 0
+                        for (pass in 0 until maxPasses) {
+                            if (isUserDragging) break
+                            val (renderedCount, hiddenCount, workingFooter) = latestScrollCounts.value
+                            if (renderedCount <= 0) return
+                            val expectedLastIdx = (renderedCount - 1) +
+                                (if (hiddenCount > 0) 1 else 0) +
+                                (if (workingFooter) 1 else 0)
+                            val layoutLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            val targetIdx = maxOf(expectedLastIdx, layoutLastIdx)
+                            listState.scrollToItem(targetIdx)
+                            val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
                                 listState.layoutInfo,
                             )
-                            val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
-                            if (viewportMeasured && settledRemainingPx <= occlusionThresholdPx) {
-                                break
+                            if (remainingPx in 1 until Int.MAX_VALUE) {
+                                listState.scrollBy(remainingPx.toFloat())
+                            }
+                            if (pass + 1 < maxPasses) {
+                                withFrameNanos { }
+                                val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                                    listState.layoutInfo,
+                                )
+                                val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
+                                if (viewportMeasured && settledRemainingPx <= occlusionThresholdPx) {
+                                    consecutiveSettledFrames += 1
+                                    if (consecutiveSettledFrames >= requiredSettledFrames) {
+                                        break
+                                    }
+                                } else {
+                                    consecutiveSettledFrames = 0
+                                }
                             }
                         }
+                    } finally {
+                        isProgrammaticAutoScrolling = false
                     }
                 }
 
                 LaunchedEffect(activeCascadeId, listState) {
-                    snapshotFlow { isContentOccludedBelowComposer to listState.isScrollInProgress }
+                    snapshotFlow {
+                        Triple(
+                            isContentOccludedBelowComposer,
+                            listState.isScrollInProgress,
+                            isUserDragging,
+                        )
+                    }
                         .distinctUntilChanged()
-                        .collect { (occluded, scrolling) ->
+                        .collect { (occluded, scrolling, dragging) ->
                             if (!occluded) {
                                 isAutoScrollPinnedToBottom = true
-                            } else if (scrolling) {
+                            } else if (dragging || (scrolling && !isProgrammaticAutoScrolling)) {
                                 isAutoScrollPinnedToBottom = false
                             }
                         }
@@ -1464,10 +1487,10 @@ fun CascadeChatScreen(
                     if (userSendScrollNonce <= 0) return@LaunchedEffect
                     isAutoScrollPinnedToBottom = true
                     withFrameNanos { }
-                    snapListToBottom(maxPasses = 3)
+                    snapListToBottom(maxPasses = 4)
                     if (!coordinator.isVerificationMode) {
                         delay(32L)
-                        if (!listState.isScrollInProgress && isAutoScrollPinnedToBottom) {
+                        if (!isUserDragging && isAutoScrollPinnedToBottom) {
                             snapListToBottom(maxPasses = 2)
                         }
                     }
@@ -1479,16 +1502,17 @@ fun CascadeChatScreen(
                     snapshotFlow { listState.layoutInfo.viewportSize.height }
                         .distinctUntilChanged()
                         .collect { currentHeight ->
+                            val firstMeasured = previousViewportHeight == 0 && currentHeight > 0
                             val shrank = previousViewportHeight > 0 && currentHeight in 1 until previousViewportHeight
                             previousViewportHeight = currentHeight
-                            if (shrank &&
+                            if ((shrank || (firstMeasured && isContentOccludedBelowComposer)) &&
                                 !coordinator.isVerificationMode &&
-                                hasSettledInitialScroll &&
                                 isAutoScrollPinnedToBottom &&
-                                !listState.isScrollInProgress &&
+                                !isUserDragging &&
+                                !isLoadingOlderMessages &&
                                 renderedItems.isNotEmpty()
                             ) {
-                                snapListToBottom(maxPasses = 2)
+                                snapListToBottom(maxPasses = 3)
                             }
                         }
                 }
@@ -1497,7 +1521,10 @@ fun CascadeChatScreen(
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
                         if (isInitialAnchor || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
-                            snapListToBottom(maxPasses = if (isInitialAnchor) 4 else 2)
+                            snapListToBottom(
+                                maxPasses = if (isInitialAnchor) 8 else 3,
+                                requiredSettledFrames = if (isInitialAnchor) 2 else 1,
+                            )
                             anchoredCascadeId = activeCascadeId
                         }
                         if (!hasSettledInitialScroll) {
@@ -1726,7 +1753,12 @@ fun CascadeChatScreen(
                     onClick = {
                         isAutoScrollPinnedToBottom = true
                         scope.launch {
-                            listState.animateScrollToBottom()
+                            isProgrammaticAutoScrolling = true
+                            try {
+                                listState.animateScrollToBottom()
+                            } finally {
+                                isProgrammaticAutoScrolling = false
+                            }
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
