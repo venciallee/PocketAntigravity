@@ -4126,5 +4126,104 @@ class CoreDomainStoreTest {
         assertEquals("cloud:Conversations", cloudSummary.projectSlug)
         assertEquals(null, cloudSummary.cloudProjectId)
     }
+
+    @Test
+    fun testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() = runTest {
+        val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
+        val offlineHostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        val validKey = "AI" + "zaSyQUEUEDHOST00000000000000000000000"
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/ListInstances") -> respond(
+                    content = """[[["$onlineHostUuid",["MacBook Pro","2.36.0",true],1,[1740000000,0]],["$offlineHostUuid",["fvtj1w3x2h-pc","2.36.0",true],2,[1740000000,0]]],5]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+                else -> respond(
+                    content = """[["e30=",[["content-type","application/json"]]],null]""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                )
+            }
+        }
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = InMemoryPreferencesStore(),
+            projectionStorage = InMemoryProjectionStorage(),
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+            clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                AntigravityKmpRpcClient(
+                    host = host,
+                    csrfToken = csrf,
+                    sessionCookie = cookie,
+                    authUser = authUser,
+                    resolvedInstanceUuid = resolvedUuid,
+                    relayApiKey = relayKey,
+                    tlsConfig = tls,
+                    httpClientOverride = HttpClient(engine),
+                )
+            },
+        )
+        coordinator.connectCloudRelay(
+            relayUrlString = "https://antigravity.google.com/r/$onlineHostUuid",
+            sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey = validKey,
+            startSummaryStream = false,
+        )
+        assertTrue(coordinator.connectionState.value.isConnected)
+        assertTrue(coordinator.connectionState.value.activeHost?.isOnline == true)
+
+        val offlineSummary = CascadeSummary(
+            cascadeId = "cas-offline-pc",
+            title = "Offline PC Task",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = false,
+            originInstanceUuid = offlineHostUuid,
+            originHostName = "fvtj1w3x2h-pc",
+        )
+        val onlineSummary = CascadeSummary(
+            cascadeId = "cas-online-mac",
+            title = "Online Mac Task",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = false,
+            originInstanceUuid = onlineHostUuid,
+            originHostName = "MacBook Pro",
+        )
+        val cloudSummary = CascadeSummary(
+            cascadeId = "cas-cloud-task",
+            title = "Cloud Task",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "cloud://venciallee/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = true,
+            originInstanceUuid = "cloud:aicode",
+            originHostName = "Antigravity",
+        )
+        coordinator.conversationSyncStore.upsertSummary(offlineSummary)
+        coordinator.conversationSyncStore.upsertSummary(onlineSummary)
+        coordinator.conversationSyncStore.upsertSummary(cloudSummary)
+
+        assertFalse(
+            coordinator.canReplayQueuedMessageNow(cascadeId = offlineSummary.cascadeId, summary = offlineSummary),
+            "Offline local host behind online Cloud Relay must NOT show Retrying / Send now",
+        )
+        assertTrue(
+            coordinator.canReplayQueuedMessageNow(cascadeId = onlineSummary.cascadeId, summary = onlineSummary),
+            "Online local host may show Retrying / Send now for queued turns",
+        )
+        assertTrue(
+            coordinator.canReplayQueuedMessageNow(cascadeId = cloudSummary.cascadeId, summary = cloudSummary),
+            "Cloud conversation on online Cloud Relay may show Retrying / Send now",
+        )
+        coordinator.close()
+    }
 }
 
