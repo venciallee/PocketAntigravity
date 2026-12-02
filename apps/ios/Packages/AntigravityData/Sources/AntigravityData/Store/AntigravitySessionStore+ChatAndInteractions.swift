@@ -339,8 +339,10 @@ extension AntigravitySessionStore {
         }()
 
         if shouldSendLive && !cid.isEmpty {
-            recentlyCreatedCascadeExpiryById[cid] = Date().addingTimeInterval(120)
-            optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(60)
+            let expiryWindow: TimeInterval = summaryIsCloud ? 180 : 120
+            let optimisticWindow: TimeInterval = summaryIsCloud ? 150 : 60
+            recentlyCreatedCascadeExpiryById[cid] = Date().addingTimeInterval(expiryWindow)
+            optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(optimisticWindow)
             if summaryIsCloud {
                 knownCloudCascadeIds.insert(cid)
             }

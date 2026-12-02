@@ -556,7 +556,8 @@ public object ProtobufStepCodec {
     }
 
     /**
-     * Extracts a human-readable error message from a binary `google.rpc.Status` (`message = 2`)
+     * Extracts a human-readable error message from a binary `google.rpc.Status` (`message = 2`,
+     * `details = 3` unpacking `google.rpc.ErrorInfo` / `PreconditionFailure` / `BadRequest`)
      * or JSPB/plain-text error response for safe, zero-secret diagnostics.
      */
     public fun extractGoogleRpcStatusMessage(data: ByteArray): String {
@@ -566,17 +567,39 @@ public object ProtobufStepCodec {
             return data.decodeToString(0, minOf(data.size, 512)).trim()
         }
         val cursor = Cursor(0)
+        var statusMsg = ""
+        val detailTags = mutableListOf<String>()
         while (cursor.offset < data.size) {
             val tag = readVarint(data, cursor) ?: break
             val fieldNumber = (tag shr 3).toInt()
             val wireType = (tag and 0x07UL).toInt()
-            if (fieldNumber == 2 && wireType == 2) {
-                val msgBytes = readLengthDelimited(data, cursor) ?: break
-                val msg = msgBytes.decodeToString(0, minOf(msgBytes.size, 240)).trim()
-                if (msg.isNotEmpty()) return msg
-            } else {
-                skipField(wireType, data, cursor)
+            when {
+                fieldNumber == 2 && wireType == 2 -> {
+                    val msgBytes = readLengthDelimited(data, cursor) ?: break
+                    val msg = msgBytes.decodeToString(0, minOf(msgBytes.size, 240)).trim()
+                    if (msg.isNotEmpty() && statusMsg.isEmpty()) statusMsg = msg
+                }
+                fieldNumber == 3 && wireType == 2 -> {
+                    val anyBytes = readLengthDelimited(data, cursor) ?: break
+                    extractGoogleRpcStatusAnyDetail(anyBytes)?.let { tagText ->
+                        if (tagText.isNotEmpty() && tagText !in detailTags) {
+                            detailTags.add(tagText)
+                        }
+                    }
+                }
+                else -> skipField(wireType, data, cursor)
             }
+        }
+        val detailSummary = detailTags.take(2).joinToString("; ")
+        if (statusMsg.isNotEmpty()) {
+            return if (detailSummary.isNotEmpty() && !statusMsg.contains(detailSummary, ignoreCase = true)) {
+                "$statusMsg [$detailSummary]".take(180)
+            } else {
+                statusMsg.take(180)
+            }
+        }
+        if (detailSummary.isNotEmpty()) {
+            return detailSummary.take(180)
         }
         val raw = data.decodeToString(0, minOf(data.size, 240))
         val sb = StringBuilder()
@@ -584,6 +607,37 @@ public object ProtobufStepCodec {
             if (ch.code in 32..126) sb.append(ch)
         }
         return sb.toString().trim().take(160)
+    }
+
+    private fun extractGoogleRpcStatusAnyDetail(anyBytes: ByteArray): String? {
+        val typeUrl = extractStringField(anyBytes, 1)?.trim().orEmpty()
+        val valueBytes = extractMessageField(anyBytes, 2) ?: return null
+        if (valueBytes.isEmpty()) return null
+        return when {
+            typeUrl.endsWith("/google.rpc.ErrorInfo") -> {
+                val reason = extractStringField(valueBytes, 1)?.trim().orEmpty()
+                if (reason.isNotEmpty() && isHumanReadableText(reason)) reason.take(80) else null
+            }
+            typeUrl.endsWith("/google.rpc.PreconditionFailure") -> {
+                val violation = extractMessageField(valueBytes, 1) ?: return null
+                val desc = extractStringField(violation, 3)?.trim().orEmpty()
+                val type = extractStringField(violation, 1)?.trim().orEmpty()
+                val chosen = desc.ifEmpty { type }
+                if (chosen.isNotEmpty() && isHumanReadableText(chosen)) chosen.take(96) else null
+            }
+            typeUrl.endsWith("/google.rpc.BadRequest") -> {
+                val fv = extractMessageField(valueBytes, 1) ?: return null
+                val field = extractStringField(fv, 1)?.trim().orEmpty()
+                val desc = extractStringField(fv, 2)?.trim().orEmpty()
+                val chosen = when {
+                    field.isNotEmpty() && desc.isNotEmpty() -> "$field: $desc"
+                    desc.isNotEmpty() -> desc
+                    else -> field
+                }
+                if (chosen.isNotEmpty() && isHumanReadableText(chosen)) chosen.take(96) else null
+            }
+            else -> null
+        }
     }
 
     public fun encodeListConversationsRequest(pageSize: Int = 50, pageToken: String? = null): ByteArray =
@@ -731,11 +785,20 @@ public object ProtobufStepCodec {
     public fun decodeSendUserCascadeMessageResponse(data: ByteArray): String? =
         decodeStartCascadeResponse(data)
 
-    public fun encodeCancelCascadeRequest(cascadeId: String, reason: String? = null): ByteArray {
-        val parts = ArrayList<ByteArray>(6)
-        appendProtoString(parts, 1, cascadeId)
+    public fun encodeCancelCascadeRequest(
+        cascadeId: String = "",
+        reason: String? = null,
+        aceVmId: String? = null,
+    ): ByteArray {
+        val parts = ArrayList<ByteArray>(9)
+        if (cascadeId.isNotEmpty()) {
+            appendProtoString(parts, 1, cascadeId)
+        }
         if (!reason.isNullOrEmpty()) {
             appendProtoString(parts, 2, reason)
+        }
+        if (!aceVmId.isNullOrEmpty()) {
+            appendProtoString(parts, 3, aceVmId)
         }
         return joinByteParts(parts)
     }
