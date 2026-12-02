@@ -712,8 +712,25 @@ def main() -> None:
     )
     timings["simBootWaitAfterBuild"] = round(time.monotonic() - t_boot_wait, 2)
 
+    app_installed = False
+
+    def ensure_app_installed() -> None:
+        nonlocal app_installed
+        if not app_installed:
+            app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob(APP_WRAPPER))
+            subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
+            for service in ("all", "microphone", "speech-recognition"):
+                subprocess.run(
+                    ["xcrun", "simctl", "privacy", udid, "grant", service, APP_BUNDLE_ID],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            app_installed = True
+
     # Step 3c: Run selected XCUITests (or skip if none impacted)
     if has_xcuitests:
+        ensure_app_installed()
         t_uitest = time.monotonic()
         xcresult_path = out_dir / f"{UITEST_TARGET}.xcresult"
         shutil.rmtree(xcresult_path, ignore_errors=True)
@@ -751,15 +768,6 @@ def main() -> None:
     else:
         timings["xcuitests"] = 0.0
         print(f"=== [3c/5] Skipping XCUITests (0/{total_xcuitests} impacted by change scope) ===", flush=True)
-
-    app_installed = False
-
-    def ensure_app_installed() -> None:
-        nonlocal app_installed
-        if not app_installed:
-            app_path = next((derived / "Build" / "Products" / "Debug-iphonesimulator").glob(APP_WRAPPER))
-            subprocess.run(["xcrun", "simctl", "install", udid, str(app_path)], check=True)
-            app_installed = True
 
     # Step 4: Live Connect-RPC App Handshake (only when impacted or full/release)
     rpc_hits: list[str] = []

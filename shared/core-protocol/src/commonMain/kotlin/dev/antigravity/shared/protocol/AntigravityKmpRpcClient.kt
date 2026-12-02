@@ -24,6 +24,7 @@ import dev.antigravity.shared.model.GitCommitResult
 import dev.antigravity.shared.model.GitHubRepoItem
 import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.LiveUserProfile
+import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.ModelUsageQuota
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.PlanInlineComment
@@ -514,6 +515,10 @@ public class AntigravityKmpRpcClient(
     private val cachedDirectCloudTriggerIds: MutableSet<String> = linkedSetOf()
     private val cachedLocalProjectNameById: LinkedHashMap<String, String> = linkedMapOf()
     private val cachedLocalProjectIdByName: LinkedHashMap<String, String> = linkedMapOf()
+    private val cachedLocalProjectIdByHostAndUri: LinkedHashMap<String, String> = linkedMapOf()
+    private val cachedLocalProjectIdByHostAndName: LinkedHashMap<String, String> = linkedMapOf()
+    private val observedLocalProjectUpdatedMsByHostAndUri: LinkedHashMap<String, Long> = linkedMapOf()
+    private val lastLocalProjectFetchMsByHost: LinkedHashMap<String, Long> = linkedMapOf()
     private var lastLocalProjectFetchMs: Long = 0L
 
     public fun shouldFallbackCloudToDesktopRelay(): Boolean {
@@ -2601,6 +2606,7 @@ public class AntigravityKmpRpcClient(
                     nowEpochMs = nowMs,
                     originInstanceUuid = effectiveUuid,
                     originHostName = effectiveHost,
+                    authoritativeAnnotations = true,
                 )
             }.sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
         }
@@ -2615,6 +2621,7 @@ public class AntigravityKmpRpcClient(
                 nowEpochMs = nowMs,
                 originInstanceUuid = effectiveUuid,
                 originHostName = effectiveHost,
+                authoritativeAnnotations = true,
             )
         }.sortedWith(compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId })
     }
@@ -2669,8 +2676,10 @@ public class AntigravityKmpRpcClient(
                 wsDeferred.await() to sumDeferred.await()
             }
             val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
+            recordObservedLocalProjects(workspaces = workspaces, summaries = summaries, defaultInstanceUuid = host.instanceId)
+            val enrichedWorkspaces = enrichLocalWorkspacesFromCache(workspaces, defaultInstanceUuid = host.instanceId)
             return FederatedWorkspaceSyncResult(
-                workspaces = workspaces,
+                workspaces = enrichedWorkspaces,
                 summaries = summaries,
                 succeededInstanceUuids = listOf(host.instanceId),
                 cloudSucceeded = summaries.any { it.isCloud },
@@ -2985,6 +2994,9 @@ public class AntigravityKmpRpcClient(
         val sortedSummaries = mergedSummaries.values.sortedWith(
             compareByDescending<CascadeSummary> { it.updatedAtEpochMs }.thenBy { it.cascadeId }
         )
+        val rawMergedWorkspaces = mergedWorkspaces.values.toList()
+        recordObservedLocalProjects(workspaces = rawMergedWorkspaces, summaries = sortedSummaries)
+        val enrichedMergedWorkspaces = enrichLocalWorkspacesFromCache(rawMergedWorkspaces)
         val latestRelaySnapshot = currentCachedRelayInstances().ifEmpty {
             if (definitelyOfflineUuids.isEmpty()) {
                 relayInstances
@@ -2996,7 +3008,7 @@ public class AntigravityKmpRpcClient(
         }
         val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
         return FederatedWorkspaceSyncResult(
-            workspaces = mergedWorkspaces.values.toList(),
+            workspaces = enrichedMergedWorkspaces,
             summaries = sortedSummaries,
             cloudProjects = cloudProjects,
             availableRelayInstances = latestRelaySnapshot,
@@ -3010,15 +3022,16 @@ public class AntigravityKmpRpcClient(
         summary: CascadeSummary,
         cloudProjectsById: Map<String, ProjectWorkspace>,
     ): CascadeSummary {
-        if (!summary.isCloud || cloudProjectsById.isEmpty()) return summary
-        val cid = summary.cloudProjectId
+        val namedProjects = cloudProjectsById.filterValues { !it.isNoProject }
+        if (!summary.isCloud || namedProjects.isEmpty()) return summary
+        val cid = summary.cloudProjectId?.takeIf { !AntigravityCloudDetector.isNoProjectSlug(it) }
         val matched = when {
-            !cid.isNullOrEmpty() -> cloudProjectsById[cid] ?: cloudProjectsById.values.firstOrNull { cp ->
+            !cid.isNullOrEmpty() -> namedProjects[cid] ?: namedProjects.values.firstOrNull { cp ->
                 val normTarget = cid.removePrefix("projects/").lowercase()
                 val cpId = (cp.cloudProjectId ?: cp.id).removePrefix("projects/").lowercase()
                 cpId == normTarget || cp.id.removePrefix("projects/").lowercase() == normTarget
             }
-            summary.workspaceUri.isNotEmpty() -> cloudProjectsById.values.firstOrNull { cp ->
+            summary.workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(summary.workspaceUri) -> namedProjects.values.firstOrNull { cp ->
                 cp.workspaceUri.equals(summary.workspaceUri, ignoreCase = true) ||
                     cp.name.equals(summary.projectSlug, ignoreCase = true)
             }
@@ -3074,7 +3087,19 @@ public class AntigravityKmpRpcClient(
         }
         val resolvedHasTitle = existing.hasResolvedTitle || resolvedIncoming.hasResolvedTitle
         val preferIncomingProj = resolvedIncoming.projectSlug.isNotBlank() &&
-            !resolvedIncoming.projectSlug.equals(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, ignoreCase = true)
+            !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
+        val resolvedPinned = when {
+            resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.isPinned
+            existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.isPinned
+            resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isPinned
+            else -> existing.isPinned || resolvedIncoming.isPinned
+        }
+        val resolvedArchived = when {
+            resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.isArchived
+            existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.isArchived
+            resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isArchived
+            else -> existing.isArchived || resolvedIncoming.isArchived
+        }
         map[existingKey] = base.copy(
             cascadeId = existingKey,
             title = resolvedTitle,
@@ -3084,10 +3109,12 @@ public class AntigravityKmpRpcClient(
             stepCount = maxOf(existing.stepCount, resolvedIncoming.stepCount),
             totalSteps = maxOf(existing.totalSteps, resolvedIncoming.totalSteps),
             updatedAtEpochMs = maxOf(existing.updatedAtEpochMs, resolvedIncoming.updatedAtEpochMs),
-            isPinned = existing.isPinned || resolvedIncoming.isPinned,
-            isArchived = existing.isArchived || resolvedIncoming.isArchived,
+            isPinned = resolvedPinned,
+            isArchived = resolvedArchived,
             isCloud = existing.isCloud || resolvedIncoming.isCloud,
             cloudProjectId = resolvedIncoming.cloudProjectId ?: existing.cloudProjectId,
+            localProjectId = resolvedIncoming.localProjectId ?: existing.localProjectId,
+            hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolvedIncoming.hasAuthoritativeAnnotations,
         )
     }
 
@@ -3181,6 +3208,7 @@ public class AntigravityKmpRpcClient(
                     forceCloud = true,
                     originInstanceUuid = instanceUuidOverride,
                     originHostName = "Antigravity",
+                    authoritativeAnnotations = true,
                 )
             }
         }
@@ -3195,6 +3223,7 @@ public class AntigravityKmpRpcClient(
                 forceCloud = true,
                 originInstanceUuid = instanceUuidOverride,
                 originHostName = "Antigravity",
+                authoritativeAnnotations = true,
             )
         }
     }
@@ -7709,10 +7738,14 @@ public class AntigravityKmpRpcClient(
         cloudProjectId: String? = null,
         isCloud: Boolean = false,
         instanceUuidOverride: String? = null,
+        localProjectId: String? = null,
     ): String {
+        val effectiveCloudProjectId = cloudProjectId?.trim()?.takeIf {
+            it.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(it)
+        }
         val protoModel = JsonStepAndSummaryDecoder.normalizeProtoModelEnum(modelId)
         val clientCid = randomUuidV4()
-        val isCloudRequest = isCloud || !cloudProjectId.isNullOrEmpty()
+        val isCloudRequest = isCloud || !effectiveCloudProjectId.isNullOrEmpty()
         val startMs = currentTimeMillis()
 
         // Direct OnePlatform 1-hop `StartCascade` for Antigravity Cloud:
@@ -7740,14 +7773,14 @@ public class AntigravityKmpRpcClient(
                 val reqWithConfig = ProtobufStepCodec.encodeStartCascadeRequest(
                     initialPrompt = initialPrompt,
                     workspaceUris = wsUris,
-                    projectId = cloudProjectId,
+                    projectId = effectiveCloudProjectId,
                     modelProtoName = protoModel,
                     includeConfigOverrides = true,
                 )
                 val reqWithoutConfig = ProtobufStepCodec.encodeStartCascadeRequest(
                     initialPrompt = initialPrompt,
                     workspaceUris = wsUris,
-                    projectId = cloudProjectId,
+                    projectId = effectiveCloudProjectId,
                     modelProtoName = null,
                     includeConfigOverrides = false,
                 )
@@ -7810,7 +7843,37 @@ public class AntigravityKmpRpcClient(
             }
         }
 
-        fun buildStartBody(cloudField: CloudTrajectoryBackendField?): JsonObject = buildJsonObject {
+        val effectiveLocalProjectId: String? = if (!isCloudRequest &&
+            workspaceUri.isNotEmpty() &&
+            !AntigravityCloudDetector.isGenericContainerUri(workspaceUri) &&
+            !AntigravityCloudDetector.isPlaygroundScratchUri(workspaceUri)
+        ) {
+            val explicitLocal = localProjectId?.trim()?.takeIf {
+                it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+            }
+            explicitLocal ?: resolveLocalProjectIdForWorkspace(
+                workspaceUri = workspaceUri,
+                instanceUuidOverride = instanceUuidOverride,
+            )
+        } else {
+            null
+        }
+        val localProjEnvUnsupported = if (!isCloudRequest && effectiveLocalProjectId != null) {
+            stateMutex.withLock {
+                capabilityProfilesByHost[hostCapabilityKey(instanceUuidOverride)]
+                    ?.strippedFieldsByMethod
+                    ?.get("StartCascade")
+                    ?.any { it.equals("projectEnvConfig", ignoreCase = true) } == true
+            }
+        } else {
+            false
+        }
+        val shouldTryLocalProjectEnv = !isCloudRequest && effectiveLocalProjectId != null && !localProjEnvUnsupported
+
+        fun buildStartBody(
+            cloudField: CloudTrajectoryBackendField?,
+            useLocalProjectEnv: Boolean = shouldTryLocalProjectEnv,
+        ): JsonObject = buildJsonObject {
             if (channel != RemoteConnectionChannel.CLOUD_RELAY) {
                 put("cascadeId", clientCid)
             }
@@ -7819,14 +7882,19 @@ public class AntigravityKmpRpcClient(
                 put("ideVersion", "2.33.0")
             })
             put("modelId", protoModel)
-            if (!cloudProjectId.isNullOrEmpty()) {
+            if (!effectiveCloudProjectId.isNullOrEmpty()) {
                 cloudField?.jsonKey?.let { put(it, "BACKEND_TYPE_REMOTE_AICODE") }
                 put("projectEnvConfig", buildJsonObject {
-                    put("projectId", cloudProjectId)
+                    put("projectId", effectiveCloudProjectId)
                     put("defaultProjectEnvironment", JsonObject(emptyMap()))
                 })
             } else if (isCloud) {
                 cloudField?.jsonKey?.let { put(it, "BACKEND_TYPE_REMOTE_AICODE") }
+            } else if (useLocalProjectEnv && effectiveLocalProjectId != null) {
+                put("projectEnvConfig", buildJsonObject {
+                    put("projectId", effectiveLocalProjectId)
+                    put("defaultProjectEnvironment", JsonObject(emptyMap()))
+                })
             } else if (workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)) {
                 put("workspaceUris", buildJsonArray { add(JsonPrimitive(workspaceUri)) })
             }
@@ -7845,10 +7913,74 @@ public class AntigravityKmpRpcClient(
         var res: JsonObject? = null
         var succeededCloudVariant: CloudTrajectoryBackendField? = null
         for (variant in candidates) {
+            if (!isCloudRequest && shouldTryLocalProjectEnv) {
+                var localEnvError: AntigravityRpcError.HttpError? = null
+                var attempt = 0
+                while (attempt < 2) {
+                    attempt += 1
+                    try {
+                        res = callUnaryJson(
+                            method = "StartCascade",
+                            body = buildStartBody(null, useLocalProjectEnv = true),
+                            instanceUuidOverride = instanceUuidOverride,
+                            allowCrossHostFailover = false,
+                            allowStripUnknownFields = false,
+                            perCallTimeoutMs = 45_000L,
+                        )
+                        localEnvError = null
+                        break
+                    } catch (e: AntigravityRpcError.Unauthorized) {
+                        logProtocolDiagnostic("ChatSend StartCascade unauthorized isCloud=false t=${currentTimeMillis() - startMs}ms")
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: AntigravityRpcError.HttpError) {
+                        if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e) ||
+                            e.statusCode !in setOf(400, 404, 422)
+                        ) {
+                            logProtocolDiagnostic("ChatSend StartCascade fail isCloud=false hasLocalProj=true status=${e.statusCode} err=${e.body.take(140)} t=${currentTimeMillis() - startMs}ms")
+                            throw e
+                        }
+                        val unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(e.body)
+                        if (unknownField != null) {
+                            mutateCapabilityProfile(instanceUuidOverride) { p ->
+                                p.recordStrippedField(unknownField, forMethod = "StartCascade")
+                            }
+                            if (!unknownField.equals("projectEnvConfig", ignoreCase = true) && attempt < 2) {
+                                continue
+                            }
+                        } else {
+                            evictLocalProjectId(effectiveLocalProjectId, instanceUuidOverride)
+                        }
+                        localEnvError = e
+                        break
+                    } catch (e: Throwable) {
+                        logProtocolDiagnostic("ChatSend StartCascade throw isCloud=false err=${(e.message ?: e::class.simpleName).orEmpty().take(140)} t=${currentTimeMillis() - startMs}ms")
+                        throw e
+                    }
+                }
+                if (res != null) {
+                    break
+                }
+                if (localEnvError != null && workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(workspaceUri)) {
+                    logProtocolDiagnostic("ChatSend StartCascade localProjectEnv fallback->workspaceUris status=${localEnvError.statusCode} err=${localEnvError.body.take(100)}")
+                    res = callUnaryJson(
+                        method = "StartCascade",
+                        body = buildStartBody(null, useLocalProjectEnv = false),
+                        instanceUuidOverride = instanceUuidOverride,
+                        allowCrossHostFailover = false,
+                        allowStripUnknownFields = true,
+                        perCallTimeoutMs = 45_000L,
+                    )
+                    break
+                } else if (localEnvError != null) {
+                    throw localEnvError
+                }
+            }
             try {
                 res = callUnaryJson(
                     method = "StartCascade",
-                    body = buildStartBody(variant),
+                    body = buildStartBody(variant, useLocalProjectEnv = false),
                     instanceUuidOverride = instanceUuidOverride,
                     allowCrossHostFailover = isCloudRequest,
                     allowStripUnknownFields = !isCloudRequest || variant == null || variant == CloudTrajectoryBackendField.NONE,
@@ -7882,7 +8014,7 @@ public class AntigravityKmpRpcClient(
                     if (!isBackendKey && isCloudRequest && variant != null && variant != CloudTrajectoryBackendField.NONE) {
                         res = callUnaryJson(
                             method = "StartCascade",
-                            body = buildStartBody(variant),
+                            body = buildStartBody(variant, useLocalProjectEnv = false),
                             instanceUuidOverride = instanceUuidOverride,
                             allowCrossHostFailover = true,
                             allowStripUnknownFields = true,
@@ -7936,12 +8068,20 @@ public class AntigravityKmpRpcClient(
         permissionPreset: AgentPermissionPreset? = null,
         instanceUuidOverride: String? = null,
         isModelAlias: Boolean = false,
+        deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
+        clientMessageId: String? = null,
     ) {
         val isRemoteCloud = isKnownCloudCascade(cascadeId, isCloud = isCloud)
         val protoModel = JsonStepAndSummaryDecoder.normalizeProtoModelEnum(modelId)
         val effectivePermission = (permissionPreset ?: AgentPermissionPreset.INHERIT_GLOBAL)
             .resolveForRuntime(isRemote = isRemoteCloud)
         val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
+        val resolvedClientMessageId = clientMessageId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (deliveryStrategy != MessageDeliveryStrategy.UNSPECIFIED) {
+                "msg-${currentTimeMillis()}-${Random.nextInt(100_000, 999_999)}"
+            } else {
+                null
+            }
 
         // Direct OnePlatform 1-hop `SendUserCascadeMessage` for Antigravity Cloud:
         // sends prompt + inline media + @file/@folder/@code scope items + model override directly
@@ -7992,6 +8132,8 @@ public class AntigravityKmpRpcClient(
                             attachments = attachments,
                             modelId = if (isModelAlias) modelId else protoModel,
                             isModelAlias = isModelAlias,
+                            deliveryStrategy = deliveryStrategy.protoInt,
+                            clientMessageId = resolvedClientMessageId,
                             includeConfigOverrides = true,
                         )
                         val reqWithoutConfig = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
@@ -8000,6 +8142,8 @@ public class AntigravityKmpRpcClient(
                             attachments = attachments,
                             modelId = null,
                             isModelAlias = false,
+                            deliveryStrategy = 0,
+                            clientMessageId = null,
                             includeConfigOverrides = false,
                         )
                         try {
@@ -8182,6 +8326,12 @@ public class AntigravityKmpRpcClient(
                 put("media", JsonArray(mediaEntries))
             }
             put("userResponse", message)
+            if (deliveryStrategy != MessageDeliveryStrategy.UNSPECIFIED) {
+                put("deliveryStrategy", deliveryStrategy.protoWireName)
+            }
+            if (!resolvedClientMessageId.isNullOrBlank()) {
+                put("clientMessageId", resolvedClientMessageId)
+            }
             put("metadata", buildJsonObject {
                 put("ideName", "antigravity-kmp")
                 put("ideVersion", "2.33.0")
@@ -9398,7 +9548,11 @@ public class AntigravityKmpRpcClient(
             }.getOrNull() ?: continue
 
             val ids = ((listResp["projectIds"] ?: listResp["project_ids"]) as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotEmpty() } }
+                ?.mapNotNull {
+                    (it as? JsonPrimitive)?.contentOrNull?.takeIf { s ->
+                        s.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(s)
+                    }
+                }
                 ?: emptyList()
             if (ids.isEmpty()) continue
 
@@ -9415,6 +9569,7 @@ public class AntigravityKmpRpcClient(
                         }.getOrNull() ?: return@async null
                         val projObj = readResp["project"] as? JsonObject ?: return@async null
                         V233RpcPayloadCodec.decodeCloudProjectObject(projObj, fallbackId = pid, originInstanceUuid = targetUuid)
+                            .takeIf { !it.isNoProject }
                     }
                 }.awaitAll().filterNotNull()
             }
@@ -9627,25 +9782,233 @@ public class AntigravityKmpRpcClient(
         )
     }
 
-    private suspend fun ensureLocalProjectIndex(forceRefresh: Boolean = false) {
+    private fun normalizeLocalWorkspaceUriKey(rawUri: String): String {
+        val trimmed = rawUri.trim()
+        if (trimmed.isEmpty()) return ""
+        val withScheme = if (trimmed.startsWith("/")) "file://$trimmed" else trimmed
+        if (AntigravityCloudDetector.isCloudWorkspaceUri(withScheme) ||
+            AntigravityCloudDetector.isGenericContainerUri(withScheme) ||
+            AntigravityCloudDetector.isPlaygroundScratchUri(withScheme)
+        ) {
+            return ""
+        }
+        val decoded = percentDecodeGrpcMessage(withScheme).trimEnd('/')
+        return decoded.lowercase()
+    }
+
+    private fun extractLocalWorkspaceBasename(normalizedUri: String): String {
+        val clean = normalizedUri.removePrefix("file://").trimEnd('/')
+        val base = clean.substringAfterLast('/').trim()
+        return if (base.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(base)) base else ""
+    }
+
+    private fun extractLocalProjectFolderUri(projObj: JsonObject): String? {
+        if ((projObj["isCloud"] as? JsonPrimitive)?.booleanOrNull == true ||
+            (projObj["cloud"] as? JsonPrimitive)?.booleanOrNull == true
+        ) {
+            return null
+        }
+        for (metaKey in listOf("runtime", "environment", "executionEnvironment", "hostType", "projectType", "target")) {
+            val v = (projObj[metaKey] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
+            if (v.isNotEmpty() && listOf("cloud", "remote", "jetski", "vm", "github").any { it in v }) {
+                return null
+            }
+        }
+        val rawResources = projObj["projectResources"]
+        val resources: JsonArray = when (rawResources) {
+            is JsonObject -> rawResources["resources"] as? JsonArray ?: JsonArray(emptyList())
+            is JsonArray -> rawResources
+            else -> projObj["resources"] as? JsonArray ?: JsonArray(emptyList())
+        }
+        for (entry in resources) {
+            val resObj = entry as? JsonObject ?: continue
+            val folderObj = (resObj["gitFolder"] as? JsonObject)
+                ?: (resObj["localFolder"] as? JsonObject)
+                ?: (resObj["workspaceFolder"] as? JsonObject)
+                ?: continue
+            val candidate = listOf(
+                (folderObj["folderUri"] as? JsonPrimitive)?.contentOrNull,
+                (folderObj["workspaceUri"] as? JsonPrimitive)?.contentOrNull,
+                (folderObj["path"] as? JsonPrimitive)?.contentOrNull,
+            ).firstOrNull { !it.isNullOrBlank() }?.trim() ?: continue
+            val normalized = normalizeLocalWorkspaceUriKey(candidate)
+            if (normalized.isNotEmpty()) return normalized
+        }
+        val topLevel = listOf(
+            (projObj["folderUri"] as? JsonPrimitive)?.contentOrNull,
+            (projObj["workspaceUri"] as? JsonPrimitive)?.contentOrNull,
+            (projObj["path"] as? JsonPrimitive)?.contentOrNull,
+        ).firstOrNull { !it.isNullOrBlank() }?.trim()
+        if (topLevel != null) {
+            val normalized = normalizeLocalWorkspaceUriKey(topLevel)
+            if (normalized.isNotEmpty()) return normalized
+        }
+        return null
+    }
+
+    private suspend fun recordObservedLocalProjects(
+        workspaces: List<WorkspaceInfo>,
+        summaries: List<CascadeSummary>,
+        defaultInstanceUuid: String? = null,
+    ) {
+        stateMutex.withLock {
+            for (s in summaries) {
+                if (s.isCloud) continue
+                val pid = s.localProjectId?.trim()?.takeIf {
+                    it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+                } ?: continue
+                val normUri = normalizeLocalWorkspaceUriKey(s.workspaceUri)
+                if (normUri.isEmpty()) continue
+                val hostKey = hostCapabilityKey(s.originInstanceUuid ?: defaultInstanceUuid)
+                val uriKey = "$hostKey|$normUri"
+                val prevUpdated = observedLocalProjectUpdatedMsByHostAndUri[uriKey] ?: Long.MIN_VALUE
+                if (s.updatedAtEpochMs >= prevUpdated) {
+                    cachedLocalProjectIdByHostAndUri[uriKey] = pid
+                    observedLocalProjectUpdatedMsByHostAndUri[uriKey] = s.updatedAtEpochMs
+                    val base = extractLocalWorkspaceBasename(normUri)
+                    if (base.isNotEmpty()) {
+                        cachedLocalProjectIdByHostAndName["$hostKey|$base"] = pid
+                    }
+                }
+            }
+            for (ws in workspaces) {
+                if (ws.isCloud) continue
+                val pid = ws.localProjectId?.trim()?.takeIf {
+                    it.isNotEmpty() && !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
+                } ?: continue
+                val normUri = normalizeLocalWorkspaceUriKey(ws.workspaceUri)
+                if (normUri.isEmpty()) continue
+                val hostKey = hostCapabilityKey(ws.originInstanceUuid ?: defaultInstanceUuid)
+                val uriKey = "$hostKey|$normUri"
+                if (!cachedLocalProjectIdByHostAndUri.containsKey(uriKey)) {
+                    cachedLocalProjectIdByHostAndUri[uriKey] = pid
+                }
+                val base = extractLocalWorkspaceBasename(normUri)
+                if (base.isNotEmpty() && !cachedLocalProjectIdByHostAndName.containsKey("$hostKey|$base")) {
+                    cachedLocalProjectIdByHostAndName["$hostKey|$base"] = pid
+                }
+            }
+        }
+    }
+
+    private suspend fun enrichLocalWorkspacesFromCache(
+        workspaces: List<WorkspaceInfo>,
+        defaultInstanceUuid: String? = null,
+    ): List<WorkspaceInfo> {
+        if (workspaces.isEmpty()) return workspaces
+        return stateMutex.withLock {
+            workspaces.map { ws ->
+                if (ws.isCloud || !ws.localProjectId.isNullOrBlank()) return@map ws
+                val normUri = normalizeLocalWorkspaceUriKey(ws.workspaceUri)
+                if (normUri.isEmpty()) return@map ws
+                val hostKey = hostCapabilityKey(ws.originInstanceUuid ?: defaultInstanceUuid)
+                val matched = cachedLocalProjectIdByHostAndUri["$hostKey|$normUri"]
+                    ?: extractLocalWorkspaceBasename(normUri).takeIf { it.isNotEmpty() }?.let { base ->
+                        cachedLocalProjectIdByHostAndName["$hostKey|$base"]
+                    }
+                    ?: ws.displayName.trim().lowercase().takeIf { it.isNotEmpty() }?.let { name ->
+                        cachedLocalProjectIdByHostAndName["$hostKey|$name"]
+                    }
+                if (matched != null) ws.copy(localProjectId = matched) else ws
+            }
+        }
+    }
+
+    private suspend fun evictLocalProjectId(projectId: String, instanceUuidOverride: String? = null) {
+        val hostKey = hostCapabilityKey(instanceUuidOverride)
+        stateMutex.withLock {
+            cachedLocalProjectIdByHostAndUri.entries.removeAll { (k, v) ->
+                k.startsWith("$hostKey|") && v == projectId
+            }
+            cachedLocalProjectIdByHostAndName.entries.removeAll { (k, v) ->
+                k.startsWith("$hostKey|") && v == projectId
+            }
+            lastLocalProjectFetchMsByHost.remove(hostKey)
+        }
+    }
+
+    private suspend fun resolveLocalProjectIdForWorkspace(
+        workspaceUri: String,
+        instanceUuidOverride: String? = null,
+    ): String? {
+        val normUri = normalizeLocalWorkspaceUriKey(workspaceUri)
+        if (normUri.isEmpty()) return null
+        val hostKey = hostCapabilityKey(instanceUuidOverride)
+        val uriKey = "$hostKey|$normUri"
+        val base = extractLocalWorkspaceBasename(normUri)
+        val nameKey = if (base.isNotEmpty()) "$hostKey|$base" else null
+
+        val cached = stateMutex.withLock {
+            cachedLocalProjectIdByHostAndUri[uriKey]
+                ?: nameKey?.let { cachedLocalProjectIdByHostAndName[it] }
+        }
+        if (!cached.isNullOrBlank()) return cached
+
+        ensureLocalProjectIndex(
+            instanceUuidOverride = instanceUuidOverride,
+            forceRefresh = false,
+            perCallTimeoutMs = 3_500L,
+        )
+        return stateMutex.withLock {
+            cachedLocalProjectIdByHostAndUri[uriKey]
+                ?: nameKey?.let { cachedLocalProjectIdByHostAndName[it] }
+        }
+    }
+
+    private suspend fun ensureLocalProjectIndex(
+        instanceUuidOverride: String? = null,
+        forceRefresh: Boolean = false,
+        perCallTimeoutMs: Long = 5_000L,
+    ) {
+        val hostKey = hostCapabilityKey(instanceUuidOverride)
         val nowMs = currentTimeMillis()
-        val cacheFresh = stateMutex.withLock {
-            !forceRefresh &&
+        val shouldSkip = stateMutex.withLock {
+            val profile = capabilityProfilesByHost[hostKey]
+            val listUnsupported = profile != null && profile.isMethodKnownUnsupported("ListProjects")
+            val lastHostFetch = lastLocalProjectFetchMsByHost[hostKey] ?: 0L
+            val hostFresh = !forceRefresh && lastHostFetch > 0L && (nowMs - lastHostFetch) < 30_000L
+            val legacyFresh = !forceRefresh &&
+                instanceUuidOverride == null &&
                 lastLocalProjectFetchMs > 0L &&
                 (nowMs - lastLocalProjectFetchMs) < 30_000L &&
                 cachedLocalProjectNameById.isNotEmpty()
+            listUnsupported || hostFresh || (legacyFresh && lastHostFetch > 0L)
         }
-        if (cacheFresh) return
+        if (shouldSkip) return
         val listResp = runCatching {
-            callUnaryJson(method = "ListProjects", body = JsonObject(emptyMap()), perCallTimeoutMs = 5_000L)
-        }.getOrNull() ?: return
+            callUnaryJson(
+                method = "ListProjects",
+                body = JsonObject(emptyMap()),
+                instanceUuidOverride = instanceUuidOverride,
+                perCallTimeoutMs = perCallTimeoutMs,
+            )
+        }.getOrNull()
+        val fetchedAtMs = currentTimeMillis()
+        if (listResp == null) {
+            stateMutex.withLock { lastLocalProjectFetchMsByHost[hostKey] = fetchedAtMs }
+            return
+        }
         val ids = ((listResp["projectIds"] ?: listResp["project_ids"]) as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+            ?.mapNotNull {
+                (it as? JsonPrimitive)?.contentOrNull?.takeIf { s ->
+                    s.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(s)
+                }
+            }
             ?.take(32)
             .orEmpty()
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) {
+            stateMutex.withLock { lastLocalProjectFetchMsByHost[hostKey] = fetchedAtMs }
+            return
+        }
 
-        val resolvedPairs = mutableListOf<Pair<String, String>>()
+        data class ResolvedLocalProject(
+            val id: String,
+            val name: String,
+            val normalizedFolderUri: String?,
+            val updatedAtMs: Long,
+        )
+
+        val resolvedEntries = mutableListOf<ResolvedLocalProject>()
         for (batch in ids.chunked(4)) {
             val batchResults = coroutineScope {
                 batch.map { pid ->
@@ -9654,24 +10017,63 @@ public class AntigravityKmpRpcClient(
                             callUnaryJson(
                                 method = "ReadProject",
                                 body = buildJsonObject { put("id", pid) },
-                                perCallTimeoutMs = 5_000L,
+                                instanceUuidOverride = instanceUuidOverride,
+                                perCallTimeoutMs = perCallTimeoutMs,
                             )
                         }.getOrNull() ?: return@async null
                         val projObj = readResp["project"] as? JsonObject ?: return@async null
                         val resolvedId = (projObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: pid
                         val name = (projObj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: resolvedId
-                        resolvedId to name
+                        val folderUri = extractLocalProjectFolderUri(projObj)
+                        val updatedMs = listOfNotNull(
+                            JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["updatedTime"]),
+                            JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["lastModifiedTime"]),
+                            JsonStepAndSummaryDecoder.parseProtoTimestampEpochMs(projObj["createdTime"]),
+                        ).maxOrNull() ?: 0L
+                        ResolvedLocalProject(
+                            id = resolvedId,
+                            name = name,
+                            normalizedFolderUri = folderUri,
+                            updatedAtMs = updatedMs,
+                        )
                     }
                 }.awaitAll().filterNotNull()
             }
-            resolvedPairs.addAll(batchResults)
+            resolvedEntries.addAll(batchResults)
         }
-        if (resolvedPairs.isNotEmpty()) {
-            stateMutex.withLock {
-                for ((pid, name) in resolvedPairs) {
-                    cachedLocalProjectNameById[pid] = name
-                    cachedLocalProjectIdByName[name.lowercase()] = pid
+        val liveIdSet = ids.toSet()
+        stateMutex.withLock {
+            val bestReadByUri = linkedMapOf<String, ResolvedLocalProject>()
+            for (entry in resolvedEntries) {
+                cachedLocalProjectNameById[entry.id] = entry.name
+                cachedLocalProjectIdByName[entry.name.lowercase()] = entry.id
+                val normUri = entry.normalizedFolderUri
+                if (!normUri.isNullOrEmpty()) {
+                    val existingBest = bestReadByUri[normUri]
+                    if (existingBest == null || entry.updatedAtMs >= existingBest.updatedAtMs) {
+                        bestReadByUri[normUri] = entry
+                    }
                 }
+            }
+            for ((normUri, entry) in bestReadByUri) {
+                val uriKey = "$hostKey|$normUri"
+                val existingObservedId = cachedLocalProjectIdByHostAndUri[uriKey]
+                val hasActiveObserved = existingObservedId != null &&
+                    existingObservedId in liveIdSet &&
+                    observedLocalProjectUpdatedMsByHostAndUri.containsKey(uriKey)
+                val chosenId = if (hasActiveObserved) existingObservedId!! else entry.id
+                cachedLocalProjectIdByHostAndUri[uriKey] = chosenId
+                val base = extractLocalWorkspaceBasename(normUri)
+                if (base.isNotEmpty() && (!cachedLocalProjectIdByHostAndName.containsKey("$hostKey|$base") || !hasActiveObserved)) {
+                    cachedLocalProjectIdByHostAndName["$hostKey|$base"] = chosenId
+                }
+                val lowerName = entry.name.trim().lowercase()
+                if (lowerName.isNotEmpty() && !cachedLocalProjectIdByHostAndName.containsKey("$hostKey|$lowerName")) {
+                    cachedLocalProjectIdByHostAndName["$hostKey|$lowerName"] = chosenId
+                }
+            }
+            lastLocalProjectFetchMsByHost[hostKey] = currentTimeMillis()
+            if (resolvedEntries.isNotEmpty()) {
                 lastLocalProjectFetchMs = currentTimeMillis()
             }
         }

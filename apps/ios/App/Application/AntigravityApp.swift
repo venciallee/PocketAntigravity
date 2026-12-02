@@ -189,7 +189,7 @@ public struct AntigravityApp: App {
                         store.isLoadingSteps = true
                     }
                     if !store.hasActiveStepSync(for: cid) {
-                        store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: (store.stepsByCascadeId[cid] ?? []).isEmpty)
+                        store.syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
                     }
                 }
             }

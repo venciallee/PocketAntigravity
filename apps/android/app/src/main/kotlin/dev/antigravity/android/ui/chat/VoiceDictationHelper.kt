@@ -40,6 +40,7 @@ import androidx.core.content.ContextCompat
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.shared.model.AppLanguage
+import dev.antigravity.shared.model.VoiceDictationDraftSession
 import dev.antigravity.shared.model.VoiceDictationLanguage
 import dev.antigravity.shared.model.VoiceLocaleResolver
 import java.util.Locale
@@ -52,17 +53,8 @@ private const val KEY_LAST_DETECTED_LOCALE = "last_detected_locale"
  * Pure helper matching iOS `VoiceInputManager.mergeTranscript(prefix:transcript:)`:
  * appends dictated speech onto existing typed draft text without wiping prior input.
  */
-internal fun mergeDictatedTranscript(prefix: String, transcript: String): String {
-    val trimmedTranscript = transcript.trim()
-    if (trimmedTranscript.isEmpty()) return prefix
-    if (prefix.isBlank()) return trimmedTranscript
-    val lastChar = prefix.last()
-    return if (lastChar.isWhitespace()) {
-        prefix + trimmedTranscript
-    } else {
-        "$prefix $trimmedTranscript"
-    }
-}
+internal fun mergeDictatedTranscript(prefix: String, transcript: String): String =
+    VoiceDictationDraftSession.mergeTranscript(prefix = prefix, transcript = transcript)
 
 /**
  * Crash-safe native Android speech-to-text controller backed by [SpeechRecognizer].
@@ -104,6 +96,9 @@ class VoiceDictationController(
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var sessionGeneration: Long = 0L
+    private val draftSession = VoiceDictationDraftSession()
+    private var activeDraftSessionId: Long = 0L
+    private var isApplyingTranscriptUpdate: Boolean = false
     private var lastTranscript: String = ""
     private var pendingPrefix: String = ""
     private var pendingAppLanguage: AppLanguage = AppLanguage.ENGLISH
@@ -111,8 +106,28 @@ class VoiceDictationController(
     private var pendingOnDraftUpdated: ((String) -> Unit)? = null
     internal var requestAudioPermissionLauncher: (() -> Unit)? = null
 
+    val hasActiveSession: Boolean
+        get() = isRecording || isStarting || draftSession.isActive
+
     fun clearError() {
         errorMessage = null
+    }
+
+    /**
+     * Called whenever the host text field's content changes.
+     * Ignores re-entrant programmatic updates emitted by this controller; any genuine user edit
+     * or deletion while starting/recording immediately cancels the active dictation session so
+     * cumulative [SpeechRecognizer] callbacks can never restore deleted text.
+     */
+    fun handleUserDraftChanged(newDraft: String) {
+        if (isApplyingTranscriptUpdate) return
+        if (draftSession.handleDraftChanged(newDraft)) {
+            stopRecording()
+            return
+        }
+        if (newDraft.isNotEmpty() && !hasActiveSession && errorMessage != null) {
+            clearError()
+        }
     }
 
     fun activeLanguageBadgeLabel(
@@ -173,6 +188,7 @@ class VoiceDictationController(
         errorMessage = null
         lastTranscript = ""
         pendingPrefix = existingDraft
+        activeDraftSessionId = draftSession.beginSession(existingDraft)
         pendingAppLanguage = appLanguage
         pendingContextTextHint = contextTextHint ?: existingDraft.takeIf { it.isNotBlank() }
         pendingOnDraftUpdated = onDraftUpdated
@@ -187,6 +203,8 @@ class VoiceDictationController(
         } else {
             val launcher = requestAudioPermissionLauncher
             if (launcher == null) {
+                draftSession.cancelSession()
+                pendingOnDraftUpdated = null
                 errorMessage = appLanguage.t(
                     "Enable Microphone permission in Settings to dictate prompts.",
                     "请在系统设置中开启麦克风权限以使用语音输入。",
@@ -196,6 +214,8 @@ class VoiceDictationController(
             isStarting = true
             runCatching { launcher() }.onFailure {
                 isStarting = false
+                draftSession.cancelSession()
+                pendingOnDraftUpdated = null
                 errorMessage = appLanguage.t(
                     "Unable to request Microphone permission on this device.",
                     "当前设备无法请求麦克风权限。",
@@ -208,6 +228,7 @@ class VoiceDictationController(
         if (!isStarting) return
         if (!granted) {
             isStarting = false
+            draftSession.cancelSession()
             pendingOnDraftUpdated = null
             errorMessage = pendingAppLanguage.t(
                 "Enable Microphone permission in Settings to dictate prompts.",
@@ -230,12 +251,49 @@ class VoiceDictationController(
 
     fun stopRecording() {
         sessionGeneration += 1L
+        draftSession.cancelSession()
         isStarting = false
         isRecording = false
+        lastTranscript = ""
+        pendingPrefix = ""
         pendingOnDraftUpdated = null
         runOnMainThread {
             tearDownRecognizerLocked()
         }
+    }
+
+    internal fun dispatchTranscriptUpdate(
+        generation: Long,
+        draftSessionId: Long,
+        transcript: String,
+        onUpdate: ((String) -> Unit)?,
+    ): Boolean {
+        if (generation != sessionGeneration) return false
+        val merged = draftSession.applyTranscript(sessionId = draftSessionId, transcript = transcript)
+            ?: return false
+        lastTranscript = draftSession.latestTranscript
+        isApplyingTranscriptUpdate = true
+        try {
+            onUpdate?.invoke(merged)
+        } finally {
+            isApplyingTranscriptUpdate = false
+        }
+        return true
+    }
+
+    internal fun simulateActiveSessionForTest(
+        existingDraft: String,
+        onDraftUpdated: (String) -> Unit,
+    ): Pair<Long, Long> {
+        val generation = ++sessionGeneration
+        val draftSessionId = draftSession.beginSession(existingDraft)
+        activeDraftSessionId = draftSessionId
+        lastTranscript = ""
+        pendingPrefix = existingDraft
+        pendingOnDraftUpdated = onDraftUpdated
+        isStarting = false
+        isRecording = true
+        return generation to draftSessionId
     }
 
     fun release() {
@@ -394,6 +452,8 @@ class VoiceDictationController(
             if (!available) {
                 isStarting = false
                 isRecording = false
+                draftSession.cancelSession()
+                pendingOnDraftUpdated = null
                 errorMessage = appLanguage.t(
                     "Speech recognition service is unavailable on this device.",
                     "当前设备的语音识别服务暂不可用。",
@@ -409,6 +469,8 @@ class VoiceDictationController(
             if (recognizer == null) {
                 isStarting = false
                 isRecording = false
+                draftSession.cancelSession()
+                pendingOnDraftUpdated = null
                 errorMessage = appLanguage.t(
                     "Unable to initialize Speech Recognizer on this device.",
                     "无法初始化当前设备的语音识别器。",
@@ -427,7 +489,7 @@ class VoiceDictationController(
             val startedElapsedMs = SystemClock.elapsedRealtime()
             activeLocaleTag = resolvedLocaleTag
             speechRecognizer = recognizer
-            val prefix = pendingPrefix
+            val draftSessionId = activeDraftSessionId
             val onUpdate = pendingOnDraftUpdated
 
             recognizer.setRecognitionListener(
@@ -514,9 +576,13 @@ class VoiceDictationController(
                         if (generation != sessionGeneration) return
                         val text = extractBestTranscript(results)
                         if (!text.isNullOrBlank()) {
-                            lastTranscript = text
                             rememberDetectedLocaleFromTranscript(text, activeLocaleTag ?: resolvedLocaleTag)
-                            onUpdate?.invoke(mergeDictatedTranscript(prefix, text))
+                            dispatchTranscriptUpdate(
+                                generation = generation,
+                                draftSessionId = draftSessionId,
+                                transcript = text,
+                                onUpdate = onUpdate,
+                            )
                         }
                         stopRecording()
                     }
@@ -525,8 +591,12 @@ class VoiceDictationController(
                         if (generation != sessionGeneration) return
                         val text = extractBestTranscript(partialResults)
                         if (!text.isNullOrBlank()) {
-                            lastTranscript = text
-                            onUpdate?.invoke(mergeDictatedTranscript(prefix, text))
+                            dispatchTranscriptUpdate(
+                                generation = generation,
+                                draftSessionId = draftSessionId,
+                                transcript = text,
+                                onUpdate = onUpdate,
+                            )
                         }
                     }
 
@@ -552,6 +622,8 @@ class VoiceDictationController(
             } else {
                 isStarting = false
                 isRecording = false
+                draftSession.cancelSession()
+                pendingOnDraftUpdated = null
             }
         }
     }

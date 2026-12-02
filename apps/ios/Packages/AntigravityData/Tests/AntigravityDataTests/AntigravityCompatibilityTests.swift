@@ -3707,9 +3707,13 @@ final class AntigravityCompatibilityTests: XCTestCase {
         archivedProj.append(pbLen(1, Data("proj-old".utf8)))
         archivedProj.append(pbLen(2, Data("Archived Project".utf8)))
         archivedProj.append(pbVarint(4, 1))
+        var standaloneProj = Data()
+        standaloneProj.append(pbLen(1, Data("outside-of-project".utf8)))
+        standaloneProj.append(pbLen(2, Data("outside-of-project".utf8)))
         var projResp = Data()
         projResp.append(pbLen(1, activeProj))
         projResp.append(pbLen(1, archivedProj))
+        projResp.append(pbLen(1, standaloneProj))
         let decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(projResp)
         XCTAssertEqual(decodedProjects.map(\.id), ["proj-active"])
         XCTAssertEqual(decodedProjects.first?.name, "Active Project")
@@ -5472,6 +5476,186 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(counter.count(forSuffix: "/LoadTrajectory"), 0, "Must not trigger LoadTrajectory on Relay-started Cloud session")
         XCTAssertEqual(probe.loadPayloads().count, 1, "Must succeed on Attempt 1 without 3x multi-photo re-uploads")
         XCTAssertEqual(probe.loadPayloads().first?["backend"]?.stringValue, "BACKEND_TYPE_REMOTE_AICODE")
+    }
+
+    @MainActor
+    func testLocalProjectIdBindingSelfHealingFallbackAndLazyLocalDrafts() async throws {
+        // 1. Decoder separates localProjectId from cloudProjectId and treats `outside-of-project` as unassigned
+        let localRaw: JSONValue = .object([
+            "summary": .string("Local project conversation"),
+            "stepCount": .int(3),
+            "status": .string("CASCADE_RUN_STATUS_IDLE"),
+            "trajectoryMetadata": .object([
+                "projectId": .string("4cacb7b4-08e9-474d-bc42-4f61dee31321"),
+                "workspaceUris": .array([.string("file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity")])
+            ])
+        ])
+        let decodedLocal = try XCTUnwrap(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(cascadeId: "swift-local-01", value: localRaw)
+        )
+        XCTAssertFalse(decodedLocal.isCloud)
+        XCTAssertNil(decodedLocal.cloudProjectId)
+        XCTAssertEqual(decodedLocal.localProjectId, "4cacb7b4-08e9-474d-bc42-4f61dee31321")
+
+        let outsideRaw: JSONValue = .object([
+            "summary": .string("Outside conversation"),
+            "stepCount": .int(2),
+            "status": .string("CASCADE_RUN_STATUS_IDLE"),
+            "trajectoryMetadata": .object([
+                "projectId": .string("outside-of-project")
+            ])
+        ])
+        let decodedOutside = try XCTUnwrap(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(cascadeId: "swift-outside-01", value: outsideRaw)
+        )
+        XCTAssertNil(decodedOutside.cloudProjectId)
+        XCTAssertNil(decodedOutside.localProjectId)
+        XCTAssertEqual(decodedOutside.projectSlug, AntigravityCloudDetector.noProjectDisplayName)
+
+        // 2. Swift AntigravityRPCClient resolves exact localProjectId via ListProjects + ReadProject and self-heals
+        let hostUuid = "swift-local-proj-host"
+        let outerProjId = "ea8a771d-809c-4ea5-9306-ff49b5b3a76d"
+        let innerProjId = "4cacb7b4-08e9-474d-bc42-4f61dee31321"
+        let probe = CompatCloudWakeProbeState()
+        let counter = CompatRequestCounter()
+        final class ModeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = "ok"
+            func get() -> String { lock.lock(); defer { lock.unlock() }; return value }
+            func set(_ v: String) { lock.lock(); defer { lock.unlock() }; value = v }
+        }
+        let modeBox = ModeBox()
+
+        let session = makeMockSession { req in
+            let url = req.url!
+            let path = url.path
+            let bodyData = CompatMockURLProtocol.readBody(from: req)
+            let okJspb = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json+protobuf"]
+            )!
+            if path.hasSuffix("/ListInstances") {
+                let raw = #"[[["\#(hostUuid)",["MacBook Pro","2.36.0",true],1,[1740000000,0]]],5]"#
+                return (okJspb, Data(raw.utf8))
+            }
+            if path.hasSuffix("/ProxyCommand"),
+               let parsed = try? JSONSerialization.jsonObject(with: bodyData) as? [Any],
+               parsed.count >= 3,
+               let rpcPath = parsed[1] as? String,
+               let b64 = parsed[2] as? String,
+               let innerData = Data(base64Encoded: b64) {
+                let method = rpcPath.split(separator: "/").last.map(String.init) ?? rpcPath
+                counter.record(path: "/\(method)")
+                switch method {
+                case "ListProjects":
+                    let payload = #"{"projectIds":["\#(outerProjId)","\#(innerProjId)"]}"#
+                    let resp = #"[[ "\#(Data(payload.utf8).base64EncodedString())", [["content-type","application/json"]] ], null]"#
+                    return (okJspb, Data(resp.utf8))
+                case "ReadProject":
+                    let reqObj = (try? JSONDecoder().decode([String: JSONValue].self, from: innerData)) ?? [:]
+                    let pid = reqObj["id"]?.stringValue ?? ""
+                    let folderUri = (pid == innerProjId)
+                        ? "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity"
+                        : "file:///Users/dev/workspace/PocketAntigravity"
+                    let payload = #"{"project":{"id":"\#(pid)","name":"PocketAntigravity","projectResources":{"resources":[{"gitFolder":{"folderUri":"\#(folderUri)","gitBranch":"main"}}]}}}"#
+                    let resp = #"[[ "\#(Data(payload.utf8).base64EncodedString())", [["content-type","application/json"]] ], null]"#
+                    return (okJspb, Data(resp.utf8))
+                case "StartCascade":
+                    if let decoded = try? JSONDecoder().decode([String: JSONValue].self, from: innerData) {
+                        probe.recordLoadPayload(decoded)
+                    }
+                    if modeBox.get() == "unknownProjectEnv",
+                       let innerStr = String(data: innerData, encoding: .utf8),
+                       innerStr.contains("projectEnvConfig") {
+                        let errPayload = #"{"code":"invalid_argument","message":"unknown field \"projectEnvConfig\""}"#
+                        let resp = #"[[ "\#(Data(errPayload.utf8).base64EncodedString())", [["content-type","application/json"],["x-http-status","400"]] ], null]"#
+                        return (okJspb, Data(resp.utf8))
+                    }
+                    let cid = modeBox.get() == "unknownProjectEnv" ? "cas-swift-fallback" : "cas-swift-local-ok"
+                    let payload = #"{"cascadeId":"\#(cid)"}"#
+                    let resp = #"[[ "\#(Data(payload.utf8).base64EncodedString())", [["content-type","application/json"]] ], null]"#
+                    return (okJspb, Data(resp.utf8))
+                default:
+                    let resp = #"[[ "\#(Data("{}".utf8).base64EncodedString())", [["content-type","application/json"]] ], null]"#
+                    return (okJspb, Data(resp.utf8))
+                }
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let client = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: hostUuid,
+                hostname: "MacBook Pro",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: "AI" + "zaSyTESTKEY000000000000000000000000",
+            urlSession: session
+        )
+
+        let startedId = try await client.startCascade(
+            workspaceUri: "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity",
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud: false,
+            instanceUuidOverride: hostUuid
+        )
+        XCTAssertEqual(startedId, "cas-swift-local-ok")
+        let firstStart = try XCTUnwrap(probe.loadPayloads().last)
+        XCTAssertEqual(firstStart["projectEnvConfig"]?.objectValue?["projectId"]?.stringValue, innerProjId)
+        XCTAssertNil(firstStart["backend"], "Local project StartCascade must never set Cloud backend")
+        XCTAssertEqual(counter.count(forSuffix: "/ListProjects"), 1)
+
+        // Older Desktop rejecting `projectEnvConfig` falls back cleanly to `workspaceUris`
+        modeBox.set("unknownProjectEnv")
+        let fallbackId = try await client.startCascade(
+            workspaceUri: "file:///Users/dev/workspace/PocketAntigravity",
+            modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud: false,
+            instanceUuidOverride: hostUuid,
+            localProjectId: outerProjId
+        )
+        XCTAssertEqual(fallbackId, "cas-swift-fallback")
+        let fallbackStart = try XCTUnwrap(probe.loadPayloads().last)
+        XCTAssertNil(fallbackStart["projectEnvConfig"])
+        XCTAssertEqual(
+            fallbackStart["workspaceUris"]?.arrayValue?.first?.stringValue,
+            "file:///Users/dev/workspace/PocketAntigravity"
+        )
+
+        // 3. AntigravitySessionStore keeps empty Local drafts lazy (`cas-*`) without creating orphan server sessions
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.rpcClient = client
+        let localProj = ProjectWorkspace(
+            id: "PocketAntigravity",
+            name: "PocketAntigravity",
+            pathDisplay: "/Users/dev/workspace/PocketAntigravity/PocketAntigravity",
+            workspaceUri: "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity",
+            runtime: .macBookPro,
+            hostName: "MacBook Pro",
+            activeBranch: "main",
+            localProjectId: innerProjId,
+            originInstanceUuid: hostUuid
+        )
+        store.projects = [localProj]
+        let startCountBeforeDraft = counter.count(forSuffix: "/StartCascade")
+        let localDraftId = store.createConversationInProject(localProj.id)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertTrue(localDraftId.hasPrefix("cas-"), "Empty local draft must stay lazy cas-* until first Send")
+        XCTAssertEqual(store.activeCascadeId, localDraftId)
+        XCTAssertEqual(
+            counter.count(forSuffix: "/StartCascade"),
+            startCountBeforeDraft,
+            "Opening an empty local chat must NOT eagerly call StartCascade (prevents orphan Untitled Conversations)"
+        )
+        let draftSummary = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == localDraftId }))
+        XCTAssertEqual(draftSummary.localProjectId, innerProjId)
     }
 }
 

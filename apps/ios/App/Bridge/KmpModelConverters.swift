@@ -108,6 +108,7 @@ enum KmpModelConverters {
             activeCascadeCount: Int(kmp.activeCascadeCount),
             indexedFiles: kmp.indexedFiles,
             isCloud: kmp.isCloud,
+            localProjectId: kmp.localProjectId,
             originInstanceUuid: kmp.originInstanceUuid,
             originHostName: kmp.originHostName
         )
@@ -127,6 +128,7 @@ enum KmpModelConverters {
             isExpandedInHome: kmp.isExpandedInHome,
             rulesAndSkillsCount: Int(kmp.rulesAndSkillsCount),
             cloudProjectId: kmp.cloudProjectId,
+            localProjectId: kmp.localProjectId,
             originInstanceUuid: kmp.originInstanceUuid
         )
     }
@@ -162,10 +164,12 @@ enum KmpModelConverters {
             totalDeletions: Int(kmp.totalDeletions),
             isCloud: kmp.isCloud,
             cloudProjectId: kmp.cloudProjectId,
+            localProjectId: kmp.localProjectId,
             originInstanceUuid: kmp.originInstanceUuid,
             originHostName: kmp.originHostName,
             lastUserViewTime: lastViewed,
-            hasResolvedTitle: kmp.hasResolvedTitle
+            hasResolvedTitle: kmp.hasResolvedTitle,
+            hasAuthoritativeAnnotations: kmp.hasAuthoritativeAnnotations
         )
     }
 
@@ -379,6 +383,7 @@ enum KmpModelConverters {
             userInput: kmp.userInput,
             attachedMentions: kmp.attachedMentions,
             isQueuedInOutbox: kmp.isQueuedInOutbox,
+            deliveryStrategy: AntigravityData.MessageDeliveryStrategy.fromRawOrWire(kmp.deliveryStrategy.protoWireName),
             plannerResponse: planner,
             taskBoundary: taskBoundary,
             runCommand: runCommand,

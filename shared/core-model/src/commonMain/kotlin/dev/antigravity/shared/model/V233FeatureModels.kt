@@ -521,6 +521,73 @@ public object AppLanguageSerializer : ResilientEnumSerializer<AppLanguage>(
     },
 )
 
+/**
+ * Upstream `exa.cortex_pb.MessageDeliveryStrategy` controlling how follow-up messages are delivered
+ * while an agent is actively running a turn.
+ *
+ * - [NEXT_INVOCATION] (`1`): Step-boundary steering ("Steer" / "Send Immediately") — lets the active
+ *   tool call finish safely, then injects the user's message right before the next model invocation.
+ * - [WHEN_IDLE] (`2`): FIFO queue ("Queue") — holds the message until the current turn finishes.
+ */
+@Serializable(with = MessageDeliveryStrategySerializer::class)
+public enum class MessageDeliveryStrategy(
+    public val protoInt: Int,
+    public val protoWireName: String,
+) {
+    UNSPECIFIED(0, "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED"),
+    NEXT_INVOCATION(1, "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION"),
+    WHEN_IDLE(2, "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE");
+
+    public val isSteer: Boolean get() = this == NEXT_INVOCATION
+
+    public fun localizedTitle(lang: AppLanguage): String = when (this) {
+        NEXT_INVOCATION -> lang.t("Steer (Send Immediately)", "即时引导 (Steer)")
+        WHEN_IDLE -> lang.t("Queue", "排队等待 (Queue)")
+        UNSPECIFIED -> lang.t("Default", "默认")
+    }
+
+    public fun localizedDescription(lang: AppLanguage): String = when (this) {
+        NEXT_INVOCATION -> lang.t(
+            "Inject at the next step boundary without stopping active tools.",
+            "不中断正在执行的工具，在下一步模型推理前即时注入你的引导消息。",
+        )
+        WHEN_IDLE -> lang.t(
+            "Hold follow-up messages until the current turn completes.",
+            "保留待发消息，等待当前轮次完全结束后按顺序自动发送。",
+        )
+        UNSPECIFIED -> ""
+    }
+
+    public companion object {
+        public fun fromProtoInt(value: Int): MessageDeliveryStrategy = when (value) {
+            1 -> NEXT_INVOCATION
+            2 -> WHEN_IDLE
+            else -> UNSPECIFIED
+        }
+
+        public fun fromRawOrWire(raw: String?): MessageDeliveryStrategy {
+            val cleaned = raw?.trim()?.uppercase().orEmpty()
+            if (cleaned.isEmpty()) return UNSPECIFIED
+            entries.firstOrNull { it.name == cleaned || it.protoWireName == cleaned }?.let { return it }
+            return when {
+                cleaned.contains("NEXT_INVOCATION") ||
+                    cleaned.contains("STEER") ||
+                    cleaned.contains("IMMEDIATE") -> NEXT_INVOCATION
+                cleaned.contains("WHEN_IDLE") ||
+                    cleaned.contains("QUEUE") -> WHEN_IDLE
+                else -> UNSPECIFIED
+            }
+        }
+    }
+}
+
+public object MessageDeliveryStrategySerializer : ResilientEnumSerializer<MessageDeliveryStrategy>(
+    serialName = "dev.antigravity.shared.model.MessageDeliveryStrategy",
+    entriesProvider = { MessageDeliveryStrategy.entries },
+    fallbackProvider = { MessageDeliveryStrategy.UNSPECIFIED },
+    extraMatcher = { raw -> MessageDeliveryStrategy.fromRawOrWire(raw) },
+)
+
 @Serializable
 public data class AppAppearancePreferences(
     public val layoutMode: InterfaceLayoutMode = InterfaceLayoutMode.COMFORTABLE,
@@ -533,6 +600,7 @@ public data class AppAppearancePreferences(
     public val notificationsEnabled: Boolean = true,
     public val suppressManualStopNotification: Boolean = true,
     public val liveUpdatesEnabled: Boolean = true,
+    public val queuedMessageDeliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.WHEN_IDLE,
 )
 
 @Serializable
@@ -541,6 +609,7 @@ public data class QueuedMessageItem(
     public val text: String,
     public val attachments: List<ComposerAttachmentChip> = emptyList(),
     public val createdAtEpochMs: Long = 0L,
+    public val cascadeId: String = "",
 )
 
 @Serializable

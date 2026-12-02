@@ -191,9 +191,24 @@ public struct VoiceModeSheetView: View {
                     .accessibilityIdentifier("voice-mode-error")
             }
             HStack(spacing: 10) {
-                TextField(lang.t("Or type a live voice turn...", "或输入实时语音消息..."), text: $manualPromptText)
+                TextField(
+                    lang.t("Or type a live voice turn...", "或输入实时语音消息..."),
+                    text: Binding(
+                        get: { manualPromptText },
+                        set: { newValue in
+                            let previous = manualPromptText
+                            manualPromptText = newValue
+                            if newValue != previous {
+                                voiceManager.handleDraftTextChanged(newValue)
+                            }
+                        }
+                    )
+                )
                     .font(.system(size: 14))
                     .foregroundStyle(AntigravityTheme.inkReading)
+                    .onChange(of: manualPromptText) { _, newValue in
+                        voiceManager.handleDraftTextChanged(newValue)
+                    }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(AntigravityTheme.surfaceInput, in: RoundedRectangle(cornerRadius: 12))
@@ -227,15 +242,15 @@ public struct VoiceModeSheetView: View {
                 }
 
                 Button {
-                    if !voiceManager.isRecording && !voiceManager.isStarting && !voiceManager.isRefining && store.voiceModeState.isMuted {
+                    if !voiceManager.isRecording && !voiceManager.isStarting && store.voiceModeState.isMuted {
                         store.toggleVoiceMute()
                     }
-                    let prefix = manualPromptText
                     voiceManager.toggleRecording(
+                        existingDraft: manualPromptText,
                         appLanguage: lang,
                         contextTextHint: voiceContextHint
-                    ) { spoken in
-                        manualPromptText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: spoken)
+                    ) { updatedDraft in
+                        manualPromptText = updatedDraft
                     }
                 } label: {
                     Label(

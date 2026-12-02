@@ -187,7 +187,7 @@ fun AgentsHomeScreen(
     }
     val selectedProjectName = selectedProject?.name ?: when {
         !coordinator.isVerificationMode && syncState.isRefreshing -> tr("Loading...", "加载中…")
-        !coordinator.isVerificationMode -> tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "未选项目")
+        !coordinator.isVerificationMode -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         else -> "ledger-svc"
     }
     val isSelectedProjectCloud = selectedProject?.let { it.runtime == ProjectRuntimeTarget.CLOUD }
@@ -313,6 +313,7 @@ fun AgentsHomeScreen(
             originInstanceUuid = selectedProject?.originInstanceUuid,
             originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
             branchName = selectedProject?.activeBranch,
+            localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
         scope.launch {
             runCatching {
@@ -330,6 +331,7 @@ fun AgentsHomeScreen(
                     permissionPreset = activePermissionPreset,
                     instanceUuidOverride = selectedProject?.originInstanceUuid,
                     isOptimisticDraft = true,
+                    localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
             }
         }
@@ -1032,10 +1034,8 @@ fun AgentsHomeScreen(
                                 BasicTextField(
                                     value = draftText,
                                     onValueChange = { updated ->
+                                        voiceController.handleUserDraftChanged(updated)
                                         draftText = updated
-                                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                                            voiceController.clearError()
-                                        }
                                         if (updated == "/") {
                                             onOpenSlashMenu()
                                         }
@@ -1483,8 +1483,11 @@ fun AgentsSidebarDrawerContent(
         val filtered = syncState.summaries
             .distinctBy { it.cascadeId }
             .filter { s ->
-                coordinator.summaryMatchesHostScope(s, hostScope) &&
-                    if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
+                val matchesArchive = if (displayOptions.archivedOnly) s.isArchived else !s.isArchived
+                val matchesActiveOnly = displayOptions.filterScopeLabel != "Active only" ||
+                    s.status == CortexStepStatus.IN_PROGRESS ||
+                    s.status == CortexStepStatus.WAITING
+                coordinator.summaryMatchesHostScope(s, hostScope) && matchesArchive && matchesActiveOnly
             }
         val comparator: Comparator<CascadeSummary> = when (displayOptions.sortBy) {
             ConversationSortField.LAST_UPDATED -> compareBy { it.updatedAtEpochMs }
@@ -1498,9 +1501,14 @@ fun AgentsSidebarDrawerContent(
         }
     }
 
-    // Match `and-home.png`: keep active conversation inside its project group while showing other pinned items in Pinned
-    val pinnedItems = remember(visibleSummaries, activeHighlightCascadeId) {
-        visibleSummaries.filter { it.isPinned && it.cascadeId != activeHighlightCascadeId }
+    // Match `and-home.png` in ESDD mode while showing all pinned items (including the active session) in Pinned in live mode
+    val esddProjectAnchoredId = if (coordinator.isVerificationMode) activeHighlightCascadeId else ""
+    val pinnedItems = remember(visibleSummaries, esddProjectAnchoredId, displayOptions.archivedOnly) {
+        if (displayOptions.archivedOnly) {
+            emptyList()
+        } else {
+            visibleSummaries.filter { it.isPinned && it.cascadeId != esddProjectAnchoredId }
+        }
     }
 
     Column(
@@ -1588,7 +1596,7 @@ fun AgentsSidebarDrawerContent(
                 items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
                     DrawerConversationRow(
                         summary = summary,
-                        isSelected = false,
+                        isSelected = summary.cascadeId == activeHighlightCascadeId,
                         indented = false,
                         isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                         displayTitle = coordinator.displayTitleForSummary(summary),
@@ -1658,19 +1666,47 @@ fun AgentsSidebarDrawerContent(
                         project.originInstanceUuid.isNullOrBlank() ||
                         s.originInstanceUuid.isNullOrBlank() ||
                         s.originInstanceUuid == project.originInstanceUuid
+                    val matchesStandalone = project.isNoProject &&
+                        AntigravityCloudDetector.isNoProjectSlug(s.projectSlug) &&
+                        s.isCloud == projIsCloud &&
+                        sameHostForFallback
                     val matchesProject = s.projectSlug == project.id ||
+                        matchesStandalone ||
                         (s.projectSlug == project.name && s.isCloud == projIsCloud && sameHostForFallback)
-                    matchesProject && (!s.isPinned || s.cascadeId == activeHighlightCascadeId)
+                    matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
                 }
                 projectItems.forEach { consumedIds.add(it.cascadeId) }
                 project to projectItems
             }
             val populatedNames = rawGroups
                 .filter { (_, items) -> items.isNotEmpty() }
-                .map { (proj, _) -> proj.name }
+                .map { (proj, _) -> if (proj.isNoProject) AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME else proj.name }
                 .toSet()
             val dedupedGroups = rawGroups.filterNot { (proj, items) ->
-                items.isEmpty() && proj.name in populatedNames
+                items.isEmpty() && (proj.isNoProject || proj.name in populatedNames)
+            }.toMutableList()
+
+            val ungroupedItems = visibleSummaries.filter { s ->
+                s.cascadeId !in consumedIds && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
+            }
+            if (ungroupedItems.isNotEmpty()) {
+                val fallbackIsCloud = ungroupedItems.all { it.isCloud }
+                val fallbackId = if (fallbackIsCloud && dedupedGroups.any { it.first.id == AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME }) {
+                    "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+                } else {
+                    AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                }
+                dedupedGroups.add(
+                    ProjectWorkspace(
+                        id = fallbackId,
+                        name = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                        pathDisplay = "",
+                        workspaceUri = "",
+                        runtime = if (fallbackIsCloud) ProjectRuntimeTarget.CLOUD else ProjectRuntimeTarget.MAC_BOOK_PRO,
+                        hostName = if (fallbackIsCloud) "Cloud" else (connectionState.activeHost?.hostname ?: "MacBook Pro"),
+                        activeBranch = "",
+                    ) to ungroupedItems,
+                )
             }
 
             dedupedGroups.forEach { (project, projectItems) ->
@@ -1708,10 +1744,11 @@ fun AgentsSidebarDrawerContent(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = if (coordinator.isVerificationMode && project.runtime == ProjectRuntimeTarget.CLOUD && !project.name.contains("/")) {
-                                    "acme/${project.name}"
-                                } else {
-                                    project.name
+                                text = when {
+                                    isNoProjectGroup -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                                    coordinator.isVerificationMode && project.runtime == ProjectRuntimeTarget.CLOUD && !project.name.contains("/") ->
+                                        "acme/${project.name}"
+                                    else -> project.name
                                 },
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontSize = 14.5.sp,

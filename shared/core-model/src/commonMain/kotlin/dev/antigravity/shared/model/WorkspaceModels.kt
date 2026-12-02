@@ -168,7 +168,8 @@ public object AntigravityCloudDetector {
         "codespace://",
     )
 
-    public const val NO_PROJECT_DISPLAY_NAME: String = "No Project"
+    public const val NO_PROJECT_DISPLAY_NAME: String = "Conversations"
+    public const val STANDALONE_PROJECT_ID: String = "outside-of-project"
 
     public val genericContainerRoots: Set<String> = setOf(
         "/home/antigravity",
@@ -193,17 +194,55 @@ public object AntigravityCloudDetector {
         return trimmed
     }
 
+    public fun isStandaloneProjectId(rawId: String?): Boolean {
+        val lower = rawId?.trim()?.removePrefix("projects/")?.lowercase().orEmpty()
+        return lower == STANDALONE_PROJECT_ID ||
+            lower == "outside of project" ||
+            lower == "outside_of_project"
+    }
+
     public fun isNoProjectSlug(rawSlug: String): Boolean {
-        val cleaned = stripProjectScopePrefix(rawSlug)
-        val lower = cleaned.lowercase()
+        val cleaned = stripProjectScopePrefix(rawSlug).trim('/')
+        var lower = cleaned.lowercase()
+        if (lower.startsWith("projects/")) {
+            lower = lower.removePrefix("projects/").trim()
+        }
         return lower.isEmpty() ||
+            lower == "conversations" ||
+            lower == "recents" ||
+            lower == "recent" ||
+            lower == STANDALONE_PROJECT_ID ||
+            lower == "outside of project" ||
+            lower == "outside_of_project" ||
+            lower == "outsideofproject" ||
+            lower == "out-of-project" ||
+            lower == "out_of_project" ||
+            lower == "out of project" ||
+            lower == "outofproject" ||
             lower == "no project" ||
             lower == "no-project" ||
+            lower == "no_project" ||
             lower == "noproject" ||
             lower == "unassigned" ||
             lower == "workspace" ||
             lower == "antigravity" ||
-            lower == "antigravity-cloud"
+            lower == "antigravity-cloud" ||
+            lower == "无项目" ||
+            lower == "未选项目"
+    }
+
+    public fun nonSentinelCloudProjectId(rawProjectId: String?): String? {
+        val trimmed = rawProjectId?.trim().orEmpty()
+        if (trimmed.isEmpty() || isNoProjectSlug(trimmed)) return null
+        return trimmed
+    }
+
+    public fun displayProjectLabel(
+        rawSlug: String,
+        fallback: String = NO_PROJECT_DISPLAY_NAME,
+    ): String {
+        val cleaned = stripProjectScopePrefix(rawSlug)
+        return if (isNoProjectSlug(cleaned)) fallback else cleaned
     }
 
     public fun isGenericContainerUri(rawUri: String): Boolean {
@@ -211,23 +250,35 @@ public object AntigravityCloudDetector {
         if (trimmed.isEmpty()) return true
         val decoded = percentDecodeUtf8(trimmed).trim('/')
         val lower = decoded.lowercase()
-        if (lower == "cloud://workspace" ||
-            lower == "cloud://antigravity" ||
-            lower == "cloud://antigravity-cloud" ||
-            lower == "cloud://no-project" ||
-            lower == "cloud://no project" ||
-            lower == "file:///users/wl/code/workspace"
-        ) {
+        if (lower.startsWith("cloud://")) {
+            val tail = decoded.drop("cloud://".length).trim('/')
+            return isNoProjectSlug(tail)
+        }
+        if (lower == "file:///users/wl/code/workspace") {
             return true
         }
-        if (lower.startsWith("file://")) {
-            val tail = decoded.drop("file://".length).trim('/')
-            val fsPath = if (tail.isEmpty()) "/" else "/$tail"
-            return genericContainerRoots.contains(fsPath.lowercase()) || genericContainerRoots.contains(fsPath)
+        val fsPath: String? = when {
+            lower.startsWith("file://") -> {
+                val tail = decoded.drop("file://".length).trim('/')
+                if (tail.isEmpty()) "/" else "/$tail"
+            }
+            decoded.startsWith("/") -> "/${decoded.trim('/')}"
+            else -> null
         }
-        if (decoded.startsWith("/")) {
-            val fsPath = "/${decoded.trim('/')}"
-            return genericContainerRoots.contains(fsPath)
+        if (fsPath != null) {
+            val lowerFs = fsPath.lowercase()
+            if (genericContainerRoots.contains(lowerFs) || genericContainerRoots.contains(fsPath)) {
+                return true
+            }
+            for (root in genericContainerRoots) {
+                val prefix = "$root/"
+                if (lowerFs.startsWith(prefix)) {
+                    val child = lowerFs.drop(prefix.length).trim('/')
+                    if (child.isNotEmpty() && '/' !in child && isNoProjectSlug(child)) {
+                        return true
+                    }
+                }
+            }
         }
         return false
     }
@@ -368,10 +419,13 @@ public data class ProjectWorkspace(
     public val isExpandedInHome: Boolean = true,
     public val rulesAndSkillsCount: Int = 4,
     public val cloudProjectId: String? = null,
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
 ) {
     public val isNoProject: Boolean
-        get() = AntigravityCloudDetector.isNoProjectSlug(name) || AntigravityCloudDetector.isNoProjectSlug(id)
+        get() = AntigravityCloudDetector.isNoProjectSlug(name) ||
+            AntigravityCloudDetector.isNoProjectSlug(id) ||
+            (!cloudProjectId.isNullOrBlank() && AntigravityCloudDetector.isNoProjectSlug(cloudProjectId))
 
     public fun homeSubtitle(isHostOnline: Boolean = true): String {
         if (isNoProject) {
@@ -865,6 +919,7 @@ public data class WorkspaceInfo(
     public val activeCascadeCount: Int = 0,
     public val indexedFiles: List<String> = emptyList(),
     public val isCloud: Boolean = AntigravityCloudDetector.isCloudWorkspaceUri(workspaceUri),
+    public val localProjectId: String? = null,
     public val originInstanceUuid: String? = null,
     public val originHostName: String? = null,
 ) {
