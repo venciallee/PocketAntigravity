@@ -1196,7 +1196,8 @@ fun AntigravityAppRoot(
                                 closeDrawer(immediate = true)
                                 navigateTo(AppRoute.Settings)
                             },
-                            activeHighlightCascadeId = activeChatRouteId ?: "cas-rate-limiter",
+                            activeHighlightCascadeId = activeChatRouteId
+                                ?: (if (coordinator.isVerificationMode) "cas-rate-limiter" else ""),
                         )
                     }
                 }

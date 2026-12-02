@@ -2517,6 +2517,58 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
         composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
     }
+
+    @Test
+    fun atc53_liveDrawerAutoPinShowsActiveSessionInPinnedAndReconcilesRemoteUnpin() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.workspaceStore.updateDisplayOptions { it.copy(autoPinOnMessage = true) }
+        val draftId = coordinator.createLocalDraftConversation(
+            workspaceUri = "cloud://venciallee/PocketAntigravity",
+            projectSlug = "cloud:venciallee/PocketAntigravity",
+            title = "Auto-pinned mobile chat",
+            isCloud = true,
+        )
+        assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
+                    coordinator = coordinator,
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                    activeHighlightCascadeId = draftId,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Active auto-pinned conversation in live mode appears under Pinned
+        composeRule.onNodeWithText("Pinned", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Auto-pinned mobile chat", useUnmergedTree = true).assertIsDisplayed()
+
+        // Simulate remote unpin reconciling back from Cloud/Desktop
+        coordinator.conversationSyncStore.clearPendingPinOverride(draftId)
+        val unpinnedEvent = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeJetboxSummariesEvent(
+            kotlinx.serialization.json.Json.parseToJsonElement(
+                """{"updates":{"$draftId":{"summary":"Auto-pinned mobile chat","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","isCloud":true,"annotations":{"pinned":false}}}}""",
+            ) as kotlinx.serialization.json.JsonObject,
+            forceCloud = true,
+        )
+        coordinator.conversationSyncStore.applyStreamEvent(unpinnedEvent)
+        composeRule.waitForIdle()
+
+        assertFalse(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
+        composeRule.onNodeWithText("Pinned", useUnmergedTree = true).assertDoesNotExist()
+    }
 }
 
 

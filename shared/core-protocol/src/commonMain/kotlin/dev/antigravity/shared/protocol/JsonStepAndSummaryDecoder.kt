@@ -127,6 +127,7 @@ public object JsonStepAndSummaryDecoder {
         forceCloud: Boolean = false,
         originInstanceUuid: String? = null,
         originHostName: String? = null,
+        authoritativeAnnotations: Boolean = false,
     ): CascadeSummary? {
         val obj = value as? JsonObject ?: return null
         val annotations = obj.obj("annotations") ?: obj.obj("conversationAnnotations")
@@ -356,6 +357,11 @@ public object JsonStepAndSummaryDecoder {
             explicitSubtitle = explicitSubtitle,
         )
 
+        val hasAuthoritativeAnnotations = authoritativeAnnotations ||
+            annotations != null ||
+            obj.containsKey("isPinned") ||
+            obj.containsKey("isArchived")
+
         val decoded = CascadeSummary(
             cascadeId = cascadeId,
             title = title,
@@ -382,6 +388,7 @@ public object JsonStepAndSummaryDecoder {
             originHostName = if (isCloud) "Antigravity" else originHostName,
             lastUserViewTimeEpochMs = lastViewedEpochMs,
             hasResolvedTitle = hasResolvedTitle,
+            hasAuthoritativeAnnotations = hasAuthoritativeAnnotations,
         )
         if (!forceCloud) return decoded
         // Ignore echoed local `file://` workspaces from servers that do not filter by `backend`,
