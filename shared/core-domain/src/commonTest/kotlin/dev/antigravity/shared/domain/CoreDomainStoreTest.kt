@@ -4944,7 +4944,7 @@ class CoreDomainStoreTest {
                         projectSlug = "slardar_app_ai",
                         workspaceUri = "file:///Users/dev/slardar_app_ai",
                         status = CortexStepStatus.DONE,
-                        stepCount = 4,
+                        stepCount = 2,
                         isCloud = false,
                         originInstanceUuid = darkRayUuid,
                         originHostName = "fvtj1w3x2h-dark-ray",
@@ -4962,7 +4962,7 @@ class CoreDomainStoreTest {
             try {
                 coordinator.syncSteps(
                     cascadeId = darkRayCid,
-                    knownStepCount = 4,
+                    knownStepCount = 2,
                     isCloud = false,
                     instanceUuidOverride = darkRayUuid,
                 )
@@ -4981,7 +4981,7 @@ class CoreDomainStoreTest {
             val listCountBeforeHeal = listInstancesCalls
             val healedSteps = coordinator.forceSyncSteps(
                 cascadeId = darkRayCid,
-                knownStepCount = 4,
+                knownStepCount = 2,
                 isCloud = false,
                 instanceUuidOverride = darkRayUuid,
             )
