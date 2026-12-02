@@ -88,22 +88,19 @@ public struct AgentsHomeViewController: View {
         case .antigravityCloud:
             guard store.isDeviceNetworkReachable else { return false }
             if store.activeHost.channel == .cloudRelay {
-                return true
+                return !store.hasPairedBackend || (store.isCloudOnline && !store.isCloudReauthRequired)
             }
-            return !store.hasPairedBackend || store.isLiveBackendConnected
+            return !store.hasPairedBackend || (store.isLiveBackendConnected && store.activeHost.isOnline)
         case .localHost(let id, let name):
             if !store.hasPairedBackend { return true }
             return store.isLocalHostOnline(instanceId: id, hostname: name)
         case .allHosts:
             if !store.hasPairedBackend { return true }
             guard store.isDeviceNetworkReachable else { return false }
-            if store.activeHost.channel == .cloudRelay && !store.availableRelayInstances.isEmpty {
-                return store.availableRelayInstances.contains(where: \.status.isReachable)
+            if store.hasAnyOnlineLocalHost {
+                return true
             }
-            if pairedLocalHosts.count > 1 {
-                return pairedLocalHosts.contains(where: { isLocalHostOnline($0) })
-            }
-            return store.isLiveBackendConnected && store.activeHost.isOnline
+            return store.isCloudOnlyConnected
         }
     }
 
@@ -115,6 +112,9 @@ public struct AgentsHomeViewController: View {
             return selectedLocalHostResolvedName(id: id, fallback: name)
         case .allHosts:
             if store.hasPairedBackend {
+                if store.isCloudOnlyConnected {
+                    return "Antigravity Cloud"
+                }
                 return pairedLocalHosts.count > 1 ? lang.t("All Hosts", "全部主机") : store.activeHost.hostname
             }
             return "MacBook Pro"
@@ -122,7 +122,10 @@ public struct AgentsHomeViewController: View {
     }
 
     private var isConnectingToHost: Bool {
-        !store.isVerificationMode
+        if selectedHost == .antigravityCloud && store.activeHost.channel == .cloudRelay && store.isCloudOnline && !store.isCloudReauthRequired {
+            return false
+        }
+        return !store.isVerificationMode
             && store.hasPairedBackend
             && store.isDeviceNetworkReachable
             && !store.isLiveBackendConnected
@@ -133,7 +136,15 @@ public struct AgentsHomeViewController: View {
         switch selectedHost {
         case .antigravityCloud:
             return isSelectedHostOnline ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.statusError
-        case .localHost, .allHosts:
+        case .allHosts:
+            if store.hasPairedBackend {
+                if store.isCloudOnlyConnected {
+                    return AntigravityTheme.accentPeriwinkle
+                }
+                return isSelectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError
+            }
+            return AntigravityTheme.statusDone
+        case .localHost:
             if store.hasPairedBackend {
                 return isSelectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusError
             }
@@ -147,6 +158,9 @@ public struct AgentsHomeViewController: View {
         }
         switch selectedHost {
         case .antigravityCloud:
+            if store.hasPairedBackend && !isConnectingToHost && !isSelectedHostOnline {
+                return lang.t("Antigravity · Offline", "Antigravity · 离线")
+            }
             return "Antigravity"
         case .localHost(let id, let fallbackName):
             let resolved = selectedLocalHostResolvedName(id: id, fallback: fallbackName)
@@ -156,6 +170,9 @@ public struct AgentsHomeViewController: View {
             return resolved
         case .allHosts:
             if store.hasPairedBackend {
+                if !isConnectingToHost && store.isCloudOnlyConnected {
+                    return lang.t("Cloud Only", "仅云端")
+                }
                 if pairedLocalHosts.count > 1 {
                     if isConnectingToHost { return lang.t("All Hosts", "全部主机") }
                     return isSelectedHostOnline ? lang.t("All Hosts", "全部主机") : lang.t("All Hosts · Offline", "全部主机 · 离线")

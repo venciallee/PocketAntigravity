@@ -464,6 +464,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                         AntigravityData.KmpConnectionStateSnapshot(
                             hasPairedBackend: connState.hasPairedBackend,
                             isConnected: connState.isConnected,
+                            isCloudOnline: connState.isCloudOnline,
                             isConnecting: connState.isConnecting,
                             activeHostInstanceId: activeHost?.instanceId,
                             activeHostName: activeHost?.hostname,

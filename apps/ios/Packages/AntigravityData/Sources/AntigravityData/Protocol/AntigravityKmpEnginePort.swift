@@ -60,6 +60,7 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
 public struct KmpConnectionStateSnapshot: Sendable, Equatable {
     public let hasPairedBackend: Bool
     public let isConnected: Bool
+    public let isCloudOnline: Bool
     public let isConnecting: Bool
     public let activeHostInstanceId: String?
     public let activeHostName: String?
@@ -71,6 +72,7 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
     public init(
         hasPairedBackend: Bool,
         isConnected: Bool,
+        isCloudOnline: Bool = false,
         isConnecting: Bool,
         activeHostInstanceId: String? = nil,
         activeHostName: String? = nil,
@@ -81,6 +83,7 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
     ) {
         self.hasPairedBackend = hasPairedBackend
         self.isConnected = isConnected
+        self.isCloudOnline = isCloudOnline
         self.isConnecting = isConnecting
         self.activeHostInstanceId = activeHostInstanceId
         self.activeHostName = activeHostName
