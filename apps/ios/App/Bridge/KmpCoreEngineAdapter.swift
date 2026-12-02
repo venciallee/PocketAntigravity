@@ -282,11 +282,46 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         instanceUuidOverride: String?,
         isOptimisticDraft: Bool
     ) async throws -> AntigravityData.KmpSendMessageResult {
+        try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft,
+            deliveryStrategy: .unspecified
+        )
+    }
+
+    public func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [AntigravityData.ComposerAttachmentChip],
+        modelId: String,
+        effort: AntigravityData.ThinkingEffortLevel,
+        mode: AntigravityData.CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AntigravityData.AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        deliveryStrategy: AntigravityData.MessageDeliveryStrategy
+    ) async throws -> AntigravityData.KmpSendMessageResult {
         do {
             let kmpAttachments = attachments.map(KmpModelConverters.toKmpAttachment)
             let kmpEffort = KmpBridgeHelpers.shared.thinkingEffortFromCli(cliValue: effort.cliValue)
             let kmpMode = KmpBridgeHelpers.shared.executionModeFromIsPlanning(isPlanning: mode == .planning)
             let kmpPreset = KmpBridgeHelpers.shared.permissionPresetFromRaw(rawValue: permissionPreset?.rawValue)
+            let kmpDelivery = KmpBridgeHelpers.shared.messageDeliveryStrategyFromRaw(rawValue: deliveryStrategy.protoWireName)
 
             let outcome = try await coordinator.sendMessage(
                 cascadeId: cascadeId,
@@ -301,7 +336,9 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 cloudProjectId: cloudProjectId,
                 permissionPreset: kmpPreset,
                 instanceUuidOverride: instanceUuidOverride,
-                isOptimisticDraft: isOptimisticDraft
+                isOptimisticDraft: isOptimisticDraft,
+                deliveryStrategy: kmpDelivery,
+                preserveDraftInput: false
             )
             return AntigravityData.KmpSendMessageResult(
                 resolvedCascadeId: outcome.resolvedCascadeId,

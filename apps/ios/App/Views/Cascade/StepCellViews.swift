@@ -15,6 +15,7 @@ public struct UserPromptContextBubbleView: View {
     public let contextChips: [String]
     public let store: AntigravitySessionStore?
     public let isQueuedInOutbox: Bool
+    public let deliveryStrategy: MessageDeliveryStrategy
     public let isTargetHostOnline: Bool?
     @Environment(\.appLanguage) private var lang
 
@@ -23,12 +24,14 @@ public struct UserPromptContextBubbleView: View {
         contextChips: [String] = ["@transfers.go", "Skill · go-testing"],
         store: AntigravitySessionStore? = nil,
         isQueuedInOutbox: Bool = false,
+        deliveryStrategy: MessageDeliveryStrategy = .unspecified,
         isTargetHostOnline: Bool? = nil
     ) {
         self.promptText = promptText
         self.contextChips = contextChips
         self.store = store
         self.isQueuedInOutbox = isQueuedInOutbox
+        self.deliveryStrategy = deliveryStrategy
         self.isTargetHostOnline = isTargetHostOnline
     }
 
@@ -84,6 +87,17 @@ public struct UserPromptContextBubbleView: View {
                         }
                     }
                     .accessibilityIdentifier("step-user-queued-badge")
+                }
+
+                if deliveryStrategy == .nextInvocation && !isQueuedInOutbox {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text(lang.t("Steered · Next step", "已引导 · 下一步生效"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    .accessibilityIdentifier("step-user-steered-badge")
                 }
             }
             .padding(.horizontal, 14)
@@ -827,6 +841,7 @@ public struct CascadeStepCellView: View {
                     contextChips: step.attachedMentions,
                     store: store,
                     isQueuedInOutbox: step.isQueuedInOutbox,
+                    deliveryStrategy: step.deliveryStrategy,
                     isTargetHostOnline: isTargetHostOnline
                 )
                 .accessibilityElement(children: .contain)

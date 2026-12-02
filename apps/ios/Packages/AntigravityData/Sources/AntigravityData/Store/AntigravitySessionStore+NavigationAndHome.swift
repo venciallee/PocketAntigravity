@@ -591,6 +591,12 @@ extension AntigravitySessionStore {
         return false
     }
 
+    /// `true` when the active conversation is actively running model/tool execution (and NOT paused
+    /// at a waiting approval/question gate), so mid-turn Steer vs Queue composer controls apply.
+    public var isMidTurnStreamingForComposer: Bool {
+        isCascadeStreaming && pendingWaitingStep == nil
+    }
+
     public var currentQuestionStep: StructuredQuestionStepItem? {
         guard questionSteps.indices.contains(activeQuestionStepIndex) else { return questionSteps.first }
         return questionSteps[activeQuestionStepIndex]
