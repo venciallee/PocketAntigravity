@@ -512,3 +512,104 @@ public object VoiceLocaleResolver {
         return cleaned.substringBefore('-').lowercase().takeIf { it.isNotEmpty() }
     }
 }
+
+/**
+ * Pure cross-platform dictation draft synchronization state machine shared across Android & iOS.
+ *
+ * Prevents deleted or manually edited text from ever being overwritten by cumulative speech
+ * recognizer callbacks (`SFSpeechRecognizer` / `SpeechRecognizer`) or delayed finalization /
+ * alternate-language refine results:
+ * - Each dictation session receives a monotonic [sessionId] and captures a fresh [draftPrefix].
+ * - Programmatic transcript updates record [lastAppliedDraft] so the host text field can
+ *   distinguish recognizer updates from genuine user edits/deletions.
+ * - Any user edit/deletion while a session is active or finalizing immediately cancels the
+ *   session (advancing [sessionId] and clearing all cached prefix/transcript state), causing any
+ *   in-flight partial, final, or offline-probe callbacks from the cancelled session to be dropped.
+ */
+public class VoiceDictationDraftSession {
+    public var sessionId: Long = 0L
+        private set
+    public var isActive: Boolean = false
+        private set
+    public var draftPrefix: String = ""
+        private set
+    public var lastAppliedDraft: String? = null
+        private set
+    public var latestTranscript: String = ""
+        private set
+
+    public fun beginSession(existingDraft: String): Long {
+        sessionId += 1L
+        isActive = true
+        draftPrefix = existingDraft
+        lastAppliedDraft = existingDraft
+        latestTranscript = ""
+        return sessionId
+    }
+
+    public fun applyTranscript(sessionId: Long, transcript: String): String? {
+        if (!isActive || sessionId != this.sessionId) return null
+        val trimmed = transcript.trim()
+        if (trimmed.isEmpty()) return null
+        latestTranscript = trimmed
+        val merged = mergeTranscript(prefix = draftPrefix, transcript = trimmed)
+        if (merged == lastAppliedDraft) return null
+        lastAppliedDraft = merged
+        return merged
+    }
+
+    public fun resetLiveTranscript(sessionId: Long) {
+        if (isActive && sessionId == this.sessionId) {
+            latestTranscript = ""
+        }
+    }
+
+    /**
+     * Evaluates a draft text change observed from the UI text field.
+     *
+     * Returns `true` when the change represents a genuine user edit/deletion during an active or
+     * finalizing session (in which case the session is immediately cancelled and the caller must
+     * tear down the recognizer/audio session). Returns `false` for matching programmatic dictation
+     * updates or when no dictation session is active.
+     */
+    public fun handleDraftChanged(newDraft: String): Boolean {
+        if (!isActive) return false
+        if (newDraft == lastAppliedDraft) return false
+        cancelSession()
+        return true
+    }
+
+    public fun cancelSession() {
+        sessionId += 1L
+        isActive = false
+        draftPrefix = ""
+        lastAppliedDraft = null
+        latestTranscript = ""
+    }
+
+    public fun finishSession(sessionId: Long) {
+        if (this.sessionId == sessionId) {
+            isActive = false
+            draftPrefix = ""
+            lastAppliedDraft = null
+            latestTranscript = ""
+        }
+    }
+
+    public companion object {
+        /**
+         * Appends dictated speech onto existing typed draft text without wiping prior input.
+         */
+        public fun mergeTranscript(prefix: String, transcript: String): String {
+            val trimmedTranscript = transcript.trim()
+            if (trimmedTranscript.isEmpty()) return prefix
+            if (prefix.isBlank()) return trimmedTranscript
+            val lastChar = prefix.last()
+            return if (lastChar.isWhitespace()) {
+                prefix + trimmedTranscript
+            } else {
+                "$prefix $trimmedTranscript"
+            }
+        }
+    }
+}

@@ -409,7 +409,9 @@ extension AntigravitySessionStore {
                                         hostname: currentSummary?.originHostName,
                                         error: AntigravityRPCError.httpError(statusCode: 503, body: detail)
                                     )
-                                } else if self.isLiveBackendConnected && self.activeHost.isOnline {
+                                } else if self.isLiveBackendConnected
+                                    && self.isDeviceNetworkReachable
+                                    && (summaryIsCloud || self.isLocalHostOnline(instanceId: summaryOriginUuid, hostname: currentSummary?.originHostName)) {
                                     self.schedulePendingOutboxAutoReplay()
                                 }
                             }

@@ -208,6 +208,13 @@ fun CascadeChatScreen(
             coordinator.isHostOnlineForSummary(activeSummary)
         }
     }
+    val canReplayQueuedNow = remember(activeCascadeId, activeSummary, resolvedIsCloud, connectionState) {
+        coordinator.canReplayQueuedMessageNow(
+            cascadeId = activeCascadeId,
+            summary = activeSummary,
+            isCloudOverride = resolvedIsCloud,
+        )
+    }
     val effectiveHeaderHostLabel = when {
         resolvedIsCloud -> if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
         !coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline ->
@@ -234,6 +241,9 @@ fun CascadeChatScreen(
     val activePermissionPreset = settingsState.permissionPresetFor(isRemote = resolvedIsCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
+    LaunchedEffect(activeCascadeId) {
+        voiceController.stopRecording()
+    }
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
     val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
@@ -617,10 +627,8 @@ fun CascadeChatScreen(
                 ChatComposerCard(
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
+                        voiceController.handleUserDraftChanged(updated)
                         coordinator.chatStore.setDraftInputText(updated)
-                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                            voiceController.clearError()
-                        }
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
@@ -1344,7 +1352,7 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
-                                    isBackendOnline = connectionState.isConnected && connectionState.activeHost?.isOnline == true,
+                                    isBackendOnline = canReplayQueuedNow,
                                     onFlushQueuedOutbox = {
                                         scope.launch {
                                             try {
@@ -1557,6 +1565,7 @@ private fun UserInputStepView(
                 )
                 if (step.isQueuedInOutbox) {
                     Row(
+                        modifier = Modifier.testTag("step-user-queued-badge"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
