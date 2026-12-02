@@ -157,7 +157,11 @@ fun AgentsHomeScreen(
     val hostScope = connectionState.selectedHostScope
     val pairedLocalHosts = remember(connectionState.knownHosts) {
         connectionState.knownHosts
-            .filter { it.instanceId != "unpaired" && !it.hostname.equals("cloud", ignoreCase = true) }
+            .filter {
+                it.instanceId != "unpaired" &&
+                    it.instanceId != "antigravity-cloud" &&
+                    !it.hostname.equals("cloud", ignoreCase = true)
+            }
             .distinctBy { it.instanceId }
     }
 
@@ -199,22 +203,30 @@ fun AgentsHomeScreen(
         }
     }
 
+    val isCloudOnlyOnline = !coordinator.isVerificationMode && connectionState.isCloudOnlyOnline
     val isConnectingToHost = !coordinator.isVerificationMode &&
         connectionState.hasPairedBackend &&
         connectionState.isDeviceNetworkReachable &&
         !connectionState.isConnected &&
+        !(hostScope is AgentsHostFilterScope.AntigravityCloud && connectionState.isCloudOnline && !connectionState.requiresCloudSignIn) &&
         (connectionState.isConnecting || connectionState.lifecyclePhase is ConnectionLifecyclePhase.Connecting)
 
     val isHostOnline = remember(hostScope, connectionState) {
         connectionState.isHostScopeOnline(hostScope)
     }
 
-    val hostDisplayName = remember(hostScope, connectionState, pairedLocalHosts, isHostOnline, isConnectingToHost, lang, coordinator.isVerificationMode) {
+    val hostDisplayName = remember(hostScope, connectionState, pairedLocalHosts, isHostOnline, isConnectingToHost, isCloudOnlyOnline, lang, coordinator.isVerificationMode) {
         if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !connectionState.isDeviceNetworkReachable) {
             return@remember lang.t("No Network", "无网络")
         }
         when (hostScope) {
-            AgentsHostFilterScope.AntigravityCloud -> lang.t("Cloud", "云端")
+            AgentsHostFilterScope.AntigravityCloud -> {
+                if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isConnectingToHost && !isHostOnline) {
+                    lang.t("Cloud · Offline", "云端 · 离线")
+                } else {
+                    lang.t("Cloud", "云端")
+                }
+            }
             is AgentsHostFilterScope.LocalHost -> {
                 val baseName = hostScope.name.ifBlank { "MacBook Pro" }
                 if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isConnectingToHost && !isHostOnline) {
@@ -227,7 +239,9 @@ fun AgentsHomeScreen(
                 if (coordinator.isVerificationMode) {
                     connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: "MacBook Pro"
                 } else if (connectionState.hasPairedBackend) {
-                    if (pairedLocalHosts.size > 1) {
+                    if (!isConnectingToHost && isCloudOnlyOnline) {
+                        lang.t("Cloud Only", "仅云端")
+                    } else if (pairedLocalHosts.size > 1) {
                         if (isConnectingToHost || isHostOnline) {
                             lang.t("All Hosts", "全部主机")
                         } else {
@@ -250,7 +264,12 @@ fun AgentsHomeScreen(
 
     val hostDotColor = when (hostScope) {
         AgentsHostFilterScope.AntigravityCloud -> if (isHostOnline) colors.accentPeriwinkle else colors.statusError
-        else -> if (isHostOnline) colors.statusDone else colors.statusError
+        AgentsHostFilterScope.AllHosts -> when {
+            isCloudOnlyOnline -> colors.accentPeriwinkle
+            isHostOnline -> colors.statusDone
+            else -> colors.statusError
+        }
+        is AgentsHostFilterScope.LocalHost -> if (isHostOnline) colors.statusDone else colors.statusError
     }
 
     val scopedSummaries = remember(

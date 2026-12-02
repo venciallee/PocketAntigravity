@@ -1154,14 +1154,24 @@ extension AntigravitySessionStore {
 
             if !handshake.isSelectedHostOnline {
                 isLiveBackendConnected = false
+                isCloudOnline = handshake.isCloudReachable
                 var offlineHost = verifiedHost
                 offlineHost.isOnline = false
                 activeHost = offlineHost
                 if let idx = hosts.firstIndex(where: { $0.instanceId == offlineHost.instanceId }) {
                     hosts[idx] = offlineHost
                 }
-                connectionStatusText = "Offline · \(finalHostName)"
-                connectionErrorText = "\(finalHostName) is currently offline. Ensure Remote Control is enabled on that machine."
+                let isLocalHostScope: Bool = {
+                    if case .localHost = selectedHostScope { return true }
+                    return false
+                }()
+                if handshake.isCloudReachable && !isLocalHostScope {
+                    connectionStatusText = "Cloud Online · Local hosts offline"
+                    connectionErrorText = nil
+                } else {
+                    connectionStatusText = "Offline · \(finalHostName)"
+                    connectionErrorText = "\(finalHostName) is currently offline. Ensure Remote Control is enabled on that machine."
+                }
                 let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
                     attempt: 0,
                     isLowPowerMode: isLowPowerModeEnabled
@@ -1323,6 +1333,7 @@ extension AntigravitySessionStore {
         networkMonitor.stop()
         hasPairedBackend = false
         isLiveBackendConnected = false
+        isCloudOnline = false
         isConnectingToBackend = false
         isOptimisticInitialPairing = false
         isSwitchingHost = false
@@ -1576,6 +1587,7 @@ extension AntigravitySessionStore {
             stepPollingTask?.cancel()
             stepPollingTask = nil
             isLiveBackendConnected = false
+            isCloudOnline = false
             lastPingLatencyMs = nil
             nextReconnectAt = nil
             connectionLifecyclePhase = .noNetwork
@@ -1622,6 +1634,7 @@ extension AntigravitySessionStore {
         isLoadingSteps = false
         hasPairedBackend = true
         isLiveBackendConnected = false
+        isCloudOnline = false
         lastPingLatencyMs = nil
         rpcClient = client
         reconnectAttemptCount = 0
@@ -1864,15 +1877,37 @@ extension AntigravitySessionStore {
         if targetMatchesActive {
             let hasOtherOnlinePeers = hosts.contains(where: { $0.instanceId != activeHost.instanceId && $0.isOnline })
                 || availableRelayInstances.contains(where: { $0.uuid != activeHost.instanceId && $0.status.isReachable })
-            markBackendOffline(error: error, preservePeerOnlineStates: hasOtherOnlinePeers)
+            markBackendOffline(
+                error: error,
+                preservePeerOnlineStates: hasOtherOnlinePeers,
+                preserveCloudOnline: activeHost.channel == .cloudRelay && isCloudOnline
+            )
         }
     }
 
-    internal func markBackendOffline(error: Error, preservePeerOnlineStates: Bool = false) {
+    internal func markBackendOffline(
+        error: Error,
+        preservePeerOnlineStates: Bool = false,
+        preserveCloudOnline: Bool = false
+    ) {
         guard hasPairedBackend || isLiveBackendConnected else { return }
         cancelAllSummaryStreams()
         isLiveBackendConnected = false
-        lastPingLatencyMs = nil
+
+        let isAuthError: Bool = {
+            if case AntigravityRPCError.unauthorized = error { return true }
+            return false
+        }()
+        let nextCloudOnline = preserveCloudOnline
+            && isDeviceNetworkReachable
+            && !isAuthError
+            && activeHost.channel == .cloudRelay
+            && isCloudOnline
+            && !isCloudReauthRequired
+        isCloudOnline = nextCloudOnline
+        if !nextCloudOnline {
+            lastPingLatencyMs = nil
+        }
 
         var updatedHost = activeHost
         updatedHost.isOnline = false
@@ -1896,8 +1931,17 @@ extension AntigravitySessionStore {
             }
         }
 
-        connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
-        connectionStatusText = "Offline · \(updatedHost.hostname)"
+        let isLocalHostScope: Bool = {
+            if case .localHost = selectedHostScope { return true }
+            return false
+        }()
+        if nextCloudOnline && !isLocalHostScope {
+            connectionErrorText = nil
+            connectionStatusText = "Cloud Online · Local hosts offline"
+        } else {
+            connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            connectionStatusText = "Offline · \(updatedHost.hostname)"
+        }
 
         if isNetworkingSuspended {
             connectionLifecyclePhase = .suspended
@@ -1921,6 +1965,7 @@ extension AntigravitySessionStore {
         isDeviceNetworkReachable = true
         hasPairedBackend = true
         isLiveBackendConnected = true
+        isCloudOnline = true
         connectionErrorText = nil
 
         var updatedHost = activeHost
@@ -2510,6 +2555,9 @@ extension AntigravitySessionStore {
     ) {
         let wasAlreadyPaired = hasPairedBackend
         let hostOnline = handshake.isSelectedHostOnline
+        let cloudOnline = (host.channel == .cloudRelay)
+            ? (handshake.isCloudReachable || hostOnline)
+            : hostOnline
         var updatedHost = host
         updatedHost.latencyMs = handshake.latencyMs
         updatedHost.isOnline = hostOnline
@@ -2543,11 +2591,19 @@ extension AntigravitySessionStore {
         isOptimisticInitialPairing = false
         hasPairedBackend = true
         isLiveBackendConnected = hostOnline
+        isCloudOnline = cloudOnline
         lastPingLatencyMs = handshake.latencyMs
         connectionErrorText = nil
         if hostOnline {
             connectionStatusText = "Connected · \(updatedHost.hostname) · \(handshake.latencyMs)ms"
             connectionLifecyclePhase = .onlineIdle
+        } else if cloudOnline && updatedHost.channel == .cloudRelay {
+            connectionStatusText = "Cloud Online · Local hosts offline"
+            let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
+                attempt: 0,
+                isLowPowerMode: isLowPowerModeEnabled
+            )
+            connectionLifecyclePhase = .offlineBackoff(attempt: 0, nextRetrySeconds: nextDelay)
         } else {
             connectionStatusText = "Offline · \(updatedHost.hostname)"
             let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
@@ -2782,7 +2838,8 @@ extension AntigravitySessionStore {
 
         let keysToPersist = refreshedHostKeys
         let isCloudRelay = updatedHost.channel == .cloudRelay
-        let needsDeferredInitialSync = hostOnline && (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty && handshake.workspaces.isEmpty))
+        let needsDeferredInitialSync = (hostOnline || (isCloudRelay && cloudOnline))
+            && (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty && handshake.workspaces.isEmpty))
         Task { [weak self] in
             if !keysToPersist.isEmpty {
                 await self?.persistHostProjections(refreshedHostKeys: keysToPersist)
@@ -2793,10 +2850,16 @@ extension AntigravitySessionStore {
             if needsDeferredInitialSync {
                 await self?.refreshWorkspacesAndSummaries(
                     forceFullSync: true,
-                    includeAutomations: false
+                    includeAutomations: false,
+                    targetScope: hostOnline ? nil : .antigravityCloud
                 )
             }
             if hostOnline {
+                await self?.refreshUserProfile()
+                await self?.refreshModelCatalog()
+                await self?.refreshAutomations()
+                await self?.replayPendingOutbox()
+            } else if isCloudRelay && cloudOnline {
                 await self?.refreshUserProfile()
                 await self?.refreshModelCatalog()
                 await self?.refreshAutomations()
@@ -2809,7 +2872,7 @@ extension AntigravitySessionStore {
         startKmpConnectionStateSubscriptionIfNeeded()
         startSummarySubscriptionStream()
         let canSyncActiveChat = hostOnline
-            || (isActiveSessionCloud && isCloudRelay && isDeviceNetworkReachable)
+            || (isActiveSessionCloud && isCloudRelay && cloudOnline && isDeviceNetworkReachable)
         if canSyncActiveChat && !activeCascadeId.isEmpty && isViewingActiveChat {
             syncStepsForCascade(
                 activeCascadeId,

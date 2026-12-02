@@ -348,6 +348,9 @@ public final class AntigravitySessionStore {
     public var isInitialSessionCheckComplete: Bool = false
     public var hasPairedBackend: Bool = false
     public var isLiveBackendConnected: Bool = false
+    /// Whether Antigravity Cloud (`aicode.clients6.google.com` Direct OnePlatform) is reachable,
+    /// decoupled from local Mac Cloud Relay instance reachability (`isLiveBackendConnected`).
+    public var isCloudOnline: Bool = false
     public var isConnectingToBackend: Bool = false
     public var connectionStatusText: String = "Not Connected"
     public var connectionErrorText: String? = nil
@@ -357,6 +360,26 @@ public final class AntigravitySessionStore {
     public var activeAuthUser: String = "0"
     public var userDisplayName: String? = nil
     public var lastScannedRelayURL: String = ""
+
+    /// Whether at least one paired local Desktop host is currently online.
+    public var hasAnyOnlineLocalHost: Bool {
+        guard hasPairedBackend, isDeviceNetworkReachable else { return false }
+        if activeHost.channel == .cloudRelay {
+            return availableRelayInstances.contains(where: \.status.isReachable)
+                || (isLiveBackendConnected && activeHost.isOnline)
+        }
+        return isLiveBackendConnected && activeHost.isOnline
+    }
+
+    /// Whether Antigravity Cloud is online via Direct OnePlatform while all local Desktop hosts are offline.
+    public var isCloudOnlyConnected: Bool {
+        hasPairedBackend
+            && isDeviceNetworkReachable
+            && activeHost.channel == .cloudRelay
+            && isCloudOnline
+            && !isCloudReauthRequired
+            && !hasAnyOnlineLocalHost
+    }
 
     /// Resolved greeting display name: uses the deterministic `"Alex"` fixture ONLY in offline
     /// ESDD verification mode; live mode uses the real user's name from `GetUserStatus` (or `nil`
@@ -839,7 +862,7 @@ public final class AntigravitySessionStore {
               !isSwitchingHost else {
             return
         }
-        guard snapshot.hasPairedBackend || snapshot.isConnected || !snapshot.availableRelayInstances.isEmpty else {
+        guard snapshot.hasPairedBackend || snapshot.isConnected || snapshot.isCloudOnline || !snapshot.availableRelayInstances.isEmpty else {
             return
         }
 
@@ -870,6 +893,11 @@ public final class AntigravitySessionStore {
             lastPingLatencyMs = kmpLatency
         }
 
+        let nextCloudOnline: Bool = (snapshot.isCloudRelay || activeHost.channel == .cloudRelay)
+            ? (snapshot.isCloudOnline && !isCloudReauthRequired)
+            : (snapshot.isConnected && snapshot.activeHostIsOnline)
+        isCloudOnline = nextCloudOnline
+
         if snapshot.isConnected && snapshot.activeHostIsOnline {
             let activeMatchesOrAllowed = !snapshot.isCloudRelay
                 || snapshot.activeHostInstanceId == nil
@@ -886,22 +914,44 @@ public final class AntigravitySessionStore {
             }
         } else if (!snapshot.isConnected || !snapshot.activeHostIsOnline)
             && !snapshot.isConnecting
-            && snapshot.hasPairedBackend
-            && (!snapshot.isCloudRelay || (snapshot.activeHostInstanceId == activeHost.instanceId && selectedHostScope != .antigravityCloud))
-            && (isLiveBackendConnected || activeHost.isOnline) {
-            isLiveBackendConnected = false
-            var offlineHost = activeHost
-            offlineHost.isOnline = false
-            activeHost = offlineHost
-            if let idx = hosts.firstIndex(where: { $0.instanceId == offlineHost.instanceId }) {
-                hosts[idx] = offlineHost
+            && snapshot.hasPairedBackend {
+            let isLocalHostScope: Bool = {
+                if case .localHost = selectedHostScope { return true }
+                return false
+            }()
+            let shouldMarkLocalOffline = (!snapshot.isCloudRelay
+                || snapshot.activeHostInstanceId == activeHost.instanceId
+                || !snapshot.availableRelayInstances.contains(where: \.status.isReachable))
+                && (isLiveBackendConnected || activeHost.isOnline)
+            if shouldMarkLocalOffline {
+                isLiveBackendConnected = false
+                var offlineHost = activeHost
+                offlineHost.isOnline = false
+                activeHost = offlineHost
+                if let idx = hosts.firstIndex(where: { $0.instanceId == offlineHost.instanceId }) {
+                    hosts[idx] = offlineHost
+                }
+                if nextCloudOnline && !isLocalHostScope {
+                    connectionStatusText = "Cloud Online · Local hosts offline"
+                    connectionErrorText = nil
+                } else {
+                    connectionStatusText = "Offline · \(offlineHost.hostname)"
+                }
+                let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
+                    attempt: reconnectAttemptCount,
+                    isLowPowerMode: isLowPowerModeEnabled
+                )
+                connectionLifecyclePhase = .offlineBackoff(attempt: reconnectAttemptCount, nextRetrySeconds: nextDelay)
+            } else if nextCloudOnline && !isLocalHostScope && !hasAnyOnlineLocalHost {
+                connectionStatusText = "Cloud Online · Local hosts offline"
+                connectionErrorText = nil
             }
-            connectionStatusText = "Offline · \(offlineHost.hostname)"
-            let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
-                attempt: reconnectAttemptCount,
-                isLowPowerMode: isLowPowerModeEnabled
-            )
-            connectionLifecyclePhase = .offlineBackoff(attempt: reconnectAttemptCount, nextRetrySeconds: nextDelay)
+            if !wasActiveChatHostOnline && isSummaryHostOnline(activeSummary) {
+                if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                    syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                }
+                flushNextQueuedMessageIfIdle()
+            }
         }
     }
 

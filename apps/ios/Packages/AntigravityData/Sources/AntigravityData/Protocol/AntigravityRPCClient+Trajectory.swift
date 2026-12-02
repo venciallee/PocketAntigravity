@@ -983,6 +983,7 @@ extension AntigravityRPCClient {
 
             let isBase64SafetyEncoded = Self.hasBase64TransferHeader(http.allHeaderFields)
             if (200..<300).contains(http.statusCode) {
+                markDirectCloudVerified()
                 var payload = data
                 if isBase64SafetyEncoded,
                    let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: payload, as: UTF8.self)) {
@@ -1007,6 +1008,7 @@ extension AntigravityRPCClient {
                 return .unavailable("http-\(http.statusCode)\(msgTag)")
             }
             if http.statusCode == 401 {
+                invalidateDirectCloudVerification()
                 return .unavailable("auth-401\(msgTag)")
             }
             if http.statusCode == 403 {

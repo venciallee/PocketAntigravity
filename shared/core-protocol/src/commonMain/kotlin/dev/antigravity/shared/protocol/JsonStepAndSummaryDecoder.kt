@@ -1011,15 +1011,24 @@ public object JsonStepAndSummaryDecoder {
 
         var mcpToolCallPayload: McpToolCallPayload? = null
         (obj.obj("mcpToolCall") ?: obj.obj("mcp"))?.let { mcp ->
-            mcpToolCallPayload = McpToolCallPayload(
-                serverName = nonEmpty(mcp.str("serverName")) ?: "mcp",
-                toolName = nonEmpty(mcp.str("toolName")) ?: "tool",
-                pluginName = nonEmpty(mcp.str("pluginName")),
-                argumentsPreview = nonEmpty(mcp.str("argumentsPreview")) ?: "{}",
-                resultPreview = nonEmpty(mcp.str("resultPreview")),
-                isError = stepStatus == CortexStepStatus.ERROR,
-            )
-            if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.MCP_TOOL_CALL
+            val rawServer = nonEmpty(mcp.str("serverName"))
+            val rawTool = nonEmpty(mcp.str("toolName"))
+            val rawPlugin = nonEmpty(mcp.str("pluginName"))
+            val rawArgs = nonEmpty(mcp.str("argumentsPreview"))
+            val rawResult = nonEmpty(mcp.str("resultPreview"))
+            val hasMeaningfulArgs = rawArgs != null && rawArgs.trim() != "{}"
+            val hasRealMetadata = rawServer != null || rawTool != null || rawPlugin != null || hasMeaningfulArgs || rawResult != null
+            if (hasRealMetadata) {
+                mcpToolCallPayload = McpToolCallPayload(
+                    serverName = rawServer ?: "mcp",
+                    toolName = rawTool ?: "tool",
+                    pluginName = rawPlugin,
+                    argumentsPreview = rawArgs ?: "{}",
+                    resultPreview = rawResult,
+                    isError = stepStatus == CortexStepStatus.ERROR,
+                )
+                if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.MCP_TOOL_CALL
+            }
         }
 
         var errorMessagePayload: ErrorMessagePayload? = null

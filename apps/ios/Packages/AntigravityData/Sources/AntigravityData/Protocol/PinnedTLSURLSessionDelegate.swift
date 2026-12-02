@@ -45,6 +45,7 @@ public struct BackendHandshakeResult: Sendable, Equatable {
     public let resolvedRelayApiKey: String?
     public let availableRelayInstances: [RelayInstanceInfo]
     public let isSelectedHostOnline: Bool
+    public let isCloudReachable: Bool
     public let hostCapabilities: HostCapabilityProfile
     public let succeededInstanceUuids: [String]
     public let initialSyncCompleted: Bool
@@ -61,6 +62,7 @@ public struct BackendHandshakeResult: Sendable, Equatable {
         resolvedRelayApiKey: String? = nil,
         availableRelayInstances: [RelayInstanceInfo] = [],
         isSelectedHostOnline: Bool = true,
+        isCloudReachable: Bool = false,
         hostCapabilities: HostCapabilityProfile = HostCapabilityProfile(),
         succeededInstanceUuids: [String] = [],
         initialSyncCompleted: Bool = true
@@ -76,6 +78,7 @@ public struct BackendHandshakeResult: Sendable, Equatable {
         self.resolvedRelayApiKey = resolvedRelayApiKey
         self.availableRelayInstances = availableRelayInstances
         self.isSelectedHostOnline = isSelectedHostOnline
+        self.isCloudReachable = isCloudReachable
         self.hostCapabilities = hostCapabilities
         self.succeededInstanceUuids = succeededInstanceUuids
         self.initialSyncCompleted = initialSyncCompleted
@@ -90,6 +93,7 @@ public struct HostReachabilityProbeResult: Sendable, Equatable {
     public let relayTopologyChanged: Bool
     public let relayMetadataChanged: Bool
     public let isSelectedHostOnline: Bool
+    public let isCloudReachable: Bool
 
     public init(
         latencyMs: Int,
@@ -97,7 +101,8 @@ public struct HostReachabilityProbeResult: Sendable, Equatable {
         activeRelayInstance: RelayInstanceInfo? = nil,
         relayTopologyChanged: Bool = false,
         relayMetadataChanged: Bool = false,
-        isSelectedHostOnline: Bool = true
+        isSelectedHostOnline: Bool = true,
+        isCloudReachable: Bool = false
     ) {
         self.latencyMs = latencyMs
         self.availableRelayInstances = availableRelayInstances
@@ -105,6 +110,7 @@ public struct HostReachabilityProbeResult: Sendable, Equatable {
         self.relayTopologyChanged = relayTopologyChanged
         self.relayMetadataChanged = relayMetadataChanged
         self.isSelectedHostOnline = isSelectedHostOnline
+        self.isCloudReachable = isCloudReachable
     }
 }
 

@@ -188,6 +188,7 @@ public object AppLocalizationFormatter {
             trimmed.equals("Connecting...", ignoreCase = true) || trimmed.equals("Connecting…", ignoreCase = true) -> "连接中…"
             trimmed.equals("Reconnecting...", ignoreCase = true) || trimmed.equals("Reconnecting…", ignoreCase = true) -> "重连中…"
             trimmed.equals("Offline", ignoreCase = true) -> "离线"
+            trimmed.equals("Cloud Online · Local hosts offline", ignoreCase = true) -> "云端在线 · 本地主机离线"
             trimmed.startsWith("Offline · ") -> "离线 · ${trimmed.removePrefix("Offline · ")}"
             trimmed.startsWith("Connected · ") -> "已连接 · ${trimmed.removePrefix("Connected · ")}"
             trimmed.startsWith("Connecting · ") -> "连接中 · ${trimmed.removePrefix("Connecting · ")}"
