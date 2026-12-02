@@ -2642,6 +2642,194 @@ class AndroidInteractiveE2eTest {
         assertFalse(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
         composeRule.onNodeWithText("Pinned", useUnmergedTree = true).assertDoesNotExist()
     }
+
+    @Test
+    fun atc54_sendingMessageInLongHistoricalChatPreservesOptimisticBubbleAndAutoScrollsToBottom() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 42ms",
+        )
+        coordinator.isVerificationMode = false
+        val cid = "hist-long-send-scroll-e2e-1"
+        // 70 historical items (> visibleTailLimit of 60) so renderedItems.size stays 60 on append!
+        val historicalSteps = (0 until 70).map { idx ->
+            if (idx % 2 == 0) {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Historical prompt #$idx",
+                )
+            } else {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Historical reply #$idx spanning multiple lines to exceed viewport height.",
+                    ),
+                )
+            }
+        }
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(cid to historicalSteps),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.chatStore.setDraftInputText("")
+        coordinator.workspaceStore.clearComposerChips()
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Scroll up into older history so auto-scroll is unpinned and scroll-to-bottom button appears
+        composeRule.onNodeWithTag("chat-steps-list").performScrollToIndex(2)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-scroll-to-bottom").assertIsDisplayed()
+
+        // 2. Type and send a new message in this >60-item historical conversation
+        val sentPrompt = "好的，把云端回退桌面 Relay 的逻辑彻底移除吧"
+        composeRule.onNodeWithTag("composer-text-input").performTextInput(sentPrompt)
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        composeRule.waitForIdle()
+
+        // 3. Optimistic user message must be visible immediately AND list must auto-scroll all the way to bottom
+        composeRule.onNodeWithText(sentPrompt, useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            "Sending a message after scrolling up must auto-scroll all the way to bottom",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+
+        // 4. Even if a stale pre-turn historical snapshot (0..69) arrives, the sent message remains visible
+        coordinator.chatStore.applyLiveSteps(cid, historicalSteps)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(sentPrompt, useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun atc55_openingLongRichMarkdownChatSettlesFlushAtBottomAndStaysPinnedOnHydration() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 24ms",
+        )
+        coordinator.isVerificationMode = false
+        val cid = "hist-long-initial-scroll-e2e-1"
+        val initialSteps = (0 until 40).map { idx ->
+            if (idx % 2 == 0) {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Turn #$idx prompt checking `[Gate 1]` and `AntigravityShared.xcframework`.",
+                )
+            } else {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Turn #$idx summary: `[Gate 1]` Swift 6 XCTest and `[Gate 2.5]` KMP XCFramework passed; waiting for `[Gate 3-5]` Simulator verification.",
+                        thinking = "Checked pipeline status for turn #$idx.",
+                    ),
+                )
+            }
+        }
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(cid to initialSteps),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Entering a long rich-Markdown conversation must land flush at the bottom with no floating arrow
+        composeRule.onNodeWithText(
+            "Turn #39 summary:",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Scroll-to-bottom button must stay hidden immediately after entering a long conversation",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+
+        // 2. Fresh steps hydrated right after open must still auto-scroll (initial programmatic scroll must NOT unpin!)
+        val hydratedSteps = initialSteps + listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 40,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Hydrated follow-up prompt after open",
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 41,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "Hydrated final completion reply #41-END visible flush at bottom.",
+                ),
+            ),
+        )
+        coordinator.chatStore.applyLiveSteps(cid, hydratedSteps)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(
+            "Hydrated final completion reply #41-END visible flush at bottom.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Scroll-to-bottom button must remain hidden after post-open hydration auto-scrolls to bottom",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+    }
 }
 
 

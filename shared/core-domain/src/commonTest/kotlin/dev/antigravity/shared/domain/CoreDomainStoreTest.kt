@@ -4372,6 +4372,141 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testHistoricalChatSendPreservesOptimisticUserMessageUntilServerEchoesTurn() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cas-hist-send-preserve-1"
+            var serverCommittedNewTurn = false
+            val historicalJson = """{"steps":[
+                {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}}
+            ]}"""
+            val updatedJson = """{"steps":[
+                {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}},
+                {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"好的，彻底移除吧"}]}},
+                {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"已彻底移除云端会话回退桌面 Relay 的逻辑。"}}
+            ]}"""
+
+            val staleStreamFrame = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_IDLE","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1],"totalLength":2,"steps":[
+                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}}
+                ]}}}}""".encodeToByteArray()
+            )
+            val freshStreamFrame = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                """{"update":{"status":"CASCADE_RUN_STATUS_IDLE","mainTrajectoryUpdate":{"stepsUpdate":{"indices":[0,1,2,3],"totalLength":4,"steps":[
+                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"WebView Log Error Analysis"}]}},
+                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"需要我现在把云端会话回退桌面 Relay 的逻辑彻底移除吗？"}},
+                    {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"好的，彻底移除吧"}]}},
+                    {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"已彻底移除云端会话回退桌面 Relay 的逻辑。"}}
+                ]}}}}""".encodeToByteArray()
+            )
+            val endFrame = dev.antigravity.shared.protocol.ConnectEnvelope.encode(
+                "{}".encodeToByteArray(),
+                flags = dev.antigravity.shared.protocol.ConnectEnvelopeFlags.END_STREAM,
+            )
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaces":[{"workspaceUri":"file:///Users/dev/PocketAntigravity","displayName":"PocketAntigravity"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"$cid":{"summary":"WebView Log Error Analysis","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/PocketAntigravity"}]}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        val accept = request.headers[HttpHeaders.Accept].orEmpty()
+                        if (accept.contains("protobuf")) {
+                            respond("", HttpStatusCode.NotFound)
+                        } else {
+                            respond(
+                                content = if (serverCommittedNewTurn) updatedJson else historicalJson,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    path.endsWith("/SendUserCascadeMessage") -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/StreamAgentStateUpdates") -> respond(
+                        content = (if (serverCommittedNewTurn) freshStreamFrame else staleStreamFrame) + endFrame,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                    )
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:42429",
+                csrfToken = "test-csrf",
+                startSummaryStream = false,
+            )
+
+            // 1. Load existing 2-step historical conversation
+            val initialSteps = coordinator.syncSteps(cascadeId = cid, knownStepCount = 2)
+            assertEquals(2, initialSteps.size)
+            assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+            // 2. Send follow-up message in historical chat BEFORE server commits step 2
+            val sendOutcome = coordinator.sendMessage(
+                cascadeId = cid,
+                message = "好的，彻底移除吧",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+            )
+            assertTrue(sendOutcome.dispatchedLive)
+            assertEquals(3, coordinator.chatState.value.activeSteps.size)
+            assertEquals("好的，彻底移除吧", coordinator.chatState.value.activeSteps.last().userInput)
+            assertTrue(coordinator.isCascadeActivelyStreaming(cid))
+
+            // 3. Immediate forceSyncSteps & pre-turn IDLE stream frame MUST NOT wipe out the optimistic user bubble or kill streaming!
+            val afterStaleSync = coordinator.forceSyncSteps(cascadeId = cid, knownStepCount = 2)
+            assertEquals(3, afterStaleSync.size, "Stale pre-turn sync must preserve optimistic user message")
+            assertEquals("好的，彻底移除吧", coordinator.chatState.value.activeSteps.last().userInput)
+            assertTrue(
+                coordinator.isCascadeActivelyStreaming(cid),
+                "Historical IDLE snapshot before server commits new turn must not prematurely terminate streaming",
+            )
+
+            // 4. Server commits step 2 + assistant step 3 -> optimistic turn retires cleanly with zero duplicate user bubbles
+            serverCommittedNewTurn = true
+            val afterServerCommit = coordinator.forceSyncSteps(cascadeId = cid, knownStepCount = 4)
+            assertEquals(4, afterServerCommit.size)
+            assertEquals(2, afterServerCommit.count { it.type == CortexStepType.USER_INPUT })
+            assertEquals("已彻底移除云端会话回退桌面 Relay 的逻辑。", afterServerCommit.last().plannerResponse?.response)
+            assertFalse(coordinator.isCascadeActivelyStreaming(cid))
+
+            coordinator.close()
+        }
+    }
+
+    @Test
     fun testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() = runTest {
         withContext(Dispatchers.Default) {
             val onlineHostUuid = "11111111-2222-3333-4444-555555555555"

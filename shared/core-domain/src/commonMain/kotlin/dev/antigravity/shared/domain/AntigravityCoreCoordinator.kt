@@ -1046,33 +1046,36 @@ public class AntigravityCoreCoordinator(
                                         if (stepsChanged || !stillRunningAfterFrame) {
                                             monitor.lastMeaningfulUpdateMs = nowMs
                                         }
+                                        val emittedUpdate = if (effectiveSteps.isNotEmpty() && effectiveSteps != update.steps) {
+                                            update.copy(
+                                                steps = effectiveSteps,
+                                                totalLength = maxOf(update.totalLength ?: 0, effectiveSteps.size),
+                                                isSnapshotComplete = update.isSnapshotComplete && !chatStore.hasPendingOptimisticUserTurn(cascadeId),
+                                            )
+                                        } else {
+                                            update
+                                        }
                                         val nextSummary = conversationSyncStore.state.value.summaries
                                             .firstOrNull { it.cascadeId == cascadeId }
                                         val statusChanged = nextSummary?.status != prevSummaryStatus
-                                        val totalAdvanced = (update.totalLength ?: 0) > maxOf(prevSteps.size, prevSummaryStepCount)
-                                        if (stepsChanged || statusChanged || totalAdvanced) {
-                                            _liveChatUpdates.tryEmit(
-                                                if (effectiveSteps !== update.steps && effectiveSteps.isNotEmpty()) {
-                                                    update.copy(steps = effectiveSteps)
-                                                } else {
-                                                    update
-                                                }
-                                            )
+                                        val totalAdvanced = (emittedUpdate.totalLength ?: 0) > maxOf(prevSteps.size, prevSummaryStepCount)
+                                        if (stepsChanged || statusChanged || totalAdvanced || update.isSnapshotComplete) {
+                                            _liveChatUpdates.tryEmit(emittedUpdate)
                                         }
 
-                                        if (update.steps.isNotEmpty() &&
-                                            (update.isSnapshotComplete ||
-                                                update.steps.size != lastPersistedCount ||
+                                        if (effectiveSteps.isNotEmpty() &&
+                                            (emittedUpdate.isSnapshotComplete ||
+                                                effectiveSteps.size != lastPersistedCount ||
                                                 (nowMs - lastPersistMs) >= 2_500L)
                                         ) {
-                                            lastPersistedCount = update.steps.size
+                                            lastPersistedCount = effectiveSteps.size
                                             lastPersistMs = nowMs
                                             val updatedSummary = conversationSyncStore.state.value.summaries
                                                 .firstOrNull { it.cascadeId == cascadeId }
                                             runCatching {
                                                 chatStore.persistLiveStepsSnapshot(
                                                     cascadeId = cascadeId,
-                                                    steps = update.steps,
+                                                    steps = effectiveSteps,
                                                     summaryUpdatedAtEpochMs = updatedSummary?.updatedAtEpochMs ?: nowMs,
                                                 )
                                             }
@@ -1425,6 +1428,7 @@ public class AntigravityCoreCoordinator(
         defaultProjectSlug: String = "",
         defaultWorkspaceUri: String = "",
     ): Boolean {
+        val withinOptimistic = (optimisticSendActiveUntilMsByCascadeId.value[cascadeId] ?: 0L) > currentTimeMillis()
         val isRunning = conversationSyncStore.reconcileLiveRunStatus(
             cascadeId = cascadeId,
             steps = steps,
@@ -1433,6 +1437,7 @@ public class AntigravityCoreCoordinator(
             isCloudHint = isCloudHint,
             defaultProjectSlug = defaultProjectSlug,
             defaultWorkspaceUri = defaultWorkspaceUri,
+            withinOptimisticSendWindow = withinOptimistic,
         )
         val lastUserIdx = steps.indexOfLast { it.type == CortexStepType.USER_INPUT }
         val turnTail = if (lastUserIdx >= 0) steps.subList(lastUserIdx + 1, steps.size) else steps
@@ -2492,6 +2497,13 @@ public class AntigravityCoreCoordinator(
         val matchedModel = settingsStore.state.value.models.firstOrNull { it.containsModelId(modelId) }
         val resolvedModelId = matchedModel?.resolvedModelId(effort) ?: modelId
         val resolvedIsAlias = matchedModel?.resolvedIsModelAlias(effort) ?: !resolvedModelId.startsWith("MODEL_")
+        val existingSummary = if (cascadeId.isNotBlank()) {
+            conversationSyncStore.state.value.summaries.firstOrNull {
+                it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+            }
+        } else {
+            null
+        }
         val outcome = chatStore.sendMessage(
             client = client,
             cascadeId = cascadeId,
@@ -2511,6 +2523,7 @@ public class AntigravityCoreCoordinator(
             isOptimisticDraft = isOptimisticDraft,
             isVerificationMode = isVerificationMode,
             isModelAlias = resolvedIsAlias,
+            knownStepCount = existingSummary?.stepCount ?: 0,
             deliveryStrategy = deliveryStrategy,
             preserveDraftInput = preserveDraftInput,
             onInFlightSendReadyForStream = { readyCid ->

@@ -836,8 +836,8 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Latest reply must remain visibly rendered inside the viewport after scrolling to bottom (exists=\(existsAfterTap), got \(replyFrame))"
         )
 
-        // Also reproduce scrolling up + tapping btn-scroll-to-bottom while the composer text field is focused (keyboard up)
-        let composerInput = app.descendants(matching: .any)["chat-composer-input"].firstMatch
+        // Also reproduce scrolling up + tapping btn-scroll-to-bottom AND sending a message while scrolled up in history
+        let composerInput = app.descendants(matching: .any)["composer-text-input"].firstMatch
         if composerInput.waitForExistence(timeout: 3) {
             composerInput.tap()
             RunLoop.current.run(until: Date().addingTimeInterval(0.35))
@@ -859,7 +859,85 @@ final class AntigravityInteractiveUITests: XCTestCase {
                     "Latest history reply MUST remain visibly rendered with keyboard up after tapping btn-scroll-to-bottom"
                 )
             }
+
+            // Scroll up in history again, send a follow-up prompt, and verify optimistic bubble renders + auto-scrolls to bottom
+            for _ in 0..<2 {
+                kbScrollStart.press(forDuration: 0.02, thenDragTo: kbScrollEnd)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+                if scrollToBottomButton.exists { break }
+            }
+            composerInput.typeText("历史会话追问自动滚底验证")
+            let chatSendBtn = app.buttons["composer-btn-send"]
+            if chatSendBtn.waitForExistence(timeout: 3), chatSendBtn.isEnabled {
+                chatSendBtn.tap()
+                XCTAssertTrue(
+                    waitForTextContaining("历史会话追问自动滚底验证", in: app, timeout: 6),
+                    "Newly sent message in historical chat must appear immediately without manual pull-to-refresh"
+                )
+                XCTAssertTrue(
+                    waitForNonExistence(scrollToBottomButton, timeout: 5),
+                    "Sending a message in historical chat must automatically scroll to bottom and hide btn-scroll-to-bottom"
+                )
+            }
         }
+
+        // 2e. Re-enter a long rich-Markdown historical conversation from Home -> MUST settle 100% flush at the bottom
+        // without leaving trailing messages occluded below the composer or showing btn-scroll-to-bottom.
+        let backToSessionsBtn = app.buttons["btn-back-sessions"]
+        XCTAssertTrue(
+            backToSessionsBtn.waitForExistence(timeout: 5),
+            "Back button must be available to return to Agents Home before re-entering long conversation"
+        )
+        backToSessionsBtn.tap()
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 6),
+            "Returning from chat must show Agents Home with btn-sidebar"
+        )
+
+        for turn in 1...8 {
+            server.injectPCMessage(
+                cascadeId: "cid-slardar-review",
+                userText: "冷进入长对话滚底回归测试第 \(turn) 轮：校验 `[Gate 1]`、`[Gate 2.5]` 与 `AntigravityShared.xcframework` 多行富文本行高展开。",
+                assistantReply: turn == 8
+                    ? "最终冷进入滚底验证完成-END：`[Gate 3-5]` 已全部通过，进入会话页必须直接停在最底部且不显示悬浮向下箭头。"
+                    : "第 \(turn) 轮状态更新：`[Gate 1]` Swift 6 XCTest 与 `[Gate 2.5]` KMP XCFramework 均已通过，正在执行 `[Gate 3-5]` 模拟器端到端验证并生成截图报告。"
+            )
+        }
+
+        sidebarButton.tap()
+        let reviewRowReenter = app.buttons["drawer-conv-cid-slardar-review"]
+        XCTAssertTrue(
+            reviewRowReenter.waitForExistence(timeout: 6),
+            "Conversation row must appear in Sidebar Drawer for re-entry verification"
+        )
+        reviewRowReenter.tap()
+        XCTAssertTrue(
+            navTitle.waitForExistence(timeout: 6),
+            "Re-entering long conversation must push CascadeChatViewController"
+        )
+
+        let finalReenterPredicate = NSPredicate(
+            format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
+            "最终冷进入滚底验证完成-END",
+            "最终冷进入滚底验证完成-END"
+        )
+        let finalReenterElement = app.descendants(matching: .any)
+            .matching(finalReenterPredicate)
+            .firstMatch
+        let finalReenterExists = finalReenterElement.waitForExistence(timeout: 12)
+        XCTAssertTrue(
+            finalReenterExists,
+            "Entering a long rich-Markdown conversation MUST automatically scroll down so the very last message is materialized and visible"
+        )
+        let finalReenterFrame = finalReenterExists ? finalReenterElement.frame : .zero
+        XCTAssertTrue(
+            finalReenterExists && finalReenterFrame.height > 0 && finalReenterFrame.maxY > 0 && finalReenterFrame.minY < app.frame.height,
+            "Very last message must be rendered inside the visible viewport on conversation entry (exists=\(finalReenterExists), got \(finalReenterFrame))"
+        )
+        XCTAssertTrue(
+            waitForNonExistence(scrollToBottomButton, timeout: 4),
+            "btn-scroll-to-bottom MUST NOT remain visible after entering a long historical conversation"
+        )
     }
 
     /// Domain: Sidebar Drawer Swipe Open/Close (`UE01B`) + Direct Project Collapse/Expand + Conversation Navigation & Left-Edge Swipe-Back.
@@ -1687,8 +1765,8 @@ final class AntigravityInteractiveUITests: XCTestCase {
     }
 
     private func waitForTextContaining(_ substring: String, in app: XCUIApplication, timeout: TimeInterval) -> Bool {
-        let predicate = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", substring, substring)
-        return app.descendants(matching: .any).containing(predicate).firstMatch.waitForExistence(timeout: timeout)
+        let predicate = NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", substring, substring)
+        return app.descendants(matching: .any).matching(predicate).firstMatch.waitForExistence(timeout: timeout)
     }
 
     private func attachScreenshot(named name: String) {
