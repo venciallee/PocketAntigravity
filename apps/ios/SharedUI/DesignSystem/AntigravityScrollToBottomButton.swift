@@ -227,9 +227,10 @@ public struct AntigravityBottomOcclusionTrackerModifier: ViewModifier {
                 let userDriven = newPhase == .tracking
                     || newPhase == .interacting
                     || newPhase == .decelerating
+                let activeFingerTouch = newPhase == .tracking || newPhase == .interacting
                 isUserDrivingScroll = userDriven
-                if let isUserScrolling, isUserScrolling.wrappedValue != userDriven {
-                    isUserScrolling.wrappedValue = userDriven
+                if let isUserScrolling, isUserScrolling.wrappedValue != activeFingerTouch {
+                    isUserScrolling.wrappedValue = activeFingerTouch
                 }
                 if userDriven && isOccluded {
                     onUserScrollPinChange?(false)
@@ -325,6 +326,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     var onBeforeScrollToBottom: (() -> Void)?
 
     @State private var settleTask: Task<Void, Never>?
+    @State private var liveIsVisible: Bool = false
 
     func body(content: Content) -> some View {
         content
@@ -338,11 +340,11 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
             ) {
                 triggerScrollToBottom()
             }
+            .onAppear {
+                liveIsVisible = isVisible
+            }
             .onChange(of: isVisible) { _, visible in
-                if !visible {
-                    settleTask?.cancel()
-                    settleTask = nil
-                }
+                liveIsVisible = visible
             }
             .onChange(of: isUserScrolling) { _, userDriving in
                 if userDriving {
@@ -374,18 +376,22 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
     @MainActor
     private func triggerScrollToBottom() {
         onBeforeScrollToBottom?()
+        liveIsVisible = isVisible
         settleTask?.cancel()
         settleTask = Task { @MainActor in
             scrollToAnchor(animated: isAnimated, duration: 0.24)
 
-            // If variable-height LazyVStack cells expanded mid-scroll and content remains occluded
-            // below the composer, perform up to 2 bounded settle passes while yielding immediately
-            // if the user touches/drags the scroll view.
-            for attempt in 0..<2 {
-                let delayMs: Int = attempt == 0 ? 280 : 180
+            // If the ScrollView was still decelerating when tapped or variable-height LazyVStack
+            // rows expanded mid-scroll, run up to 3 bounded settle passes using @State liveIsVisible
+            // while cancelling immediately if the user touches the scroll view.
+            let delaysMs = [220, 180, 180]
+            for (attempt, delayMs) in delaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled, isVisible, !isUserScrolling else {
+                guard !Task.isCancelled else {
                     return
+                }
+                guard liveIsVisible else {
+                    continue
                 }
                 scrollToAnchor(animated: isAnimated && attempt == 0, duration: 0.16)
             }

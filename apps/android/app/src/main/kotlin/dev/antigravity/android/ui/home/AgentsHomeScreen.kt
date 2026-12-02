@@ -187,7 +187,7 @@ fun AgentsHomeScreen(
     }
     val selectedProjectName = selectedProject?.name ?: when {
         !coordinator.isVerificationMode && syncState.isRefreshing -> tr("Loading...", "加载中…")
-        !coordinator.isVerificationMode -> tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "未选项目")
+        !coordinator.isVerificationMode -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         else -> "ledger-svc"
     }
     val isSelectedProjectCloud = selectedProject?.let { it.runtime == ProjectRuntimeTarget.CLOUD }
@@ -1644,7 +1644,12 @@ fun AgentsSidebarDrawerContent(
                         project.originInstanceUuid.isNullOrBlank() ||
                         s.originInstanceUuid.isNullOrBlank() ||
                         s.originInstanceUuid == project.originInstanceUuid
+                    val matchesStandalone = project.isNoProject &&
+                        AntigravityCloudDetector.isNoProjectSlug(s.projectSlug) &&
+                        s.isCloud == projIsCloud &&
+                        sameHostForFallback
                     val matchesProject = s.projectSlug == project.id ||
+                        matchesStandalone ||
                         (s.projectSlug == project.name && s.isCloud == projIsCloud && sameHostForFallback)
                     matchesProject && (!s.isPinned || s.cascadeId == activeHighlightCascadeId)
                 }
@@ -1653,10 +1658,33 @@ fun AgentsSidebarDrawerContent(
             }
             val populatedNames = rawGroups
                 .filter { (_, items) -> items.isNotEmpty() }
-                .map { (proj, _) -> proj.name }
+                .map { (proj, _) -> if (proj.isNoProject) AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME else proj.name }
                 .toSet()
             val dedupedGroups = rawGroups.filterNot { (proj, items) ->
-                items.isEmpty() && proj.name in populatedNames
+                items.isEmpty() && (proj.isNoProject || proj.name in populatedNames)
+            }.toMutableList()
+
+            val ungroupedItems = visibleSummaries.filter { s ->
+                s.cascadeId !in consumedIds && (!s.isPinned || s.cascadeId == activeHighlightCascadeId)
+            }
+            if (ungroupedItems.isNotEmpty()) {
+                val fallbackIsCloud = ungroupedItems.all { it.isCloud }
+                val fallbackId = if (fallbackIsCloud && dedupedGroups.any { it.first.id == AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME }) {
+                    "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+                } else {
+                    AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                }
+                dedupedGroups.add(
+                    ProjectWorkspace(
+                        id = fallbackId,
+                        name = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+                        pathDisplay = "",
+                        workspaceUri = "",
+                        runtime = if (fallbackIsCloud) ProjectRuntimeTarget.CLOUD else ProjectRuntimeTarget.MAC_BOOK_PRO,
+                        hostName = if (fallbackIsCloud) "Cloud" else (connectionState.activeHost?.hostname ?: "MacBook Pro"),
+                        activeBranch = "",
+                    ) to ungroupedItems,
+                )
             }
 
             dedupedGroups.forEach { (project, projectItems) ->
@@ -1694,10 +1722,11 @@ fun AgentsSidebarDrawerContent(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = if (coordinator.isVerificationMode && project.runtime == ProjectRuntimeTarget.CLOUD && !project.name.contains("/")) {
-                                    "acme/${project.name}"
-                                } else {
-                                    project.name
+                                text = when {
+                                    isNoProjectGroup -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                                    coordinator.isVerificationMode && project.runtime == ProjectRuntimeTarget.CLOUD && !project.name.contains("/") ->
+                                        "acme/${project.name}"
+                                    else -> project.name
                                 },
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontSize = 14.5.sp,

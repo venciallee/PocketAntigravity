@@ -469,7 +469,9 @@ extension AntigravityRPCClient {
             instanceUuidOverride: instanceUuidOverride,
             timeoutInterval: timeoutInterval
         ),
-        let ids = (listResp["projectIds"] ?? listResp["project_ids"])?.arrayValue?.compactMap(\.stringValue).filter({ !$0.isEmpty }),
+        let ids = (listResp["projectIds"] ?? listResp["project_ids"])?.arrayValue?.compactMap(\.stringValue).filter({
+            !$0.isEmpty && !AntigravityCloudDetector.isNoProjectSlug($0)
+        }),
         !ids.isEmpty else {
             lastLocalProjectFetchAtByHost[hostKey] = Date()
             return

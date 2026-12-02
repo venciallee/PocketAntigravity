@@ -1008,7 +1008,7 @@ def run_headless_watch_e2e(repo_root: Path, out_dir: Path) -> dict[str, Any]:
             outer = 20
             board = Image.new("RGB", (outer * 2 + cols * card_w + 16, 70 + rows * (card_h + 14) + outer), (9, 10, 13))
             draw = ImageDraw.Draw(board)
-            draw.text((outer, 20), "AG Pocket Apple Watch - Reference Mockup (Left) vs Interactive ESDD E2E (Right) [416x496 @2x]", fill=(241, 241, 243))
+            draw.text((outer, 20), "Pocket AGY Apple Watch - Reference Mockup (Left) vs Interactive ESDD E2E (Right) [416x496 @2x]", fill=(241, 241, 243))
             for idx, sid in enumerate(overflow_audit.keys()):
                 r, c = idx // cols, idx % cols
                 cx = outer + c * (card_w + 16)
@@ -1027,7 +1027,7 @@ def run_headless_watch_e2e(repo_root: Path, out_dir: Path) -> dict[str, Any]:
             g_ch = g_hdr + thumb_h + g_pad
             g_board = Image.new("RGB", (outer * 2 + len(guardrail_shots) * g_cw + (len(guardrail_shots) - 1) * g_gap, 68 + g_ch + outer), (9, 10, 13))
             g_draw = ImageDraw.Draw(g_board)
-            g_draw.text((outer, 20), "AG Pocket Apple Watch - Six Guardrails Interactive Acceptance E2E (WTC-13 & WTC-14) [416x496 @2x]", fill=(241, 241, 243))
+            g_draw.text((outer, 20), "Pocket AGY Apple Watch - Six Guardrails Interactive Acceptance E2E (WTC-13 & WTC-14) [416x496 @2x]", fill=(241, 241, 243))
             for idx, (label, img_p) in enumerate(guardrail_shots):
                 cx = outer + idx * (g_cw + g_gap)
                 cy = 60

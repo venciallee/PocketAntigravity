@@ -116,7 +116,9 @@ public final class LiveActivityCoordinator {
             runningTaskCount: runningSummaries.count,
             waitingTaskCount: waitingSummaries.count,
             completedTaskCount: completedCount,
-            startedAt: isRunning ? startTime : nil
+            startedAt: isRunning ? startTime : nil,
+            focusTitle: summary.title,
+            focusCascadeId: cascadeId
         )
 
         var alertTitle: String? = nil

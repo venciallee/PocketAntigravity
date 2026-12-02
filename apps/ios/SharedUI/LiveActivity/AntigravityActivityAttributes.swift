@@ -47,6 +47,8 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
         public var waitingTaskCount: Int?
         public var completedTaskCount: Int?
         public var startedAt: Date?
+        public var focusTitle: String?
+        public var focusCascadeId: String?
 
         public init(
             statusRaw: String,
@@ -60,7 +62,9 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             runningTaskCount: Int? = nil,
             waitingTaskCount: Int? = nil,
             completedTaskCount: Int? = nil,
-            startedAt: Date? = nil
+            startedAt: Date? = nil,
+            focusTitle: String? = nil,
+            focusCascadeId: String? = nil
         ) {
             self.statusRaw = statusRaw
             self.currentStepIndex = currentStepIndex
@@ -74,6 +78,8 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             self.waitingTaskCount = waitingTaskCount
             self.completedTaskCount = completedTaskCount
             self.startedAt = startedAt
+            self.focusTitle = focusTitle
+            self.focusCascadeId = focusCascadeId
         }
 
         public var phase: Phase {
@@ -127,6 +133,13 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             return true
         }
 
+        /// True only when progress represents a real known completion ratio (completed,
+        /// mixed multi-task batch, or finite planned step count). False for open-ended runs
+        /// so the UI never fabricates a static progress arc or bar.
+        public var hasDeterminateProgress: Bool {
+            phase == .completed || hasCompletedAndActiveBatch || hasDeterminateTotal
+        }
+
         public var progressFraction: Double {
             guard totalSteps > 0 else { return 0 }
             return min(1.0, max(0.0, Double(currentStepIndex) / Double(totalSteps)))
@@ -170,7 +183,7 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
 
         /// Visual progress arc fraction for `AntigravityProgressRingGlyph`.
         /// Uses real `TaskBoundary` progress or real multi-task completion ratio when known;
-        /// otherwise shows a steady active indicator arc without fabricating a percentage.
+        /// otherwise returns a non-zero fallback value (callers gate arc rendering on `hasDeterminateProgress`).
         public var ringProgressFraction: Double {
             if phase == .completed {
                 return 1.0
@@ -183,6 +196,81 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
                 return max(0.08, progressFraction)
             }
             return 0.68
+        }
+
+        /// Self-explanatory compact Dynamic Island trailing text (e.g. `"运行 13"` / `"13 running"`,
+        /// `"完成 1/3"` / `"1/3 done"`, `"待确认"` / `"Approve"`, `"已完成"` / `"Done"`).
+        /// Returns `nil` when the widget should render a live `.timer` (single open-ended run)
+        /// or colored `+add -del` diff counters (single completed task with code changes).
+        public func compactTrailingText(isChinese: Bool) -> String? {
+            switch phase {
+            case .waitingApproval:
+                if effectiveWaitingCount > 1 {
+                    return isChinese
+                        ? "待确认 \(effectiveWaitingCount)"
+                        : "\(effectiveWaitingCount) Approve"
+                }
+                return isChinese ? "待确认" : "Approve"
+            case .running:
+                if hasCompletedAndActiveBatch {
+                    let batchTotal = effectiveCompletedCount + effectiveRunningCount
+                    return isChinese
+                        ? "完成 \(effectiveCompletedCount)/\(batchTotal)"
+                        : "\(effectiveCompletedCount)/\(batchTotal) done"
+                }
+                if hasDeterminateTotal {
+                    return "\(currentStepIndex)/\(totalSteps)"
+                }
+                if effectiveRunningCount > 1 {
+                    return isChinese
+                        ? "运行 \(effectiveRunningCount)"
+                        : "\(effectiveRunningCount) running"
+                }
+                if startedAt != nil {
+                    return nil
+                }
+                return isChinese ? "运行中" : "Running"
+            case .completed:
+                if effectiveCompletedCount > 1 {
+                    return isChinese
+                        ? "完成 \(effectiveCompletedCount)"
+                        : "\(effectiveCompletedCount) done"
+                }
+                if additions == 0 && deletions == 0 {
+                    return isChinese ? "已完成" : "Done"
+                }
+                return nil
+            }
+        }
+
+        /// Localizes generic fallback status subtitles (e.g. `"Running"`, `"Working..."`) while
+        /// preserving real command lines and tool descriptions verbatim.
+        public func localizedToolAction(isChinese: Bool) -> String {
+            let trimmed = activeToolAction.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            if trimmed.isEmpty || lower == "running" || lower == "working..." || lower == "in progress" {
+                switch phase {
+                case .waitingApproval:
+                    return isChinese ? "等待你的确认" : "Waiting for your confirmation"
+                case .completed:
+                    return isChinese ? "任务已完成" : "Completed"
+                case .running:
+                    return isChinese ? "任务执行中..." : "Working..."
+                }
+            }
+            if isChinese {
+                switch lower {
+                case "needs your confirmation", "waiting for approval", "waiting for your confirmation":
+                    return "等待你的确认"
+                case "completed", "done":
+                    return "任务已完成"
+                case "idle":
+                    return "空闲"
+                default:
+                    return trimmed
+                }
+            }
+            return trimmed
         }
 
         /// Scannable portfolio breakdown for Expanded Dynamic Island and Lock Screen cards,

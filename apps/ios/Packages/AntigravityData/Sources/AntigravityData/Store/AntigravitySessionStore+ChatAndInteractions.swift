@@ -1636,14 +1636,25 @@ extension AntigravitySessionStore {
     }
 
     public func flushNextQueuedMessageIfIdle() {
-        guard !isCascadeStreaming,
+        guard !activeCascadeId.isEmpty,
+              !isCascadeStreaming,
+              !isNetworkingSuspended,
+              isDeviceNetworkReachable,
+              (!hasPairedBackend || isSummaryHostOnline(activeSummary)),
               let idx = queuedMessages.firstIndex(where: { $0.cascadeId == activeCascadeId }) else {
             return
         }
         let next = queuedMessages.remove(at: idx)
+        let preservedDraft = composerDraftText
+        let preservedAttachments = composerAttachments
+        let preservedWorkflow = composerWorkflowCommand
+        composerWorkflowCommand = nil
         composerDraftText = next.text
         composerAttachments = next.attachments
-        sendCurrentDraft()
+        sendCurrentDraft(bypassStreamingQueue: true)
+        composerDraftText = preservedDraft
+        composerAttachments = preservedAttachments
+        composerWorkflowCommand = preservedWorkflow
     }
 
     public var conversationTurns: [ConversationTurnSummary] {

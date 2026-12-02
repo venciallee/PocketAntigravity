@@ -1074,13 +1074,12 @@ extension AntigravityRPCClient {
             obj["projectEnvConfig"]?.objectValue?["projectId"]?.stringValue,
             obj["metadata"]?.objectValue?["projectId"]?.stringValue
         ]
-        let rawProjectId: String? = {
-            guard let pid = projectIdCandidates.compactMap(Self.nonEmptyString).first,
-                  pid.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame else {
-                return nil
-            }
-            return pid
-        }()
+        let rawProjectId = projectIdCandidates
+            .compactMap(Self.nonEmptyString)
+            .first(where: {
+                !AntigravityCloudDetector.isNoProjectSlug($0)
+                    && $0.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame
+            })
         let explicitCloudBool = (obj["cloud"]?.boolValue == true)
             || (obj["isCloud"]?.boolValue == true)
             || (trajMeta?["isCloud"]?.boolValue == true)

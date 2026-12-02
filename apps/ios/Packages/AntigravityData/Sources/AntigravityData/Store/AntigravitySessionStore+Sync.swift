@@ -465,26 +465,42 @@ extension AntigravitySessionStore {
         }
 
         var newNameByUuid: [String: String] = [:]
+        var reachableReplacementByOfflineUuid: [String: RelayInstanceInfo] = [:]
+        let reachableRelays = relayInstances.filter(\.status.isReachable)
         for inst in relayInstances {
             newNameByUuid[inst.uuid] = inst.name
+            if !inst.status.isReachable {
+                let instNameLower = inst.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let replacement = reachableRelays.first(where: {
+                    $0.uuid != inst.uuid
+                        && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != instNameLower
+                        && $0.sameHostFamily(as: inst.name)
+                }) {
+                    reachableReplacementByOfflineUuid[inst.uuid] = replacement
+                }
+            }
         }
         newNameByUuid[activeHost.instanceId] = activeHost.hostname
 
+        let prevInstInList = relayInstances.first(where: { $0.uuid == previousActiveId })
         let activeUuidRotated = previousActiveId != activeHost.instanceId
             && previousActiveId != "unpaired"
             && previousActiveId != "auto"
             && !previousActiveId.isEmpty
-            && newNameByUuid[previousActiveId] == nil
+            && (prevInstInList == nil || (!prevInstInList!.status.isReachable && activeHost.isOnline && (prevInstInList!.name == activeHost.hostname || prevInstInList!.sameHostFamily(as: activeHost.hostname))))
         let activeNameChanged = previousActiveHostname != activeHost.hostname
         let previousNameStillPresent = newNameByUuid.values.contains(previousActiveHostname)
 
         for idx in workspaces.indices where !workspaces[idx].isCloud {
             if let u = workspaces[idx].originInstanceUuid {
-                if let freshName = newNameByUuid[u] {
-                    workspaces[idx].originHostName = freshName
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    workspaces[idx].originInstanceUuid = replacement.uuid
+                    workspaces[idx].originHostName = replacement.name
                 } else if activeUuidRotated && u == previousActiveId {
                     workspaces[idx].originInstanceUuid = activeHost.instanceId
                     workspaces[idx].originHostName = activeHost.hostname
+                } else if let freshName = newNameByUuid[u] {
+                    workspaces[idx].originHostName = freshName
                 }
             } else if activeNameChanged && !previousNameStillPresent && workspaces[idx].originHostName == previousActiveHostname {
                 workspaces[idx].originHostName = activeHost.hostname
@@ -494,15 +510,19 @@ extension AntigravitySessionStore {
         var summariesChanged = false
         for idx in summaries.indices where !summaries[idx].isCloud {
             if let u = summaries[idx].originInstanceUuid {
-                if let freshName = newNameByUuid[u] {
-                    if summaries[idx].originHostName != freshName {
-                        summaries[idx].originHostName = freshName
-                        summariesChanged = true
-                    }
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    summaries[idx].originInstanceUuid = replacement.uuid
+                    summaries[idx].originHostName = replacement.name
+                    summariesChanged = true
                 } else if activeUuidRotated && u == previousActiveId {
                     summaries[idx].originInstanceUuid = activeHost.instanceId
                     summaries[idx].originHostName = activeHost.hostname
                     summariesChanged = true
+                } else if let freshName = newNameByUuid[u] {
+                    if summaries[idx].originHostName != freshName {
+                        summaries[idx].originHostName = freshName
+                        summariesChanged = true
+                    }
                 }
             } else if activeNameChanged && !previousNameStillPresent && summaries[idx].originHostName == previousActiveHostname {
                 summaries[idx].originHostName = activeHost.hostname
@@ -513,14 +533,13 @@ extension AntigravitySessionStore {
         var projectsChanged = false
         for idx in projects.indices where projects[idx].runtime != .cloud {
             if let u = projects[idx].originInstanceUuid {
-                if let freshName = newNameByUuid[u] {
-                    if projects[idx].hostName != freshName {
-                        projects[idx].hostName = freshName
-                        if projects[idx].isNoProject {
-                            projects[idx].pathDisplay = "Unassigned · \(freshName)"
-                        }
-                        projectsChanged = true
+                if let replacement = reachableReplacementByOfflineUuid[u] {
+                    projects[idx].originInstanceUuid = replacement.uuid
+                    projects[idx].hostName = replacement.name
+                    if projects[idx].isNoProject {
+                        projects[idx].pathDisplay = "Unassigned · \(replacement.name)"
                     }
+                    projectsChanged = true
                 } else if activeUuidRotated && u == previousActiveId {
                     projects[idx].originInstanceUuid = activeHost.instanceId
                     projects[idx].hostName = activeHost.hostname
@@ -528,6 +547,14 @@ extension AntigravitySessionStore {
                         projects[idx].pathDisplay = "Unassigned · \(activeHost.hostname)"
                     }
                     projectsChanged = true
+                } else if let freshName = newNameByUuid[u] {
+                    if projects[idx].hostName != freshName {
+                        projects[idx].hostName = freshName
+                        if projects[idx].isNoProject {
+                            projects[idx].pathDisplay = "Unassigned · \(freshName)"
+                        }
+                        projectsChanged = true
+                    }
                 }
             } else if activeNameChanged && !previousNameStillPresent && projects[idx].hostName == previousActiveHostname {
                 projects[idx].hostName = activeHost.hostname
@@ -1612,7 +1639,7 @@ extension AntigravitySessionStore {
                         break
                     }
                     let liveRelaySnapshot: (instances: [RelayInstanceInfo], active: RelayInstanceInfo?)? =
-                        (self.activeHost.channel == .cloudRelay && clientRef != nil)
+                        (self.kmpEngine == nil && self.activeHost.channel == .cloudRelay && clientRef != nil)
                             ? await clientRef?.currentRelayInstancesSnapshot()
                             : nil
                     guard !Task.isCancelled, !self.isNetworkingSuspended else { return }
@@ -1773,6 +1800,9 @@ extension AntigravitySessionStore {
                     }
                     if belongsToActiveHost {
                         self.connectionLifecyclePhase = stillActive ? .onlineStreaming : .onlineIdle
+                    }
+                    if !stillActive && cascadeId == self.activeCascadeId {
+                        self.flushNextQueuedMessageIfIdle()
                     }
                     if let stepsToPersist {
                         await storeRef.saveProjectedSteps(stepsToPersist, for: cascadeId)
