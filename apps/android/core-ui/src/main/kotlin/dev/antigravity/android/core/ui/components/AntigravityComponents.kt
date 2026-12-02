@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1811,4 +1812,60 @@ fun AntigravityFloatingLoadingPill(
         }
     }
 }
+
+/**
+ * Minimal borderless shimmering `Working` indicator aligned with Antigravity Remote Control.
+ */
+@Composable
+fun AntigravityWorkingIndicator(
+    text: String = "Working",
+    modifier: Modifier = Modifier,
+    animated: Boolean = true,
+) {
+    val colors = LocalAntigravityColors.current
+    val baseColor = if (colors.isDark) Color(0xFF858996) else Color(0xFF727887)
+    val highlightColor = if (colors.isDark) Color(0xFFE0E4F0) else Color(0xFF242836)
+
+    if (animated) {
+        val infiniteTransition = rememberInfiniteTransition(label = "workingShimmer")
+        val progress by infiniteTransition.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "workingShimmerProgress",
+        )
+        val startX = (progress - 0.35f) * 240f
+        val endX = (progress + 0.35f) * 240f
+        val shimmerBrush = Brush.linearGradient(
+            colors = listOf(baseColor, highlightColor, baseColor),
+            start = Offset(startX, 0f),
+            end = Offset(endX, 0f),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                brush = shimmerBrush,
+            ),
+            maxLines = 1,
+            modifier = modifier,
+        )
+    } else {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+            ),
+            color = baseColor,
+            maxLines = 1,
+            modifier = modifier,
+        )
+    }
+}
+
 

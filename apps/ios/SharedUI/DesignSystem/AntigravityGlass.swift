@@ -271,4 +271,66 @@ public struct AntigravityFloatingLoadingPill: View {
     }
 }
 
+/// Minimal borderless shimmering `Working` indicator aligned with Antigravity Remote Control.
+public struct AntigravityWorkingIndicatorView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    public var title: String
+    public var isAnimated: Bool
+
+    public init(
+        title: String = "Working",
+        isAnimated: Bool = true
+    ) {
+        self.title = title
+        self.isAnimated = isAnimated
+    }
+
+    public var body: some View {
+        let baseColor = colorScheme == .dark
+            ? Color(red: 0.52, green: 0.54, blue: 0.59)
+            : Color(red: 0.45, green: 0.48, blue: 0.55)
+        let highlightColor = colorScheme == .dark
+            ? Color(red: 0.88, green: 0.90, blue: 0.95)
+            : Color(red: 0.14, green: 0.16, blue: 0.22)
+
+        if isAnimated {
+            TimelineView(.periodic(from: .now, by: 0.033)) { context in
+                let cycle = (context.date.timeIntervalSinceReferenceDate / 1.8)
+                    .truncatingRemainder(dividingBy: 1.0)
+                let center = -0.35 + cycle * 1.70
+                let leading = max(0.0, min(1.0, center - 0.28))
+                let middle = max(0.0, min(1.0, center))
+                let trailing = max(0.0, min(1.0, center + 0.28))
+
+                Text(title)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(baseColor)
+                    .overlay {
+                        LinearGradient(
+                            stops: [
+                                .init(color: baseColor, location: leading),
+                                .init(color: highlightColor, location: middle),
+                                .init(color: baseColor, location: trailing)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .mask(
+                            Text(title)
+                                .font(.system(size: 15, weight: .regular))
+                        )
+                    }
+                    .lineLimit(1)
+            }
+            .accessibilityLabel(title)
+        } else {
+            Text(title)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(baseColor)
+                .lineLimit(1)
+                .accessibilityLabel(title)
+        }
+    }
+}
+
 
