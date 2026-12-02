@@ -812,8 +812,8 @@ class ExtendedDomainStoresTest {
             """.trimIndent(),
         ) as kotlinx.serialization.json.JsonObject
 
-        val step1 = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeStep(
-            obj = unifiedStepJson,
+        val step1 = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeJsonStep(
+            element = unifiedStepJson,
             cascadeId = "cas-live-kmp",
             fallbackIndex = 1,
         )
@@ -850,8 +850,8 @@ class ExtendedDomainStoresTest {
             }
             """.trimIndent(),
         ) as kotlinx.serialization.json.JsonObject
-        val step2 = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeStep(
-            obj = chunkStepJson,
+        val step2 = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeJsonStep(
+            element = chunkStepJson,
             cascadeId = "cas-live-kmp",
             fallbackIndex = 3,
         )

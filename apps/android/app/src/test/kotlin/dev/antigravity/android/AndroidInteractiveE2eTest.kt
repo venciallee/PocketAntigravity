@@ -2666,17 +2666,15 @@ class AndroidInteractiveE2eTest {
         val coordinator = AntigravityCoreCoordinator()
         coordinator.isVerificationMode = false
         val cid = "live-diff-session-1"
-        coordinator.conversationSyncStore.replaceWorkspacesAndSummaries(
-            workspaces = emptyList(),
-            summaries = listOf(
-                dev.antigravity.shared.model.CascadeSummary(
-                    cascadeId = cid,
-                    title = "Refactor Auth Interceptor",
-                    projectSlug = "pocket-agy",
-                    status = dev.antigravity.shared.model.CortexStepStatus.DONE,
-                    statusSubtitle = "Done",
-                    stepCount = 3,
-                ),
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Refactor Auth Interceptor",
+                projectSlug = "pocket-agy",
+                workspaceUri = "file:///Users/dev/workspace/PocketAntigravity",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 3,
+                statusSubtitle = "Done",
             ),
         )
         coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
@@ -2776,17 +2774,15 @@ class AndroidInteractiveE2eTest {
         val coordinator = AntigravityCoreCoordinator()
         coordinator.isVerificationMode = false
         val cid = "live-review-empty"
-        coordinator.conversationSyncStore.replaceWorkspacesAndSummaries(
-            workspaces = emptyList(),
-            summaries = listOf(
-                dev.antigravity.shared.model.CascadeSummary(
-                    cascadeId = cid,
-                    title = "Investigate Memory Leak",
-                    projectSlug = "pocket-agy",
-                    status = dev.antigravity.shared.model.CortexStepStatus.DONE,
-                    statusSubtitle = "Done",
-                    stepCount = 1,
-                ),
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Investigate Memory Leak",
+                projectSlug = "pocket-agy",
+                workspaceUri = "file:///Users/dev/workspace/PocketAntigravity",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 1,
+                statusSubtitle = "Done",
             ),
         )
         coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)

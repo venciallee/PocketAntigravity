@@ -450,7 +450,7 @@ public data class FilePatchDiff(
                     isReviewed = false,
                     statusLetter = acc.statusLetter,
                     isStaged = false,
-                    compareScope = DiffCompareMode.AGENT_EDITS,
+                    compareScope = DiffCompareMode.TURN,
                     lines = acc.lines,
                 )
             }
