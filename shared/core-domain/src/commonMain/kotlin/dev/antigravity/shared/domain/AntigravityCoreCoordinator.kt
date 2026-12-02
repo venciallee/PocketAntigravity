@@ -141,6 +141,7 @@ public class AntigravityCoreCoordinator(
     private var outboxAutoReplayJob: Job? = null
     private var summaryStreamEnabled: Boolean = true
     private var lastBackendActivityAtMs: Long = 0L
+    private var lastRelayTopologyProbeAtMs: Long = 0L
     private var lastFullSyncAtMs: Long = 0L
     private var consecutiveSyncFailures: Int = 0
     private var lastStreamErrorProbeAtMs: Long = 0L
@@ -552,11 +553,37 @@ public class AntigravityCoreCoordinator(
             allowCrossHostFallback = allowCrossHostFallback,
             verifyEndToEnd = verifyEndToEnd,
         )
+        val nowMs = currentTimeMillis()
+        if (result.availableRelayInstances.isNotEmpty()) {
+            lastRelayTopologyProbeAtMs = nowMs
+        }
         if (result.isSelectedHostOnline) {
             consecutiveSyncFailures = 0
-            lastBackendActivityAtMs = currentTimeMillis()
+            lastBackendActivityAtMs = nowMs
         }
         return result
+    }
+
+    /**
+     * Lightweight, throttled Cloud Relay `ListInstances` refresh for UI entry points
+     * (host switcher menu, sidebar drawer, passive Settings entry) so peer statuses stay fresh
+     * without duplicating probes during rapid navigation.
+     */
+    @Throws(Throwable::class)
+    public suspend fun refreshAvailableRelayHostsIfStale(
+        minIntervalMs: Long = 5_000L,
+        verifyEndToEnd: Boolean = false,
+    ): HostReachabilityProbeResult? {
+        if (isVerificationMode) return null
+        val conn = connectionStore.state.value
+        if (conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable) return null
+        if (conn.activeHost?.channel != RemoteConnectionChannel.CLOUD_RELAY) return null
+        if (conn.isConnecting || conn.isRefreshingRelayHosts) return null
+        val nowMs = currentTimeMillis()
+        if (lastRelayTopologyProbeAtMs > 0L && (nowMs - lastRelayTopologyProbeAtMs) < minIntervalMs) {
+            return null
+        }
+        return refreshAvailableRelayHosts(verifyEndToEnd = verifyEndToEnd)
     }
 
     /**
@@ -713,6 +740,7 @@ public class AntigravityCoreCoordinator(
 
         if (effectiveHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
             if (result.availableRelayInstances.isNotEmpty()) {
+                lastRelayTopologyProbeAtMs = currentTimeMillis()
                 connectionStore.syncRelayInstances(
                     instances = result.availableRelayInstances,
                     latencyMs = result.latencyMs,
@@ -3915,7 +3943,7 @@ public class AntigravityCoreCoordinator(
     }
 
     private fun handleSummaryStreamError(error: Throwable) {
-        if (isVerificationMode || !enableForegroundHeartbeatLoop) return
+        if (isVerificationMode) return
         if (!ConnectionDomainStore.isBackendOfflineError(error)) return
         val conn = connectionStore.state.value
         if (conn.isNetworkingSuspended || !conn.isDeviceNetworkReachable || !conn.hasPairedBackend) return
@@ -4009,14 +4037,23 @@ public class AntigravityCoreCoordinator(
 
                     if (isOnline) {
                         val streamHealthy = conversationSyncStore.state.value.isStreamHealthy
-                        val heartbeatSec = ConnectionPowerPolicy.onlineHeartbeatIntervalSeconds(
-                            channel = activeHost.channel,
-                            isLowPowerMode = isLowPower,
-                            isExpensiveNetwork = conn.isNetworkExpensiveOrConstrained,
-                            isStreamHealthy = streamHealthy,
-                        )
-                        val elapsedSec = if (lastBackendActivityAtMs > 0L) {
-                            ((currentTimeMillis() - lastBackendActivityAtMs).coerceAtLeast(0L)) / 1000.0
+                        val isRelay = activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY
+                        val heartbeatSec = if (isRelay) {
+                            ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(
+                                isLowPowerMode = isLowPower,
+                                isExpensiveNetwork = conn.isNetworkExpensiveOrConstrained,
+                            )
+                        } else {
+                            ConnectionPowerPolicy.onlineHeartbeatIntervalSeconds(
+                                channel = activeHost.channel,
+                                isLowPowerMode = isLowPower,
+                                isExpensiveNetwork = conn.isNetworkExpensiveOrConstrained,
+                                isStreamHealthy = streamHealthy,
+                            )
+                        }
+                        val referenceActivityMs = if (isRelay) lastRelayTopologyProbeAtMs else lastBackendActivityAtMs
+                        val elapsedSec = if (referenceActivityMs > 0L) {
+                            ((currentTimeMillis() - referenceActivityMs).coerceAtLeast(0L)) / 1000.0
                         } else {
                             heartbeatSec
                         }
@@ -4173,6 +4210,9 @@ public class AntigravityCoreCoordinator(
         val host = connectionStore.state.value.activeHost ?: return
         val nowMs = currentTimeMillis()
         consecutiveSyncFailures = 0
+        if (handshake.availableRelayInstances.isNotEmpty()) {
+            lastRelayTopologyProbeAtMs = nowMs
+        }
         if (handshake.isSelectedHostOnline) {
             lastBackendActivityAtMs = nowMs
             lastFullSyncAtMs = nowMs

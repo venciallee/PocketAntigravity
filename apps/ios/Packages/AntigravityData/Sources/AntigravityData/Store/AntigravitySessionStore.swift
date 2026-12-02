@@ -653,6 +653,7 @@ public final class AntigravitySessionStore {
     internal var lastNetworkStatus: NetworkReachabilityStatus? = nil
     internal var isNetworkExpensiveOrConstrained: Bool = false
     internal var lastBackendActivityAt: Date = .distantPast
+    internal var lastRelayTopologyProbeAt: Date = .distantPast
     internal var lastFullSyncAt: Date = .distantPast
     internal var lastStreamReopenAttemptAt: Date = .distantPast
     internal var isReplayingOutbox: Bool = false
@@ -845,7 +846,8 @@ public final class AntigravitySessionStore {
         let wasOffline = !isLiveBackendConnected || !activeHost.isOnline
         let wasActiveChatHostOnline = isSummaryHostOnline(activeSummary)
 
-        if snapshot.isCloudRelay && !snapshot.availableRelayInstances.isEmpty {
+        if (snapshot.isCloudRelay || activeHost.channel == .cloudRelay) && !snapshot.availableRelayInstances.isEmpty {
+            lastRelayTopologyProbeAt = Date()
             let preferredActive: RelayInstanceInfo? = {
                 guard let activeId = snapshot.activeHostInstanceId, !activeId.isEmpty else { return nil }
                 let allowPromotion = (selectedHostScope == .allHosts || selectedHostScope == .antigravityCloud)
@@ -864,6 +866,10 @@ public final class AntigravitySessionStore {
             }
         }
 
+        if let kmpLatency = snapshot.lastPingLatencyMs, kmpLatency > 0 {
+            lastPingLatencyMs = kmpLatency
+        }
+
         if snapshot.isConnected && snapshot.activeHostIsOnline {
             let activeMatchesOrAllowed = !snapshot.isCloudRelay
                 || snapshot.activeHostInstanceId == nil
@@ -878,11 +884,11 @@ public final class AntigravitySessionStore {
                 }
                 flushNextQueuedMessageIfIdle()
             }
-        } else if !snapshot.isConnected
+        } else if (!snapshot.isConnected || !snapshot.activeHostIsOnline)
             && !snapshot.isConnecting
             && snapshot.hasPairedBackend
-            && !snapshot.isCloudRelay
-            && isLiveBackendConnected {
+            && (!snapshot.isCloudRelay || (snapshot.activeHostInstanceId == activeHost.instanceId && selectedHostScope != .antigravityCloud))
+            && (isLiveBackendConnected || activeHost.isOnline) {
             isLiveBackendConnected = false
             var offlineHost = activeHost
             offlineHost.isOnline = false
@@ -891,6 +897,11 @@ public final class AntigravitySessionStore {
                 hosts[idx] = offlineHost
             }
             connectionStatusText = "Offline · \(offlineHost.hostname)"
+            let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
+                attempt: reconnectAttemptCount,
+                isLowPowerMode: isLowPowerModeEnabled
+            )
+            connectionLifecyclePhase = .offlineBackoff(attempt: reconnectAttemptCount, nextRetrySeconds: nextDelay)
         }
     }
 

@@ -53,6 +53,14 @@ public object ConnectionPowerPolicy {
         return if (isLowPowerMode) base * 2.0 else base
     }
 
+    public fun relayTopologyHeartbeatIntervalSeconds(
+        isLowPowerMode: Boolean,
+        isExpensiveNetwork: Boolean,
+    ): Double {
+        val base = if (isExpensiveNetwork) 25.0 else 15.0
+        return if (isLowPowerMode) base * 2.0 else base
+    }
+
     public fun onlineFullSyncIntervalSeconds(
         channel: RemoteConnectionChannel,
         isLowPowerMode: Boolean,

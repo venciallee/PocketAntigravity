@@ -195,6 +195,19 @@ public struct AntigravityApp: App {
             }
             guard store.isNetworkingSuspended
                     || (store.isInitialSessionCheckComplete && !store.isConnectingToBackend && store.hasPairedBackend && !store.isLiveBackendConnected) else {
+                if oldPhase == .inactive
+                    && store.isInitialSessionCheckComplete
+                    && !store.isConnectingToBackend
+                    && store.hasPairedBackend
+                    && store.activeHost.channel == .cloudRelay {
+                    let activeStore = store
+                    Task {
+                        await activeStore.refreshAvailableRelayHostsIfStale(
+                            minIntervalSeconds: 5.0,
+                            verifyEndToEnd: false
+                        )
+                    }
+                }
                 return
             }
             let activeStore = store

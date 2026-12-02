@@ -1337,6 +1337,7 @@ extension AntigravitySessionStore {
         nextReconnectAt = nil
         backgroundPollCounter = 0
         lastBackendActivityAt = .distantPast
+        lastRelayTopologyProbeAt = .distantPast
         lastFullSyncAt = .distantPast
         lastStreamReopenAttemptAt = .distantPast
         pendingOutboxCount = 0
