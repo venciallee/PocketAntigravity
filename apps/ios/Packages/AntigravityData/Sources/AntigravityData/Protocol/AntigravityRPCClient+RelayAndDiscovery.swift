@@ -163,6 +163,7 @@ extension AntigravityRPCClient {
             || trimmed == "r"
             || trimmed == "auto"
             || trimmed == "unpaired"
+            || trimmed == "antigravity-cloud"
             || trimmed == "macbook-pro-local"
     }
 
@@ -627,6 +628,37 @@ extension AntigravityRPCClient {
     // MARK: - Handshake & Login Verification
 
     /// Verifies authentication (`SAPISIDHASH` + `ApiService/ListInstances` + `ProxyCommand`, or `x-codeium-csrf-token`)
+    /// Probes Antigravity Cloud (`aicode.clients6.google.com` Direct OnePlatform) independently of
+    /// local Desktop Cloud Relay instances. Propagates `unauthorized` on HTTP 401 so expired Google
+    /// sessions still surface re-auth prompts instead of looking online.
+    internal func probeDirectOnePlatformCloudLiveness(
+        timeoutInterval: TimeInterval = 6.0
+    ) async throws -> Bool {
+        guard channel == .cloudRelay, !directOnePlatformCloudUnsupported else { return false }
+        let res = try await callDirectOnePlatformUnary(
+            rpcMethod: "ListProjects",
+            requestBody: Data(),
+            timeoutInterval: min(timeoutInterval, 6.0),
+            maxRetries: 0
+        )
+        switch res {
+        case .ok(let payload):
+            let projects = ProtobufStepCodec.decodeListProjectsResponse(payload)
+            for proj in projects {
+                cachedCloudProjectsById[proj.id] = proj
+            }
+            return true
+        case .unavailable(let reason):
+            if reason.hasPrefix("auth-401") {
+                throw AntigravityRPCError.unauthorized("Google Cloud session expired (\(reason)). Please sign in again.")
+            }
+            return false
+        case .notFound:
+            return false
+        }
+    }
+
+    /// Performs a fast real RPC connectivity verification against either Cloud Relay or Direct LAN,
     /// and hydrates initial local + Antigravity Cloud workspaces & trajectories across reachable instances.
     public func verifyConnection(
         timeoutInterval: TimeInterval = 4.0,
@@ -641,6 +673,7 @@ extension AntigravityRPCClient {
         var isSelectedHostOnline = true
         var serverVersion = ""
         var allRelayInstances: [RelayInstanceInfo] = []
+        var verifiedDirectCloudDuringResolve = false
 
         var prewarmedCloudTask: Task<(
             projects: (projects: [ProjectWorkspace], warmingUp: Bool),
@@ -672,6 +705,37 @@ extension AntigravityRPCClient {
                     allowCrossHostFallback: allowCrossHostFallback,
                     timeoutInterval: effectiveTimeout
                 )
+            } catch let err as AntigravityRPCError {
+                if case let .httpError(statusCode, body) = err,
+                   statusCode == 404,
+                   body.lowercased().contains("no online antigravity desktop instances") {
+                    do {
+                        let cloudLive = isDirectCloudRecentlyVerified()
+                            || (try await probeDirectOnePlatformCloudLiveness(timeoutInterval: min(effectiveTimeout, 6.0)))
+                        if cloudLive {
+                            verifiedDirectCloudDuringResolve = true
+                            resolution = (
+                                selected: RelayInstanceInfo(
+                                    uuid: "antigravity-cloud",
+                                    name: "Antigravity Cloud",
+                                    version: "",
+                                    status: .disconnected
+                                ),
+                                allInstances: [],
+                                matchedAuthUser: self.authUser
+                            )
+                        } else {
+                            prewarmedCloudTask?.cancel()
+                            throw err
+                        }
+                    } catch {
+                        prewarmedCloudTask?.cancel()
+                        throw error
+                    }
+                } else {
+                    prewarmedCloudTask?.cancel()
+                    throw err
+                }
             } catch {
                 prewarmedCloudTask?.cancel()
                 throw error
@@ -866,6 +930,31 @@ extension AntigravityRPCClient {
            !matchedInLatest.status.isReachable {
             isSelectedHostOnline = false
         }
+        let isCloudReachable: Bool
+        if channel == .cloudRelay {
+            var cloudOk = verifiedDirectCloudDuringResolve
+                || federated.cloudSucceeded
+                || !federated.cloudProjects.isEmpty
+                || federated.summaries.contains(where: \.isCloud)
+                || isDirectCloudRecentlyVerified()
+                || isSelectedHostOnline
+                || latestInstances.contains(where: \.status.isReachable)
+            if !cloudOk {
+                do {
+                    cloudOk = try await probeDirectOnePlatformCloudLiveness(timeoutInterval: 6.0)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let err as AntigravityRPCError {
+                    if case .unauthorized = err { throw err }
+                    cloudOk = false
+                } catch {
+                    cloudOk = false
+                }
+            }
+            isCloudReachable = cloudOk
+        } else {
+            isCloudReachable = isSelectedHostOnline
+        }
         let activeProfile = capabilityProfile(forHostKey: effectiveUuid)
         let resolvedVersion: String = {
             if let v = latestActive?.version, !v.isEmpty { return v }
@@ -886,6 +975,7 @@ extension AntigravityRPCClient {
             resolvedRelayApiKey: channel == .cloudRelay ? relayApiKey : nil,
             availableRelayInstances: latestInstances,
             isSelectedHostOnline: isSelectedHostOnline,
+            isCloudReachable: isCloudReachable,
             hostCapabilities: activeProfile,
             succeededInstanceUuids: Array(federated.succeededInstanceUuids).sorted(),
             initialSyncCompleted: initialSyncCompleted
@@ -1029,7 +1119,10 @@ extension AntigravityRPCClient {
 
             let reachable = instances.filter(\.status.isReachable)
             if reachable.isEmpty {
-                if instances.isEmpty, let directUuid = resolvedInstanceUuid, !directUuid.isEmpty {
+                if instances.isEmpty,
+                   let directUuid = resolvedInstanceUuid,
+                   !directUuid.isEmpty,
+                   !Self.isWildcardRelayIdentifier(directUuid) {
                     let directOutcome = try await probeRelayInstanceLiveness(
                         instanceUuid: directUuid,
                         timeoutInterval: min(effectiveTimeout, Self.livenessProbeTimeoutSeconds)
@@ -1042,7 +1135,8 @@ extension AntigravityRPCClient {
                             activeRelayInstance: currentActiveRelayInstance(),
                             relayTopologyChanged: false,
                             relayMetadataChanged: false,
-                            isSelectedHostOnline: true
+                            isSelectedHostOnline: true,
+                            isCloudReachable: true
                         )
                     }
                     if directOutcome == .definitelyOffline {
@@ -1057,6 +1151,29 @@ extension AntigravityRPCClient {
                             body: "Cloud Relay host probe timed out transiently"
                         )
                     }
+                }
+                let cloudReachable: Bool = (!verifyEndToEnd && isDirectCloudRecentlyVerified(now: start))
+                    || (try await probeDirectOnePlatformCloudLiveness(timeoutInterval: min(effectiveTimeout, 6.0)))
+                if cloudReachable {
+                    let effectiveInstances = instances.isEmpty ? cachedRelayInstances : instances
+                    let newNamesByUuid = Dictionary(
+                        effectiveInstances.map { ($0.uuid, $0.name) },
+                        uniquingKeysWith: { _, latest in latest }
+                    )
+                    let metadataChanged = (newNamesByUuid != prevNamesByUuid)
+                    let offlineTarget = effectiveInstances.first(where: { $0.uuid == prevActiveUuid })
+                        ?? effectiveInstances.first(where: { $0.matches(identifier: targetInstanceIdentifier) })
+                        ?? effectiveInstances.first
+                    let elapsedMs = max(1, Int(Date().timeIntervalSince(start) * 1000.0))
+                    return HostReachabilityProbeResult(
+                        latencyMs: elapsedMs,
+                        availableRelayInstances: effectiveInstances,
+                        activeRelayInstance: offlineTarget,
+                        relayTopologyChanged: !prevReachableIds.isEmpty,
+                        relayMetadataChanged: metadataChanged,
+                        isSelectedHostOnline: false,
+                        isCloudReachable: true
+                    )
                 }
                 throw AntigravityRPCError.httpError(
                     statusCode: 503,
@@ -1101,7 +1218,8 @@ extension AntigravityRPCClient {
                     activeRelayInstance: chosen,
                     relayTopologyChanged: topologyChanged,
                     relayMetadataChanged: metadataChanged,
-                    isSelectedHostOnline: true
+                    isSelectedHostOnline: true,
+                    isCloudReachable: true
                 )
             }
 
@@ -1117,7 +1235,8 @@ extension AntigravityRPCClient {
                     activeRelayInstance: chosen,
                     relayTopologyChanged: topologyChanged,
                     relayMetadataChanged: metadataChanged,
-                    isSelectedHostOnline: true
+                    isSelectedHostOnline: true,
+                    isCloudReachable: true
                 )
             }
 
@@ -1133,14 +1252,15 @@ extension AntigravityRPCClient {
                 activeRelayInstance: offlineTarget,
                 relayTopologyChanged: newReachableIds != prevReachableIds,
                 relayMetadataChanged: metadataChanged,
-                isSelectedHostOnline: false
+                isSelectedHostOnline: false,
+                isCloudReachable: true
             )
         }
 
         let effectiveTimeout = timeoutInterval ?? 3.0
         _ = try await getWorkspaceInfosOptional(timeoutInterval: effectiveTimeout)
         let elapsedMs = max(1, Int(Date().timeIntervalSince(start) * 1000.0))
-        return HostReachabilityProbeResult(latencyMs: elapsedMs, isSelectedHostOnline: true)
+        return HostReachabilityProbeResult(latencyMs: elapsedMs, isSelectedHostOnline: true, isCloudReachable: true)
     }
 
     /// Returns all currently reachable Cloud Relay Desktop instances (falling back to the resolved instance).
@@ -1150,7 +1270,10 @@ extension AntigravityRPCClient {
         if !reachable.isEmpty {
             return reachable
         }
-        if let uuid = resolvedInstanceUuid, !uuid.isEmpty, cachedRelayInstances.isEmpty {
+        if let uuid = resolvedInstanceUuid,
+           !uuid.isEmpty,
+           !Self.isWildcardRelayIdentifier(uuid),
+           cachedRelayInstances.isEmpty {
             return [RelayInstanceInfo(uuid: uuid, name: targetInstanceIdentifier.isEmpty ? "Mac" : targetInstanceIdentifier, status: .connected)]
         }
         return []
@@ -1453,7 +1576,7 @@ extension AntigravityRPCClient {
                 }
             }
 
-            if includeCloud && (cloudOutcome.succeeded || !cloudOutcome.summaries.isEmpty) {
+            if includeCloud && (cloudOutcome.succeeded || !cloudOutcome.summaries.isEmpty || !cloudProjects.isEmpty) {
                 cloudSucceeded = true
                 if !cloudOutcome.summaries.isEmpty {
                     anyInstanceSucceeded = true

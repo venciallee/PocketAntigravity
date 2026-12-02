@@ -701,13 +701,26 @@ extension AntigravitySessionStore {
             }
         }
         let isOnlineNow = probe.isSelectedHostOnline && activeHost.isOnline
+        let cloudOnlineNow = (activeHost.channel == .cloudRelay)
+            ? ((probe.isCloudReachable || isOnlineNow) && !isCloudReauthRequired)
+            : isOnlineNow
+        let isLocalHostScope: Bool = {
+            if case .localHost = selectedHostScope { return true }
+            return false
+        }()
         isLiveBackendConnected = isOnlineNow
+        isCloudOnline = cloudOnlineNow
         if isOnlineNow {
             connectionErrorText = nil
             connectionStatusText = "Connected · \(activeHost.hostname) · \(probe.latencyMs)ms"
             connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
         } else {
-            connectionStatusText = "Offline · \(activeHost.hostname)"
+            if cloudOnlineNow && activeHost.channel == .cloudRelay && !isLocalHostScope {
+                connectionErrorText = nil
+                connectionStatusText = "Cloud Online · Local hosts offline"
+            } else {
+                connectionStatusText = "Offline · \(activeHost.hostname)"
+            }
             if !isNetworkingSuspended && isDeviceNetworkReachable && hasPairedBackend {
                 let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
                     attempt: reconnectAttemptCount,
@@ -751,7 +764,8 @@ extension AntigravitySessionStore {
                         statusCode: 503,
                         body: "\(activeHost.hostname) is offline"
                     ),
-                    preservePeerOnlineStates: hasReachablePeers
+                    preservePeerOnlineStates: hasReachablePeers,
+                    preserveCloudOnline: probe.isCloudReachable
                 )
                 return
             }
@@ -856,7 +870,29 @@ extension AntigravitySessionStore {
             applyRelayProbeMetadata(probe, allowCrossHostFallback: allowCrossHost)
             guard probe.isSelectedHostOnline else {
                 isLiveBackendConnected = false
-                connectionStatusText = "Offline · \(activeHost.hostname)"
+                if isRelay && probe.isCloudReachable && !isCloudReauthRequired {
+                    isCloudOnline = true
+                    if allowCrossHost {
+                        connectionErrorText = nil
+                        connectionStatusText = "Cloud Online · Local hosts offline"
+                    }
+                    let cloudSyncInterval = ConnectionPowerPolicy.onlineFullSyncInterval(
+                        channel: activeHost.channel,
+                        isLowPowerMode: isLowPowerModeEnabled
+                    )
+                    if Date().timeIntervalSince(lastFullSyncAt) >= cloudSyncInterval {
+                        await refreshWorkspacesAndSummaries(
+                            forceFullSync: false,
+                            includeAutomations: false,
+                            skipRelayMetadataProbe: true,
+                            targetScope: .antigravityCloud
+                        )
+                    }
+                    await replayPendingOutbox()
+                } else {
+                    isCloudOnline = false
+                    connectionStatusText = "Offline · \(activeHost.hostname)"
+                }
                 return false
             }
             markBackendReconnected(forceReconnectedActions: true)
@@ -872,9 +908,13 @@ extension AntigravitySessionStore {
                 connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                 if case AntigravityRPCError.unauthorized = error {
                     // Auth expired requires user re-sign-in; immediately cap backoff to avoid noisy 401 retries
+                    isCloudOnline = false
                     reconnectAttemptCount = ConnectionPowerPolicy.offlineBackoffScheduleSeconds.count
                     connectionStatusText = isRelay ? "Google Sign-In Expired" : "Offline · \(activeHost.hostname) (Auth Expired)"
                 } else {
+                    if !isRelay {
+                        isCloudOnline = false
+                    }
                     connectionStatusText = "Offline · \(activeHost.hostname)"
                 }
             }

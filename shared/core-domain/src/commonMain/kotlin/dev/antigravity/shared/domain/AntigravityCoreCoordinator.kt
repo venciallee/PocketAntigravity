@@ -639,7 +639,9 @@ public class AntigravityCoreCoordinator(
         if (connectionStore.activeClient() == null) {
             return try {
                 val restored = restoreSavedSession(startSummaryStream = true)
-                restored?.isSelectedHostOnline == true
+                restored?.isSelectedHostOnline == true ||
+                    (restored?.isCloudReachable == true &&
+                        connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -663,6 +665,28 @@ public class AntigravityCoreCoordinator(
 
         if (!probe.isSelectedHostOnline) {
             conversationSyncStore.stopSummarySubscriptionStream()
+            if (probe.isCloudReachable) {
+                try {
+                    refreshWorkspacesAndSummaries(
+                        hostScope = AgentsHostFilterScope.AntigravityCloud,
+                        skipRelayListRefresh = true,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort Cloud summary refresh when local Macs are offline.
+                }
+                try {
+                    replayPendingOutbox()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort Cloud outbox replay.
+                }
+                resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
+                startForegroundConnectivityLoopIfNeeded()
+                return connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost
+            }
             startForegroundConnectivityLoopIfNeeded()
             return false
         }
@@ -732,20 +756,27 @@ public class AntigravityCoreCoordinator(
                 consecutiveSyncFailures += 1
                 val threshold = ConnectionPowerPolicy.offlineFailureThreshold(effectiveHost.channel, e)
                 if (consecutiveSyncFailures >= threshold) {
-                    connectionStore.markAllChannelHostsOffline(error = e)
+                    connectionStore.markAllChannelHostsOffline(
+                        error = e,
+                        preserveCloudOnline = effectiveHost.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                            effectiveScope is AgentsHostFilterScope.LocalHost,
+                    )
                 }
             }
             throw e
         }
 
         if (effectiveHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            if (result.availableRelayInstances.isNotEmpty()) {
-                lastRelayTopologyProbeAtMs = currentTimeMillis()
+            if (result.availableRelayInstances.isNotEmpty() || result.cloudSucceeded) {
+                if (result.availableRelayInstances.isNotEmpty()) {
+                    lastRelayTopologyProbeAtMs = currentTimeMillis()
+                }
                 connectionStore.syncRelayInstances(
                     instances = result.availableRelayInstances,
                     latencyMs = result.latencyMs,
                     succeededInstanceUuids = result.succeededInstanceUuids,
                     allowCrossHostPromotion = effectiveScope !is AgentsHostFilterScope.LocalHost,
+                    cloudSucceeded = result.cloudSucceeded,
                 )
             }
             if (effectiveScope is AgentsHostFilterScope.LocalHost && result.succeededInstanceUuids.isEmpty()) {
@@ -2245,12 +2276,15 @@ public class AntigravityCoreCoordinator(
         isCloudOverride: Boolean? = null,
     ): Boolean {
         val conn = connectionStore.state.value
-        if (!conn.hasPairedBackend || !conn.isDeviceNetworkReachable || !conn.isConnected) {
+        if (!conn.hasPairedBackend || !conn.isDeviceNetworkReachable) {
             return false
         }
         val resolvedIsCloud = isCloudOverride ?: isSummaryCloudRuntime(cascadeId, summary)
         if (resolvedIsCloud) {
             return conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+        }
+        if (!conn.isConnected) {
+            return false
         }
         return isHostOnlineForSummary(summary)
     }
@@ -2775,7 +2809,10 @@ public class AntigravityCoreCoordinator(
                 instanceUuid = instanceUuidOverride ?: existingSummary?.originInstanceUuid,
                 errorMessage = outcome.errorMessage,
             )
-        } else if (outcome.queuedInOutbox && !isVerificationMode && connectionStore.state.value.isConnected) {
+        } else if (outcome.queuedInOutbox &&
+            !isVerificationMode &&
+            (connectionStore.state.value.isConnected || connectionStore.state.value.isCloudOnline)
+        ) {
             val conn = connectionStore.state.value
             val targetHostOnline = if (isCloud) {
                 conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
@@ -2799,7 +2836,10 @@ public class AntigravityCoreCoordinator(
                 for ((idx, delayMs) in backoffDelaysMs.withIndex()) {
                     delay(delayMs)
                     val conn = connectionStore.state.value
-                    if (!conn.isDeviceNetworkReachable || !conn.isConnected || connectionStore.activeClient() == null) {
+                    if (!conn.isDeviceNetworkReachable ||
+                        (!conn.isConnected && !conn.isCloudOnline) ||
+                        connectionStore.activeClient() == null
+                    ) {
                         break
                     }
                     if (projectionStorage.loadPendingOutbox().isEmpty()) {
@@ -2901,6 +2941,24 @@ public class AntigravityCoreCoordinator(
             mode = mode,
             isModelAlias = resolvedIsAlias,
             promotePersistentFailureToRetry = promotePersistentFailureToRetry,
+            shouldReplayEntry = { entry ->
+                val liveConn = connectionStore.state.value
+                if (!liveConn.isDeviceNetworkReachable) {
+                    false
+                } else if (entry.isCloud) {
+                    !liveConn.hasPairedBackend || liveConn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+                } else {
+                    if (!liveConn.hasPairedBackend) {
+                        true
+                    } else if (!liveConn.isConnected) {
+                        false
+                    } else if (entry.instanceUuidOverride.isNullOrBlank()) {
+                        liveConn.activeHost?.isOnline != false
+                    } else {
+                        liveConn.isLocalHostOnline(instanceId = entry.instanceUuidOverride, hostname = null)
+                    }
+                }
+            },
             onCascadeMigrated = { oldId, newId, isCloud ->
                 if (oldId.startsWith("cas-") || oldId.startsWith("cascade-new-")) {
                     migratedWasOfflineDraft = true
@@ -3192,7 +3250,9 @@ public class AntigravityCoreCoordinator(
     public fun archiveConversation(cascadeId: String) {
         val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
         conversationSyncStore.archiveConversation(cascadeId)
-        if (!isVerificationMode && existing != null && connectionStore.state.value.isConnected) {
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || (existing?.isCloud == true && conn.isCloudOnline)
+        if (!isVerificationMode && existing != null && canDispatch) {
             scope.launch {
                 try {
                     val client = connectionStore.activeClient() ?: return@launch
@@ -3220,7 +3280,9 @@ public class AntigravityCoreCoordinator(
     public fun deleteConversation(cascadeId: String) {
         val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
         conversationSyncStore.deleteConversation(cascadeId)
-        if (!isVerificationMode && existing != null && connectionStore.state.value.isConnected) {
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || (existing?.isCloud == true && conn.isCloudOnline)
+        if (!isVerificationMode && existing != null && canDispatch) {
             scope.launch {
                 try {
                     val client = connectionStore.activeClient() ?: return@launch
@@ -3651,6 +3713,9 @@ public class AntigravityCoreCoordinator(
                 replayPendingOutbox()
                 scheduleConversationPreload()
                 resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
+            } else if (client != null && host != null && conn.isCloudOnline) {
+                replayPendingOutbox()
+                resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
             }
             return
         }
@@ -3707,6 +3772,26 @@ public class AntigravityCoreCoordinator(
                 // Best-effort outbox replay on foreground resume.
             }
             scheduleConversationPreload()
+            resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
+        } else if (probe?.isCloudReachable == true) {
+            conversationSyncStore.stopSummarySubscriptionStream()
+            try {
+                refreshWorkspacesAndSummaries(
+                    hostScope = AgentsHostFilterScope.AntigravityCloud,
+                    skipRelayListRefresh = true,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep Cloud online state; periodic loop will reconcile.
+            }
+            try {
+                replayPendingOutbox()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort Cloud outbox replay on foreground resume.
+            }
             resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
         } else {
             conversationSyncStore.stopSummarySubscriptionStream()
@@ -4161,6 +4246,34 @@ public class AntigravityCoreCoordinator(
                                 resyncActiveConversationAfterRecovery(forceLiveStreamRestart = true)
                                 true
                             } else {
+                                if (probe.isCloudReachable) {
+                                    val cloudSyncSec = ConnectionPowerPolicy.onlineFullSyncIntervalSeconds(
+                                        channel = activeHost.channel,
+                                        isLowPowerMode = powerStateProvider.isLowPowerModeEnabled,
+                                    )
+                                    val needsCloudSync = (currentTimeMillis() - lastFullSyncAtMs) >= (cloudSyncSec * 1_000.0).toLong()
+                                    if (needsCloudSync) {
+                                        try {
+                                            refreshWorkspacesAndSummaries(
+                                                hostScope = AgentsHostFilterScope.AntigravityCloud,
+                                                skipRelayListRefresh = true,
+                                            )
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Throwable) {
+                                            // Best-effort periodic Cloud sync while local Macs remain offline.
+                                        }
+                                    }
+                                    if (projectionStorage.loadPendingOutbox().isNotEmpty()) {
+                                        try {
+                                            replayPendingOutbox()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Throwable) {
+                                            // Best-effort Cloud outbox replay.
+                                        }
+                                    }
+                                }
                                 false
                             }
                         } catch (e: CancellationException) {
@@ -4196,11 +4309,12 @@ public class AntigravityCoreCoordinator(
         summaryStreamEnabled = startSummaryStream
         val host = connectionStore.state.value.activeHost ?: return
         val nowMs = currentTimeMillis()
+        val hasAnyReachableBackend = handshake.isSelectedHostOnline || handshake.isCloudReachable
         consecutiveSyncFailures = 0
         if (handshake.availableRelayInstances.isNotEmpty()) {
             lastRelayTopologyProbeAtMs = nowMs
         }
-        if (handshake.isSelectedHostOnline) {
+        if (hasAnyReachableBackend) {
             lastBackendActivityAtMs = nowMs
             lastFullSyncAtMs = nowMs
         }
@@ -4223,14 +4337,18 @@ public class AntigravityCoreCoordinator(
                 }
             }
         }
-        if (client != null && handshake.isSelectedHostOnline) {
-            if (startSummaryStream) {
+        if (client != null && hasAnyReachableBackend) {
+            if (startSummaryStream && handshake.isSelectedHostOnline) {
                 startManagedSummaryStream(client, host)
             }
             if (host.channel == RemoteConnectionChannel.CLOUD_RELAY &&
                 (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty() && handshake.workspaces.isEmpty()))
             ) {
-                val activeScope = connectionStore.state.value.selectedHostScope
+                val activeScope = if (handshake.isSelectedHostOnline) {
+                    connectionStore.state.value.selectedHostScope
+                } else {
+                    AgentsHostFilterScope.AntigravityCloud
+                }
                 val generation = hostSwitchGeneration
                 postConnectSyncJob?.cancel()
                 postConnectSyncJob = scope.launch {
@@ -4244,12 +4362,13 @@ public class AntigravityCoreCoordinator(
                         )
                         if (!isActive || hostSwitchGeneration != generation) return@launch
                         val liveScope = connectionStore.state.value.selectedHostScope
-                        if (synced.availableRelayInstances.isNotEmpty()) {
+                        if (synced.availableRelayInstances.isNotEmpty() || synced.cloudSucceeded) {
                             connectionStore.syncRelayInstances(
                                 instances = synced.availableRelayInstances,
                                 latencyMs = synced.latencyMs,
                                 succeededInstanceUuids = synced.succeededInstanceUuids,
                                 allowCrossHostPromotion = liveScope !is AgentsHostFilterScope.LocalHost,
+                                cloudSucceeded = synced.cloudSucceeded,
                             )
                         }
                         if (activeScope is AgentsHostFilterScope.LocalHost && synced.succeededInstanceUuids.isEmpty()) {
@@ -4284,7 +4403,7 @@ public class AntigravityCoreCoordinator(
                         }
                     }
                 }
-            } else {
+            } else if (handshake.isSelectedHostOnline) {
                 scheduleConversationPreload()
             }
             scope.launch {
@@ -4307,7 +4426,8 @@ public class AntigravityCoreCoordinator(
             }
             scope.launch {
                 try {
-                    if (connectionStore.state.value.isConnected) {
+                    val liveConn = connectionStore.state.value
+                    if (liveConn.isConnected || liveConn.isCloudOnline) {
                         val settings = settingsStore.state.value
                         replayPendingOutbox(
                             modelId = settings.selectedModelId,

@@ -2569,6 +2569,100 @@ class AndroidInteractiveE2eTest {
         assertFalse(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
         composeRule.onNodeWithText("Pinned", useUnmergedTree = true).assertDoesNotExist()
     }
+
+    @Test
+    fun atc54_cloudOnlyOnlineShowsCloudHeroInSettingsAndCloudOnlyPillOnHomeWhileLocalMacsStayOffline() {
+        val offlineMacUuid = "offline-mac-android-e2e-1"
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = offlineMacUuid,
+            hostname = "Mac Mini",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$offlineMacUuid",
+            isOnline = true,
+            latencyMs = 34,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · Mac Mini",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.model.RelayInstanceInfo(
+                        uuid = offlineMacUuid,
+                        name = "Mac Mini",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.model.RelayInstanceStatus.DISCONNECTED,
+                    )
+                ),
+                latencyMs = 34,
+                succeededInstanceUuids = emptyList(),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+        assertTrue(coordinator.connectionState.value.isCloudOnlyOnline)
+        assertFalse(coordinator.connectionState.value.isConnected)
+
+        var showSettings by androidx.compose.runtime.mutableStateOf(true)
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                if (showSettings) {
+                    dev.antigravity.android.ui.pairing.SettingsAndCustomizationsScreen(
+                        coordinator = coordinator,
+                        onOpenPairing = {},
+                        onBack = {},
+                    )
+                } else {
+                    dev.antigravity.android.ui.home.AgentsHomeScreen(
+                        coordinator = coordinator,
+                        onOpenSidebar = {},
+                        onOpenAutomations = {},
+                        onOpenCreateProject = {},
+                        onOpenConversation = {},
+                        onOpenSettings = {},
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenPermissionsPreset = {},
+                        onOpenVoiceMode = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Settings hero shows Connected: Antigravity Cloud + Reconnect Local (NOT scary Host Offline)
+        //    while Your Devices still truthfully lists Mac Mini as Offline.
+        composeRule.onNodeWithText("Connected: Antigravity Cloud", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Reconnect Local", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Host Offline: Mac Mini", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Mac Mini", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Offline", useUnmergedTree = true).assertIsDisplayed()
+
+        // 2. Home host pill in AllHosts shows "Cloud Only", while switching to local Mac shows "Mac Mini · Offline".
+        composeRule.runOnIdle { showSettings = false }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Cloud Only", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.runOnIdle {
+            coordinator.selectHostScope(
+                dev.antigravity.shared.model.AgentsHostFilterScope.LocalHost(offlineMacUuid, "Mac Mini")
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mac Mini · Offline", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
 }
 
 

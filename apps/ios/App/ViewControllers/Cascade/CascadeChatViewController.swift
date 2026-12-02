@@ -85,7 +85,7 @@ public struct CascadeChatViewController: View {
             guard store.hasPairedBackend else { return true }
             guard store.isDeviceNetworkReachable else { return false }
             if store.activeHost.channel == .cloudRelay {
-                return true
+                return store.isCloudOnline && !store.isCloudReauthRequired
             }
             return store.isLiveBackendConnected && store.activeHost.isOnline
         }
@@ -103,7 +103,14 @@ public struct CascadeChatViewController: View {
 
     private var effectiveHeaderHostLabel: String {
         if isActiveSessionCloud {
-            return (store.hasPairedBackend || store.isLiveBackendConnected) ? "Antigravity" : lang.t("Cloud", "云端")
+            let base = (store.hasPairedBackend || store.isLiveBackendConnected) ? "Antigravity" : lang.t("Cloud", "云端")
+            if store.hasPairedBackend && !isActiveSessionHostOnline {
+                if store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting {
+                    return lang.t("Connecting · \(base)", "连接中 · \(base)")
+                }
+                return lang.t("Offline · \(base)", "离线 · \(base)")
+            }
+            return base
         }
         let originUuid = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid
         let hostTitle = store.resolvedHostName(
@@ -334,7 +341,9 @@ public struct CascadeChatViewController: View {
                                                         CascadeStepCellView(
                                                             store: store,
                                                             step: step,
-                                                            isTargetHostOnline: store.isLiveBackendConnected && store.isDeviceNetworkReachable && isActiveSessionHostOnline
+                                                            isTargetHostOnline: store.isDeviceNetworkReachable
+                                                                && isActiveSessionHostOnline
+                                                                && (isActiveSessionCloud || store.isLiveBackendConnected)
                                                         )
                                                             .contextMenu {
                                                                 if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {

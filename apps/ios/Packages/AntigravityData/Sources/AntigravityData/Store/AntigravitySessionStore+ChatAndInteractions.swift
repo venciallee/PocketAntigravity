@@ -853,8 +853,8 @@ extension AntigravitySessionStore {
                 guard !Task.isCancelled, let self else { return }
                 guard !self.isNetworkingSuspended,
                       self.isDeviceNetworkReachable,
-                      self.isLiveBackendConnected,
-                      self.activeHost.isOnline else {
+                      ((self.isLiveBackendConnected && self.activeHost.isOnline)
+                        || (self.isCloudOnline && !self.isCloudReauthRequired)) else {
                     break
                 }
                 let remaining = await self.projectionStore.loadPendingOutbox()
@@ -885,12 +885,13 @@ extension AntigravitySessionStore {
     }
 
     internal func replayPendingOutboxInternal(promotePersistentFailureToRetry: Bool) async {
+        let canReachAnyBackend = (isLiveBackendConnected && activeHost.isOnline)
+            || (isCloudOnline && !isCloudReauthRequired)
         guard !isReplayingOutbox,
               !isVerificationMode,
               !isNetworkingSuspended,
               isDeviceNetworkReachable,
-              isLiveBackendConnected,
-              activeHost.isOnline,
+              canReachAnyBackend,
               (kmpEngine != nil || rpcClient != nil) else {
             return
         }
@@ -929,7 +930,9 @@ extension AntigravitySessionStore {
         guard !pending.isEmpty else { return }
 
         for entry in pending {
-            guard !isNetworkingSuspended, isDeviceNetworkReachable, isLiveBackendConnected else { break }
+            let stillReachable = (isLiveBackendConnected && activeHost.isOnline)
+                || (isCloudOnline && !isCloudReauthRequired)
+            guard !isNetworkingSuspended, isDeviceNetworkReachable, stillReachable else { break }
             guard entry.kind == .userMessage,
                   let messageBody = entry.messageText?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !messageBody.isEmpty else {
@@ -943,6 +946,14 @@ extension AntigravitySessionStore {
             let summaryIsCloud = entry.isCloud
                 ?? currentSummary.map { isSummaryCloudRuntime($0) }
                 ?? (currentProj?.runtime == .cloud)
+            if summaryIsCloud {
+                let cloudTargetOnline = (activeHost.channel == .cloudRelay)
+                    ? (isCloudOnline && !isCloudReauthRequired)
+                    : (isLiveBackendConnected && activeHost.isOnline)
+                if !cloudTargetOnline { continue }
+            } else if !(isLiveBackendConnected && activeHost.isOnline) {
+                continue
+            }
             let summaryCloudProjId = entry.cloudProjectId ?? currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
             let summaryLocalProjId = summaryIsCloud
                 ? nil

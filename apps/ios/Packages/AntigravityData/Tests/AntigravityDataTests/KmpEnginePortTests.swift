@@ -1874,6 +1874,87 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertFalse(store.activeHost.isOnline)
         XCTAssertEqual(store.lastPingLatencyMs, 28)
     }
+
+    @MainActor
+    func testKmpConnectionStateSnapshotBridgesDecoupledCloudOnlyOnlineState() async throws {
+        let macUuid = "uuid-cloud-only-mac-1"
+        let double = RelayStatusSyncKmpEngineDouble(
+            initialInstances: [
+                RelayInstanceInfo(uuid: macUuid, name: "Mac Mini", version: "2.36.0", status: .disconnected)
+            ]
+        )
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: double)
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isLiveBackendConnected = true
+        store.isCloudOnline = true
+        store.activeHost = RemoteHostInstance(
+            instanceId: macUuid,
+            hostname: "Mac Mini",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(macUuid)")!,
+            isOnline: true
+        )
+        store.hosts = [store.activeHost]
+        store.selectedHostScope = .allHosts
+        store.startKmpConnectionStateSubscriptionIfNeeded()
+
+        double.emitConnectionSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: false,
+                isCloudOnline: true,
+                isConnecting: false,
+                activeHostInstanceId: macUuid,
+                activeHostName: "Mac Mini",
+                activeHostIsOnline: false,
+                isCloudRelay: true,
+                availableRelayInstances: [
+                    RelayInstanceInfo(uuid: macUuid, name: "Mac Mini", version: "2.36.0", status: .disconnected)
+                ],
+                lastPingLatencyMs: 36
+            )
+        )
+
+        for _ in 0..<40 {
+            if !store.isLiveBackendConnected && store.isCloudOnlyConnected { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertFalse(store.isLiveBackendConnected)
+        XCTAssertFalse(store.activeHost.isOnline)
+        XCTAssertTrue(store.isCloudOnline)
+        XCTAssertTrue(store.isCloudOnlyConnected)
+        XCTAssertEqual(store.connectionStatusText, "Cloud Online · Local hosts offline")
+        XCTAssertNil(store.connectionErrorText)
+
+        let cloudSummary = CascadeSummary(
+            cascadeId: "cas-cloud-only-1",
+            title: "Cloud Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: true,
+            originInstanceUuid: "cloud:aicode",
+            originHostName: "Antigravity"
+        )
+        let localSummary = CascadeSummary(
+            cascadeId: "cas-local-offline-1",
+            title: "Local Mac Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: false,
+            originInstanceUuid: macUuid,
+            originHostName: "Mac Mini"
+        )
+        XCTAssertTrue(store.isSummaryHostOnline(cloudSummary))
+        XCTAssertFalse(store.isSummaryHostOnline(localSummary))
+        XCTAssertTrue(store.canReplayQueuedMessageNow(for: cloudSummary))
+        XCTAssertFalse(store.canReplayQueuedMessageNow(for: localSummary))
+    }
 }
 
 private actor RelayStatusSyncKmpEngineDouble: AntigravityKmpEnginePort {

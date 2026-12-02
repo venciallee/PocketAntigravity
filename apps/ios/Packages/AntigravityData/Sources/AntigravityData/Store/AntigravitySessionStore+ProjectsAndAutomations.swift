@@ -532,8 +532,14 @@ extension AntigravitySessionStore {
             lastBackendActivityAt = Date()
             lastFullSyncAt = Date()
             cloudAgentWarmingUp = federated.cloudWarmingUp
-            if isRelay && federated.cloudSucceeded && connectionErrorText == "Antigravity Cloud state sync failed after retrying. Pull to refresh to retry." {
-                connectionErrorText = nil
+            if isRelay && federated.cloudSucceeded {
+                isCloudOnline = !isCloudReauthRequired
+                if isCloudOnlyConnected {
+                    connectionErrorText = nil
+                    connectionStatusText = "Cloud Online · Local hosts offline"
+                } else if connectionErrorText == "Antigravity Cloud state sync failed after retrying. Pull to refresh to retry." {
+                    connectionErrorText = nil
+                }
             }
 
             if kmpEngine == nil && isRelay && !didRefreshRelayList && federated.availableRelayInstances.isEmpty {
@@ -870,7 +876,14 @@ extension AntigravitySessionStore {
                     error: error
                 )
                 if consecutiveSyncFailures >= failureThreshold {
-                    markBackendOffline(error: error)
+                    let isLocalHostScope: Bool = {
+                        if case .localHost = effectiveScope { return true }
+                        return false
+                    }()
+                    markBackendOffline(
+                        error: error,
+                        preserveCloudOnline: isRelay && isLocalHostScope && isCloudOnline
+                    )
                 }
             }
             return

@@ -1339,6 +1339,7 @@ public class CascadeChatDomainStore(
         mode: CascadeExecutionMode = CascadeExecutionMode.PLANNING,
         isModelAlias: Boolean = false,
         promotePersistentFailureToRetry: Boolean = false,
+        shouldReplayEntry: ((PendingOutboxEntry) -> Boolean)? = null,
         onCascadeMigrated: ((oldId: String, newId: String, isCloud: Boolean) -> Unit)? = null,
         onEntryReplayed: ((cascadeId: String, isCloud: Boolean) -> Unit)? = null,
     ): Int {
@@ -1354,6 +1355,9 @@ public class CascadeChatDomainStore(
             if (isInFlight) continue
             if (entry.kind != OutboxPayloadKind.USER_MESSAGE || entry.messageText.isNullOrBlank()) {
                 projectionStorage.removeOutbox(entry.id)
+                continue
+            }
+            if (shouldReplayEntry != null && !shouldReplayEntry(entry)) {
                 continue
             }
             var targetCascadeId = migratedIdMap[entry.cascadeId] ?: entry.cascadeId
