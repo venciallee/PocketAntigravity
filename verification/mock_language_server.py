@@ -1192,6 +1192,8 @@ class LiveMockServer:
                         "model": req.get("model", "Gemini 4 Neon"),
                         "modelConfig": req.get("modelConfig", {}),
                         "cascadeConfig": req.get("cascadeConfig", {}),
+                        "deliveryStrategy": req.get("deliveryStrategy", "MESSAGE_DELIVERY_STRATEGY_UNSPECIFIED"),
+                        "clientMessageId": req.get("clientMessageId", ""),
                     }
                     with outer_state.lock:
                         outer_state.messages.append(msg)

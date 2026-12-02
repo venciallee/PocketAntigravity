@@ -1085,4 +1085,124 @@ final class AntigravityV233Tests: XCTestCase {
             AppLanguage.english.rawValue
         )
     }
+
+    // MARK: - TC-30: Mid-Turn Steer (NEXT_INVOCATION), Queued Promotion, Draft Safety & Resilient Prefs
+
+    @MainActor
+    func testTC30_MidTurnSteerQueuePromotionDraftPreservationAndPreferenceMigration() throws {
+        // 1. Legacy appearance_prefs.json without `queuedMessageDeliveryStrategy` defaults safely to `.whenIdle`
+        let legacyJSON = Data("""
+        {
+          "interfaceLayout": "Software Engineering",
+          "theme": "Matte Obsidian",
+          "fontSizePt": 14,
+          "collapsedProjectIds": []
+        }
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(AppAppearancePreferences.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.queuedMessageDeliveryStrategy, .whenIdle)
+
+        // 2. ResilientStringEnum decoding for unknown future delivery strategies
+        let unknownEnumJSON = Data("\"MESSAGE_DELIVERY_STRATEGY_FUTURE_V9\"".utf8)
+        let decodedUnknown = try JSONDecoder().decode(MessageDeliveryStrategy.self, from: unknownEnumJSON)
+        XCTAssertEqual(decodedUnknown, .unspecified)
+        XCTAssertEqual(MessageDeliveryStrategy.fromProtoInt(1), .nextInvocation)
+        XCTAssertEqual(MessageDeliveryStrategy.fromProtoInt(2), .whenIdle)
+
+        // 3. Direct OnePlatform binary encoding puts field 5 = 1 for NEXT_INVOCATION
+        let protoPayload = DirectOnePlatformCodec.encodeSendUserCascadeMessageRequest(
+            cascadeId: "projects/p/conversations/c-1",
+            messageText: "Use Go 1.24",
+            deliveryStrategy: MessageDeliveryStrategy.nextInvocation.protoInt,
+            clientMessageId: "msg-ios-steer-1",
+            includeConfigOverrides: true
+        )
+        let bytes = [UInt8](protoPayload)
+        var hasField5NextInvocation = false
+        for i in 0..<(bytes.count - 1) where bytes[i] == 0x28 && bytes[i + 1] == 0x01 {
+            hasField5NextInvocation = true
+            break
+        }
+        XCTAssertTrue(hasField5NextInvocation, "DirectOnePlatform request must encode deliveryStrategy=1 in field 5")
+
+        // 4. Mid-turn Queue vs Steer in store & draft preservation on queued promotion / flush
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(
+                storageDirectory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("AntigravitySteerTest-\(UUID().uuidString)", isDirectory: true)
+            ),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let cid = "cas-live-steer"
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost.isOnline = true
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: cid,
+                title: "Steer test",
+                projectSlug: "PocketAntigravity",
+                workspaceUri: "file:///Users/dev/PocketAntigravity",
+                branchName: "main",
+                status: .inProgress,
+                stepCount: 2,
+                currentStepIndex: 2,
+                totalSteps: 2,
+                updatedAt: Date(),
+                relativeTimeLabel: "now",
+                statusSubtitle: "Running",
+                isPinned: false,
+                isArchived: false,
+                isUnread: false,
+                modelLabel: "Gemini 4 Neon",
+                lastMessagePreview: "Running"
+            )
+        ]
+        store.stepsByCascadeId[cid] = [
+            CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Start task"),
+            CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .inProgress)
+        ]
+        store.activeCascadeId = cid
+        XCTAssertTrue(store.isMidTurnStreamingForComposer)
+
+        // Default is `.whenIdle`: normal send queues instead of dispatching immediately
+        store.composerDraftText = "预期"
+        store.sendCurrentDraft()
+        XCTAssertEqual(store.queuedMessages.count, 1)
+        XCTAssertEqual(store.queuedMessages[0].text, "预期")
+        XCTAssertEqual(store.composerDraftText, "")
+
+        // User starts typing a new draft, then taps Steer on queued item -> promotes to NEXT_INVOCATION without clobbering draft!
+        let queuedId = store.queuedMessages[0].id
+        store.composerDraftText = "草稿保留"
+        store.steerOrSendQueuedMessage(id: queuedId)
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        XCTAssertEqual(store.composerDraftText, "草稿保留", "Steering a queued message must NEVER clobber active draft")
+        let steeredStep = store.stepsByCascadeId[cid]?.last(where: { $0.userInput == "预期" })
+        XCTAssertEqual(steeredStep?.deliveryStrategy, .nextInvocation)
+
+        // Switching default preference to `.nextInvocation`: normal send while streaming directly Steers!
+        store.appearancePreferences.queuedMessageDeliveryStrategy = .nextInvocation
+        store.composerDraftText = "直接引导"
+        store.sendCurrentDraft()
+        XCTAssertTrue(store.queuedMessages.isEmpty)
+        let directSteeredStep = store.stepsByCascadeId[cid]?.last(where: { $0.userInput == "直接引导" })
+        XCTAssertEqual(directSteeredStep?.deliveryStrategy, .nextInvocation)
+
+        // Optimistic steered step stays visible during mid-tool step sync before server catches up
+        let mergedDuringTool = AntigravitySessionStore.mergeIncomingStepsPreservingCachedPrefix(
+            existing: store.stepsByCascadeId[cid] ?? [],
+            incoming: [
+                CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Start task"),
+                CascadeStep(cascadeId: cid, stepIndex: 1, type: .runCommand, status: .inProgress)
+            ]
+        )
+        XCTAssertTrue(
+            mergedDuringTool.contains(where: { $0.userInput == "直接引导" && $0.deliveryStrategy == .nextInvocation }),
+            "Optimistic mid-turn Steer bubble must not flicker/disappear before server materializes it"
+        )
+    }
 }

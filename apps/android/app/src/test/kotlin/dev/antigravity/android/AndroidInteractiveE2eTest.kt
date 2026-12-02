@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -655,8 +656,13 @@ class AndroidInteractiveE2eTest {
         // Open Permissions, notifications & about subpage
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
-        composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
-        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
+        composeRule.onNodeWithTag("option-midturn-steer").performScrollTo().performClick()
+        assertEquals(
+            dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION,
+            coordinator.settingsStore.state.value.appearance.queuedMessageDeliveryStrategy,
+        )
+        composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Pocket AGY").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -1050,8 +1056,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithText("权限").assertIsDisplayed()
-        composeRule.onNodeWithTag("card-about-copyright").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-settings-more-back").performClick()
+        composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-settings-more-back").performScrollTo().performClick()
 
         // 4. Switch back to English -> UI immediately restores English labels
         composeRule.onNodeWithTag("row-settings-language").performClick()
@@ -1954,6 +1960,101 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc38_midTurnSteerBarQueuedPromotionStopButtonAndSettingsPreference() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val cid = "cas-steer-e2e"
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Mid-turn Steer test",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+                branchName = "main",
+                status = CortexStepStatus.IN_PROGRESS,
+                stepCount = 2,
+                currentStepIndex = 2,
+                totalSteps = 2,
+                updatedAtEpochMs = 1_735_000_000_000L,
+                relativeTimeLabel = "now",
+                statusSubtitle = "Running",
+                modelLabel = "Gemini 4 Neon",
+                lastMessagePreview = "Running",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Investigate voice dictation bug",
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 1,
+                    type = CortexStepType.RUN_COMMAND,
+                    status = CortexStepStatus.IN_PROGRESS,
+                ),
+            ),
+        )
+        coordinator.chatStore.setDraftInputText("")
+        coordinator.workspaceStore.clearComposerChips()
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Streaming with empty draft displays Stop circle button (1:1 parity with iOS)
+        composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-midturn-steer-bar").fetchSemanticsNodes().size)
+
+        // 2. Typing while streaming displays the Mid-Turn Queue/Steer action bar
+        coordinator.chatStore.setDraftInputText("预期")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-midturn-steer-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-queue-now").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-steer-now").assertIsDisplayed()
+
+        // 3. Tapping Queue enqueues the message and shows the Queued strip with 1-tap Steer button
+        composeRule.onNodeWithTag("composer-btn-queue-now").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
+        val queuedId = coordinator.orchestrationStore.state.value.queuedMessages.single().id
+        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").assertIsDisplayed()
+
+        // 4. Typing another draft then tapping Steer on the queued item promotes it without losing the current draft
+        coordinator.chatStore.setDraftInputText("Keep my active draft")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-steer-queued-$queuedId").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.orchestrationStore.state.value.queuedMessages.isEmpty())
+        assertEquals("Keep my active draft", coordinator.chatState.value.draftInputText)
+        assertTrue(
+            coordinator.chatState.value.stepsByCascadeId[cid].orEmpty().any {
+                it.userInput == "预期" &&
+                    it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
+            },
+        )
+    }
+
+    @Test
     fun atc39_offlineChatHeaderIsTappableToReconnectAndQueuedFollowUpWaitsUntilHostOnline() {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
@@ -1962,10 +2063,10 @@ class AndroidInteractiveE2eTest {
         val hostUuid = "uuid-mbp01a2b3c-v2"
         val hostName = "mbp01a2b3c-dark-ray"
         val cid = "cid-android-offline-queue"
-        val offlineHost = RemoteHostInstance(
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
             instanceId = hostUuid,
             hostname = hostName,
-            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
             endpointUrl = "https://antigravity.google.com/r/$hostUuid",
             isOnline = false,
         )

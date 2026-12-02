@@ -472,8 +472,22 @@ public struct CascadeChatViewController: View {
                                 streamingFollowSettleTask = nil
                             }
                         }
+                        .onDisappear {
+                            streamingFollowSettleTask?.cancel()
+                            streamingFollowSettleTask = nil
+                        }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                             if wasStreaming && !nowStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .onChange(of: store.isLiveBackendConnected) { _, connected in
+                            if connected && !store.isCascadeStreaming {
+                                store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .onAppear {
+                            if !store.isCascadeStreaming {
                                 store.flushNextQueuedMessageIfIdle()
                             }
                         }

@@ -379,6 +379,7 @@ enum KmpModelConverters {
             userInput: kmp.userInput,
             attachedMentions: kmp.attachedMentions,
             isQueuedInOutbox: kmp.isQueuedInOutbox,
+            deliveryStrategy: AntigravityData.MessageDeliveryStrategy.fromRawOrWire(kmp.deliveryStrategy.protoWireName),
             plannerResponse: planner,
             taskBoundary: taskBoundary,
             runCommand: runCommand,

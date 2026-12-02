@@ -215,6 +215,23 @@ public protocol AntigravityKmpEnginePort: Sendable {
         isOptimisticDraft: Bool
     ) async throws -> KmpSendMessageResult
 
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult
+
     func resolveWaitingInteraction(
         step: CascadeStep,
         decision: InteractionDecision,
@@ -271,6 +288,40 @@ public extension AntigravityKmpEnginePort {
         forceRefresh: Bool
     ) async -> [GitHubPullRequestInfo] { [] }
     func markPullRequestOpenedExternally(_ pullRequest: GitHubPullRequestInfo) {}
+
+    func sendMessage(
+        cascadeId: String,
+        message: String,
+        workspaceUri: String,
+        attachments: [ComposerAttachmentChip],
+        modelId: String,
+        effort: ThinkingEffortLevel,
+        mode: CascadeExecutionMode,
+        agentPersona: String,
+        isCloud: Bool,
+        cloudProjectId: String?,
+        permissionPreset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+        isOptimisticDraft: Bool,
+        deliveryStrategy: MessageDeliveryStrategy
+    ) async throws -> KmpSendMessageResult {
+        _ = deliveryStrategy
+        return try await sendMessage(
+            cascadeId: cascadeId,
+            message: message,
+            workspaceUri: workspaceUri,
+            attachments: attachments,
+            modelId: modelId,
+            effort: effort,
+            mode: mode,
+            agentPersona: agentPersona,
+            isCloud: isCloud,
+            cloudProjectId: cloudProjectId,
+            permissionPreset: permissionPreset,
+            instanceUuidOverride: instanceUuidOverride,
+            isOptimisticDraft: isOptimisticDraft
+        )
+    }
 
     func probeHostReachability(
         allowCrossHostFallback: Bool,

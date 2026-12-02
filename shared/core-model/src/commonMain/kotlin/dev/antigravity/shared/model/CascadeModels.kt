@@ -253,6 +253,7 @@ public data class CascadeStep(
     public val userInput: String? = null,
     public val attachedMentions: List<String> = emptyList(),
     public val isQueuedInOutbox: Boolean = false,
+    public val deliveryStrategy: MessageDeliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
     public val plannerResponse: PlannerResponsePayload? = null,
     public val taskBoundary: TaskBoundaryPayload? = null,
     public val runCommand: RunCommandPayload? = null,
@@ -272,6 +273,9 @@ public data class CascadeStep(
     public val fallbackSummary: String? = null,
 ) {
     public val id: String get() = "$cascadeId-$stepIndex"
+
+    public val isWaitingForUser: Boolean
+        get() = status == CortexStepStatus.WAITING || status == CortexStepStatus.BLOCKED
 
     public val isErrorMessageStep: Boolean
         get() = type == CortexStepType.ERROR_MESSAGE ||
