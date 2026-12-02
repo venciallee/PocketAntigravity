@@ -1131,7 +1131,12 @@ public enum WatchCompanionProjector {
             || store.projects.contains(where: { $0.runtime == .cloud })
             || store.activeHost.channel == .cloudRelay
         if hasCloudContext {
-            let cloudOnline = store.isDeviceNetworkReachable && (store.isLiveBackendConnected || !store.hasPairedBackend)
+            let cloudOnline = store.isDeviceNetworkReachable && (
+                !store.hasPairedBackend
+                    || (store.activeHost.channel == .cloudRelay
+                        ? (store.isCloudOnline && !store.isCloudReauthRequired)
+                        : store.isLiveBackendConnected)
+            )
             let cloudSelected: Bool = {
                 if case .antigravityCloud = selectedScope { return true }
                 return false

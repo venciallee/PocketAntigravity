@@ -227,7 +227,14 @@ fun CascadeChatScreen(
         )
     }
     val effectiveHeaderHostLabel = when {
-        resolvedIsCloud -> if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
+        resolvedIsCloud -> {
+            val base = if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
+            if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline) {
+                if (connectionState.isConnecting) "Connecting · $base" else "Offline · $base"
+            } else {
+                base
+            }
+        }
         !coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline ->
             if (connectionState.isConnecting) "Connecting · $cleanHostLabel" else "Offline · $cleanHostLabel"
         else -> cleanHostLabel
