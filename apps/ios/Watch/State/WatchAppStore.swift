@@ -24,6 +24,7 @@ public final class WatchAppStore {
     // MARK: - Synced Data State
     public var snapshot: WatchCompanionSnapshot
     public var isPhoneReachable: Bool = false
+    public var hasSyncedFromPhone: Bool = false
     public var isVerificationMode: Bool = false
     public var activeVerifyScene: WatchVerifySceneCase? = nil
     public var statusToastMessage: String? = nil
@@ -65,13 +66,16 @@ public final class WatchAppStore {
         if let launchScene {
             self.snapshot = WatchVerificationFixtures.makeSnapshot(for: launchScene)
             self.isVerificationMode = true
+            self.hasSyncedFromPhone = true
             self.activeVerifyScene = launchScene
         } else if let cached = Self.loadCachedSnapshot() {
             self.snapshot = cached
             self.isVerificationMode = false
+            self.hasSyncedFromPhone = true
         } else {
-            self.snapshot = WatchVerificationFixtures.makeSnapshot(for: .sessions)
+            self.snapshot = .emptyAwaitingSync
             self.isVerificationMode = false
+            self.hasSyncedFromPhone = false
         }
 
         if let launchScene {
@@ -126,6 +130,7 @@ public final class WatchAppStore {
 
     public func configureForVerifyScene(_ scene: WatchVerifySceneCase) {
         isVerificationMode = true
+        hasSyncedFromPhone = true
         activeVerifyScene = scene
         snapshot = WatchVerificationFixtures.makeSnapshot(for: scene)
         navigationPath = []
@@ -465,8 +470,11 @@ public final class WatchAppStore {
         showToast("Opened on iPhone")
     }
 
-    public func requestRefreshFromPhone() {
+    public func requestRefreshFromPhone(userInitiated: Bool = false) {
         sendCommand(WatchRemoteCommand(kind: .requestRefresh))
+        if userInitiated {
+            showToast(isPhoneReachable ? "Syncing with iPhone…" : "Open Pocket AGY on iPhone")
+        }
     }
 
     public func advertiseHandoff(cascadeId: String, target: WatchPhoneHandoffTarget) {
@@ -528,6 +536,7 @@ public final class WatchAppStore {
 
     fileprivate func applyReceivedSnapshot(_ nextSnapshot: WatchCompanionSnapshot) {
         guard !isVerificationMode else { return }
+        self.hasSyncedFromPhone = true
         self.snapshot = nextSnapshot
         persistCachedSnapshot()
     }

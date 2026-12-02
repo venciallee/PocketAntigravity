@@ -568,7 +568,6 @@ while IFS='|' read -r -u 3 CAND_TEAM CAND_PREFIX CAND_REASON; do
     -project PocketAntigravity.xcodeproj \
     -scheme AGPocket \
     -configuration Debug \
-    -sdk iphoneos \
     -destination "platform=iOS,id=${DEVICE_UDID}" \
     -derivedDataPath "$DERIVED_DATA" \
     -allowProvisioningUpdates \
@@ -639,7 +638,6 @@ if ! xcodebuild \
   -project PocketAntigravity.xcodeproj \
   -scheme AGPocket \
   -configuration Debug \
-  -sdk iphoneos \
   -destination "platform=iOS,id=${DEVICE_UDID}" \
   -derivedDataPath "$DERIVED_DATA" \
   DEVELOPMENT_TEAM="$TEAM_ID" \
@@ -650,7 +648,6 @@ if ! xcodebuild \
     -project PocketAntigravity.xcodeproj \
     -scheme AGPocket \
     -configuration Debug \
-    -sdk iphoneos \
     -destination "generic/platform=iOS" \
     -derivedDataPath "$DERIVED_DATA" \
     DEVELOPMENT_TEAM="$TEAM_ID" \

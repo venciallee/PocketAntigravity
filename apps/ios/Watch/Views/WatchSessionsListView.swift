@@ -205,15 +205,19 @@ public struct WatchSessionsListView: View {
 
     private var emptyStateCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("No active agents")
+            Text(store.hasSyncedFromPhone ? "No active agents" : "Waiting for iPhone")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(WatchTheme.inkPrimary)
-            Text("Open Pocket AGY on iPhone to sync hosts and sessions.")
+            Text(
+                store.hasSyncedFromPhone
+                    ? "Tap the mic above to start a task, or open Pocket AGY on iPhone."
+                    : "Open Pocket AGY on iPhone to sync hosts and sessions."
+            )
                 .font(.system(size: 12))
                 .foregroundStyle(WatchTheme.inkSecondary)
             Button {
                 WatchHaptics.click()
-                store.requestRefreshFromPhone()
+                store.requestRefreshFromPhone(userInitiated: true)
             } label: {
                 Text("Sync now")
                     .font(.system(size: 12.5, weight: .semibold))
@@ -224,6 +228,7 @@ public struct WatchSessionsListView: View {
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
+            .accessibilityIdentifier("watch.home.syncNow")
         }
         .padding(12)
         .background(

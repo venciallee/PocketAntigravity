@@ -51,7 +51,7 @@ public enum WatchTheme {
     public static let bottomControlHeight: CGFloat = 34
     public static let cardCornerRadius: CGFloat = 14
     public static let topSafeInsetCompact: CGFloat = 22
-    public static let topSafeInsetWithRightChrome: CGFloat = 34
+    public static let topSafeInsetWithRightChrome: CGFloat = 38
     public static let bottomBezelInset: CGFloat = 12
 }
 
