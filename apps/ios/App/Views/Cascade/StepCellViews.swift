@@ -894,8 +894,18 @@ public struct CascadeEvidenceGroupCardView: View {
                     ForEach(steps) { step in
                         if let ca = step.codeAction {
                             Button {
-                                store.selectedDiffFilePath = ca.fileName
-                                store.currentRoute = .turnDiffReview
+                                if ca.isArtifactFile {
+                                    let lower = ca.targetFileUri.lowercased()
+                                    if lower.contains("plan") && lower.hasSuffix(".md") {
+                                        store.currentRoute = .planReview
+                                    } else if store.activeArtifacts.contains(where: { $0.artifactPath == ca.targetFileUri }) {
+                                        store.presentedSheet = .richArtifactViewer(artifactPath: ca.targetFileUri)
+                                    } else {
+                                        store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
+                                    }
+                                } else {
+                                    store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
+                                }
                             } label: {
                                 HStack {
                                     Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
@@ -907,29 +917,47 @@ public struct CascadeEvidenceGroupCardView: View {
                                         .lineLimit(1)
                                     Spacer()
                                     if ca.additions > 0 || ca.deletions > 0 {
-                                        Text("+\(ca.additions) -\(ca.deletions)")
-                                            .font(.system(size: 11.5, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.statusDone)
+                                        HStack(spacing: 3) {
+                                            if ca.additions > 0 {
+                                                Text("+\(ca.additions)")
+                                                    .foregroundStyle(AntigravityTheme.statusDone)
+                                            }
+                                            if ca.deletions > 0 {
+                                                Text("-\(ca.deletions)")
+                                                    .foregroundStyle(AntigravityTheme.statusError)
+                                            }
+                                        }
+                                        .font(.system(size: 11.5, design: .monospaced))
                                     }
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.inkMuted)
                                 }
                                 .frame(minHeight: 26)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         } else if let vf = step.viewFile {
-                            HStack(spacing: 8) {
-                                Image(systemName: "doc.text.magnifyingglass")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                Text(vf.fileName)
-                                    .font(.system(size: 12.5, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("L\(vf.startLine)–\(vf.endLine)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                            Button {
+                                store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    Text(vf.fileName)
+                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.inkReading)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("L\(vf.startLine)–\(vf.endLine)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                }
+                                .frame(minHeight: 24)
+                                .contentShape(Rectangle())
                             }
-                            .frame(minHeight: 24)
+                            .buttonStyle(.plain)
                         } else if let sc = step.search {
                             HStack(spacing: 8) {
                                 Image(systemName: "magnifyingglass")
@@ -1194,11 +1222,10 @@ public struct CascadeStepCellView: View {
             case .codeAction:
                 if let ca = step.codeAction {
                     Button {
-                        if ca.isArtifactFile || ca.fileContent != nil {
+                        if ca.isArtifactFile {
                             previewArtifactURI = ca.targetFileUri
                         } else {
-                            store.selectedDiffFilePath = ca.fileName
-                            store.currentRoute = .turnDiffReview
+                            store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                         }
                     } label: {
                         HStack(spacing: 10) {
@@ -1217,9 +1244,17 @@ public struct CascadeStepCellView: View {
                             }
                             Spacer()
                             if ca.additions > 0 || ca.deletions > 0 {
-                                Text("+\(ca.additions) -\(ca.deletions)")
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.statusDone)
+                                HStack(spacing: 4) {
+                                    if ca.additions > 0 {
+                                        Text("+\(ca.additions)")
+                                            .foregroundStyle(AntigravityTheme.statusDone)
+                                    }
+                                    if ca.deletions > 0 {
+                                        Text("-\(ca.deletions)")
+                                            .foregroundStyle(AntigravityTheme.statusError)
+                                    }
+                                }
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
                             } else if ca.isArtifactFile || ca.fileContent != nil {
                                 Image(systemName: "arrow.up.right.square")
                                     .font(.system(size: 12.5, weight: .medium))
@@ -1235,19 +1270,31 @@ public struct CascadeStepCellView: View {
 
             case .viewFile, .listDirectory, .viewContentChunk:
                 if let vf = step.viewFile, !step.isWaitingForUser {
-                    HStack(spacing: 8) {
-                        Image(systemName: step.type == .listDirectory ? "folder" : "doc.text.magnifyingglass")
-                            .font(.system(size: 12))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                        Text(vf.fileName)
-                            .font(.system(size: 13, design: .monospaced))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                            .lineLimit(1)
-                        Spacer()
+                    Button {
+                        if step.type != .listDirectory {
+                            store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: step.type == .listDirectory ? "folder" : "doc.text.magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                            Text(vf.fileName)
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(1)
+                            Spacer()
+                            if step.type != .listDirectory {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.inkMuted)
+                            }
+                        }
+                        .padding(10)
+                        .background(AntigravityTheme.surfaceCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .padding(10)
-                    .background(AntigravityTheme.surfaceCard)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .buttonStyle(.plain)
                 }
 
             case .search:

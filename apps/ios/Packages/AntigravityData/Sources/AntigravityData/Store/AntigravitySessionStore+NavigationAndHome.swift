@@ -609,9 +609,14 @@ extension AntigravitySessionStore {
     }
 
     public var selectedDiffFilePath: String {
-        get { currentDiffFile?.filePath ?? "middleware/ratelimit.go" }
+        get {
+            currentDiffFile?.filePath
+                ?? pendingSelectedDiffFilePath
+                ?? (isVerificationMode ? "middleware/ratelimit.go" : "")
+        }
         set {
-            if let idx = activeTurnDiffs.firstIndex(where: { $0.filePath == newValue }) {
+            pendingSelectedDiffFilePath = newValue.isEmpty ? nil : newValue
+            if let idx = activeTurnDiffs.firstIndex(where: { FilePatchDiff.matchesFilePath($0.filePath, newValue) }) {
                 selectedDiffFileIndex = idx
             }
         }
@@ -1595,7 +1600,14 @@ extension AntigravitySessionStore {
            stepsByCascadeId[cascadeId] == nil {
             stepsByCascadeId[cascadeId] = aliasSteps
         }
+        let didChangeCascade = cascadeId != activeCascadeId
         activeCascadeId = cascadeId
+        if didChangeCascade && !isVerificationMode {
+            activeTurnDiffs = []
+            selectedDiffFileIndex = 0
+            selectedDiffTurn = 0
+            pendingSelectedDiffFilePath = nil
+        }
         let viewedNow = Date()
         locallyViewedAtByCascadeId[cascadeId] = viewedNow
         var shouldSyncViewedAnnotation = false

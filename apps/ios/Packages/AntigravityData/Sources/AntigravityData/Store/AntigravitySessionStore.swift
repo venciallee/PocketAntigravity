@@ -39,6 +39,7 @@ public enum AntigravityModalSheet: Identifiable, Sendable, Equatable {
     case swarmBoard(stepIndex: Int)
     case voiceMode
     case richArtifactViewer(artifactPath: String)
+    case fileDiffPreview(filePath: String, stepIndex: Int?)
     case customizationsSettings
 
     public var id: String {
@@ -61,6 +62,7 @@ public enum AntigravityModalSheet: Identifiable, Sendable, Equatable {
         case .swarmBoard(let idx): return "swarm-board-\(idx)"
         case .voiceMode: return "voice-mode"
         case .richArtifactViewer(let path): return "rich-artifact-\(path)"
+        case .fileDiffPreview(let path, let stepIndex): return "file-diff-\(path)-\(stepIndex ?? -1)"
         case .customizationsSettings: return "customizations-settings"
         }
     }
@@ -301,6 +303,8 @@ public final class AntigravitySessionStore {
 
     // MARK: - Multi-Turn Line-Level Diff Review State (`UE12`)
     public var activeTurnDiffs: [FilePatchDiff]
+    public var isLoadingTurnDiffs: Bool = false
+    public var pendingSelectedDiffFilePath: String? = nil
     public var selectedDiffTurn: Int = 3
     public var selectedDiffFileIndex: Int = 0
     public var selectedDiffLineNumber: Int? = 29

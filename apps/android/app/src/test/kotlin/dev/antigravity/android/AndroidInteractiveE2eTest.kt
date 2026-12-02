@@ -1,5 +1,11 @@
 package dev.antigravity.android
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -2568,6 +2574,156 @@ class AndroidInteractiveE2eTest {
 
         assertFalse(coordinator.syncState.value.summaries.first { it.cascadeId == draftId }.isPinned)
         composeRule.onNodeWithText("Pinned", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun liveFileTapOpensLightweightSingleFileDiffSheetAndLiveReviewNeverShowsMockData() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-diff-session-1"
+        coordinator.conversationSyncStore.replaceWorkspacesAndSummaries(
+            workspaces = emptyList(),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "Refactor Auth Interceptor",
+                    projectSlug = "pocket-agy",
+                    status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                    statusSubtitle = "Done",
+                    stepCount = 3,
+                ),
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Fix auth header refresh",
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 1,
+                    type = CortexStepType.CODE_ACTION,
+                    status = CortexStepStatus.DONE,
+                    codeAction = dev.antigravity.shared.model.CodeActionPayload(
+                        targetFileUri = "file:///Users/dev/workspace/PocketAntigravity/apps/android/AuthInterceptor.kt",
+                        description = "Refresh bearer token safely",
+                        additions = 1,
+                        deletions = 1,
+                        diffPreviewLines = listOf(
+                            "@@ -12,2 +12,2 @@ intercept",
+                            "-    val token = cachedToken",
+                            "+    val token = tokenProvider.freshToken()",
+                        ),
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 2,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Updated `AuthInterceptor.kt` to fetch a fresh token.",
+                    ),
+                ),
+            ),
+        )
+
+        var openedPath: String? = null
+        var openedStepIdx: Int? = null
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                var target by remember { mutableStateOf<Pair<String, Int?>?>(null) }
+                Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenFileDiff = { path, stepIdx ->
+                            openedPath = path
+                            openedStepIdx = stepIdx
+                            target = path to stepIdx
+                        },
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, ok -> ok() },
+                    )
+                    target?.let { (path, idx) ->
+                        dev.antigravity.android.ui.review.SingleFileDiffSheet(
+                            coordinator = coordinator,
+                            filePath = path,
+                            stepIndex = idx,
+                            onDismiss = { target = null },
+                            onOpenFullReview = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Expand "Worked for" evidence group and tap the edited file row -> opens lightweight sheet
+        composeRule.onNodeWithText("Worked for", substring = true, useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("evidence-code-action-1", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("file:///Users/dev/workspace/PocketAntigravity/apps/android/AuthInterceptor.kt", openedPath)
+        assertEquals(1, openedStepIdx)
+        composeRule.onNodeWithTag("sheet-single-file-diff").assertIsDisplayed()
+        composeRule.onNodeWithText("AuthInterceptor.kt", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("    val token = tokenProvider.freshToken()", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Add rate limiter to /transfers", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("turn-pill-3-latest").assertDoesNotExist()
+    }
+
+    @Test
+    fun liveTurnDiffReviewHidesRedundantTurnStripCollapsesCommentsAndNeverShowsMockData() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-empty"
+        coordinator.conversationSyncStore.replaceWorkspacesAndSummaries(
+            workspaces = emptyList(),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "Investigate Memory Leak",
+                    projectSlug = "pocket-agy",
+                    status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                    statusSubtitle = "Done",
+                    stepCount = 1,
+                ),
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Investigate Memory Leak", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-empty-state").assertIsDisplayed()
+        composeRule.onNodeWithText("Add rate limiter to /transfers", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("middleware/ratelimit.go", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("turn-pill-3-latest").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-accept-all-diffs").assertDoesNotExist()
+        composeRule.onNodeWithTag("line-comment-composer").assertDoesNotExist()
     }
 }
 

@@ -5584,6 +5584,120 @@ final class AntigravityProtocolTests: XCTestCase {
             "Remote unpin in authoritative server snapshot must reconcile back to false on iOS"
         )
     }
+
+    @MainActor
+    func testCodeActionDiffDecodingTrajectorySynthesisAndLiveConversationReset() throws {
+        // 1. Decode `actionResult.edit.diff.unifiedDiff.lines` into diffPreviewLines + computed +/- counts
+        let unifiedStepJSON: JSONValue = .object([
+            "stepIndex": .int(1),
+            "type": .string("CORTEX_STEP_TYPE_CODE_ACTION"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "codeAction": .object([
+                "targetFileUri": .string("file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Foo.swift"),
+                "description": .string("Inject clock dependency"),
+                "actionResult": .object([
+                    "edit": .object([
+                        "diff": .object([
+                            "unifiedDiff": .object([
+                                "lines": .array([
+                                    .object(["text": .string("@@ -42,3 +42,4 @@ func run()"), "type": .string("UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER")]),
+                                    .object(["text": .string("    let old = Date()"), "type": .string("UNIFIED_DIFF_LINE_TYPE_DELETE")]),
+                                    .object(["text": .string("    let now = clock.now()"), "type": .string("UNIFIED_DIFF_LINE_TYPE_INSERT")]),
+                                    .object(["text": .string("    log(now)"), "type": .string("UNIFIED_DIFF_LINE_TYPE_INSERT")]),
+                                    .object(["text": .string("    return now"), "type": .string("UNIFIED_DIFF_LINE_TYPE_UNCHANGED")])
+                                ])
+                            ])
+                        ])
+                    ])
+                ])
+            ])
+        ])
+        let decodedStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(unifiedStepJSON, cascadeId: "cas-live-diff", fallbackIndex: 1))
+        let ca = try XCTUnwrap(decodedStep.codeAction)
+        XCTAssertEqual(ca.additions, 2)
+        XCTAssertEqual(ca.deletions, 1)
+        XCTAssertEqual(ca.diffPreviewLines.count, 5)
+
+        // 2. Parse unified diff lines with hunk header line numbers starting at 42
+        let parsedLines = FilePatchDiff.parseUnifiedDiffLines(ca.diffPreviewLines)
+        XCTAssertEqual(parsedLines.count, 5)
+        XCTAssertEqual(parsedLines[0].kind, .hunkHeader)
+        XCTAssertEqual(parsedLines[1].kind, .deletion)
+        XCTAssertEqual(parsedLines[1].oldLineNumber, 42)
+        XCTAssertEqual(parsedLines[2].kind, .addition)
+        XCTAssertEqual(parsedLines[2].newLineNumber, 42)
+        XCTAssertEqual(parsedLines[3].newLineNumber, 43)
+        XCTAssertEqual(parsedLines[4].kind, .context)
+        XCTAssertEqual(parsedLines[4].oldLineNumber, 43)
+        XCTAssertEqual(parsedLines[4].newLineNumber, 44)
+
+        // 3. Decode `replacementChunks` into diffPreviewLines
+        let chunkStepJSON: JSONValue = .object([
+            "stepIndex": .int(2),
+            "type": .string("CORTEX_STEP_TYPE_CODE_ACTION"),
+            "status": .string("CORTEX_STEP_STATUS_DONE"),
+            "replaceFileContent": .object([
+                "targetFileUri": .string("file:///Users/dev/workspace/PocketAntigravity/apps/ios/App/Bar.swift"),
+                "description": .string("Update retry backoff"),
+                "replacementChunks": .array([
+                    .object([
+                        "startLine": .int(10),
+                        "targetContent": .string("let retries = 1"),
+                        "replacementContent": .string("let retries = 3\nlet delay = 2")
+                    ])
+                ])
+            ])
+        ])
+        let chunkStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(chunkStepJSON, cascadeId: "cas-live-diff", fallbackIndex: 2))
+        XCTAssertEqual(chunkStep.codeAction?.additions, 2)
+        XCTAssertEqual(chunkStep.codeAction?.deletions, 1)
+
+        // 4. Synthesize FilePatchDiffs from trajectory steps (skipping internal artifacts, tracking turns)
+        let artifactStep = CascadeStep(
+            cascadeId: "cas-live-diff",
+            stepIndex: 3,
+            type: .codeAction,
+            status: .done,
+            codeAction: CodeActionPayload(
+                targetFileUri: "file:///Users/dev/.gemini/antigravity/brain/cas-live-diff/plan.md",
+                description: "Write plan",
+                additions: 10,
+                deletions: 0,
+                isArtifactFile: true
+            )
+        )
+        let turn1User = CascadeStep(cascadeId: "cas-live-diff", stepIndex: 0, type: .userInput, status: .done, userInput: "Fix Foo")
+        let turn2User = CascadeStep(cascadeId: "cas-live-diff", stepIndex: 4, type: .userInput, status: .done, userInput: "Fix Bar")
+        let synthesized = FilePatchDiff.synthesizeFromSteps([turn1User, decodedStep, artifactStep, turn2User, chunkStep])
+        XCTAssertEqual(synthesized.count, 2)
+        XCTAssertEqual(synthesized[0].filePath, "apps/ios/App/Foo.swift")
+        XCTAssertEqual(synthesized[0].turnNumber, 1)
+        XCTAssertEqual(synthesized[0].additions, 2)
+        XCTAssertEqual(synthesized[0].deletions, 1)
+        XCTAssertEqual(synthesized[0].hunkHeader, "@@ -42,3 +42,4 @@ func run()")
+        XCTAssertEqual(synthesized[1].filePath, "apps/ios/App/Bar.swift")
+        XCTAssertEqual(synthesized[1].turnNumber, 2)
+
+        // 5. Live store hydrates from steps, matches pendingSelectedDiffFilePath, and clears on conversation switch
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.isVerificationMode = false
+        store.summaries = [
+            CascadeSummary(cascadeId: "cas-live-diff", title: "Live Diff Test", projectSlug: "repo", workspaceUri: "file:///Users/dev/workspace/PocketAntigravity", status: .done, stepCount: 5, statusSubtitle: "Done"),
+            CascadeSummary(cascadeId: "cas-other", title: "Other Chat", projectSlug: "repo", workspaceUri: "file:///Users/dev/workspace/PocketAntigravity", status: .done, stepCount: 1, statusSubtitle: "Done")
+        ]
+        store.stepsByCascadeId["cas-live-diff"] = [turn1User, decodedStep, artifactStep, turn2User, chunkStep]
+        store.selectCascade("cas-live-diff")
+        store.selectedDiffFilePath = "Bar.swift"
+        store.hydrateLiveTurnDiffsFromStepsIfEmpty()
+        XCTAssertEqual(store.activeTurnDiffs.count, 2)
+        XCTAssertEqual(store.selectedDiffFileIndex, 1)
+        XCTAssertEqual(store.currentDiffFile?.filePath, "apps/ios/App/Bar.swift")
+
+        // Switching to a different live conversation must clear stale diffs
+        store.selectCascade("cas-other")
+        XCTAssertTrue(store.activeTurnDiffs.isEmpty)
+        XCTAssertEqual(store.selectedDiffFilePath, "")
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {

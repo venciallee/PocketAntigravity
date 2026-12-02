@@ -255,6 +255,232 @@ public data class FilePatchDiff(
     public val lines: List<DiffLine>,
 ) {
     public val id: String get() = "$turnNumber:$filePath"
+
+    public companion object {
+        public fun parseUnifiedDiffText(unifiedDiff: String): List<DiffLine> {
+            if (unifiedDiff.isBlank()) return emptyList()
+            return parseUnifiedDiffLines(unifiedDiff.replace("\r\n", "\n").split('\n'))
+        }
+
+        public fun parseUnifiedDiffLines(rawLines: List<String>, startLineHint: Int? = null): List<DiffLine> {
+            if (rawLines.isEmpty()) return emptyList()
+            val result = ArrayList<DiffLine>(rawLines.size)
+            var oldNum = (startLineHint ?: 1).coerceAtLeast(1)
+            var newNum = (startLineHint ?: 1).coerceAtLeast(1)
+            rawLines.forEachIndexed { idx, rawLine ->
+                when {
+                    rawLine.startsWith("@@") -> {
+                        parseHunkStartLines(rawLine)?.let { (o, n) ->
+                            oldNum = o
+                            newNum = n
+                        }
+                        result.add(DiffLine(id = idx, kind = DiffLine.Kind.HUNK_HEADER, text = rawLine))
+                    }
+                    rawLine.startsWith("---") || rawLine.startsWith("+++") -> Unit
+                    rawLine.startsWith("+") -> {
+                        result.add(
+                            DiffLine(
+                                id = idx,
+                                kind = DiffLine.Kind.ADDITION,
+                                oldLineNumber = null,
+                                newLineNumber = newNum++,
+                                text = rawLine.drop(1),
+                            ),
+                        )
+                    }
+                    rawLine.startsWith("-") -> {
+                        result.add(
+                            DiffLine(
+                                id = idx,
+                                kind = DiffLine.Kind.DELETION,
+                                oldLineNumber = oldNum++,
+                                newLineNumber = null,
+                                text = rawLine.drop(1),
+                            ),
+                        )
+                    }
+                    else -> {
+                        val content = if (rawLine.startsWith(" ")) rawLine.drop(1) else rawLine
+                        result.add(
+                            DiffLine(
+                                id = idx,
+                                kind = DiffLine.Kind.CONTEXT,
+                                oldLineNumber = oldNum++,
+                                newLineNumber = newNum++,
+                                text = content,
+                            ),
+                        )
+                    }
+                }
+            }
+            return result
+        }
+
+        public fun cleanDisplayFilePath(rawUri: String): String {
+            var cleaned = rawUri.trim()
+            if (cleaned.startsWith("file://")) {
+                cleaned = cleaned.removePrefix("file://")
+            }
+            cleaned = percentDecodeUtf8(cleaned)
+            val normalized = cleaned.trimEnd('/')
+            if (normalized.isEmpty()) return rawUri.trim()
+            if (normalized.startsWith("/")) {
+                val segments = normalized.split('/').filter { it.isNotEmpty() }
+                // Trim common local workspace root prefixes like `/Users/<name>/.../repo/...` when long
+                if (segments.size >= 4 && (segments[0] == "Users" || segments[0] == "home")) {
+                    val repoIdx = segments.indexOfFirst {
+                        it == "workspace" || it == "code" || it == "repos" || it == "projects" || it == "src"
+                    }
+                    if (repoIdx >= 1 && repoIdx + 2 < segments.size) {
+                        return segments.drop(repoIdx + 2).joinToString("/")
+                    }
+                    return segments.takeLast(3).joinToString("/")
+                }
+            }
+            return normalized
+        }
+
+        public fun matchesFilePath(candidate: String, target: String): Boolean {
+            val normA = normalizeComparisonPath(candidate)
+            val normB = normalizeComparisonPath(target)
+            if (normA.isEmpty() || normB.isEmpty()) return false
+            if (normA == normB) return true
+            if (normA.endsWith("/$normB") || normB.endsWith("/$normA")) return true
+            val baseA = normA.substringAfterLast('/')
+            val baseB = normB.substringAfterLast('/')
+            return baseA.isNotEmpty() && baseA == baseB && (!normA.contains('/') || !normB.contains('/'))
+        }
+
+        public fun synthesizeFromSteps(steps: List<CascadeStep>): List<FilePatchDiff> {
+            data class Acc(
+                val displayPath: String,
+                var turnNumber: Int,
+                var additions: Int,
+                var deletions: Int,
+                var hunkHeader: String,
+                var statusLetter: GitFileStatusLetter,
+                val lines: MutableList<DiffLine>,
+            )
+
+            val byKey = LinkedHashMap<String, Acc>()
+            var currentTurn = 0
+
+            for (step in steps) {
+                if (step.type == CortexStepType.USER_INPUT) {
+                    currentTurn += 1
+                    continue
+                }
+                val ca = step.codeAction ?: continue
+                if (ca.isArtifactFile) continue
+
+                val turn = currentTurn.coerceAtLeast(1)
+                val displayPath = cleanDisplayFilePath(ca.targetFileUri)
+                val key = normalizeComparisonPath(displayPath)
+
+                val parsedLines = when {
+                    ca.diffPreviewLines.isNotEmpty() -> parseUnifiedDiffLines(
+                        rawLines = ca.diffPreviewLines,
+                        startLineHint = ca.startLine,
+                    )
+                    !ca.fileContent.isNullOrEmpty() -> {
+                        val contentLines = ca.fileContent.replace("\r\n", "\n").split('\n').take(800)
+                        contentLines.mapIndexed { idx, lineText ->
+                            DiffLine(
+                                id = idx,
+                                kind = DiffLine.Kind.ADDITION,
+                                oldLineNumber = null,
+                                newLineNumber = idx + 1,
+                                text = lineText,
+                            )
+                        }
+                    }
+                    else -> emptyList()
+                }
+
+                val inferredAdds = if (ca.additions > 0) {
+                    ca.additions
+                } else {
+                    parsedLines.count { it.kind == DiffLine.Kind.ADDITION }
+                }
+                val inferredDels = if (ca.deletions > 0) {
+                    ca.deletions
+                } else {
+                    parsedLines.count { it.kind == DiffLine.Kind.DELETION }
+                }
+                val firstHunk = parsedLines.firstOrNull { it.kind == DiffLine.Kind.HUNK_HEADER }?.text.orEmpty()
+                val isNewFile = inferredDels == 0 && (
+                    ca.description.contains("creat", ignoreCase = true) ||
+                        (!ca.fileContent.isNullOrEmpty() && ca.diffPreviewLines.isEmpty())
+                    )
+
+                val existing = byKey[key]
+                if (existing == null) {
+                    byKey[key] = Acc(
+                        displayPath = displayPath,
+                        turnNumber = turn,
+                        additions = inferredAdds,
+                        deletions = inferredDels,
+                        hunkHeader = firstHunk,
+                        statusLetter = if (isNewFile) GitFileStatusLetter.ADDED else GitFileStatusLetter.MODIFIED,
+                        lines = parsedLines.toMutableList(),
+                    )
+                } else {
+                    existing.turnNumber = turn
+                    existing.additions += inferredAdds
+                    existing.deletions += inferredDels
+                    if (existing.hunkHeader.isEmpty() && firstHunk.isNotEmpty()) {
+                        existing.hunkHeader = firstHunk
+                    }
+                    if (parsedLines.isNotEmpty()) {
+                        val baseId = existing.lines.size
+                        parsedLines.forEachIndexed { idx, line ->
+                            existing.lines.add(line.copy(id = baseId + idx))
+                        }
+                    }
+                }
+            }
+
+            return byKey.values.map { acc ->
+                FilePatchDiff(
+                    turnNumber = acc.turnNumber,
+                    filePath = acc.displayPath,
+                    additions = acc.additions,
+                    deletions = acc.deletions,
+                    hunkHeader = acc.hunkHeader,
+                    isReviewed = false,
+                    statusLetter = acc.statusLetter,
+                    isStaged = false,
+                    compareScope = DiffCompareMode.AGENT_EDITS,
+                    lines = acc.lines,
+                )
+            }
+        }
+
+        private fun normalizeComparisonPath(raw: String): String =
+            cleanDisplayFilePath(raw).trim().trimStart('/').lowercase()
+
+        private fun parseHunkStartLines(header: String): Pair<Int, Int>? {
+            val minusIdx = header.indexOf('-')
+            if (minusIdx < 0) return null
+            val oldStart = readLeadingInt(header, minusIdx + 1) ?: return null
+            val plusIdx = header.indexOf('+', startIndex = minusIdx + 1)
+            if (plusIdx < 0) return oldStart to oldStart
+            val newStart = readLeadingInt(header, plusIdx + 1) ?: oldStart
+            return oldStart.coerceAtLeast(1) to newStart.coerceAtLeast(1)
+        }
+
+        private fun readLeadingInt(s: String, startIndex: Int): Int? {
+            var i = startIndex
+            var value = 0
+            var found = false
+            while (i < s.length && s[i] in '0'..'9') {
+                value = value * 10 + (s[i] - '0')
+                found = true
+                i += 1
+            }
+            return if (found) value else null
+        }
+    }
 }
 
 @Serializable

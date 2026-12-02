@@ -1,6 +1,7 @@
 package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.ArtifactSnapshot
+import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.DiffCompareMode
 import dev.antigravity.shared.model.DiffLineComment
 import dev.antigravity.shared.model.FilePatchDiff
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.Throws
 import kotlin.random.Random
 
 public data class ReviewAndVcsState(
@@ -179,32 +181,103 @@ public class ReviewAndVcsStore(
         _state.update { it.copy(planProceeded = true) }
     }
 
+    public fun resetForConversation() {
+        _state.update { prev ->
+            prev.copy(
+                diffs = emptyList(),
+                selectedDiffTurn = 0,
+                selectedDiffFileIndex = 0,
+                selectedDiffLineNumber = -1,
+                lastCapabilityError = null,
+            )
+        }
+    }
+
+    public fun hydrateFromStepsIfEmpty(steps: List<CascadeStep>) {
+        if (_state.value.diffs.isNotEmpty() || steps.isEmpty()) return
+        val synthesized = FilePatchDiff.synthesizeFromSteps(steps)
+        if (synthesized.isNotEmpty()) {
+            _state.update { prev ->
+                if (prev.diffs.isNotEmpty()) prev
+                else prev.copy(
+                    diffs = synthesized,
+                    selectedDiffFileIndex = prev.selectedDiffFileIndex.coerceIn(0, synthesized.lastIndex),
+                )
+            }
+        }
+    }
+
+    public fun selectDiffFileByPath(filePath: String) {
+        _state.update { prev ->
+            val idx = prev.diffs.indexOfFirst { FilePatchDiff.matchesFilePath(it.filePath, filePath) }
+            if (idx >= 0) prev.copy(selectedDiffFileIndex = idx) else prev
+        }
+    }
+
+    @Throws(Throwable::class)
     public suspend fun refreshTurnDiff(
         client: AntigravityKmpRpcClient?,
         cascadeId: String,
-        turnNumber: Int? = _state.value.selectedDiffTurn,
+        turnNumber: Int? = _state.value.selectedDiffTurn.takeIf { it > 0 },
         mode: DiffCompareMode = _state.value.compareMode,
+        fallbackSteps: List<CascadeStep> = emptyList(),
     ): List<FilePatchDiff> {
-        if (client == null) return _state.value.diffs
+        if (client == null) {
+            if (_state.value.diffs.isEmpty() && fallbackSteps.isNotEmpty()) {
+                hydrateFromStepsIfEmpty(fallbackSteps)
+            }
+            return _state.value.diffs
+        }
         return try {
             val fetched = client.getTurnDiff(
                 cascadeId = cascadeId,
                 turnNumber = turnNumber,
                 mode = mode,
             )
+            val resolved = if (fetched.isNotEmpty()) {
+                fetched
+            } else if (fallbackSteps.isNotEmpty()) {
+                FilePatchDiff.synthesizeFromSteps(fallbackSteps)
+            } else {
+                emptyList()
+            }
             _state.update { prev ->
+                val prevPath = prev.selectedDiffFile?.filePath
+                val matchedIdx = prevPath?.let { path ->
+                    resolved.indexOfFirst { FilePatchDiff.matchesFilePath(it.filePath, path) }
+                }?.takeIf { it >= 0 } ?: 0
                 prev.copy(
-                    diffs = fetched,
+                    diffs = resolved,
                     compareMode = mode,
                     selectedDiffTurn = turnNumber ?: prev.selectedDiffTurn,
-                    selectedDiffFileIndex = 0,
+                    selectedDiffFileIndex = if (resolved.isEmpty()) 0 else matchedIdx.coerceIn(0, resolved.lastIndex),
                     lastCapabilityError = null,
                 )
             }
-            fetched
+            resolved
         } catch (c: CancellationException) {
             throw c
         } catch (e: Throwable) {
+            val synthesized = if (fallbackSteps.isNotEmpty()) {
+                FilePatchDiff.synthesizeFromSteps(fallbackSteps)
+            } else {
+                emptyList()
+            }
+            if (synthesized.isNotEmpty()) {
+                _state.update { prev ->
+                    val prevPath = prev.selectedDiffFile?.filePath
+                    val matchedIdx = prevPath?.let { path ->
+                        synthesized.indexOfFirst { FilePatchDiff.matchesFilePath(it.filePath, path) }
+                    }?.takeIf { it >= 0 } ?: 0
+                    prev.copy(
+                        diffs = synthesized,
+                        compareMode = mode,
+                        selectedDiffFileIndex = matchedIdx.coerceIn(0, synthesized.lastIndex),
+                        lastCapabilityError = null,
+                    )
+                }
+                return synthesized
+            }
             val msg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
                 client.capabilityProfile().userFacingUnsupportedMessage(HostCapability.TURN_DIFF)
             } else {

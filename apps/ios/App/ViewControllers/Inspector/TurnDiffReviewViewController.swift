@@ -2,14 +2,10 @@ import SwiftUI
 import AntigravityData
 
 /// State `UE12_TURN_DIFF_REVIEW`: Turn Diff Line-Level Review & Comment Composer (`iOS · Turn Diff 行级审查`).
-/// Features:
-/// - Header `Review changes` (`Add rate limiter to /transfers`) + `Accept all` (`btn-accept-all-diffs`)
-/// - Turn strip (`Turn 1`, `Turn 2`, `Turn 3 · latest` white pill `turn-pill-3-latest`, `All`)
-/// - File pager `< middleware/ratelimit.go (File 1 of 4 · +96 -4) >` (`file-pager-card`)
-/// - Hunk header `@@ -18,9 +18,27 @@ Allow` + `Revert hunk` (`btn-revert-hunk`)
-/// - Syntax diff lines `18..31` with word-level red/green highlights, selected blue line `29 + now := time.Now()` (`diff-line-29`)
-/// - Inline `Comment on line 29` composer card (`line-comment-composer`: `Add to review` `btn-add-to-review` + Periwinkle `Send to agent` `btn-send-to-agent`)
-/// - Bottom `Viewed` checkbox (`checkbox-viewed`) + `Revert file` (`btn-revert-file`) + Periwinkle `Accept file` (`btn-accept-file`).
+/// Verification mode (`store.isVerificationMode`) preserves the canonical UE12 fixture contract 1:1.
+/// Live mode renders real conversation diffs (from `GetTurnDiff` or trajectory `codeAction` fallback),
+/// folds compare-mode controls behind the top-right filter button, hides redundant turn chips when <= 1 turn,
+/// keeps inline line comments collapsed until a line is tapped, and never falls back to demo mock data.
 public struct TurnDiffReviewViewController: View {
     private enum DiffRowKind {
         case context
@@ -36,13 +32,17 @@ public struct TurnDiffReviewViewController: View {
 
     @Bindable public var store: AntigravitySessionStore
 
+    @State private var showCompareModeBar: Bool = false
     @State private var selectedTurnPill: String = "Turn 3 · latest"
+    @State private var selectedLiveTurn: Int = 0
     @State private var currentFileIndex: Int = 0
     @State private var isLine29CommentOpen: Bool = true
     @State private var line29CommentText: String = "Use l.clock.Now() — the plan says to inject the clock so tests can control time."
+    @State private var selectedLiveCommentLineNumber: Int? = nil
+    @State private var liveCommentDraft: String = ""
     @State private var isFileViewed: Bool = false
 
-    private let files: [DiffFilePageSpec] = [
+    private let verificationFiles: [DiffFilePageSpec] = [
         DiffFilePageSpec(filePath: "middleware/ratelimit.go", additions: 96, deletions: 4),
         DiffFilePageSpec(filePath: "internal/router/transfers.go", additions: 18, deletions: 6),
         DiffFilePageSpec(filePath: "middleware/ratelimit_test.go", additions: 10, deletions: 2),
@@ -75,6 +75,8 @@ public struct TurnDiffReviewViewController: View {
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
+    private var isVerify: Bool { store.isVerificationMode }
+
     private func localizedTurnPillLabel(_ canonical: String) -> String {
         switch canonical {
         case "Turn 1": return lang.t("Turn 1", "第 1 轮")
@@ -85,119 +87,293 @@ public struct TurnDiffReviewViewController: View {
         }
     }
 
-    private var usesLiveDiffs: Bool {
-        !store.isVerificationMode && !store.activeTurnDiffs.isEmpty
+    private var allLiveDiffs: [FilePatchDiff] {
+        guard !isVerify else { return [] }
+        return store.effectiveLiveTurnDiffs
+    }
+
+    private var availableLiveTurns: [Int] {
+        Array(Set(allLiveDiffs.map(\.turnNumber))).sorted()
+    }
+
+    private var displayedLiveDiffs: [FilePatchDiff] {
+        guard !isVerify else { return [] }
+        if selectedLiveTurn > 0 && availableLiveTurns.count > 1 {
+            let filtered = allLiveDiffs.filter { $0.turnNumber == selectedLiveTurn }
+            if !filtered.isEmpty { return filtered }
+        }
+        return allLiveDiffs
     }
 
     private var activeLiveDiff: FilePatchDiff? {
-        guard usesLiveDiffs else { return nil }
-        return store.activeTurnDiffs[min(max(0, currentFileIndex), store.activeTurnDiffs.count - 1)]
+        guard !isVerify, !displayedLiveDiffs.isEmpty else { return nil }
+        let idx = min(max(0, currentFileIndex), displayedLiveDiffs.count - 1)
+        return displayedLiveDiffs[idx]
     }
 
-    private var activeFile: DiffFilePageSpec {
+    private var activeFile: DiffFilePageSpec? {
         if let live = activeLiveDiff {
             return DiffFilePageSpec(filePath: live.filePath, additions: live.additions, deletions: live.deletions)
         }
-        return files[currentFileIndex % files.count]
+        guard isVerify else { return nil }
+        return verificationFiles[currentFileIndex % verificationFiles.count]
+    }
+
+    private var headerSubtitle: String {
+        if isVerify {
+            return "Add rate limiter to /transfers"
+        }
+        let title = store.activeSummary?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? lang.t("Changed files", "变更文件") : title
+    }
+
+    private var hasAnyDiffsToActOn: Bool {
+        isVerify || !displayedLiveDiffs.isEmpty
+    }
+
+    private var shouldShowHunkHeaderBar: Bool {
+        if isVerify { return true }
+        guard let live = activeLiveDiff else { return false }
+        return !live.hunkHeader.isEmpty || store.isCapabilitySupportedOnActiveHost(.turnDiff)
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             topNavigationBar
 
-            if !store.isVerificationMode {
+            if showCompareModeBar {
                 liveCompareModeAndGitBar
                     .padding(.horizontal, 14)
                     .padding(.top, 4)
             }
 
-            // Turn Selector Strip (`Turn 1`, `Turn 2`, `Turn 3 · latest`, `All`)
-            turnSelectorStrip
-                .padding(.horizontal, 14)
-                .padding(.top, 4)
+            if isVerify {
+                turnSelectorStrip
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+            } else if availableLiveTurns.count > 1 {
+                liveTurnSelectorStrip
+                    .padding(.horizontal, 14)
+                    .padding(.top, 4)
+            }
 
-            // File Pager Card (`< middleware/ratelimit.go (File 1 of 4 · +96 -4) >`)
-            filePagerCard
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
-                .padding(.bottom, 8)
+            if activeFile != nil {
+                filePagerCard
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .padding(.bottom, 8)
+            }
 
-            // Hunk Header Bar
-            hunkHeaderBar
+            if shouldShowHunkHeaderBar {
+                hunkHeaderBar
+            }
 
-            // Diff Lines + Inline Comment Composer
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let liveDiff = activeLiveDiff {
-                        ForEach(liveDiff.lines) { line in
-                            liveDiffLineRow(line, filePath: liveDiff.filePath)
-                        }
-                        liveGitCommitCard
-                            .padding(14)
-                    } else {
-                        ForEach(upperRows) { row in
-                            diffStaticRowView(row)
-                        }
+            if isVerify {
+                verificationDiffBody
+            } else if let liveDiff = activeLiveDiff {
+                liveDiffBody(liveDiff)
+            } else if store.isLoadingTurnDiffs {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                    Text(lang.t("Loading file changes…", "正在加载文件变更…"))
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                liveEmptyDiffState
+            }
 
-                        // Interactive Selected Line 29 (`diff-line-29`)
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                isLine29CommentOpen.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text("29")
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                    .frame(width: 24, alignment: .trailing)
+            if hasAnyDiffsToActOn {
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
 
-                                Text("+")
-                                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.statusDone)
-                                    .frame(width: 12)
+                bottomReviewActionBar
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+            }
+        }
+        .background(AntigravityTheme.canvasObsidian)
+        .onAppear {
+            if !isVerify {
+                store.hydrateLiveTurnDiffsFromStepsIfEmpty()
+            }
+            syncFileIndexFromStore()
+        }
+        .onChange(of: store.selectedDiffFileIndex) { _, _ in
+            syncFileIndexFromStore()
+        }
+        .onChange(of: store.activeTurnDiffs.count) { _, _ in
+            syncFileIndexFromStore()
+        }
+        .task {
+            if !isVerify {
+                store.hydrateLiveTurnDiffsFromStepsIfEmpty()
+                syncFileIndexFromStore()
+                await store.loadLiveArtifactsAndDiffs()
+                syncFileIndexFromStore()
+            }
+        }
+    }
 
-                                Text("    now := time.Now()")
-                                    .font(.system(size: 12.5, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(1)
+    private func syncFileIndexFromStore() {
+        guard !isVerify else { return }
+        let list = displayedLiveDiffs
+        guard !list.isEmpty else {
+            currentFileIndex = 0
+            return
+        }
+        if let pendingPath = store.pendingSelectedDiffFilePath,
+           let matched = list.firstIndex(where: { FilePatchDiff.matchesFilePath($0.filePath, pendingPath) }) {
+            currentFileIndex = matched
+            store.selectedDiffFileIndex = matched
+            store.pendingSelectedDiffFilePath = nil
+            return
+        }
+        let clamped = min(max(0, store.selectedDiffFileIndex), list.count - 1)
+        currentFileIndex = clamped
+    }
 
+    private func selectFileIndex(_ newIndex: Int) {
+        currentFileIndex = newIndex
+        selectedLiveCommentLineNumber = nil
+        if !isVerify, let live = activeLiveDiff,
+           let storeIdx = store.activeTurnDiffs.firstIndex(where: { $0.filePath == live.filePath }) {
+            store.selectedDiffFileIndex = storeIdx
+        } else {
+            store.selectedDiffFileIndex = newIndex
+        }
+    }
+
+    private var verificationDiffBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(upperRows) { row in
+                    diffStaticRowView(row)
+                }
+
+                // Interactive Selected Line 29 (`diff-line-29`)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        isLine29CommentOpen.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("29")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            .frame(width: 24, alignment: .trailing)
+
+                        Text("+")
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.statusDone)
+                            .frame(width: 12)
+
+                        Text("    now := time.Now()")
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(1)
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                    .background(AntigravityTheme.surfaceSelectionTint)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("diff-line-29")
+
+                // Inline `Comment on line 29` Composer Card (`line-comment-composer`)
+                if isLine29CommentOpen {
+                    inlineLine29ComposerCard
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+
+                ForEach(lowerRows) { row in
+                    diffStaticRowView(row)
+                }
+            }
+        }
+    }
+
+    private func liveDiffBody(_ liveDiff: FilePatchDiff) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if liveDiff.lines.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "doc.badge.gearshape")
+                            .font(.system(size: 24))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                        Text(
+                            lang.t(
+                                "Patch lines were not returned by this host for \(liveDiff.filePath).",
+                                "当前主机未返回 \(liveDiff.filePath) 的逐行变更内容。"
+                            )
+                        )
+                        .font(.system(size: 13))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                    .padding(.horizontal, 20)
+                } else {
+                    ForEach(liveDiff.lines) { line in
+                        if line.kind == .hunkHeader {
+                            HStack {
+                                Text(line.text)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
                                 Spacer()
                             }
                             .padding(.horizontal, 12)
-                            .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                            .background(AntigravityTheme.surfaceSelectionTint)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("diff-line-29")
+                            .padding(.vertical, 6)
+                            .background(AntigravityTheme.surfaceCodeBlock)
+                        } else {
+                            let lineNum = line.displayLineNumber
+                            let isSelected = lineNum != nil && lineNum == selectedLiveCommentLineNumber
+                            liveDiffLineRow(line, filePath: liveDiff.filePath, isSelected: isSelected)
 
-                        // Inline `Comment on line 29` Composer Card (`line-comment-composer`)
-                        if isLine29CommentOpen {
-                            inlineLine29ComposerCard
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                        }
-
-                        ForEach(lowerRows) { row in
-                            diffStaticRowView(row)
+                            if isSelected, let targetLine = lineNum {
+                                liveInlineCommentComposerCard(filePath: liveDiff.filePath, lineNumber: targetLine)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                            }
                         }
                     }
                 }
-            }
 
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
-
-            // Bottom Review Footer (`Viewed` + `Revert file` + `Accept file`)
-            bottomReviewActionBar
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-        }
-        .background(AntigravityTheme.canvasObsidian)
-        .task {
-            if !store.isVerificationMode {
-                await store.loadLiveArtifactsAndDiffs()
+                if store.isCapabilitySupportedOnActiveHost(.gitVcs) {
+                    liveGitCommitCard
+                        .padding(14)
+                }
             }
         }
+    }
+
+    private var liveEmptyDiffState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.system(size: 30))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+            Text(lang.t("No file changes to review", "暂无可审查的文件变更"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(AntigravityTheme.inkReading)
+            Text(
+                lang.t(
+                    "Code edits made during this conversation will appear here.",
+                    "当前对话中的代码更改会显示在这里。"
+                )
+            )
+            .font(.system(size: 13))
+            .foregroundStyle(AntigravityTheme.inkSecondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("diff-empty-state")
     }
 
     private var liveCompareModeAndGitBar: some View {
@@ -219,8 +395,7 @@ public struct TurnDiffReviewViewController: View {
                     .accessibilityIdentifier("diff-compare-\(mode.rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))")
                 }
 
-                if let live = activeLiveDiff {
-                    let gitSupported = store.isCapabilitySupportedOnActiveHost(.gitVcs)
+                if let live = activeLiveDiff, store.isCapabilitySupportedOnActiveHost(.gitVcs) {
                     Button {
                         store.toggleStageDiffFile(at: currentFileIndex)
                     } label: {
@@ -229,13 +404,12 @@ public struct TurnDiffReviewViewController: View {
                             systemImage: live.isStaged ? "minus.circle" : "plus.circle"
                         )
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(gitSupported ? (live.isStaged ? AntigravityTheme.statusDone : AntigravityTheme.inkReading) : AntigravityTheme.inkMuted)
+                            .foregroundStyle(live.isStaged ? AntigravityTheme.statusDone : AntigravityTheme.inkReading)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(AntigravityTheme.surfacePill, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!gitSupported)
                     .accessibilityIdentifier("btn-git-stage-toggle")
 
                     Button {
@@ -243,51 +417,156 @@ public struct TurnDiffReviewViewController: View {
                     } label: {
                         Label(lang.t("Discard", "放弃更改"), systemImage: "arrow.uturn.backward")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(gitSupported ? AntigravityTheme.statusError : AntigravityTheme.inkMuted)
+                            .foregroundStyle(AntigravityTheme.statusError)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background((gitSupported ? AntigravityTheme.statusError : AntigravityTheme.inkMuted).opacity(0.14), in: Capsule())
+                            .background(AntigravityTheme.statusError.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!gitSupported)
                     .accessibilityIdentifier("btn-git-discard-file")
                 }
             }
         }
     }
 
-    private func liveDiffLineRow(_ line: DiffLine, filePath: String) -> some View {
+    private func liveDiffLineRow(_ line: DiffLine, filePath: String, isSelected: Bool) -> some View {
         let isAdd = line.kind == .addition
         let isDel = line.kind == .deletion
         let lineNum = line.displayLineNumber.map(String.init) ?? ""
-        return HStack(spacing: 8) {
-            Text(lineNum)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(isDel ? AntigravityTheme.statusError : (isAdd ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary))
-                .frame(width: 28, alignment: .trailing)
-            Text(isAdd ? "+" : (isDel ? "-" : " "))
-                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .foregroundStyle(isAdd ? AntigravityTheme.statusDone : (isDel ? AntigravityTheme.statusError : .clear))
-                .frame(width: 12)
-            Text(line.text)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(AntigravityTheme.inkReading)
-                .lineLimit(1)
-            Spacer(minLength: 4)
+        return Button {
             if let num = line.displayLineNumber {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    if selectedLiveCommentLineNumber == num {
+                        selectedLiveCommentLineNumber = nil
+                    } else {
+                        selectedLiveCommentLineNumber = num
+                        liveCommentDraft = ""
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text(lineNum)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(
+                        isSelected
+                            ? AntigravityTheme.accentPeriwinkle
+                            : (isDel ? AntigravityTheme.statusError : (isAdd ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary))
+                    )
+                    .frame(width: 28, alignment: .trailing)
+                Text(isAdd ? "+" : (isDel ? "-" : " "))
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isAdd ? AntigravityTheme.statusDone : (isDel ? AntigravityTheme.statusError : .clear))
+                    .frame(width: 12)
+                Text(line.text.isEmpty ? " " : line.text)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if let num = line.displayLineNumber {
+                    Button {
+                        store.quoteDiffLinesToComposer(filePath: filePath, startLine: num, endLine: num, snippet: line.text)
+                    } label: {
+                        Image(systemName: "text.quote")
+                            .font(.system(size: 11))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: isSelected ? 34 : 24)
+            .background(
+                isSelected
+                    ? AntigravityTheme.surfaceSelectionTint
+                    : (isAdd ? AntigravityTheme.surfaceDiffAdd : (isDel ? AntigravityTheme.surfaceDiffRemove : Color.clear))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func liveInlineCommentComposerCard(filePath: String, lineNumber: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(lang.t("Comment on line \(lineNumber)", "评论第 \(lineNumber) 行"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                Spacer()
                 Button {
-                    store.quoteDiffLinesToComposer(filePath: filePath, startLine: num, endLine: num, snippet: line.text)
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        selectedLiveCommentLineNumber = nil
+                    }
                 } label: {
-                    Image(systemName: "text.quote")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
                 }
                 .buttonStyle(.plain)
             }
+
+            TextField(
+                lang.t("Write line review comment...", "输入行级审查评论…"),
+                text: $liveCommentDraft,
+                axis: .vertical
+            )
+            .lineLimit(1...4)
+            .font(.system(size: 14.5))
+            .foregroundStyle(AntigravityTheme.inkReading)
+
+            HStack(spacing: 10) {
+                Spacer()
+
+                Button {
+                    let text = liveCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return }
+                    store.addDiffComment(filePath: filePath, lineNumber: lineNumber, text: text)
+                    liveCommentDraft = ""
+                    selectedLiveCommentLineNumber = nil
+                } label: {
+                    Text(lang.t("Add to review", "加入审查"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                        .background(AntigravityTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(liveCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    let text = liveCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return }
+                    store.addDiffComment(filePath: filePath, lineNumber: lineNumber, text: text)
+                    store.composerDraftText = "\(filePath):\(lineNumber) — \(text)"
+                    store.sendCurrentDraft()
+                    liveCommentDraft = ""
+                    selectedLiveCommentLineNumber = nil
+                    store.currentRoute = .chatAndComposer
+                } label: {
+                    Text(lang.t("Send to agent", "发送给代理"))
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                        .background(AntigravityTheme.accentPeriwinkle)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(liveCommentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 24)
-        .background(isAdd ? AntigravityTheme.surfaceDiffAdd : (isDel ? AntigravityTheme.surfaceDiffRemove : Color.clear))
+        .padding(12)
+        .background(AntigravityTheme.surfaceCard)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("line-comment-composer")
     }
 
     private var liveGitCommitCard: some View {
@@ -303,11 +582,6 @@ public struct TurnDiffReviewViewController: View {
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AntigravityTheme.statusDone)
                 }
-            }
-            if !gitSupported {
-                Text(store.activeHostCapabilities.userFacingUnsupportedMessage(for: .gitVcs))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(AntigravityTheme.statusWaiting)
             }
             TextField(lang.t("Commit message...", "输入提交说明…"), text: $store.gitCommitDraft.message)
                 .font(.system(size: 14))
@@ -377,44 +651,54 @@ public struct TurnDiffReviewViewController: View {
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(AntigravityTheme.inkReading)
                     .lineLimit(1)
-                Text("Add rate limiter to /transfers")
+                Text(headerSubtitle)
                     .font(.system(size: 12))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
             Spacer(minLength: 4)
 
-            Button {
-                for f in files {
-                    store.acceptPatchFile(f.filePath)
+            if hasAnyDiffsToActOn {
+                Button {
+                    if isVerify {
+                        for f in verificationFiles {
+                            store.acceptPatchFile(f.filePath)
+                        }
+                        store.currentRoute = .chatAndComposer
+                    } else {
+                        store.acceptAllTurnDiffs()
+                    }
+                } label: {
+                    Text(lang.t("Accept all", "全部接受"))
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                        .background(AntigravityTheme.surfacePill)
+                        .overlay(
+                            Capsule()
+                                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+                        )
+                        .clipShape(Capsule())
                 }
-                store.currentRoute = .chatAndComposer
-            } label: {
-                Text(lang.t("Accept all", "全部接受"))
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                    .background(AntigravityTheme.surfacePill)
-                    .overlay(
-                        Capsule()
-                            .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-accept-all-diffs")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-accept-all-diffs")
 
             Button {
-                isLine29CommentOpen.toggle()
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    showCompareModeBar.toggle()
+                }
             } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkLabel)
+                    .foregroundStyle(showCompareModeBar ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkLabel)
                     .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("btn-toggle-compare-mode")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
@@ -455,21 +739,76 @@ public struct TurnDiffReviewViewController: View {
         }
     }
 
+    private var liveTurnSelectorStrip: some View {
+        let latestTurn = availableLiveTurns.last ?? 1
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(availableLiveTurns, id: \.self) { turn in
+                    let isSelected = selectedLiveTurn == turn
+                    let label = turn == latestTurn
+                        ? lang.t("Turn \(turn) · latest", "第 \(turn) 轮 · 最新")
+                        : lang.t("Turn \(turn)", "第 \(turn) 轮")
+                    Button {
+                        selectedLiveTurn = turn
+                        currentFileIndex = 0
+                        selectedLiveCommentLineNumber = nil
+                    } label: {
+                        Text(label)
+                            .font(.system(size: 12.5, weight: isSelected ? .bold : .medium))
+                            .foregroundStyle(
+                                isSelected
+                                    ? AntigravityTheme.pillActiveForeground
+                                    : AntigravityTheme.inkSecondary
+                            )
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(isSelected ? AntigravityTheme.pillActiveBackground : AntigravityTheme.surfacePill)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                let isAllSelected = selectedLiveTurn == 0
+                Button {
+                    selectedLiveTurn = 0
+                    currentFileIndex = 0
+                    selectedLiveCommentLineNumber = nil
+                } label: {
+                    Text(lang.t("All", "全部"))
+                        .font(.system(size: 12.5, weight: isAllSelected ? .bold : .medium))
+                        .foregroundStyle(
+                            isAllSelected
+                                ? AntigravityTheme.pillActiveForeground
+                                : AntigravityTheme.inkSecondary
+                        )
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .background(isAllSelected ? AntigravityTheme.pillActiveBackground : AntigravityTheme.surfacePill)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     // MARK: - 3. File Pager Card
 
     private var filePagerCard: some View {
-        let totalCount = max(1, usesLiveDiffs ? store.activeTurnDiffs.count : files.count)
+        let totalCount = max(1, isVerify ? verificationFiles.count : displayedLiveDiffs.count)
         let displayIndex = min(currentFileIndex + 1, totalCount)
+        let canPage = totalCount > 1
+        let file = activeFile ?? DiffFilePageSpec(filePath: "", additions: 0, deletions: 0)
         return HStack {
             Button {
-                currentFileIndex = (currentFileIndex - 1 + totalCount) % totalCount
+                selectFileIndex((currentFileIndex - 1 + totalCount) % totalCount)
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .foregroundStyle(canPage ? AntigravityTheme.inkSecondary : AntigravityTheme.inkMuted.opacity(0.35))
                     .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
             }
             .buttonStyle(.plain)
+            .disabled(!canPage)
 
             Spacer()
 
@@ -483,18 +822,19 @@ public struct TurnDiffReviewViewController: View {
                             .padding(.vertical, 1)
                             .background(AntigravityTheme.surfacePill, in: RoundedRectangle(cornerRadius: 4))
                     }
-                    Text(activeFile.filePath)
+                    Text(file.filePath)
                         .font(.system(size: 14, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
 
                 HStack(spacing: 4) {
                     Text(lang.t("File \(displayIndex) of \(totalCount) ·", "第 \(displayIndex)/\(totalCount) 个文件 ·"))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
-                    Text("+\(activeFile.additions)")
+                    Text("+\(file.additions)")
                         .foregroundStyle(AntigravityTheme.statusDone)
-                    Text("-\(activeFile.deletions)")
+                    Text("-\(file.deletions)")
                         .foregroundStyle(AntigravityTheme.statusError)
                 }
                 .font(.system(size: 12))
@@ -503,14 +843,15 @@ public struct TurnDiffReviewViewController: View {
             Spacer()
 
             Button {
-                currentFileIndex = (currentFileIndex + 1) % totalCount
+                selectFileIndex((currentFileIndex + 1) % totalCount)
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .foregroundStyle(canPage ? AntigravityTheme.inkSecondary : AntigravityTheme.inkMuted.opacity(0.35))
                     .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
             }
             .buttonStyle(.plain)
+            .disabled(!canPage)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 4)
@@ -527,33 +868,41 @@ public struct TurnDiffReviewViewController: View {
     // MARK: - 4. Hunk Header Bar
 
     private var hunkHeaderBar: some View {
-        let headerText = activeLiveDiff?.hunkHeader ?? "@@ -18,9 +18,27 @@ Allow"
+        let headerText = isVerify ? "@@ -18,9 +18,27 @@ Allow" : (activeLiveDiff?.hunkHeader ?? "")
+        let canRevertHunk = isVerify || store.isCapabilitySupportedOnActiveHost(.turnDiff)
         return HStack {
             Text(headerText)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(AntigravityTheme.inkSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
             Spacer()
 
-            Button {
-                if usesLiveDiffs {
-                    store.selectedDiffFileIndex = currentFileIndex
-                    store.revertCurrentDiffHunk()
-                } else {
-                    store.composerDraftText = "Revert hunk \(headerText) in \(activeFile.filePath)"
+            if canRevertHunk {
+                Button {
+                    if !isVerify, let live = activeLiveDiff {
+                        if let idx = store.activeTurnDiffs.firstIndex(where: { $0.filePath == live.filePath }) {
+                            store.selectedDiffFileIndex = idx
+                        }
+                        store.revertCurrentDiffHunk()
+                    } else if let file = activeFile {
+                        store.composerDraftText = "Revert hunk \(headerText) in \(file.filePath)"
+                    }
+                } label: {
+                    Text(lang.t("Revert hunk", "还原此块"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
                 }
-            } label: {
-                Text(lang.t("Revert hunk", "还原此块"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-revert-hunk")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-revert-hunk")
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)
+        .frame(minHeight: 36)
         .background(AntigravityTheme.surfaceCodeBlock)
         .overlay(alignment: .top) {
             Divider().overlay(AntigravityTheme.subtleDivider)
@@ -563,7 +912,7 @@ public struct TurnDiffReviewViewController: View {
         }
     }
 
-    // MARK: - 5. Diff Lines & Word-Level Emphasis
+    // MARK: - 5. Verification Static Diff Rows & Word-Level Emphasis
 
     private func diffStaticRowView(_ row: DiffCodeRowSpec) -> some View {
         HStack(spacing: 8) {
@@ -622,10 +971,11 @@ public struct TurnDiffReviewViewController: View {
         )
     }
 
-    // MARK: - 6. Inline `Comment on line 29` Composer Card
+    // MARK: - 6. Verification Inline `Comment on line 29` Composer Card
 
     private var inlineLine29ComposerCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let targetPath = activeFile?.filePath ?? "middleware/ratelimit.go"
+        return VStack(alignment: .leading, spacing: 10) {
             Text(lang.t("Comment on line 29", "评论第 29 行"))
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(AntigravityTheme.inkSecondary)
@@ -644,7 +994,7 @@ public struct TurnDiffReviewViewController: View {
 
                 Button {
                     store.addDiffComment(
-                        filePath: activeFile.filePath,
+                        filePath: targetPath,
                         lineNumber: 29,
                         text: line29CommentText
                     )
@@ -663,11 +1013,11 @@ public struct TurnDiffReviewViewController: View {
 
                 Button {
                     store.addDiffComment(
-                        filePath: activeFile.filePath,
+                        filePath: targetPath,
                         lineNumber: 29,
                         text: line29CommentText
                     )
-                    store.composerDraftText = "\(activeFile.filePath):29 — \(line29CommentText)"
+                    store.composerDraftText = "\(targetPath):29 — \(line29CommentText)"
                     store.sendCurrentDraft()
                     store.currentRoute = .chatAndComposer
                 } label: {
@@ -697,25 +1047,32 @@ public struct TurnDiffReviewViewController: View {
     // MARK: - 7. Bottom Review Action Bar
 
     private var bottomReviewActionBar: some View {
-        HStack(spacing: 10) {
+        let viewed = isVerify ? isFileViewed : (activeLiveDiff?.isReviewed ?? false)
+        return HStack(spacing: 10) {
             Button {
-                isFileViewed.toggle()
+                if isVerify {
+                    isFileViewed.toggle()
+                } else if let live = activeLiveDiff,
+                          let idx = store.activeTurnDiffs.firstIndex(where: { $0.filePath == live.filePath }) {
+                    store.selectedDiffFileIndex = idx
+                    store.toggleDiffFileViewed()
+                }
             } label: {
                 HStack(spacing: 8) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(isFileViewed ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfaceInput)
+                            .fill(viewed ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfaceInput)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                                     .stroke(
-                                        isFileViewed
+                                        viewed
                                             ? AntigravityTheme.accentPeriwinkle
                                             : AntigravityTheme.inkSecondary.opacity(0.55),
                                         lineWidth: 1.2
                                     )
                             )
                             .frame(width: 20, height: 20)
-                        if isFileViewed {
+                        if viewed {
                             Image(systemName: "checkmark")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
@@ -734,9 +1091,16 @@ public struct TurnDiffReviewViewController: View {
             Spacer()
 
             Button {
-                store.composerDraftText = "Please revert \(activeFile.filePath)."
-                store.sendCurrentDraft()
-                store.currentRoute = .chatAndComposer
+                if isVerify, let file = activeFile {
+                    store.composerDraftText = "Please revert \(file.filePath)."
+                    store.sendCurrentDraft()
+                    store.currentRoute = .chatAndComposer
+                } else if let live = activeLiveDiff {
+                    if let idx = store.activeTurnDiffs.firstIndex(where: { $0.filePath == live.filePath }) {
+                        store.selectedDiffFileIndex = idx
+                        store.revertCurrentDiffFile()
+                    }
+                }
             } label: {
                 Text(lang.t("Revert file", "还原文件"))
                     .font(.system(size: 15, weight: .bold))
@@ -754,8 +1118,13 @@ public struct TurnDiffReviewViewController: View {
             .accessibilityIdentifier("btn-revert-file")
 
             Button {
-                store.acceptPatchFile(activeFile.filePath)
-                isFileViewed = true
+                if isVerify, let file = activeFile {
+                    store.acceptPatchFile(file.filePath)
+                    isFileViewed = true
+                } else if let live = activeLiveDiff {
+                    store.acceptPatchFile(live.filePath)
+                    syncFileIndexFromStore()
+                }
             } label: {
                 Text(lang.t("Accept file", "接受文件"))
                     .font(.system(size: 15, weight: .bold))
