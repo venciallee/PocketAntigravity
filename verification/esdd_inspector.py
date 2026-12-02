@@ -227,8 +227,10 @@ def inspect_esdd_spec_and_swift_contracts(repo_root: Path, run_compat_guardrails
         errors.append('project.yml missing explicit App Store 5.2.2 PRODUCT_NAME: AGPocket / CFBundleName: "AGPocket"')
     if "dev.antigravity" in project_yml:
         errors.append("project.yml must not use third-party reverse domain dev.antigravity in Bundle IDs")
-    if re.search(r"^\s*-\s*antigravity\s*$", project_yml, flags=re.MULTILINE):
-        errors.append("project.yml CFBundleURLSchemes must not squat bare 'antigravity' scheme (use 'agpocket')")
+    if re.search(r"^\s*-\s*(?:antigravity|agpocket)\s*$", project_yml, flags=re.MULTILINE):
+        errors.append("project.yml CFBundleURLSchemes must not use bare 'antigravity' or legacy 'agpocket' scheme (use 'pocketagy')")
+    if not re.search(r"^\s*-\s*pocketagy\s*$", project_yml, flags=re.MULTILINE):
+        errors.append("project.yml CFBundleURLSchemes missing required 'pocketagy' deep-link scheme")
     if "NSHumanReadableCopyright" not in project_yml or "Google LLC" not in project_yml:
         errors.append("project.yml missing NSHumanReadableCopyright nominative trademark disclaimer")
     if not notice_file.exists() or "Google LLC" not in notice_file.read_text(encoding="utf-8", errors="ignore"):
@@ -243,7 +245,7 @@ def inspect_esdd_spec_and_swift_contracts(repo_root: Path, run_compat_guardrails
         and "dev.antigravity" not in project_yml
     ):
         checks.append(
-            "Original Pocket AGY AppIcon.appiconset (1024x1024 opaque RGB), AGPocket target/bundle ID/agpocket:// scheme & App Store 5.2.2 trademark compliance verified"
+            "Original Pocket AGY AppIcon.appiconset (1024x1024 opaque RGB), com.thousandtimes.pocketagy bundle ID/pocketagy:// scheme & App Store 5.2.2 trademark compliance verified"
         )
 
     # 7. Zero Hardcoded Google API Key Secret Hygiene
