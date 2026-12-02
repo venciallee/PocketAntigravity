@@ -2332,6 +2332,80 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Queued · Retrying…", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-user-queued-send-now").assertIsDisplayed()
     }
+
+    @Test
+    fun atc45_field133BrowserActionAndLegacyCachedCorruptedMcpStepRenderCleanly() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 24ms",
+        )
+        coordinator.isVerificationMode = false
+
+        val cid = "field133-sanitization-e2e"
+        val rawCorruptedWireToolName = "\n\u0019\n\u000Bexecute_url\u0012\ngithub.com*\u000Bexecute_url2\ngithub.com"
+        val steps = listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 0,
+                type = CortexStepType.MCP_TOOL_CALL,
+                status = CortexStepStatus.DONE,
+                mcpToolCall = dev.antigravity.shared.model.McpToolCallPayload(
+                    serverName = "mcp",
+                    toolName = rawCorruptedWireToolName,
+                    argumentsPreview = "{}",
+                ),
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 1,
+                type = CortexStepType.MCP_TOOL_CALL,
+                status = CortexStepStatus.DONE,
+                mcpToolCall = dev.antigravity.shared.model.McpToolCallPayload(
+                    serverName = "github",
+                    toolName = "list_pull_requests",
+                    pluginName = "GitHub",
+                    argumentsPreview = "{}",
+                ),
+            ),
+        )
+        coordinator.chatStore.seedCachedSteps(cid, steps)
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Corrupted legacy cached MCP step self-heals into clean BrowserActivityStepCard
+        composeRule.onNodeWithTag("card-browser-step-0").assertIsDisplayed()
+        composeRule.onNodeWithText("execute_url · github.com", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("github.com*execute_url2", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
+        // Genuine MCP tool step renders cleanly with plugin badge and hides meaningless `{}` args
+        composeRule.onNodeWithText("github · list_pull_requests", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("GitHub", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("{}", useUnmergedTree = true).assertDoesNotExist()
+    }
 }
 
 

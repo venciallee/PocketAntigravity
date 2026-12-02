@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
@@ -1374,6 +1375,7 @@ fun CascadeChatScreen(
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
                     hiddenPrefixCount > 0,
+                    isCascadeStreaming,
                 ) {
                     var h = (lastActiveStep?.stepIndex ?: -1) * 31
                     h = h * 31 + (lastActiveStep?.plannerResponse?.response?.length ?: 0)
@@ -1382,6 +1384,7 @@ fun CascadeChatScreen(
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
+                    h = h * 31 + if (isCascadeStreaming) 1 else 0
                     h
                 }
 
@@ -1393,6 +1396,33 @@ fun CascadeChatScreen(
                                 isAutoScrollPinnedToBottom = true
                             } else if (scrolling) {
                                 isAutoScrollPinnedToBottom = false
+                            }
+                        }
+                }
+
+                LaunchedEffect(activeCascadeId, listState) {
+                    var previousViewportHeight = 0
+                    snapshotFlow { listState.layoutInfo.viewportSize.height }
+                        .distinctUntilChanged()
+                        .collect { currentHeight ->
+                            val shrank = previousViewportHeight > 0 && currentHeight in 1 until previousViewportHeight
+                            previousViewportHeight = currentHeight
+                            if (shrank &&
+                                !coordinator.isVerificationMode &&
+                                hasSettledInitialScroll &&
+                                isAutoScrollPinnedToBottom &&
+                                !listState.isScrollInProgress &&
+                                renderedItems.isNotEmpty()
+                            ) {
+                                val hasSentinel = hiddenPrefixCount > 0
+                                val lastIdx = renderedItems.lastIndex + if (hasSentinel) 1 else 0
+                                listState.scrollToItem(lastIdx)
+                                val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                                    listState.layoutInfo,
+                                )
+                                if (remainingPx in 1 until Int.MAX_VALUE) {
+                                    listState.scrollBy(remainingPx.toFloat())
+                                }
                             }
                         }
                 }
@@ -1735,6 +1765,11 @@ private fun CascadeStepItemView(
         // 5. Task Boundary 7-Segment Progress Card
         step.type == CortexStepType.TASK_BOUNDARY && step.taskBoundary != null -> {
             TaskBoundaryProgressCard(taskBoundary = requireNotNull(step.taskBoundary))
+        }
+
+        // 5b. Browser Subagent / URL Fetch Compact Activity Card
+        step.type == CortexStepType.BROWSER_SUBAGENT || step.type == CortexStepType.READ_URL_CONTENT -> {
+            BrowserActivityStepCard(step = step)
         }
 
         // 6. Planner Response (Collapsible Thinking + Markdown Prose + Plan Artifact Card + Live PR Pills)
@@ -2966,8 +3001,51 @@ private fun SwarmStepCard(
 }
 
 @Composable
+private fun BrowserActivityStepCard(step: CascadeStep) {
+    val colors = LocalAntigravityColors.current
+    val fallbackLabel = if (step.type == CortexStepType.BROWSER_SUBAGENT) {
+        tr("Browser subagent activity", "浏览器子代理活动")
+    } else {
+        tr("Read web page", "读取网页")
+    }
+    val summaryText = step.plannerResponse?.response?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackLabel
+
+    AntigravitySurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("card-browser-step-${step.stepIndex}"),
+        cornerRadius = 12.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Language,
+                contentDescription = null,
+                tint = colors.accentPeriwinkle,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = if (step.type == CortexStepType.READ_URL_CONTENT) FontFamily.Monospace else FontFamily.Default,
+                ),
+                color = colors.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun McpToolStepCard(mcp: McpToolCallPayload) {
     val colors = LocalAntigravityColors.current
+    val trimmedArgs = mcp.argumentsPreview.trim()
     AntigravitySurfaceCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 16.dp,
@@ -2989,6 +3067,29 @@ private fun McpToolStepCard(mcp: McpToolCallPayload) {
                 style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
                 color = colors.inkReading,
                 modifier = Modifier.weight(1f),
+            )
+            if (!mcp.pluginName.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.accentPeriwinkle.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = mcp.pluginName.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.accentPeriwinkle,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        if (trimmedArgs.isNotEmpty() && trimmedArgs != "{}") {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = trimmedArgs,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = colors.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (!mcp.resultPreview.isNullOrBlank()) {
