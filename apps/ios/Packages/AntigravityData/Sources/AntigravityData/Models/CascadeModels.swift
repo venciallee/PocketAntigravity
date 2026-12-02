@@ -754,6 +754,153 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Self-heals legacy disk-cached steps that were mis-decoded before field 133 / binary string
+    /// validation hardened `ProtobufStepCodec` (where an upstream nested protobuf submessage such as
+    /// `execute_url` / `github.com` was dumped as raw UTF-8 wire bytes into `mcpToolCall.toolName`).
+    public func sanitizingLegacyCorruptedMcpStep() -> CascadeStep {
+        guard let mcp = mcpToolCall else { return self }
+        let corrupted = Self.hasBinaryWireControlChars(mcp.toolName) || Self.hasBinaryWireControlChars(mcp.serverName)
+        guard corrupted else { return self }
+        let tokens = Self.extractCleanTokensFromCorruptedWireText(toolName: mcp.toolName, serverName: mcp.serverName)
+        var healed = self
+        healed.mcpToolCall = nil
+        if let browserIdx = tokens.firstIndex(where: { Self.isBrowserActionToken($0) }) {
+            let action = tokens[browserIdx]
+            let target = tokens.dropFirst(browserIdx + 1).first(where: { !Self.isBrowserActionToken($0) })
+            let summary = String([action, target].compactMap { $0 }.joined(separator: " · ").prefix(240))
+            healed.type = .browserSubagent
+            if healed.plannerResponse == nil {
+                healed.plannerResponse = PlannerResponsePayload(response: summary)
+            }
+            healed.rawTypeName = nil
+            healed.fallbackSummary = nil
+            return healed
+        }
+        let fallbackJoined = String(tokens.prefix(3).joined(separator: " · ").prefix(240))
+        if healed.type == .mcpToolCall {
+            healed.type = .unspecified
+        }
+        if healed.rawTypeName == nil {
+            healed.rawTypeName = "STEP_TYPE_133"
+        }
+        if healed.fallbackSummary == nil && !fallbackJoined.isEmpty {
+            healed.fallbackSummary = fallbackJoined
+        }
+        return healed
+    }
+
+    private static func hasBinaryWireControlChars(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v < 0x20 || v == 0x7F || v == 0xFFFD { return true }
+        }
+        return false
+    }
+
+    private static func isBrowserActionToken(_ token: String) -> Bool {
+        let lower = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return lower == "execute_url"
+            || lower == "open_browser_url"
+            || lower == "browser_action"
+            || lower == "execute_browser_javascript"
+            || lower == "capture_browser_screenshot"
+            || lower == "click_browser_pixel"
+            || lower == "open_browser_setup"
+            || lower == "confirm_browser_setup"
+            || lower == "download_url"
+            || lower == "browser_upload"
+            || lower == "read_url_content"
+            || lower == "fetch_url"
+            || lower == "navigate"
+            || lower.hasPrefix("browser_")
+    }
+
+    private static func extractProtoReadableStrings(_ data: Data, depth: Int = 3) -> [String] {
+        guard !data.isEmpty, data.count <= 65_536 else { return [] }
+        var offset = 0
+        var found: [(Int, String)] = []
+        func readVarint() -> UInt64? {
+            var result: UInt64 = 0
+            var shift: UInt64 = 0
+            while offset < data.count {
+                let byte = data[data.startIndex + offset]
+                offset += 1
+                result |= UInt64(byte & 0x7F) << shift
+                if (byte & 0x80) == 0 { return result }
+                shift += 7
+                if shift >= 64 { return nil }
+            }
+            return nil
+        }
+        while offset < data.count {
+            guard let tag = readVarint() else { return [] }
+            let fieldNumber = Int(tag >> 3)
+            let wireType = Int(tag & 0x07)
+            guard fieldNumber > 0 && fieldNumber <= 536_870_911 else { return [] }
+            switch wireType {
+            case 0:
+                guard readVarint() != nil else { return [] }
+            case 1:
+                guard offset + 8 <= data.count else { return [] }
+                offset += 8
+            case 2:
+                guard let lenRaw = readVarint() else { return [] }
+                let len = Int(lenRaw)
+                guard len >= 0, offset + len <= data.count else { return [] }
+                let slice = data.subdata(in: (data.startIndex + offset)..<(data.startIndex + offset + len))
+                offset += len
+                if (1...32).contains(fieldNumber), !slice.isEmpty {
+                    if let str = String(data: slice, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       str.count >= 2,
+                       !hasBinaryWireControlChars(str) {
+                        found.append((fieldNumber, str))
+                    } else if depth > 0 {
+                        for sub in extractProtoReadableStrings(slice, depth: depth - 1) {
+                            found.append((fieldNumber, sub))
+                        }
+                    }
+                }
+            case 5:
+                guard offset + 4 <= data.count else { return [] }
+                offset += 4
+            default:
+                return []
+            }
+        }
+        var seen: Set<String> = []
+        return found.sorted { $0.0 < $1.0 }.map(\.1).filter { seen.insert($0).inserted }
+    }
+
+    private static func extractCleanTokensFromCorruptedWireText(toolName: String, serverName: String) -> [String] {
+        let protoTokens = extractProtoReadableStrings(Data(toolName.utf8), depth: 3)
+        if !protoTokens.isEmpty { return protoTokens }
+        var combined = ""
+        if !serverName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           serverName.caseInsensitiveCompare("mcp") != .orderedSame {
+            combined += serverName + "\n"
+        }
+        combined += toolName
+        var fallback: [String] = []
+        var current = ""
+        func flush() {
+            let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 2 { fallback.append(trimmed) }
+            current = ""
+        }
+        for scalar in combined.unicodeScalars {
+            let v = scalar.value
+            if v < 0x20 || v == 0x7F || v == 0xFFFD {
+                flush()
+            } else {
+                current.unicodeScalars.append(scalar)
+            }
+        }
+        flush()
+        var seen: Set<String> = []
+        return fallback.filter { seen.insert($0).inserted }
+    }
+
     public static func isInternalHousekeepingRawTypeName(_ rawTypeName: String?) -> Bool {
         let upper = (rawTypeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !upper.isEmpty else { return false }
@@ -885,7 +1032,9 @@ public enum CascadeDisplayItem: Identifiable, Sendable, Equatable {
             buffer.removeAll()
         }
 
-        for step in steps where step.hasRenderableChatContent {
+        for rawStep in steps {
+            let step = rawStep.sanitizingLegacyCorruptedMcpStep()
+            guard step.hasRenderableChatContent else { continue }
             if step.type == .taskBoundary {
                 flushBuffer()
                 result.append(.single(step))
