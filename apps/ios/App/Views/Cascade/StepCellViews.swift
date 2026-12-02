@@ -9,7 +9,32 @@ import UIKit
 
 // MARK: - UE07 Native Chat Stream Cards (`StepCellViews.swift`)
 
-/// Previous user prompt bubble with context chips `[@transfers.go]` `[Skill · go-testing]`.
+/// Concise relative-timestamp formatter matching Antigravity Remote Control (`just now`, `2m ago`, `1h ago`).
+public enum ChatRelativeTimeFormatter: Sendable {
+    public static func format(date: Date?, now: Date = Date(), language: AppLanguage) -> String? {
+        guard let date, date.timeIntervalSince1970 > 1_000_000_000 else { return nil }
+        let elapsedSeconds = max(0, Int(now.timeIntervalSince(date)))
+        if elapsedSeconds < 60 {
+            return language.t("just now", "刚刚")
+        }
+        let minutes = elapsedSeconds / 60
+        if minutes < 60 {
+            return language.t("\(minutes)m ago", "\(minutes)分钟前")
+        }
+        let hours = minutes / 60
+        if hours < 24 {
+            return language.t("\(hours)h ago", "\(hours)小时前")
+        }
+        let days = hours / 24
+        if days < 30 {
+            return language.t("\(days)d ago", "\(days)天前")
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+}
+
+/// Previous user prompt bubble with context chips `[@transfers.go]` `[Skill · go-testing]`
+/// and Antigravity Remote Control–aligned metadata/action footer (`just now  ⧉  ↩`).
 public struct UserPromptContextBubbleView: View {
     public let promptText: String?
     public let contextChips: [String]
@@ -17,7 +42,13 @@ public struct UserPromptContextBubbleView: View {
     public let isQueuedInOutbox: Bool
     public let deliveryStrategy: MessageDeliveryStrategy
     public let isTargetHostOnline: Bool?
+    public let createdAt: Date?
+    public let stepIndex: Int?
+    public let showFooterActions: Bool
+    public let isAnimatedRelativeTime: Bool
     @Environment(\.appLanguage) private var lang
+    @State private var didCopyPrompt: Bool = false
+    @State private var isConfirmingRevert: Bool = false
 
     public init(
         promptText: String? = nil,
@@ -25,7 +56,11 @@ public struct UserPromptContextBubbleView: View {
         store: AntigravitySessionStore? = nil,
         isQueuedInOutbox: Bool = false,
         deliveryStrategy: MessageDeliveryStrategy = .unspecified,
-        isTargetHostOnline: Bool? = nil
+        isTargetHostOnline: Bool? = nil,
+        createdAt: Date? = nil,
+        stepIndex: Int? = nil,
+        showFooterActions: Bool = false,
+        isAnimatedRelativeTime: Bool = true
     ) {
         self.promptText = promptText
         self.contextChips = contextChips
@@ -33,60 +68,82 @@ public struct UserPromptContextBubbleView: View {
         self.isQueuedInOutbox = isQueuedInOutbox
         self.deliveryStrategy = deliveryStrategy
         self.isTargetHostOnline = isTargetHostOnline
+        self.createdAt = createdAt
+        self.stepIndex = stepIndex
+        self.showFooterActions = showFooterActions
+        self.isAnimatedRelativeTime = isAnimatedRelativeTime
+    }
+
+    private var copyablePromptText: String {
+        promptText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     public var body: some View {
         HStack {
-            Spacer(minLength: 36)
-            VStack(alignment: .leading, spacing: 6) {
-                if let promptText, !promptText.isEmpty {
-                    AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
-                }
+            Spacer(minLength: 48)
+            VStack(alignment: .trailing, spacing: 5) {
+                VStack(alignment: .leading, spacing: 7) {
+                    if let promptText, !promptText.isEmpty {
+                        AntigravityMarkdownView(markdown: promptText, variant: .userBubble, store: store)
+                    }
 
-                if !contextChips.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(contextChips, id: \.self) { chip in
-                                Text(chip)
-                                    .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
-                                    .foregroundStyle(AntigravityTheme.inkLabel)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(AntigravityTheme.surfacePopover)
-                                    .clipShape(Capsule())
+                    if !contextChips.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(contextChips, id: \.self) { chip in
+                                    Text(chip)
+                                        .font(.system(size: 12, weight: .medium, design: chip.hasPrefix("@") ? .monospaced : .default))
+                                        .foregroundStyle(AntigravityTheme.inkLabel)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                        .background(AntigravityTheme.surfacePopover)
+                                        .clipShape(Capsule())
+                                }
                             }
                         }
                     }
-                }
 
-                if isQueuedInOutbox {
-                    let canSendNow = isTargetHostOnline ?? (store?.canReplayQueuedMessageNow() ?? false)
-                    HStack(spacing: 8) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "clock")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(
-                                canSendNow
-                                    ? lang.t("Queued · Retrying…", "已排队 · 正在重发…")
-                                    : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
-                            )
-                            .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(AntigravityTheme.statusWaiting)
-
-                        if canSendNow, let store {
-                            Button {
-                                Task { await store.replayPendingOutboxNow() }
-                            } label: {
-                                Text(lang.t("Send now", "立即发送"))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    if isQueuedInOutbox {
+                        let canSendNow = isTargetHostOnline ?? (store?.canReplayQueuedMessageNow() ?? false)
+                        HStack(spacing: 8) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(
+                                    canSendNow
+                                        ? lang.t("Queued · Retrying…", "已排队 · 正在重发…")
+                                        : lang.t("Queued · Waiting for connection", "已排队 · 等待重连")
+                                )
+                                .font(.system(size: 11.5, weight: .medium))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("btn-user-queued-send-now")
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
+
+                            if canSendNow, let store {
+                                Button {
+                                    Task { await store.replayPendingOutboxNow() }
+                                } label: {
+                                    Text(lang.t("Send now", "立即发送"))
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-user-queued-send-now")
+                            }
                         }
+                        .accessibilityIdentifier("step-user-queued-badge")
                     }
-                    .accessibilityIdentifier("step-user-queued-badge")
+                }
+                .padding(.horizontal, 15)
+                .padding(.vertical, 10)
+                .background(AntigravityTheme.composerUserBubble)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .stroke(AntigravityTheme.glassHairline, lineWidth: 0.75)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                if showFooterActions && !isQueuedInOutbox {
+                    userBubbleFooterRow
                 }
 
                 if deliveryStrategy == .nextInvocation && !isQueuedInOutbox {
@@ -100,11 +157,138 @@ public struct UserPromptContextBubbleView: View {
                     .accessibilityIdentifier("step-user-steered-badge")
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(AntigravityTheme.surfaceElevated)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
+        .confirmationDialog(
+            lang.t("Revert conversation to this message?", "回退对话到此消息？"),
+            isPresented: $isConfirmingRevert,
+            titleVisibility: .visible
+        ) {
+            Button(lang.t("Revert", "回退"), role: .destructive) {
+                if let stepIndex {
+                    store?.revertConversationToStep(stepIndex)
+                }
+            }
+            Button(lang.t("Cancel", "取消"), role: .cancel) {}
+        } message: {
+            Text(lang.t(
+                "Steps after this message will be removed.",
+                "此消息之后的步骤将被移除。"
+            ))
+        }
+    }
+
+    @ViewBuilder
+    private var userBubbleFooterRow: some View {
+        let canCopy = !copyablePromptText.isEmpty
+        let canRevert = (stepIndex != nil && store != nil)
+        let hasTimestamp = createdAt.map { $0.timeIntervalSince1970 > 1_000_000_000 } ?? false
+        if hasTimestamp || canCopy || canRevert {
+            HStack(spacing: 10) {
+                if hasTimestamp {
+                    if isAnimatedRelativeTime {
+                        TimelineView(.periodic(from: .now, by: 30.0)) { context in
+                            if let label = ChatRelativeTimeFormatter.format(date: createdAt, now: context.date, language: lang) {
+                                Text(label)
+                                    .font(.system(size: 12, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.inkMuted)
+                            }
+                        }
+                    } else if let label = ChatRelativeTimeFormatter.format(date: createdAt, language: lang) {
+                        Text(label)
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                    }
+                }
+
+                if canCopy {
+                    Button {
+                        MarkdownClipboardHelper.copyText(copyablePromptText)
+                        didCopyPrompt = true
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            didCopyPrompt = false
+                        }
+                    } label: {
+                        Image(systemName: didCopyPrompt ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(didCopyPrompt ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
+                            .frame(minWidth: 26, minHeight: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(didCopyPrompt ? lang.t("Copied", "已复制") : lang.t("Copy message", "复制消息"))
+                    .accessibilityIdentifier("btn-user-copy-\(stepIndex ?? 0)")
+                }
+
+                if canRevert {
+                    Button {
+                        isConfirmingRevert = true
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .frame(minWidth: 26, minHeight: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Revert to this message", "回退到此消息"))
+                    .accessibilityIdentifier("btn-user-revert-\(stepIndex ?? 0)")
+                }
+            }
+            .padding(.trailing, 4)
+        }
+    }
+}
+
+/// Subtle left-aligned footer row beneath completed assistant replies (`⧉  2m ago`),
+/// aligned with Antigravity Remote Control.
+private struct AssistantMessageFooterRow: View {
+    let proseText: String
+    let createdAt: Date?
+    let stepIndex: Int
+    let isAnimatedRelativeTime: Bool
+    @Environment(\.appLanguage) private var lang
+    @State private var didCopy: Bool = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                MarkdownClipboardHelper.copyText(proseText)
+                didCopy = true
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    didCopy = false
+                }
+            } label: {
+                Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(didCopy ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
+                    .frame(minWidth: 26, minHeight: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(didCopy ? lang.t("Copied", "已复制") : lang.t("Copy response", "复制回复"))
+            .accessibilityIdentifier("btn-assistant-copy-\(stepIndex)")
+
+            if let createdAt, createdAt.timeIntervalSince1970 > 1_000_000_000 {
+                if isAnimatedRelativeTime {
+                    TimelineView(.periodic(from: .now, by: 30.0)) { context in
+                        if let label = ChatRelativeTimeFormatter.format(date: createdAt, now: context.date, language: lang) {
+                            Text(label)
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
+                        }
+                    }
+                } else if let label = ChatRelativeTimeFormatter.format(date: createdAt, language: lang) {
+                    Text(label)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 2)
     }
 }
 
@@ -842,7 +1026,11 @@ public struct CascadeStepCellView: View {
                     store: store,
                     isQueuedInOutbox: step.isQueuedInOutbox,
                     deliveryStrategy: step.deliveryStrategy,
-                    isTargetHostOnline: isTargetHostOnline
+                    isTargetHostOnline: isTargetHostOnline,
+                    createdAt: step.createdAt,
+                    stepIndex: step.stepIndex,
+                    showFooterActions: shouldAnimateLive,
+                    isAnimatedRelativeTime: shouldAnimateLive
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("step-user-\(step.stepIndex)")
@@ -856,7 +1044,7 @@ public struct CascadeStepCellView: View {
                     && shouldAnimateLive
 
                 VStack(alignment: .leading, spacing: 8) {
-                    if !thinking.isEmpty || isStreamingThought {
+                    if !thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         CollapsibleThoughtRowView(
                             durationSeconds: max(1, Int(step.plannerResponse?.thinkingDurationSeconds ?? 1)),
                             reasoningSummary: thinking,
@@ -894,21 +1082,15 @@ public struct CascadeStepCellView: View {
                             AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
                                 .accessibilityElement(children: .contain)
                                 .accessibilityIdentifier("step-prose-\(step.stepIndex)")
-                        }
 
-                        if stepIsActive && shouldAnimateLive {
-                            HStack(spacing: 7) {
-                                AntigravityFourDotLoadingView(
-                                    isAnimated: true,
-                                    dotSize: 4.0,
-                                    spacing: 3.0,
-                                    tint: AntigravityTheme.accentPeriwinkle
+                            if !stepIsActive && shouldAnimateLive {
+                                AssistantMessageFooterRow(
+                                    proseText: prose,
+                                    createdAt: step.createdAt,
+                                    stepIndex: step.stepIndex,
+                                    isAnimatedRelativeTime: shouldAnimateLive
                                 )
-                                Text(lang.t("Generating…", "正在生成…"))
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                             }
-                            .padding(.top, 2)
                         }
                     }
                     if !store.isVerificationMode,

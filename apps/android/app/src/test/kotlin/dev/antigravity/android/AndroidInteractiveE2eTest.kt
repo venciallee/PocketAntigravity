@@ -2406,6 +2406,117 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("GitHub", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("{}", useUnmergedTree = true).assertDoesNotExist()
     }
+
+    @Test
+    fun atc52_remoteControlChatWorkingShimmerComposerStopAndMessageFooters() {
+        val coordinator = AntigravityCoreCoordinator()
+        val nowMs = System.currentTimeMillis()
+        val cascadeId = "cas-remote-control-ui"
+
+        // Default model is Gemini 4 Neon with Extra High effort; ensure effort is explicitly set.
+        coordinator.settingsStore.selectModel("MODEL_GOOGLE_GEMINI_4_NEON")
+        coordinator.settingsStore.selectThinkingEffort(ThinkingEffortLevel.EXTRA)
+
+        coordinator.chatStore.setActiveCascade(cascadeId)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    createdAtEpochMs = nowMs - 120_000L,
+                    userInput = "方案A 吧",
+                    attachedMentions = listOf("photo-1.jpg"),
+                ),
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 1,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    createdAtEpochMs = nowMs - 110_000L,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "好的，按方案 A 执行。",
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 2,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    createdAtEpochMs = nowMs - 5_000L,
+                    userInput = "继续检查一下",
+                ),
+                CascadeStep(
+                    cascadeId = cascadeId,
+                    stepIndex = 3,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    createdAtEpochMs = nowMs - 2_000L,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = ""),
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenPermissionsPreset = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Borderless Working indicator replaces old boxed loading card while streaming
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
+        composeRule.onNodeWithText("Working", useUnmergedTree = true).assertIsDisplayed()
+
+        // 2. Composer shows full inline model + effort (never squished), compact shield icon, and Stop button
+        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        val modelNameNode = composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true)
+        modelNameNode.assertIsDisplayed()
+        val modelBounds = modelNameNode.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Model name must have full horizontal width (not squished by Spacer), got ${modelBounds.width}px",
+            modelBounds.width >= 60f,
+        )
+        composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-pill-permissions").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
+
+        // 3. User bubble displays attached chip + Copy/Revert footer, completed assistant displays Copy footer
+        composeRule.onNodeWithText("photo-1.jpg", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-user-copy-0").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-user-revert-0").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-assistant-copy-1").assertIsDisplayed()
+        composeRule.onNodeWithText("just now", useUnmergedTree = true).assertIsDisplayed()
+
+        // 4. Typing text while streaming flips primary action from Stop -> Send, clearing restores Stop
+        composeRule.onNodeWithTag("composer-text-input").performTextInput("followup")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
+        coordinator.chatStore.setDraftInputText("")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
+
+        // 5. Tapping Stop cancels active turn, dismisses Working indicator, and restores disabled Send button
+        composeRule.onNodeWithTag("composer-btn-stop").performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.isCascadeActivelyStreaming(cascadeId))
+        composeRule.onNodeWithTag("chat-inline-working-indicator").assertDoesNotExist()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed()
+    }
 }
 
 

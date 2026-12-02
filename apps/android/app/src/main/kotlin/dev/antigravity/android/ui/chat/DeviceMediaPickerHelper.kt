@@ -45,8 +45,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
+import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.InlineMediaBudget
+import dev.antigravity.shared.model.ThinkingEffortLevel
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import kotlin.math.max
@@ -56,22 +58,68 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_GENERIC_FILE_BYTES = 8 * 1024 * 1024
 
-private val MODEL_EFFORT_SUFFIXES = listOf(
-    " (XHigh)",
-    " (X-High)",
-    " (Extra High)",
-    " (Extra)",
-    " (Max)",
-    " (High)",
-    " (Medium)",
-    " (Med)",
-    " (Low)",
-    " (Minimal)",
-    " (Thinking)",
+private val MODEL_EFFORT_SUFFIX_LABELS = listOf(
+    " (XHigh)" to "Extra High",
+    " (X-High)" to "Extra High",
+    " (Extra High)" to "Extra High",
+    " (Extra)" to "Extra High",
+    " (Max)" to "Max",
+    " (High)" to "High",
+    " (Medium)" to "Medium",
+    " (Med)" to "Medium",
+    " (Low)" to "Low",
+    " (Minimal)" to "Minimal",
+)
+
+private val MODEL_EFFORT_SUFFIXES = MODEL_EFFORT_SUFFIX_LABELS.map { it.first } + listOf(" (Thinking)")
+
+internal data class ComposerModelPillParts(
+    val name: String,
+    val effort: String?,
 )
 
 /**
- * Normalizes a model display name for the single-line composer pill (`Gemini 4 Neon ⌄`),
+ * Splits a model configuration into base model name and inline thinking effort label
+ * (`Gemini 4 Neon` + `Extra High`) for the Antigravity Remote Control chat composer.
+ */
+internal fun formatComposerModelPillParts(
+    model: CascadeModelConfig?,
+    selectedEffort: ThinkingEffortLevel?,
+): ComposerModelPillParts {
+    var name = model?.displayName?.trim().orEmpty().ifEmpty { "Gemini 4 Neon" }
+    var parsedEffort: String? = null
+    for ((suffix, label) in MODEL_EFFORT_SUFFIX_LABELS) {
+        if (name.endsWith(suffix, ignoreCase = true)) {
+            name = name.dropLast(suffix.length).trim()
+            parsedEffort = label
+            break
+        }
+    }
+    if (name.endsWith(" (Thinking)", ignoreCase = true)) {
+        name = name.dropLast(" (Thinking)".length).trim()
+    }
+    val effort = parsedEffort ?: run {
+        val supportsEffort = model?.let { !it.isOrchestrator && it.supportedEfforts.isNotEmpty() } ?: false
+        if (supportsEffort) {
+            when (selectedEffort ?: model?.thinkingEffort) {
+                ThinkingEffortLevel.LOW -> "Low"
+                ThinkingEffortLevel.MEDIUM -> "Medium"
+                ThinkingEffortLevel.HIGH -> "High"
+                ThinkingEffortLevel.EXTRA -> "Extra High"
+                null -> null
+            }
+        } else {
+            null
+        }
+    }
+    return ComposerModelPillParts(
+        name = name.ifEmpty { "Gemini 4 Neon" },
+        effort = effort,
+    )
+}
+
+/**
+ * Normalizes a model display name for the single-line Home composer pill (`Gemini 4 Neon ⌄`),
  * stripping any inline effort or `(Thinking)` suffixes (effort is shown inside the Model sheet).
  */
 internal fun formatComposerModelPillName(rawName: String?): String {
