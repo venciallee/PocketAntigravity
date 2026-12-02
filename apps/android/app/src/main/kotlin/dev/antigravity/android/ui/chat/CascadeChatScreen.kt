@@ -254,6 +254,8 @@ fun CascadeChatScreen(
     val activePermissionPreset = settingsState.permissionPresetFor(isRemote = resolvedIsCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
+    var isAutoScrollPinnedToBottom by remember(activeCascadeId) { mutableStateOf(true) }
+    var userSendScrollNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
     LaunchedEffect(activeCascadeId) {
         voiceController.stopRecording()
     }
@@ -344,6 +346,7 @@ fun CascadeChatScreen(
                 return
             }
             if (shouldSteerMidTurn) {
+                isAutoScrollPinnedToBottom = true
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         coordinator.steerMessage(
@@ -366,6 +369,7 @@ fun CascadeChatScreen(
                         // Surfaced via chatStore.stepLoadErrorText
                     }
                 }
+                userSendScrollNonce += 1
                 coordinator.workspaceStore.clearComposerChips()
                 return
             }
@@ -376,6 +380,7 @@ fun CascadeChatScreen(
         } else {
             MessageDeliveryStrategy.UNSPECIFIED
         }
+        isAutoScrollPinnedToBottom = true
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 coordinator.sendMessage(
@@ -401,6 +406,7 @@ fun CascadeChatScreen(
                 // Surfaced via chatStore.stepLoadErrorText
             }
         }
+        userSendScrollNonce += 1
         coordinator.workspaceStore.clearComposerChips()
     }
 
@@ -639,6 +645,8 @@ fun CascadeChatScreen(
                             TextButton(
                                 onClick = {
                                     if (hasFailedSend) {
+                                        isAutoScrollPinnedToBottom = true
+                                        userSendScrollNonce += 1
                                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                             try {
                                                 val outcome = coordinator.retryLastFailedMessage(activeCascadeId)
@@ -958,7 +966,7 @@ fun CascadeChatScreen(
                     onOpenPermissionsPreset = onOpenPermissionsPreset,
                     onOpenVoice = {
                         voiceController.toggleRecording(
-                            existingDraft = chatState.draftInputText,
+                            existingDraft = coordinator.chatState.value.draftInputText,
                             appLanguage = lang,
                             contextTextHint = voiceContextHint,
                         ) { updated ->
@@ -1371,16 +1379,19 @@ fun CascadeChatScreen(
                 val listState = rememberLazyListState()
                 var anchoredCascadeId by remember { mutableStateOf<String?>(null) }
                 val isContentOccludedBelowComposer by rememberIsLazyListContentOccludedBelow(listState)
-                var isAutoScrollPinnedToBottom by remember(activeCascadeId) { mutableStateOf(true) }
                 val occlusionThresholdPx = with(LocalDensity.current) {
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
                 val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode
                 val tailFollowSignature = remember(
+                    chatState.activeSteps.size,
+                    displayItems.size,
                     lastActiveStep?.stepIndex,
                     lastActiveStep?.plannerResponse?.response?.length,
                     lastActiveStep?.plannerResponse?.thinking?.length,
+                    lastActiveStep?.userInput?.length,
+                    lastActiveStep?.runCommand?.outputPreview?.length,
                     lastActiveStep?.status,
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
@@ -1388,9 +1399,12 @@ fun CascadeChatScreen(
                     hasWorkingFooter,
                     isCascadeStreaming,
                 ) {
-                    var h = (lastActiveStep?.stepIndex ?: -1) * 31
+                    var h = chatState.activeSteps.size * 31 + displayItems.size
+                    h = h * 31 + (lastActiveStep?.stepIndex ?: -1)
                     h = h * 31 + (lastActiveStep?.plannerResponse?.response?.length ?: 0)
                     h = h * 31 + (lastActiveStep?.plannerResponse?.thinking?.length ?: 0)
+                    h = h * 31 + (lastActiveStep?.userInput?.length ?: 0)
+                    h = h * 31 + (lastActiveStep?.runCommand?.outputPreview?.length ?: 0)
                     h = h * 31 + (lastActiveStep?.status?.ordinal ?: 0)
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
@@ -1398,6 +1412,40 @@ fun CascadeChatScreen(
                     h = h * 31 + if (hasWorkingFooter) 1 else 0
                     h = h * 31 + if (isCascadeStreaming) 1 else 0
                     h
+                }
+
+                val latestScrollCounts = androidx.compose.runtime.rememberUpdatedState(
+                    Triple(renderedItems.size, hiddenPrefixCount, hasWorkingFooter),
+                )
+
+                suspend fun snapListToBottom(maxPasses: Int = 2) {
+                    for (pass in 0 until maxPasses) {
+                        if (listState.isScrollInProgress) break
+                        val (renderedCount, hiddenCount, workingFooter) = latestScrollCounts.value
+                        if (renderedCount <= 0) return
+                        val expectedLastIdx = (renderedCount - 1) +
+                            (if (hiddenCount > 0) 1 else 0) +
+                            (if (workingFooter) 1 else 0)
+                        val layoutLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        val targetIdx = maxOf(expectedLastIdx, layoutLastIdx)
+                        listState.scrollToItem(targetIdx)
+                        val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                            listState.layoutInfo,
+                        )
+                        if (remainingPx in 1 until Int.MAX_VALUE) {
+                            listState.scrollBy(remainingPx.toFloat())
+                        }
+                        if (pass + 1 < maxPasses) {
+                            withFrameNanos { }
+                            val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                                listState.layoutInfo,
+                            )
+                            val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
+                            if (viewportMeasured && settledRemainingPx <= occlusionThresholdPx) {
+                                break
+                            }
+                        }
+                    }
                 }
 
                 LaunchedEffect(activeCascadeId, listState) {
@@ -1410,6 +1458,20 @@ fun CascadeChatScreen(
                                 isAutoScrollPinnedToBottom = false
                             }
                         }
+                }
+
+                LaunchedEffect(activeCascadeId, userSendScrollNonce) {
+                    if (userSendScrollNonce <= 0) return@LaunchedEffect
+                    isAutoScrollPinnedToBottom = true
+                    withFrameNanos { }
+                    snapListToBottom(maxPasses = 3)
+                    if (!coordinator.isVerificationMode) {
+                        delay(32L)
+                        if (!listState.isScrollInProgress && isAutoScrollPinnedToBottom) {
+                            snapListToBottom(maxPasses = 2)
+                        }
+                    }
+                    anchoredCascadeId = activeCascadeId
                 }
 
                 LaunchedEffect(activeCascadeId, listState) {
@@ -1426,49 +1488,16 @@ fun CascadeChatScreen(
                                 !listState.isScrollInProgress &&
                                 renderedItems.isNotEmpty()
                             ) {
-                                val hasSentinel = hiddenPrefixCount > 0
-                                val lastIdx = renderedItems.lastIndex + if (hasSentinel) 1 else 0
-                                listState.scrollToItem(lastIdx)
-                                val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
-                                    listState.layoutInfo,
-                                )
-                                if (remainingPx in 1 until Int.MAX_VALUE) {
-                                    listState.scrollBy(remainingPx.toFloat())
-                                }
+                                snapListToBottom(maxPasses = 2)
                             }
                         }
                 }
 
                 LaunchedEffect(activeCascadeId, tailFollowSignature) {
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
-                        val hasSentinel = hiddenPrefixCount > 0
-                        val lastIdx = renderedItems.lastIndex +
-                            (if (hasSentinel) 1 else 0) +
-                            (if (hasWorkingFooter) 1 else 0)
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
                         if (isInitialAnchor || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
-                            // Multi-frame settle loop guarantees the final tall Markdown item is
-                            // measured and scrolled 100% flush to the bottom edge on first open,
-                            // while yielding immediately if the user starts dragging.
-                            val maxPasses = if (isInitialAnchor) 4 else 2
-                            for (pass in 0 until maxPasses) {
-                                if (listState.isScrollInProgress) break
-                                listState.scrollToItem(lastIdx)
-                                val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
-                                    listState.layoutInfo,
-                                )
-                                if (remainingPx in 1 until Int.MAX_VALUE) {
-                                    listState.scrollBy(remainingPx.toFloat())
-                                }
-                                withFrameNanos { }
-                                val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
-                                    listState.layoutInfo,
-                                )
-                                val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
-                                if (viewportMeasured && settledRemainingPx <= occlusionThresholdPx) {
-                                    break
-                                }
-                            }
+                            snapListToBottom(maxPasses = if (isInitialAnchor) 4 else 2)
                             anchoredCascadeId = activeCascadeId
                         }
                         if (!hasSettledInitialScroll) {
@@ -1613,6 +1642,8 @@ fun CascadeChatScreen(
                                     canRetryError = !isCascadeStreaming &&
                                         CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
                                     onRetryErrorTurn = {
+                                        isAutoScrollPinnedToBottom = true
+                                        userSendScrollNonce += 1
                                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                             runCatching {
                                                 coordinator.retryErrorTurn(
