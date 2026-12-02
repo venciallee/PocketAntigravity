@@ -1721,6 +1721,7 @@ extension AntigravitySessionStore {
     public func flushNextQueuedMessageIfIdle() {
         guard !activeCascadeId.isEmpty,
               !isCascadeStreaming,
+              !isNetworkingSuspended,
               isDeviceNetworkReachable,
               (!hasPairedBackend || isSummaryHostOnline(activeSummary)),
               let idx = queuedMessages.firstIndex(where: { $0.cascadeId == activeCascadeId }) else {

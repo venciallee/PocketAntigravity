@@ -27,6 +27,8 @@ import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
+import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
@@ -2050,6 +2052,93 @@ class AndroidInteractiveE2eTest {
                     it.deliveryStrategy == dev.antigravity.shared.model.MessageDeliveryStrategy.NEXT_INVOCATION
             },
         )
+    }
+
+    @Test
+    fun atc39_offlineChatHeaderIsTappableToReconnectAndQueuedFollowUpWaitsUntilHostOnline() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val hostUuid = "uuid-fvtj1w3x2h-v2"
+        val hostName = "fvtj1w3x2h-dark-ray"
+        val cid = "cid-android-offline-queue"
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = hostUuid,
+            hostname = hostName,
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = offlineHost,
+            knownHosts = listOf(offlineHost),
+            statusText = "Offline · $hostName",
+        )
+        coordinator.connectionStore.markInstanceOffline(
+            instanceUuid = hostUuid,
+            errorMessage = "$hostName is offline",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = emptyList(),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "语音输入删除后重试 Bug",
+                    projectSlug = "PocketAntigravity",
+                    workspaceUri = "file:///Users/dev/PocketAntigravity",
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_740_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = hostUuid,
+                    originHostName = hostName,
+                    hasResolvedTitle = true,
+                )
+            ),
+        )
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(
+                cid to listOf(
+                    CascadeStep(cascadeId = cid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Turn 1"),
+                    CascadeStep(cascadeId = cid, stepIndex = 1, type = CortexStepType.PLANNER_RESPONSE, status = CortexStepStatus.DONE, plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "Turn 1 reply")),
+                )
+            ),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.orchestrationStore.enqueueFollowUp(text = "预期", cascadeId = cid)
+        coordinator.isVerificationMode = false
+
+        var reconnectClickCount = 0
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    onRetryLoadSteps = { reconnectClickCount += 1 },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Offline header subtitle is tappable to trigger reconnect, and Queued strip stays visible while offline
+        composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
+        assertEquals(1, reconnectClickCount)
+        composeRule.onNodeWithTag("composer-queued-messages-strip").assertIsDisplayed()
+        composeRule.onNodeWithText("Queued: 预期", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(1, coordinator.orchestrationStore.state.value.queuedMessages.size)
     }
 
     @Test

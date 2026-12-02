@@ -247,9 +247,18 @@ fun CascadeChatScreen(
     }
 
     // Automatically flush the next queued follow-up once the active turn finishes and target host is online,
-    // without touching any in-progress draft text in the composer.
-    LaunchedEffect(activeCascadeId, isCascadeStreaming, isActiveSessionHostOnline, activeQueuedMessages.size) {
-        if (!isCascadeStreaming && isActiveSessionHostOnline && activeQueuedMessages.isNotEmpty()) {
+    // without touching any in-progress draft in the composer.
+    LaunchedEffect(
+        activeCascadeId,
+        isCascadeStreaming,
+        isActiveSessionHostOnline,
+        connectionState.isDeviceNetworkReachable,
+        activeQueuedMessages.size,
+    ) {
+        if (coordinator.isVerificationMode) return@LaunchedEffect
+        if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
+        if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
+        if (activeQueuedMessages.isNotEmpty()) {
             try {
                 coordinator.flushNextQueuedMessageIfIdle(
                     cascadeId = activeCascadeId,
@@ -374,6 +383,40 @@ fun CascadeChatScreen(
         coordinator.workspaceStore.clearComposerChips()
     }
 
+    val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
+    val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
+        orchState.queuedMessages.filter { it.cascadeId.isEmpty() || it.cascadeId == activeCascadeId }
+    }
+    LaunchedEffect(
+        activeCascadeId,
+        isCascadeStreaming,
+        isActiveSessionHostOnline,
+        connectionState.isDeviceNetworkReachable,
+        activeQueuedMessages.size,
+    ) {
+        if (coordinator.isVerificationMode) return@LaunchedEffect
+        if (activeCascadeId.isBlank() || isCascadeStreaming || !connectionState.isDeviceNetworkReachable) return@LaunchedEffect
+        if (connectionState.hasPairedBackend && !isActiveSessionHostOnline) return@LaunchedEffect
+        val next = coordinator.orchestrationStore.dequeueNextFollowUp(activeCascadeId) ?: return@LaunchedEffect
+        runCatching {
+            coordinator.sendMessage(
+                cascadeId = activeCascadeId,
+                message = next.text,
+                workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                attachments = next.attachments,
+                modelId = settingsState.selectedModelId,
+                effort = settingsState.selectedEffort,
+                mode = settingsState.selectedMode,
+                agentPersona = settingsState.selectedAgentPersona,
+                isCloud = resolvedIsCloud,
+                cloudProjectId = activeSummary?.cloudProjectId,
+                permissionPreset = activePermissionPreset,
+                instanceUuidOverride = activeSummary?.originInstanceUuid,
+                isOptimisticDraft = activeCascadeId.startsWith("cascade-new-"),
+            )
+        }
+    }
+
     Scaffold(
         modifier = modifier
             .fillMaxSize()
@@ -442,12 +485,22 @@ fun CascadeChatScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val isHeaderOfflineTappable = !coordinator.isVerificationMode &&
+                        connectionState.hasPairedBackend &&
+                        !isActiveSessionHostOnline
                     Text(
                         text = headerSubtitle,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = colors.inkSecondary,
+                        color = if (isHeaderOfflineTappable) colors.statusWaiting else colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = if (isHeaderOfflineTappable) {
+                            Modifier
+                                .clickable { onRetryLoadSteps() }
+                                .testTag("btn-chat-header-reconnect")
+                        } else {
+                            Modifier
+                        },
                     )
                 }
 

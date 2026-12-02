@@ -3948,6 +3948,168 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testIdleChatStreamWatchdogCatchesUpPcInitiatedTurnsAndForegroundResumesLiveStream() = runTest {
+        withContext(Dispatchers.Default) {
+            val cid = "cid-pc-continued-turn"
+            var serverHasPcTurn2 = false
+            var streamOpenCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspace":"file:///Users/dev/PocketAntigravity"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """
+                        {
+                          "trajectorySummaries": {
+                            "$cid": {
+                              "summary": "语音输入删除后重试 Bug",
+                              "stepCount": ${if (serverHasPcTurn2) 4 else 2},
+                              "status": "${if (serverHasPcTurn2) "CASCADE_RUN_STATUS_RUNNING" else "CASCADE_RUN_STATUS_IDLE"}",
+                              "lastModifiedTime": "2026-12-01T15:24:00Z",
+                              "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/PocketAntigravity"}]
+                            }
+                          }
+                        }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/StreamAgentStateUpdates") -> {
+                        streamOpenCount += 1
+                        // Emit initial Turn 1 snapshot on stream open, then stall silently (simulating half-open Relay HTTP/2)
+                        val frameJson = """{"mainTrajectoryUpdate":{"stepsUpdate":{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"Turn 1"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Turn 1 reply"}}],"totalLength":2}},"runStatus":"CASCADE_RUN_STATUS_IDLE"}"""
+                        val framed = dev.antigravity.shared.protocol.ConnectEnvelope.encode(frameJson.encodeToByteArray())
+                        // Hold stream open on attempt 1 so watchdog proves it recovers even while stream hangs
+                        if (streamOpenCount == 1) {
+                            delay(5_000L)
+                        }
+                        respond(
+                            content = framed,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/connect+json"),
+                        )
+                    }
+                    path.endsWith("/GetCascadeTrajectorySteps") -> {
+                        val ct = request.headers[HttpHeaders.ContentType].orEmpty()
+                        if (ct.contains("proto", ignoreCase = true)) {
+                            respond("", HttpStatusCode.UnsupportedMediaType)
+                        } else {
+                            val stepsJson = if (serverHasPcTurn2) {
+                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"Turn 1"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Turn 1 reply"}},{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"好的，一起修"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_IN_PROGRESS","plannerResponse":{"thinking":"Working on fix"}}]}"""
+                            } else {
+                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"Turn 1"}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Turn 1 reply"}}]}"""
+                            }
+                            respond(
+                                content = stepsJson,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        }
+                    }
+                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayKey,
+                        tlsConfig = tls,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.liveStreamActiveStallPollMsOverride = 30L
+            coordinator.liveStreamIdleCatchUpPollMsOverride = 60L
+
+            coordinator.connectDirectLan(
+                endpointUrlString = "https://127.0.0.1:42100",
+                csrfToken = "csrf-test",
+                hostName = "fvtj1w3x2h-dark-ray",
+                startSummaryStream = false,
+            )
+
+            // 1. Initial sync loads Turn 1 (IDLE) and starts live stream
+            val initialSteps = coordinator.syncSteps(cid, knownStepCount = 2)
+            assertEquals(2, initialSteps.size)
+            coordinator.startLiveChatStream(cid)
+
+            // 2. PC starts Turn 2 while mobile thinks chat is IDLE and stream is hanging silently
+            serverHasPcTurn2 = true
+            for (i in 0 until 80) {
+                if ((coordinator.chatState.value.stepsByCascadeId[cid]?.size ?: 0) >= 4) break
+                delay(25L)
+            }
+            assertEquals(
+                4,
+                coordinator.chatState.value.stepsByCascadeId[cid]?.size,
+                "Idle chat watchdog must catch up PC-initiated turns even on a silent/half-open stream",
+            )
+            assertTrue(
+                coordinator.isCascadeActivelyStreaming(cid),
+                "Caught-up IN_PROGRESS PC turn must immediately reflect streaming state on mobile",
+            )
+
+            // 3. Backgrounding suspends liveChatStream, and returning to foreground MUST force-sync & resume it
+            coordinator.onBackground()
+            assertNull(coordinator.activeLiveChatStreamCascadeId)
+            coordinator.onForeground()
+            assertEquals(
+                cid,
+                coordinator.activeLiveChatStreamCascadeId,
+                "onForeground must resume suspended live chat stream automatically",
+            )
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testSameHostFamilyUuidRotationTreatsHostOnlineInConnectionState() {
+        val oldUuid = "uuid-old-fvtj1w3x2h-v2"
+        val newUuid = "uuid-new-fvtj1w3x2h-v2"
+        val otherUuid = "uuid-office-imac-v2"
+        val activeHost = RemoteHostInstance(
+            instanceId = newUuid,
+            hostname = "fvtj1w3x2h-bright-sky",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$newUuid",
+            isOnline = true,
+        )
+        val state = ConnectionState(
+            hasPairedBackend = true,
+            isConnected = true,
+            activeHost = activeHost,
+            availableRelayInstances = listOf(
+                RelayInstanceInfo(uuid = oldUuid, name = "fvtj1w3x2h-dark-ray", status = RelayInstanceStatus.DISCONNECTED),
+                RelayInstanceInfo(uuid = newUuid, name = "fvtj1w3x2h-bright-sky", status = RelayInstanceStatus.CONNECTED),
+                RelayInstanceInfo(uuid = otherUuid, name = "Office iMac", status = RelayInstanceStatus.DISCONNECTED),
+            ),
+        )
+        assertTrue(
+            state.isLocalHostOnline(oldUuid, "fvtj1w3x2h-dark-ray"),
+            "Rotated Relay UUID on the same host family must report Online",
+        )
+        assertFalse(
+            state.isLocalHostOnline(otherUuid, "Office iMac"),
+            "Different offline Mac must stay Offline",
+        )
+    }
+
+    @Test
     fun testOutsideOfProjectAndNoProjectUnifyIntoConversationsInCacheAndLiveSync() = runTest {
         val storage = InMemoryProjectionStorage()
         storage.saveHostShards(

@@ -346,7 +346,6 @@ public class OrchestrationAndSideChannelStore(
         }
         return popped
     }
-
     public fun dequeueNextFollowUp(cascadeId: String): QueuedMessageItem? {
         var popped: QueuedMessageItem? = null
         _state.update { prev ->

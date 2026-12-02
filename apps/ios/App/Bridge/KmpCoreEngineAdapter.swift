@@ -427,6 +427,41 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func connectionStateUpdatesStream() -> AsyncStream<AntigravityData.KmpConnectionStateSnapshot> {
+        return AsyncStream { continuation in
+            let task = Task { [self] in
+                for await connState in self.coordinator.connectionState {
+                    if Task.isCancelled { break }
+                    let activeHost = connState.activeHost
+                    let isRelay = activeHost.map {
+                        KmpBridgeHelpers.shared.isCloudRelayChannel(channel: $0.channel)
+                    } ?? false
+                    continuation.yield(
+                        AntigravityData.KmpConnectionStateSnapshot(
+                            hasPairedBackend: connState.hasPairedBackend,
+                            isConnected: connState.isConnected,
+                            isConnecting: connState.isConnecting,
+                            activeHostInstanceId: activeHost?.instanceId,
+                            activeHostName: activeHost?.hostname,
+                            activeHostIsOnline: activeHost?.isOnline ?? false,
+                            isCloudRelay: isRelay,
+                            availableRelayInstances: connState.availableRelayInstances.map(KmpModelConverters.toSwiftRelayInstance),
+                            lastPingLatencyMs: connState.lastPingLatencyMs.map { Int($0.int32Value) }
+                        )
+                    )
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
+    public var isSummaryStreamHealthy: Bool {
+        coordinator.isSummaryStreamHealthy()
+    }
+
     public func onBackground() {
         coordinator.onBackground()
     }
