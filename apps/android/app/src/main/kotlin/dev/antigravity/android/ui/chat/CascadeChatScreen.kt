@@ -212,6 +212,13 @@ fun CascadeChatScreen(
             coordinator.isHostOnlineForSummary(activeSummary)
         }
     }
+    val canReplayQueuedNow = remember(activeCascadeId, activeSummary, resolvedIsCloud, connectionState) {
+        coordinator.canReplayQueuedMessageNow(
+            cascadeId = activeCascadeId,
+            summary = activeSummary,
+            isCloudOverride = resolvedIsCloud,
+        )
+    }
     val effectiveHeaderHostLabel = when {
         resolvedIsCloud -> if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
         !coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline ->
@@ -241,6 +248,9 @@ fun CascadeChatScreen(
     val activePermissionPreset = settingsState.permissionPresetFor(isRemote = resolvedIsCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
+    LaunchedEffect(activeCascadeId) {
+        voiceController.stopRecording()
+    }
 
     val isCascadeStreaming = coordinator.isCascadeActivelyStreaming(activeCascadeId)
     val activeQueuedMessages = remember(orchState.queuedMessages, activeCascadeId) {
@@ -624,10 +634,8 @@ fun CascadeChatScreen(
                 ChatComposerCard(
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
+                        voiceController.handleUserDraftChanged(updated)
                         coordinator.chatStore.setDraftInputText(updated)
-                        if (updated.isNotEmpty() && !voiceController.isRecording && voiceController.errorMessage != null) {
-                            voiceController.clearError()
-                        }
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
@@ -1343,7 +1351,7 @@ fun CascadeChatScreen(
                                             }
                                         }
                                     },
-                                    isBackendOnline = connectionState.isConnected && connectionState.activeHost?.isOnline == true,
+                                    isBackendOnline = canReplayQueuedNow,
                                     onFlushQueuedOutbox = {
                                         scope.launch {
                                             try {
@@ -3146,48 +3154,50 @@ private fun ChatComposerCard(
                     }
 
                     // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`)
-                    Row(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onOpenModelAndMode)
-                            .padding(horizontal = 4.dp, vertical = 6.dp)
-                            .testTag("composer-pill-model"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Text(
-                            text = modelParts.name,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (!modelParts.effort.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onOpenModelAndMode)
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .testTag("composer-pill-model"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                             Text(
-                                text = modelParts.effort,
+                                text = modelParts.name,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
                                 ),
-                                color = colors.inkSecondary,
+                                color = colors.inkReading,
                                 maxLines = 1,
-                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (!modelParts.effort.isNullOrBlank()) {
+                                Text(
+                                    text = modelParts.effort,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Normal,
+                                    ),
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = tr("Select model", "选择模型"),
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = tr("Select model", "选择模型"),
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
                     }
-
-                    Spacer(modifier = Modifier.weight(1f))
 
                     // Compact Permissions Preset shield trigger (`🛡`)
                     Box(

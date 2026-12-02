@@ -219,11 +219,14 @@ internal struct AntigravityMarkdownBlocksView: View {
             )
 
         case .listItem(_, let indentLevel, let marker, let inlines):
+            let clampedIndent = min(max(0, indentLevel), 5)
             let firstLineHeight = ceil(variant.baseFontSize * 1.32)
-            HStack(alignment: .top, spacing: 7) {
-                listMarkerView(marker: marker, indentLevel: indentLevel)
+            HStack(alignment: .top, spacing: 8) {
+                listMarkerView(marker: marker, indentLevel: clampedIndent)
                     .frame(height: firstLineHeight, alignment: .center)
                     .padding(.top, 2)
+                    .fixedSize()
+                    .layoutPriority(1)
                 RichMarkdownInlineBlockView(
                     inlines: inlines,
                     baseSize: variant.baseFontSize,
@@ -233,7 +236,7 @@ internal struct AntigravityMarkdownBlocksView: View {
                     expandsToProposedWidth: variant.expandsParagraphWidth
                 )
             }
-            .padding(.leading, CGFloat(indentLevel) * 16)
+            .padding(.leading, CGFloat(clampedIndent) * 16)
 
         case .codeBlock(_, let language, let code):
             VStack(alignment: .leading, spacing: 4) {
@@ -322,11 +325,23 @@ internal struct AntigravityMarkdownBlocksView: View {
     private func listMarkerView(marker: MarkdownListMarker, indentLevel: Int) -> some View {
         switch marker {
         case .bullet:
-            let symbol = indentLevel == 0 ? "•" : (indentLevel == 1 ? "◦" : "▪")
-            Text(symbol)
-                .font(.system(size: variant.baseFontSize, weight: .bold))
-                .foregroundStyle(indentLevel == 0 ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
-                .frame(minWidth: 12, alignment: .center)
+            Group {
+                if indentLevel == 0 {
+                    Circle()
+                        .fill(AntigravityTheme.accentPeriwinkle)
+                        .frame(width: 5.5, height: 5.5)
+                } else if indentLevel == 1 {
+                    Circle()
+                        .strokeBorder(AntigravityTheme.inkSecondary, lineWidth: 1.35)
+                        .frame(width: 5.5, height: 5.5)
+                } else {
+                    RoundedRectangle(cornerRadius: 1.0, style: .continuous)
+                        .fill(AntigravityTheme.inkSecondary)
+                        .frame(width: 4.5, height: 4.5)
+                }
+            }
+            .frame(width: 12, alignment: .center)
+            .accessibilityLabel("•")
 
         case .ordered(let number):
             Text("\(number).")
@@ -338,7 +353,7 @@ internal struct AntigravityMarkdownBlocksView: View {
             Image(systemName: checked ? "checkmark.square.fill" : "square")
                 .font(.system(size: max(13.0, variant.baseFontSize - 1.5), weight: .medium))
                 .foregroundStyle(checked ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
-                .frame(minWidth: 16, alignment: .center)
+                .frame(width: 16, alignment: .center)
         }
     }
 }

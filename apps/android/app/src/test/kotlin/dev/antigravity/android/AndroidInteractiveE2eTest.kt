@@ -2134,6 +2134,105 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc43_queuedUserBubbleHidesSendNowWhenSessionHostOfflineBehindOnlineRelay() {
+        val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
+        val offlineHostUuid = "fvtj1w3x2h-offline-host"
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val onlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = onlineHostUuid,
+            hostname = "MacBook Pro",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$onlineHostUuid",
+            isOnline = true,
+        )
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = offlineHostUuid,
+            hostname = offlineHostUuid,
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$offlineHostUuid",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · MacBook Pro",
+        )
+        coordinator.isVerificationMode = false
+
+        val cid = "cas-offline-host-queued"
+        val offlineSummary = dev.antigravity.shared.model.CascadeSummary(
+            cascadeId = cid,
+            title = "Queued offline turn",
+            projectSlug = "PocketAntigravity",
+            workspaceUri = "file:///Users/dev/PocketAntigravity",
+            status = CortexStepStatus.PENDING,
+            stepCount = 1,
+            isCloud = false,
+            originInstanceUuid = offlineHostUuid,
+            originHostName = offlineHostUuid,
+        )
+        coordinator.conversationSyncStore.upsertSummary(offlineSummary)
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Queued prompt while target PC is offline",
+                    isQueuedInOutbox = true,
+                ),
+            ),
+        )
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Target host is offline even though Cloud Relay & MacBook Pro are online -> must hide "Send now"
+        composeRule.onNodeWithText("PocketAntigravity · Offline · $offlineHostUuid", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("step-user-queued-badge").assertIsDisplayed()
+        composeRule.onNodeWithText("Queued offline · will sync automatically", useUnmergedTree = true)
+            .assertIsDisplayed()
+        assertEquals(
+            "Offline target host must NOT render 'Send now' button",
+            0,
+            composeRule.onAllNodesWithTag("btn-user-queued-send-now").fetchSemanticsNodes().size,
+        )
+
+        // 2. When target host comes back online -> badge flips to "Queued · Retrying…" with "Send now"
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost.copy(isOnline = true)),
+            statusText = "Connected · MacBook Pro",
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Queued · Retrying…", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-user-queued-send-now").assertIsDisplayed()
+    }
+
+    @Test
     fun atc52_remoteControlChatWorkingShimmerComposerStopAndMessageFooters() {
         val coordinator = AntigravityCoreCoordinator()
         val nowMs = System.currentTimeMillis()
@@ -2208,8 +2307,15 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("chat-inline-working-indicator").assertIsDisplayed()
         composeRule.onNodeWithText("Working", useUnmergedTree = true).assertIsDisplayed()
 
-        // 2. Composer shows inline model + effort, compact shield icon, and Stop button (empty draft + streaming)
+        // 2. Composer shows full inline model + effort (never squished), compact shield icon, and Stop button
         composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        val modelNameNode = composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true)
+        modelNameNode.assertIsDisplayed()
+        val modelBounds = modelNameNode.fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Model name must have full horizontal width (not squished by Spacer), got ${modelBounds.width}px",
+            modelBounds.width >= 60f,
+        )
         composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("composer-pill-permissions").assertIsDisplayed()
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()

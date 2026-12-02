@@ -371,6 +371,8 @@ internal struct MarkdownFootnoteSectionView: View {
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                         .padding(.top, 2)
+                        .fixedSize()
+                        .layoutPriority(1)
                     RichMarkdownInlineBlockView(
                         inlines: item.inlines,
                         baseSize: 12.5,

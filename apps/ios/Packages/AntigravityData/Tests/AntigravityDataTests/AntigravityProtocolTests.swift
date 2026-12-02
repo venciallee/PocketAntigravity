@@ -5102,6 +5102,87 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() {
+        let store = AntigravitySessionStore.makeLiveStore()
+        let onlineHost = RemoteHostInstance(
+            instanceId: "online-mac-1",
+            hostname: "MacBook Pro",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
+            isOnline: true
+        )
+        let offlineHost = RemoteHostInstance(
+            instanceId: "offline-pc-2",
+            hostname: "fvtj1w3x2h-pc",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/offline-pc-2")!,
+            isOnline: false
+        )
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.activeHost = onlineHost
+        store.hosts = [onlineHost, offlineHost]
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "online-mac-1", name: "MacBook Pro", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: "offline-pc-2", name: "fvtj1w3x2h-pc", version: "2.36.0", status: .disconnected)
+        ]
+
+        let offlineLocalSummary = CascadeSummary(
+            cascadeId: "cas-offline-pc",
+            title: "Offline PC Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: false,
+            originInstanceUuid: "offline-pc-2",
+            originHostName: "fvtj1w3x2h-pc"
+        )
+        let onlineLocalSummary = CascadeSummary(
+            cascadeId: "cas-online-mac",
+            title: "Online Mac Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "file:///Users/dev/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: false,
+            originInstanceUuid: "online-mac-1",
+            originHostName: "MacBook Pro"
+        )
+        let cloudSummary = CascadeSummary(
+            cascadeId: "cas-cloud-task",
+            title: "Cloud Task",
+            projectSlug: "PocketAntigravity",
+            workspaceUri: "cloud://venciallee/PocketAntigravity",
+            status: .pending,
+            stepCount: 1,
+            isCloud: true,
+            originInstanceUuid: "cloud:aicode",
+            originHostName: "Antigravity"
+        )
+        store.summaries = [offlineLocalSummary, onlineLocalSummary, cloudSummary]
+
+        // Offline local PC behind an online Cloud Relay + online peer must NOT allow "Send now"
+        store.activeCascadeId = offlineLocalSummary.cascadeId
+        XCTAssertFalse(
+            store.canReplayQueuedMessageNow(),
+            "Offline target host behind online Cloud Relay must hide Retrying / Send now"
+        )
+
+        // Online local Mac and Cloud conversations still allow "Send now"
+        store.activeCascadeId = onlineLocalSummary.cascadeId
+        XCTAssertTrue(store.canReplayQueuedMessageNow())
+
+        store.activeCascadeId = cloudSummary.cascadeId
+        XCTAssertTrue(store.canReplayQueuedMessageNow())
+
+        // No device internet disables "Send now" everywhere
+        store.isDeviceNetworkReachable = false
+        XCTAssertFalse(store.canReplayQueuedMessageNow())
+    }
+
+    @MainActor
     func testSwiftCloudRelayCookieAllowlistSetCookieRotationNoAuthUserBruteForceAndZeroKeychainCookie() async throws {
         // 1. Cookie allowlist drops analytics/ad cookies & rejects OAuth Bearer / ya29.* / 1//* tokens
         let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(
