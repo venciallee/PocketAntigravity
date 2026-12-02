@@ -59,7 +59,6 @@ public struct ChatComposerView: View {
     @State private var isImportingMedia: Bool = false
     @State private var mediaErrorMessage: String? = nil
     @State private var voiceManager = VoiceInputManager()
-    @State private var dictationDraftPrefix: String = ""
 
     public init(
         store: AntigravitySessionStore,
@@ -632,7 +631,16 @@ public struct ChatComposerView: View {
                 // Multi-line Draft Input
                 TextField(
                     resolvedPlaceholder,
-                    text: $draftMessageText,
+                    text: Binding(
+                        get: { draftMessageText },
+                        set: { newValue in
+                            let previous = draftMessageText
+                            draftMessageText = newValue
+                            if newValue != previous {
+                                voiceManager.handleDraftTextChanged(newValue)
+                            }
+                        }
+                    ),
                     axis: .vertical
                 )
                 .lineLimit(1...5)
@@ -640,11 +648,9 @@ public struct ChatComposerView: View {
                 .foregroundStyle(AntigravityTheme.inkReading)
                 .focused($isInputFocused)
                 .onChange(of: draftMessageText) { _, newValue in
+                    voiceManager.handleDraftTextChanged(newValue)
                     if !newValue.hasPrefix("/") {
                         store.isSlashPopupDismissedManually = false
-                    }
-                    if !newValue.isEmpty && !voiceManager.isRecording && voiceManager.errorMessage != nil {
-                        voiceManager.clearError()
                     }
                 }
                 .onSubmit {
@@ -673,6 +679,11 @@ public struct ChatComposerView: View {
             }
             if !store.composerAttachments.isEmpty {
                 attachedChipLabels = store.composerAttachments.map(\.label)
+            }
+        }
+        .onChange(of: store.activeCascadeId) { _, _ in
+            if !isHomeComposer {
+                voiceManager.stopRecording()
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
@@ -997,15 +1008,12 @@ public struct ChatComposerView: View {
 
             // 4. Speech-to-Text Dictation Button (`mic`, long-press to override language)
             Button {
-                if !voiceManager.isRecording && !voiceManager.isStarting && !voiceManager.isRefining {
-                    dictationDraftPrefix = draftMessageText
-                }
-                let prefix = dictationDraftPrefix
                 voiceManager.toggleRecording(
+                    existingDraft: draftMessageText,
                     appLanguage: lang,
                     contextTextHint: voiceContextHint
-                ) { transcript in
-                    draftMessageText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: transcript)
+                ) { updatedDraft in
+                    draftMessageText = updatedDraft
                 }
             } label: {
                 Image(systemName: voiceManager.isRecording ? "stop.fill" : "mic")
@@ -1024,14 +1032,13 @@ public struct ChatComposerView: View {
                 Section(lang.t("Voice Dictation Language", "语音识别语言")) {
                     ForEach(VoiceDictationLanguage.allCases) { option in
                         Button {
-                            let prefix = draftMessageText
-                            dictationDraftPrefix = prefix
                             voiceManager.selectLanguage(
                                 option,
+                                existingDraft: draftMessageText,
                                 appLanguage: lang,
                                 contextTextHint: voiceContextHint
-                            ) { transcript in
-                                draftMessageText = VoiceInputManager.mergeTranscript(prefix: prefix, transcript: transcript)
+                            ) { updatedDraft in
+                                draftMessageText = updatedDraft
                             }
                         } label: {
                             if voiceManager.preferredLanguage == option {

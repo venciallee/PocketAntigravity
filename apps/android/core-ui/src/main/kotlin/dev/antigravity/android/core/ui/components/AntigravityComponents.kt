@@ -68,7 +68,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -81,6 +83,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
@@ -631,7 +634,7 @@ private fun MarkdownBlockItem(
                 else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             }
             val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick)
-            Text(
+            MarkdownRichText(
                 text = annotated,
                 style = style,
                 color = colors.inkReading,
@@ -641,7 +644,7 @@ private fun MarkdownBlockItem(
 
         is MarkdownBlock.Paragraph -> {
             val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick)
-            Text(
+            MarkdownRichText(
                 text = annotated,
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.inkReading,
@@ -660,7 +663,9 @@ private fun MarkdownBlockItem(
         }
 
         is MarkdownBlock.ListItem -> {
-            val indentDp = (block.indentLevel.coerceIn(0, 6) * 16).dp
+            val clampedIndent = block.indentLevel.coerceIn(0, 5)
+            val indentDp = (clampedIndent * 16).dp
+            val isCompletedTask = (block.marker as? MarkdownListMarker.Task)?.checked == true
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -670,10 +675,9 @@ private fun MarkdownBlockItem(
             ) {
                 when (val marker = block.marker) {
                     MarkdownListMarker.Bullet -> {
-                        Text(
-                            text = "•",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.inkSecondary,
+                        MarkdownBulletMarker(
+                            indentLevel = clampedIndent,
+                            colors = colors,
                         )
                     }
 
@@ -682,10 +686,13 @@ private fun MarkdownBlockItem(
                             text = "${marker.number}.",
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                             ),
-                            color = colors.inkSecondary,
-                            modifier = Modifier.padding(top = 3.dp),
+                            color = colors.accentPeriwinkle,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 20.dp)
+                                .padding(top = 2.dp),
+                            textAlign = TextAlign.End,
                         )
                     }
 
@@ -697,7 +704,7 @@ private fun MarkdownBlockItem(
                                 Icons.Rounded.CheckBoxOutlineBlank
                             },
                             contentDescription = if (marker.checked) "Completed" else "Incomplete",
-                            tint = if (marker.checked) colors.statusDone else colors.inkMuted,
+                            tint = if (marker.checked) colors.statusDone else colors.inkSecondary,
                             modifier = Modifier
                                 .padding(top = 3.dp)
                                 .size(18.dp),
@@ -705,10 +712,10 @@ private fun MarkdownBlockItem(
                     }
                 }
                 val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick)
-                Text(
+                MarkdownRichText(
                     text = annotated,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = colors.inkReading,
+                    color = if (isCompletedTask) colors.inkSecondary else colors.inkReading,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -977,7 +984,7 @@ private fun MarkdownBlockItem(
                             tint = colors.inkSecondary,
                             modifier = Modifier.size(18.dp),
                         )
-                        Text(
+                        MarkdownRichText(
                             text = summaryText,
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.inkLabel,
@@ -1041,7 +1048,7 @@ private fun MarkdownBlockItem(
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.accentPeriwinkle,
                         )
-                        Text(
+                        MarkdownRichText(
                             text = buildInlineAnnotatedString(item.inlines, colors, onLinkClick),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
@@ -1187,7 +1194,7 @@ private fun MarkdownTableCard(
                     for (col in 0 until columnCount) {
                         val cellInlines = table.headers.getOrNull(col).orEmpty()
                         val align = table.alignments.getOrNull(col).toTextAlign()
-                        Text(
+                        MarkdownRichText(
                             text = buildInlineAnnotatedString(cellInlines, colors, onLinkClick),
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.inkReading,
@@ -1215,7 +1222,7 @@ private fun MarkdownTableCard(
                     for (col in 0 until columnCount) {
                         val cellInlines = rowCells.getOrNull(col).orEmpty()
                         val align = table.alignments.getOrNull(col).toTextAlign()
-                        Text(
+                        MarkdownRichText(
                             text = buildInlineAnnotatedString(cellInlines, colors, onLinkClick),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkLabel,
@@ -1240,18 +1247,285 @@ private fun MarkdownTableAlignment?.toTextAlign(): TextAlign = when (this) {
     MarkdownTableAlignment.LEADING, null -> TextAlign.Start
 }
 
+private const val MARKDOWN_PILL_TAG = "agy_markdown_pill"
+private const val MARKDOWN_TRAILING_KERN_TAG = "agy_markdown_trailing_kern"
+private const val PILL_KIND_CODE = "code"
+private const val PILL_KIND_CODE_LINK = "code_link"
+private const val PILL_KIND_KBD = "kbd"
+private const val PILL_KIND_HIGHLIGHT = "highlight"
+
+@Composable
+private fun MarkdownBulletMarker(
+    indentLevel: Int,
+    colors: AntigravityExtendedColors,
+) {
+    Box(
+        modifier = Modifier
+            .width(12.dp)
+            .height(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(6.dp)) {
+            when {
+                indentLevel <= 0 -> {
+                    drawCircle(
+                        color = colors.accentPeriwinkle,
+                        radius = 2.75.dp.toPx(),
+                    )
+                }
+
+                indentLevel == 1 -> {
+                    val strokePx = 1.35.dp.toPx()
+                    drawCircle(
+                        color = colors.inkSecondary,
+                        radius = (2.75.dp.toPx() - strokePx / 2f).coerceAtLeast(1f),
+                        style = Stroke(width = strokePx),
+                    )
+                }
+
+                else -> {
+                    val side = 4.5.dp.toPx()
+                    val offset = (size.width - side) / 2f
+                    val radius = 1.dp.toPx()
+                    drawRoundRect(
+                        color = colors.inkSecondary,
+                        topLeft = Offset(offset, offset),
+                        size = Size(side, side),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownRichText(
+    text: AnnotatedString,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    textAlign: TextAlign? = null,
+) {
+    val colors = LocalAntigravityColors.current
+    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        textAlign = textAlign,
+        onTextLayout = { layoutResult = it },
+        modifier = modifier.drawBehind {
+            val result = layoutResult ?: return@drawBehind
+            val rawText = text.text
+            if (result.layoutInput.text.text != rawText || rawText.isEmpty()) return@drawBehind
+
+            val pillAnnotations = text.getStringAnnotations(
+                tag = MARKDOWN_PILL_TAG,
+                start = 0,
+                end = rawText.length,
+            )
+            if (pillAnnotations.isEmpty()) return@drawBehind
+
+            val trailingKernAnnotations = text.getStringAnnotations(
+                tag = MARKDOWN_TRAILING_KERN_TAG,
+                start = 0,
+                end = rawText.length,
+            )
+            val trailingKernByIndex = HashMap<Int, Float>(trailingKernAnnotations.size)
+            for (kernAnn in trailingKernAnnotations) {
+                val kernSp = kernAnn.item.toFloatOrNull() ?: continue
+                if (kernAnn.end > kernAnn.start) {
+                    trailingKernByIndex[kernAnn.end - 1] = kernSp.sp.toPx()
+                }
+            }
+
+            val lineCount = result.lineCount
+            if (lineCount <= 0) return@drawBehind
+            val defaultFontSizePx = (if (style.fontSize.isSpecified) style.fontSize else 15.sp).toPx()
+
+            for (annotation in pillAnnotations) {
+                var spanStart = annotation.start.coerceIn(0, rawText.length)
+                var spanEnd = annotation.end.coerceIn(spanStart, rawText.length)
+                while (spanStart < spanEnd && rawText[spanStart].isWhitespace()) spanStart++
+                while (spanEnd > spanStart && rawText[spanEnd - 1].isWhitespace()) spanEnd--
+                if (spanEnd <= spanStart) continue
+
+                val fillColor: Color
+                val borderColor: Color
+                val borderWidthPx: Float
+                val cornerRadiusPx: Float
+                val horizontalOutsetPx: Float
+                val verticalPadPx: Float
+                when (annotation.item) {
+                    PILL_KIND_CODE_LINK -> {
+                        fillColor = colors.accentPeriwinkle.copy(alpha = 0.14f)
+                        borderColor = colors.accentPeriwinkle.copy(alpha = 0.28f)
+                        borderWidthPx = 0.75.dp.toPx()
+                        cornerRadiusPx = 5.dp.toPx()
+                        horizontalOutsetPx = 2.6.dp.toPx()
+                        verticalPadPx = 1.2.dp.toPx()
+                    }
+
+                    PILL_KIND_KBD -> {
+                        fillColor = colors.surfaceKbd
+                        borderColor = colors.cardBorder
+                        borderWidthPx = 1.dp.toPx()
+                        cornerRadiusPx = 5.dp.toPx()
+                        horizontalOutsetPx = 2.8.dp.toPx()
+                        verticalPadPx = 1.3.dp.toPx()
+                    }
+
+                    PILL_KIND_HIGHLIGHT -> {
+                        fillColor = colors.surfaceMarkHighlight
+                        borderColor = Color.Transparent
+                        borderWidthPx = 0f
+                        cornerRadiusPx = 4.dp.toPx()
+                        horizontalOutsetPx = 1.8.dp.toPx()
+                        verticalPadPx = 0.8.dp.toPx()
+                    }
+
+                    else -> {
+                        fillColor = colors.surfaceInlineCode
+                        borderColor = colors.cardBorder
+                        borderWidthPx = 0.75.dp.toPx()
+                        cornerRadiusPx = 5.dp.toPx()
+                        horizontalOutsetPx = 2.6.dp.toPx()
+                        verticalPadPx = 1.2.dp.toPx()
+                    }
+                }
+
+                val firstLine = result.getLineForOffset(spanStart).coerceIn(0, lineCount - 1)
+                val lastLine = result.getLineForOffset((spanEnd - 1).coerceAtLeast(0)).coerceIn(firstLine, lineCount - 1)
+
+                for (line in firstLine..lastLine) {
+                    val lineStart = result.getLineStart(line)
+                    val lineVisibleEnd = result.getLineEnd(line, visibleEnd = true)
+                    var segStart = maxOf(spanStart, lineStart)
+                    var segEnd = minOf(spanEnd, lineVisibleEnd)
+                    while (segStart < segEnd && rawText[segStart].isWhitespace()) segStart++
+                    while (segEnd > segStart && rawText[segEnd - 1].isWhitespace()) segEnd--
+                    if (segEnd <= segStart) continue
+
+                    var minLeft = Float.POSITIVE_INFINITY
+                    var maxRight = Float.NEGATIVE_INFINITY
+                    for (idx in segStart until segEnd) {
+                        val box = result.getBoundingBox(idx)
+                        if (box.right > box.left) {
+                            if (box.left < minLeft) minLeft = box.left
+                            if (box.right > maxRight) maxRight = box.right
+                        }
+                    }
+                    if (!minLeft.isFinite() || !maxRight.isFinite() || maxRight <= minLeft) continue
+
+                    val lastCharIdx = segEnd - 1
+                    val trailingKernPx = trailingKernByIndex[lastCharIdx] ?: 0f
+                    if (segEnd < lineVisibleEnd && trailingKernPx > 0f && (maxRight - minLeft) > trailingKernPx + 1.5f) {
+                        maxRight -= trailingKernPx
+                    }
+
+                    val lineTop = result.getLineTop(line)
+                    val lineBottom = result.getLineBottom(line)
+                    val baseline = result.multiParagraph.getLineBaseline(line)
+                    val pillTop = (baseline - defaultFontSizePx * 0.86f - verticalPadPx).coerceAtLeast(lineTop)
+                    val pillBottom = (baseline + defaultFontSizePx * 0.24f + verticalPadPx).coerceAtMost(lineBottom)
+                    if (pillBottom <= pillTop + 1f) continue
+
+                    val rectLeft = minLeft - horizontalOutsetPx
+                    val rectRight = maxRight + horizontalOutsetPx
+                    val rectSize = Size((rectRight - rectLeft).coerceAtLeast(1f), pillBottom - pillTop)
+                    val corner = CornerRadius(cornerRadiusPx, cornerRadiusPx)
+
+                    drawRoundRect(
+                        color = fillColor,
+                        topLeft = Offset(rectLeft, pillTop),
+                        size = rectSize,
+                        cornerRadius = corner,
+                    )
+                    if (borderWidthPx > 0f && borderColor.alpha > 0f) {
+                        drawRoundRect(
+                            color = borderColor,
+                            topLeft = Offset(rectLeft, pillTop),
+                            size = rectSize,
+                            cornerRadius = corner,
+                            style = Stroke(width = borderWidthPx),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
 private fun buildInlineAnnotatedString(
     inlines: List<MarkdownInline>,
     colors: AntigravityExtendedColors,
     onLinkClick: (String) -> Unit,
-): AnnotatedString = buildAnnotatedString {
-    appendMarkdownInlines(inlines, colors, onLinkClick)
+): AnnotatedString {
+    val raw = buildAnnotatedString {
+        appendMarkdownInlines(inlines, colors, onLinkClick, inLink = false)
+    }
+    return applyTightPillSpacing(raw)
+}
+
+private fun applyTightPillSpacing(raw: AnnotatedString): AnnotatedString {
+    val str = raw.text
+    if (str.length <= 1) return raw
+    val pills = raw.getStringAnnotations(tag = MARKDOWN_PILL_TAG, start = 0, end = str.length)
+    if (pills.isEmpty()) return raw
+
+    val pillMask = BooleanArray(str.length)
+    for (p in pills) {
+        val s = p.start.coerceIn(0, str.length)
+        val e = p.end.coerceIn(s, str.length)
+        for (i in s until e) pillMask[i] = true
+    }
+
+    return buildAnnotatedString {
+        append(raw)
+        for (pill in pills) {
+            val start = pill.start.coerceIn(0, str.length)
+            val end = pill.end.coerceIn(start, str.length)
+            if (end <= start) continue
+
+            if (start > 0) {
+                val prevIdx = start - 1
+                if (!str[prevIdx].isWhitespace() && !pillMask[prevIdx]) {
+                    val prevCharStart = if (prevIdx > 0 && str[prevIdx].isLowSurrogate() && str[prevIdx - 1].isHighSurrogate()) {
+                        prevIdx - 1
+                    } else {
+                        prevIdx
+                    }
+                    addStyle(SpanStyle(letterSpacing = 3.5.sp), prevCharStart, start)
+                }
+            }
+
+            if (end < str.length && !str[end].isWhitespace()) {
+                val spacingSp = if (pillMask[end]) 6.0f else 3.5f
+                val lastIdx = end - 1
+                val lastCharStart = if (lastIdx > start && str[lastIdx].isLowSurrogate() && str[lastIdx - 1].isHighSurrogate()) {
+                    lastIdx - 1
+                } else {
+                    lastIdx
+                }
+                addStyle(SpanStyle(letterSpacing = spacingSp.sp), lastCharStart, end)
+                addStringAnnotation(
+                    tag = MARKDOWN_TRAILING_KERN_TAG,
+                    annotation = spacingSp.toString(),
+                    start = lastCharStart,
+                    end = end,
+                )
+            }
+        }
+    }
 }
 
 private fun AnnotatedString.Builder.appendMarkdownInlines(
     inlines: List<MarkdownInline>,
     colors: AntigravityExtendedColors,
     onLinkClick: (String) -> Unit,
+    inLink: Boolean = false,
 ) {
     for (inline in inlines) {
         when (inline) {
@@ -1260,27 +1534,37 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
             MarkdownInline.SoftBreak -> append("\n")
 
             is MarkdownInline.Code -> {
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 14.sp,
-                        color = colors.inkInlineCode,
-                        background = colors.surfaceInlineCode,
-                    ),
-                ) {
-                    append(" ${inline.value} ")
+                if (inline.value.isNotEmpty()) {
+                    val pillKind = if (inLink) PILL_KIND_CODE_LINK else PILL_KIND_CODE
+                    val start = length
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.8.sp,
+                            color = if (inLink) colors.accentPeriwinkle else colors.inkInlineCode,
+                            textDecoration = TextDecoration.None,
+                        ),
+                    ) {
+                        append(inline.value)
+                    }
+                    addStringAnnotation(
+                        tag = MARKDOWN_PILL_TAG,
+                        annotation = pillKind,
+                        start = start,
+                        end = length,
+                    )
                 }
             }
 
             is MarkdownInline.Strong -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
                 }
             }
 
             is MarkdownInline.Emphasis -> {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
                 }
             }
 
@@ -1291,24 +1575,32 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
                         color = colors.inkSecondary,
                     ),
                 ) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
                 }
             }
 
             is MarkdownInline.Underline -> {
                 withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
                 }
             }
 
             is MarkdownInline.Highlight -> {
+                val start = length
                 withStyle(
                     SpanStyle(
                         color = colors.inkMarkHighlight,
-                        background = colors.surfaceMarkHighlight,
                     ),
                 ) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
+                }
+                if (length > start) {
+                    addStringAnnotation(
+                        tag = MARKDOWN_PILL_TAG,
+                        annotation = PILL_KIND_HIGHLIGHT,
+                        start = start,
+                        end = length,
+                    )
                 }
             }
 
@@ -1335,27 +1627,36 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
             }
 
             is MarkdownInline.KeyboardKey -> {
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.inkKbd,
-                        background = colors.surfaceKbd,
-                    ),
-                ) {
-                    append(" ${inline.value} ")
+                if (inline.value.isNotEmpty()) {
+                    val start = length
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.inkKbd,
+                        ),
+                    ) {
+                        append(inline.value)
+                    }
+                    addStringAnnotation(
+                        tag = MARKDOWN_PILL_TAG,
+                        annotation = PILL_KIND_KBD,
+                        start = start,
+                        end = length,
+                    )
                 }
             }
 
             is MarkdownInline.Link -> {
+                val isCodeOnlyLink = inline.label.isNotEmpty() && inline.label.all { it is MarkdownInline.Code }
                 withLink(
                     LinkAnnotation.Clickable(
                         tag = inline.destination,
                         styles = TextLinkStyles(
                             style = SpanStyle(
                                 color = colors.accentPeriwinkle,
-                                textDecoration = TextDecoration.Underline,
+                                textDecoration = if (isCodeOnlyLink) TextDecoration.None else TextDecoration.Underline,
                             ),
                         ),
                         linkInteractionListener = {
@@ -1363,7 +1664,7 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
                         },
                     ),
                 ) {
-                    appendMarkdownInlines(inline.label, colors, onLinkClick)
+                    appendMarkdownInlines(inline.label, colors, onLinkClick, inLink = true)
                 }
             }
 
@@ -1380,13 +1681,21 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
             }
 
             is MarkdownInline.InlineImage -> {
+                val start = length
                 withStyle(
                     SpanStyle(
                         color = colors.accentPeriwinkle,
-                        background = colors.surfacePill,
                     ),
                 ) {
-                    append(" [${inline.alt.ifBlank { inline.src }}] ")
+                    append("[${inline.alt.ifBlank { inline.src }}]")
+                }
+                if (length > start) {
+                    addStringAnnotation(
+                        tag = MARKDOWN_PILL_TAG,
+                        annotation = PILL_KIND_CODE_LINK,
+                        start = start,
+                        end = length,
+                    )
                 }
             }
 

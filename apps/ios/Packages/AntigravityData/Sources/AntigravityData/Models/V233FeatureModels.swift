@@ -1691,6 +1691,90 @@ public enum MessageDeliveryStrategy: String, ResilientStringEnum, CaseIterable, 
     }
 }
 
+/// Pure cross-platform dictation draft synchronization state machine mirroring
+/// `shared/core-model/VoiceDictationLanguage.kt` (`VoiceDictationDraftSession`).
+///
+/// Prevents deleted or manually edited text from ever being overwritten by cumulative
+/// `SFSpeechRecognizer` callbacks or delayed graceful-finalization / alternate-language refine
+/// results.
+public struct VoiceDictationDraftSession: Sendable, Equatable {
+    public private(set) var sessionId: UInt64 = 0
+    public private(set) var isActive: Bool = false
+    public private(set) var draftPrefix: String = ""
+    public private(set) var lastAppliedDraft: String? = nil
+    public private(set) var latestTranscript: String = ""
+
+    public init() {}
+
+    public static func mergeTranscript(prefix: String, transcript: String) -> String {
+        let trimmedTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTranscript.isEmpty else { return prefix }
+        if prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return trimmedTranscript
+        }
+        if let last = prefix.last, last.isWhitespace || last.isNewline {
+            return prefix + trimmedTranscript
+        }
+        return prefix + " " + trimmedTranscript
+    }
+
+    @discardableResult
+    public mutating func beginSession(existingDraft: String) -> UInt64 {
+        sessionId &+= 1
+        isActive = true
+        draftPrefix = existingDraft
+        lastAppliedDraft = existingDraft
+        latestTranscript = ""
+        return sessionId
+    }
+
+    public mutating func applyTranscript(sessionId: UInt64, transcript: String) -> String? {
+        guard isActive, sessionId == self.sessionId else { return nil }
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        latestTranscript = trimmed
+        let merged = Self.mergeTranscript(prefix: draftPrefix, transcript: trimmed)
+        guard merged != lastAppliedDraft else { return nil }
+        lastAppliedDraft = merged
+        return merged
+    }
+
+    public mutating func resetLiveTranscript(sessionId: UInt64) {
+        if isActive && sessionId == self.sessionId {
+            latestTranscript = ""
+        }
+    }
+
+    /// Evaluates a draft text change observed from the UI text field.
+    /// Returns `true` when the change represents a genuine user edit/deletion during an active or
+    /// finalizing session (cancelling the session immediately so stale callbacks are dropped).
+    @discardableResult
+    public mutating func handleDraftChanged(_ newDraft: String) -> Bool {
+        guard isActive else { return false }
+        if newDraft == lastAppliedDraft {
+            return false
+        }
+        cancelSession()
+        return true
+    }
+
+    public mutating func cancelSession() {
+        sessionId &+= 1
+        isActive = false
+        draftPrefix = ""
+        lastAppliedDraft = nil
+        latestTranscript = ""
+    }
+
+    public mutating func finishSession(sessionId: UInt64) {
+        guard self.sessionId == sessionId else { return }
+        isActive = false
+        draftPrefix = ""
+        lastAppliedDraft = nil
+        latestTranscript = ""
+    }
+}
+
 public struct AppAppearancePreferences: Codable, Sendable, Equatable {
     public var interfaceLayout: InterfaceLayoutMode
     public var appearanceMode: AppAppearanceMode

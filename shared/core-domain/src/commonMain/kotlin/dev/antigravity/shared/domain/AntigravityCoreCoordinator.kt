@@ -2141,6 +2141,30 @@ public class AntigravityCoreCoordinator(
         return isSummaryHostReachable(summary, conn)
     }
 
+    /**
+     * Whether queued Outbox user messages in the given conversation can be replayed right now
+     * (controlling the inline "Queued · Retrying…" + "Send now" affordance vs offline waiting state).
+     *
+     * Resolves the conversation's specific target host (Cloud vs local Desktop instance) rather than
+     * checking only the global `activeHost.isOnline`, so an offline local PC behind an online Cloud
+     * Relay never falsely displays "Retrying…" / "Send now".
+     */
+    public fun canReplayQueuedMessageNow(
+        cascadeId: String = chatStore.state.value.activeCascadeId,
+        summary: CascadeSummary? = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId },
+        isCloudOverride: Boolean? = null,
+    ): Boolean {
+        val conn = connectionStore.state.value
+        if (!conn.hasPairedBackend || !conn.isDeviceNetworkReachable || !conn.isConnected) {
+            return false
+        }
+        val resolvedIsCloud = isCloudOverride ?: isSummaryCloudRuntime(cascadeId, summary)
+        if (resolvedIsCloud) {
+            return conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+        }
+        return isHostOnlineForSummary(summary)
+    }
+
     public fun isCascadeActivelyStreaming(cascadeId: String): Boolean {
         val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
         val steps = chatStore.state.value.stepsByCascadeId[cascadeId].orEmpty()
@@ -2597,7 +2621,18 @@ public class AntigravityCoreCoordinator(
                 errorMessage = outcome.errorMessage,
             )
         } else if (outcome.queuedInOutbox && !isVerificationMode && connectionStore.state.value.isConnected) {
-            scheduleOutboxAutoReplay()
+            val conn = connectionStore.state.value
+            val targetHostOnline = if (isCloud) {
+                conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+            } else {
+                conn.isLocalHostOnline(
+                    instanceId = instanceUuidOverride ?: existingSummary?.originInstanceUuid,
+                    hostname = existingSummary?.originHostName,
+                )
+            }
+            if (targetHostOnline) {
+                scheduleOutboxAutoReplay()
+            }
         }
     }
 
