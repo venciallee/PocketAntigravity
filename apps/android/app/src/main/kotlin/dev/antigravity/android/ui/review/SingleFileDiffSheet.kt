@@ -273,7 +273,9 @@ fun SingleFileDiffSheet(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("single-file-diff-title"),
                 )
 
                 TextButton(

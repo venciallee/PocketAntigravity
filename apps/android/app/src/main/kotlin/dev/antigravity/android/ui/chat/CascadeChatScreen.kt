@@ -1868,7 +1868,8 @@ private fun CascadeStepItemView(
                         } else {
                             onOpenFileDiff(ca.targetFileUri, step.stepIndex)
                         }
-                    },
+                    }
+                    .testTag("step-code-action-${step.stepIndex}"),
                 shape = RoundedCornerShape(14.dp),
                 color = colors.surfaceCard,
                 border = BorderStroke(1.dp, colors.cardBorder),

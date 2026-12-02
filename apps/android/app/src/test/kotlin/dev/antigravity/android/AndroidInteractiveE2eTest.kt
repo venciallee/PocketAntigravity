@@ -2690,6 +2690,17 @@ class AndroidInteractiveE2eTest {
                 CascadeStep(
                     cascadeId = cid,
                     stepIndex = 1,
+                    type = CortexStepType.VIEW_FILE,
+                    status = CortexStepStatus.DONE,
+                    viewFile = dev.antigravity.shared.model.ViewFilePayload(
+                        fileUri = "file:///Users/dev/workspace/PocketAntigravity/apps/android/AuthInterceptor.kt",
+                        startLine = 1,
+                        endLine = 40,
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 2,
                     type = CortexStepType.CODE_ACTION,
                     status = CortexStepStatus.DONE,
                     codeAction = dev.antigravity.shared.model.CodeActionPayload(
@@ -2706,7 +2717,7 @@ class AndroidInteractiveE2eTest {
                 ),
                 CascadeStep(
                     cascadeId = cid,
-                    stepIndex = 2,
+                    stepIndex = 3,
                     type = CortexStepType.PLANNER_RESPONSE,
                     status = CortexStepStatus.DONE,
                     plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
@@ -2757,13 +2768,13 @@ class AndroidInteractiveE2eTest {
         // Expand "Worked for" evidence group and tap the edited file row -> opens lightweight sheet
         composeRule.onNodeWithText("Worked for", substring = true, useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("evidence-code-action-1", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("evidence-code-action-2", useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
 
         assertEquals("file:///Users/dev/workspace/PocketAntigravity/apps/android/AuthInterceptor.kt", openedPath)
-        assertEquals(1, openedStepIdx)
+        assertEquals(2, openedStepIdx)
         composeRule.onNodeWithTag("sheet-single-file-diff").assertIsDisplayed()
-        composeRule.onNodeWithText("AuthInterceptor.kt", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("single-file-diff-title", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("    val token = tokenProvider.freshToken()", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Add rate limiter to /transfers", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("turn-pill-3-latest").assertDoesNotExist()
