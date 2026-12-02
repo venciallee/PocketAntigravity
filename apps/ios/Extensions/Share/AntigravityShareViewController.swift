@@ -9,7 +9,7 @@ import UIKit
 #endif
 
 /// Credential-free Share Extension (`AGPocketShare`) that writes shared URLs, screenshots,
-/// or stack traces into `SharedAppGroupBridge` and wakes the main app via `agpocket://share/<id>`.
+/// or stack traces into `SharedAppGroupBridge` and wakes the main app via `pocketagy://share/<id>`.
 public struct AntigravityShareSheetView: View {
     public var sharedText: String
     public var sharedURLString: String?
@@ -180,7 +180,7 @@ public final class AntigravityShareExtensionViewController: UIViewController {
         Task { @MainActor [weak self] in
             await SharedAppGroupBridge.shared.saveSharePayload(payload)
             guard let self else { return }
-            if let url = URL(string: "agpocket://share/\(payload.id)") {
+            if let url = URL(string: "pocketagy://share/\(payload.id)") {
                 _ = await self.extensionContext?.open(url)
             }
             self.extensionContext?.completeRequest(returningItems: nil)

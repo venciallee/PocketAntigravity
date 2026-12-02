@@ -19,7 +19,7 @@ public enum WatchNavigationDestination: Hashable, Sendable {
 @MainActor
 @Observable
 public final class WatchAppStore {
-    public static let cachedSnapshotDefaultsKey = "agpocket.watch.cached_snapshot.v1"
+    public static let cachedSnapshotDefaultsKey = "pocketagy.watch.cached_snapshot.v1"
 
     // MARK: - Synced Data State
     public var snapshot: WatchCompanionSnapshot

@@ -30,7 +30,7 @@ public struct PendingLiveActivityAction: Codable, Sendable, Equatable, Identifia
     }
 }
 
-/// Payload persisted by `AGPocketShare` Extension and consumed by `AntigravityApp` via `agpocket://share/<id>`.
+/// Payload persisted by `AGPocketShare` Extension and consumed by `AntigravityApp` via `pocketagy://share/<id>`.
 public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var text: String
@@ -57,7 +57,7 @@ public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
 /// Uses the App Group suite when provisioned and gracefully falls back to a local file store in tests/simulator.
 public actor SharedAppGroupBridge {
     public static let shared = SharedAppGroupBridge()
-    public static let appGroupSuiteName = "group.com.thousandtimes.agpocket.shared"
+    public static let appGroupSuiteName = "group.com.thousandtimes.pocketagy.shared"
 
     private static let actionsKey = "antigravity.pending_live_activity_actions.v1"
     private static let sharesKey = "antigravity.pending_share_payloads.v1"

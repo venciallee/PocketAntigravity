@@ -606,7 +606,7 @@ final class AntigravityV233Tests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let bridge = SharedAppGroupBridge(
-            suiteName: "group.com.thousandtimes.agpocket.test.\(UUID().uuidString)",
+            suiteName: "group.com.thousandtimes.pocketagy.test.\(UUID().uuidString)",
             storageDirectory: tempDir
         )
 
