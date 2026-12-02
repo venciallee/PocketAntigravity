@@ -1424,8 +1424,6 @@ public class CascadeChatDomainStore(
         var replayed = 0
         val migratedIdMap = mutableMapOf<String, String>()
         for (entry in pending) {
-            val isInFlight = outboxMutex.withLock { entry.id in inFlightOutboxIds }
-            if (isInFlight) continue
             if (entry.kind != OutboxPayloadKind.USER_MESSAGE || entry.messageText.isNullOrBlank()) {
                 projectionStorage.removeOutbox(entry.id)
                 continue
@@ -1433,6 +1431,15 @@ public class CascadeChatDomainStore(
             if (shouldReplayEntry != null && !shouldReplayEntry(entry)) {
                 continue
             }
+            val claimed = outboxMutex.withLock {
+                if (entry.id in inFlightOutboxIds) {
+                    false
+                } else {
+                    inFlightOutboxIds.add(entry.id)
+                    true
+                }
+            }
+            if (!claimed) continue
             var targetCascadeId = migratedIdMap[entry.cascadeId] ?: entry.cascadeId
             val needsStartCascade = targetCascadeId.isBlank() ||
                 isOptimisticLocalDraftId(targetCascadeId) ||
@@ -1543,6 +1550,10 @@ public class CascadeChatDomainStore(
                             lastFailedSendByCascadeId = prev.lastFailedSendByCascadeId + (targetCascadeId to failedRequest),
                         )
                     }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    outboxMutex.withLock { inFlightOutboxIds.remove(entry.id) }
                 }
             }
         }

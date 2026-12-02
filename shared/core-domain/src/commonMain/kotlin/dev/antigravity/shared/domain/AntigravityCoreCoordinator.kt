@@ -145,6 +145,7 @@ public class AntigravityCoreCoordinator(
     private var lastFullSyncAtMs: Long = 0L
     private var consecutiveSyncFailures: Int = 0
     private var lastStreamErrorProbeAtMs: Long = 0L
+    private val relayOfflineEpoch = MutableStateFlow(0L)
 
     private val _liveChatUpdates = MutableSharedFlow<AgentStateLiveUpdate>(
         replay = 1,
@@ -748,6 +749,9 @@ public class AntigravityCoreCoordinator(
             throw e
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
+                if (effectiveHost.instanceId.isNotBlank()) {
+                    client.markRelayInstancesDisconnected(setOf(effectiveHost.instanceId))
+                }
                 connectionStore.markInstanceOffline(
                     instanceUuid = effectiveHost.instanceId,
                     errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),
@@ -1727,6 +1731,9 @@ public class AntigravityCoreCoordinator(
             } else if (!isCloud) {
                 val targetUuid = instanceUuidOverride ?: summary?.originInstanceUuid
                 if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
+                    if (!targetUuid.isNullOrBlank()) {
+                        client.markRelayInstancesDisconnected(setOf(targetUuid))
+                    }
                     connectionStore.markInstanceOffline(
                         instanceUuid = targetUuid,
                         errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),
@@ -4042,8 +4049,19 @@ public class AntigravityCoreCoordinator(
             try {
                 if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)) {
                     if (hostSwitchGeneration != generation) return@launch
+                    relayOfflineEpoch.update { it + 1L }
+                    val pendingPostSync = postConnectSyncJob
+                    postConnectSyncJob = null
+                    pendingPostSync?.cancel()
+                    val offlineUuid = conn.activeHost?.instanceId
+                    if (!offlineUuid.isNullOrBlank()) {
+                        connectionStore.activeClient()?.markRelayInstancesDisconnected(setOf(offlineUuid))
+                    }
+                    if (pendingPostSync != null) {
+                        withTimeoutOrNull(250L) { pendingPostSync.join() }
+                    }
                     connectionStore.markInstanceOffline(
-                        instanceUuid = conn.activeHost?.instanceId,
+                        instanceUuid = offlineUuid,
                         errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(error),
                     )
                     conversationSyncStore.stopSummarySubscriptionStream()
@@ -4057,6 +4075,9 @@ public class AntigravityCoreCoordinator(
                 )
                 if (hostSwitchGeneration != generation) return@launch
                 if (!probe.isSelectedHostOnline) {
+                    relayOfflineEpoch.update { it + 1L }
+                    postConnectSyncJob?.cancel()
+                    postConnectSyncJob = null
                     conversationSyncStore.stopSummarySubscriptionStream()
                     startForegroundConnectivityLoopIfNeeded()
                 }
@@ -4363,21 +4384,24 @@ public class AntigravityCoreCoordinator(
                     AgentsHostFilterScope.AntigravityCloud
                 }
                 val generation = hostSwitchGeneration
+                val offlineEpoch = relayOfflineEpoch.value
                 postConnectSyncJob?.cancel()
                 postConnectSyncJob = scope.launch {
                     try {
-                        if (!isActive || hostSwitchGeneration != generation) return@launch
+                        if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
                         val synced = conversationSyncStore.refreshWorkspacesAndSummaries(
                             client = client,
                             host = host,
                             hostScope = activeScope,
                             skipRelayListRefresh = true,
                         )
-                        if (!isActive || hostSwitchGeneration != generation) return@launch
+                        if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
                         val liveScope = connectionStore.state.value.selectedHostScope
-                        if (synced.availableRelayInstances.isNotEmpty() || synced.cloudSucceeded) {
+                        val latestRelayInstances = client.currentCachedRelayInstances().ifEmpty { synced.availableRelayInstances }
+                        if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
+                        if (latestRelayInstances.isNotEmpty() || synced.cloudSucceeded) {
                             connectionStore.syncRelayInstances(
-                                instances = synced.availableRelayInstances,
+                                instances = latestRelayInstances,
                                 latencyMs = synced.latencyMs,
                                 succeededInstanceUuids = synced.succeededInstanceUuids,
                                 allowCrossHostPromotion = liveScope !is AgentsHostFilterScope.LocalHost,
@@ -4385,7 +4409,7 @@ public class AntigravityCoreCoordinator(
                             )
                         }
                         if (activeScope is AgentsHostFilterScope.LocalHost && synced.succeededInstanceUuids.isEmpty()) {
-                            val relayStillReachable = synced.availableRelayInstances.any {
+                            val relayStillReachable = latestRelayInstances.any {
                                 (it.uuid == host.instanceId || it.name == host.hostname) && it.status.isReachable
                             }
                             if (!relayStillReachable) {
@@ -4396,8 +4420,8 @@ public class AntigravityCoreCoordinator(
                             }
                         } else if (synced.succeededInstanceUuids.isEmpty() &&
                             !synced.cloudSucceeded &&
-                            synced.availableRelayInstances.isNotEmpty() &&
-                            synced.availableRelayInstances.all { !it.status.isReachable }
+                            latestRelayInstances.isNotEmpty() &&
+                            latestRelayInstances.all { !it.status.isReachable }
                         ) {
                             connectionStore.markAllChannelHostsOffline(
                                 errorMessage = "No reachable Antigravity Desktop instances online",
@@ -4409,6 +4433,9 @@ public class AntigravityCoreCoordinator(
                         throw e
                     } catch (e: Throwable) {
                         if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
+                            if (host.instanceId.isNotBlank()) {
+                                client.markRelayInstancesDisconnected(setOf(host.instanceId))
+                            }
                             connectionStore.markInstanceOffline(
                                 instanceUuid = host.instanceId,
                                 errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),

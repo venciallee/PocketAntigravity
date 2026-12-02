@@ -1466,7 +1466,8 @@ public class AntigravityKmpRpcClient(
         }
     }
 
-    private suspend fun markRelayInstancesDisconnected(uuids: Set<String>): List<RelayInstanceInfo> {
+    @Throws(Throwable::class)
+    public suspend fun markRelayInstancesDisconnected(uuids: Set<String>): List<RelayInstanceInfo> {
         if (uuids.isEmpty()) return currentCachedRelayInstances()
         val nowMs = currentTimeMillis()
         return stateMutex.withLock {
