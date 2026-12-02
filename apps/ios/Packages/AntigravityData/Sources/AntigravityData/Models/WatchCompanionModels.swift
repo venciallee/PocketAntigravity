@@ -535,6 +535,19 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
         self.sessions = sessions
         self.activeApproval = activeApproval
     }
+
+    /// Clean initial snapshot used on a real Apple Watch before the first `WatchConnectivity` sync arrives from iPhone.
+    public static var emptyAwaitingSync: WatchCompanionSnapshot {
+        WatchCompanionSnapshot(
+            activeDeviceId: "",
+            activeDeviceName: "iPhone",
+            activeDeviceKind: .laptop,
+            activeDeviceOnline: false,
+            devices: [],
+            sessions: [],
+            activeApproval: nil
+        )
+    }
 }
 
 /// Command sent from Apple Watch `AGPocketWatch` → iPhone `AGPocket`.

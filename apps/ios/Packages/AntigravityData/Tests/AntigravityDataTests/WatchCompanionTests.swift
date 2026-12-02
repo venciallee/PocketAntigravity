@@ -302,4 +302,18 @@ final class WatchCompanionTests: XCTestCase {
             }
         }
     }
+
+    func testEmptyAwaitingSyncSnapshotHasNoFakeFixtureDataAndRoundTrips() throws {
+        let empty = WatchCompanionSnapshot.emptyAwaitingSync
+        XCTAssertTrue(empty.devices.isEmpty)
+        XCTAssertTrue(empty.sessions.isEmpty)
+        XCTAssertFalse(empty.activeDeviceOnline)
+        XCTAssertNil(empty.activeApproval)
+
+        let payload = try XCTUnwrap(WatchConnectivityCodec.encodeSnapshotPayload(empty))
+        let decoded = try XCTUnwrap(WatchConnectivityCodec.decodeSnapshotPayload(payload))
+        XCTAssertEqual(decoded.devices.count, 0)
+        XCTAssertEqual(decoded.sessions.count, 0)
+        XCTAssertFalse(decoded.activeDeviceOnline)
+    }
 }
