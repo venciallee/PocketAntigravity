@@ -4621,6 +4621,7 @@ class AdaptiveTrajectorySyncTest {
             val invalidArgStatus = pbVarint(1, 3L) + pbStr(2, "Request contains an invalid argument.")
 
             val mutex = kotlinx.coroutines.sync.Mutex()
+            var ensureEnvCalls = 0
             var directStartCalls = 0
             var directGetCalls = 0
             var directSendCalls = 0
@@ -4634,8 +4635,13 @@ class AdaptiveTrajectorySyncTest {
                     request.url.host == "aicode.clients6.google.com" -> {
                         when (path.substringAfterLast('/')) {
                             "EnsureEnvironment" -> {
-                                val ace = pbStr(1, "vm-fast-01") + pbVarint(2, 1L)
-                                val env = pbLen(3, ace) + pbVarint(4, 1L) // STARTING (not yet CONNECTED)
+                                val pollNo = mutex.withLock {
+                                    ensureEnvCalls += 1
+                                    ensureEnvCalls
+                                }
+                                val ace = pbStr(1, "vm-fast-01") + pbVarint(2, if (pollNo == 1) 1L else 3L)
+                                val connState = if (pollNo >= 2) 2L else 1L // STARTING -> CONNECTED
+                                val env = pbLen(3, ace) + pbVarint(4, connState)
                                 respond(pbLen(1, env), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                             }
                             "StartCascade" -> {
@@ -4721,8 +4727,7 @@ class AdaptiveTrajectorySyncTest {
                 httpClientOverride = HttpClient(engine),
             )
 
-            // 2. Atomic 1-hop StartCascade returns STARTING vmId immediately (<1s, no 2.4s sleep) and self-heals HTTP 400 configOverrides
-            val atomicStartMs = currentTimeMillis()
+            // 2. Atomic 1-hop StartCascade polls EnsureEnvironment until CONNECTED and self-heals HTTP 400 configOverrides
             val created = client.tryStartAndSendDirectCloudCascade(
                 workspaceUri = "cloud://venciallee/PocketAntigravity",
                 message = "Fix slow send",
@@ -4731,8 +4736,8 @@ class AdaptiveTrajectorySyncTest {
                 cloudProjectId = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
             )
             assertEquals(createdDirectId, created)
+            assertEquals(2, mutex.withLock { ensureEnvCalls }, "EnsureEnvironment must poll STARTING -> CONNECTED before StartCascade")
             assertEquals(2, directStartCalls, "HTTP 400 on configOverrides must self-heal via immediate 1x retry without configOverrides")
-            assertTrue(currentTimeMillis() - atomicStartMs < 2_000L, "EnsureEnvironment with STARTING vmId must return immediately without multi-second sleep")
 
             // 3. Sending 2 inline photos to an unmapped Mac-Relay bare UUID probes tiny GetConversation(pageSize=1)
             //    WITHOUT uploading multi-MB photo payloads to 404 endpoints, then negative-caches the UUID for 0ms subsequent operations!
