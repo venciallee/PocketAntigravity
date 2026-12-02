@@ -1412,7 +1412,7 @@ public class CascadeChatDomainStore(
         mode: CascadeExecutionMode = CascadeExecutionMode.PLANNING,
         isModelAlias: Boolean = false,
         promotePersistentFailureToRetry: Boolean = false,
-        shouldReplayEntry: ((PendingOutboxEntry) -> Boolean)? = null,
+        shouldReplayEntry: ((DurableOutboxEntry) -> Boolean)? = null,
         onCascadeMigrated: ((oldId: String, newId: String, isCloud: Boolean) -> Unit)? = null,
         onEntryReplayed: ((cascadeId: String, isCloud: Boolean) -> Unit)? = null,
     ): Int {

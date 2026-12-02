@@ -710,8 +710,12 @@ extension AntigravityRPCClient {
                    statusCode == 404,
                    body.lowercased().contains("no online antigravity desktop instances") {
                     do {
-                        let cloudLive = isDirectCloudRecentlyVerified()
-                            || (try await probeDirectOnePlatformCloudLiveness(timeoutInterval: min(effectiveTimeout, 6.0)))
+                        let cloudLive: Bool
+                        if isDirectCloudRecentlyVerified() {
+                            cloudLive = true
+                        } else {
+                            cloudLive = try await probeDirectOnePlatformCloudLiveness(timeoutInterval: min(effectiveTimeout, 6.0))
+                        }
                         if cloudLive {
                             verifiedDirectCloudDuringResolve = true
                             resolution = (
@@ -1152,8 +1156,12 @@ extension AntigravityRPCClient {
                         )
                     }
                 }
-                let cloudReachable: Bool = (!verifyEndToEnd && isDirectCloudRecentlyVerified(now: start))
-                    || (try await probeDirectOnePlatformCloudLiveness(timeoutInterval: min(effectiveTimeout, 6.0)))
+                let cloudReachable: Bool
+                if !verifyEndToEnd && isDirectCloudRecentlyVerified(now: start) {
+                    cloudReachable = true
+                } else {
+                    cloudReachable = try await probeDirectOnePlatformCloudLiveness(timeoutInterval: min(effectiveTimeout, 6.0))
+                }
                 if cloudReachable {
                     let effectiveInstances = instances.isEmpty ? cachedRelayInstances : instances
                     let newNamesByUuid = Dictionary(

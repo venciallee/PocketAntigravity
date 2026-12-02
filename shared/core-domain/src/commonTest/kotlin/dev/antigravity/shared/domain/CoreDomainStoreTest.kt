@@ -4856,7 +4856,7 @@ class CoreDomainStoreTest {
             // Queue a local Mac turn AHEAD of a Cloud turn: replayPendingOutbox must skip the offline Mac entry
             // without starving the Cloud entry!
             storage.enqueueOutbox(
-                PendingOutboxEntry(
+                DurableOutboxEntry(
                     id = "outbox-local-1",
                     cascadeId = localSummary.cascadeId,
                     kind = OutboxPayloadKind.USER_MESSAGE,
@@ -4867,7 +4867,7 @@ class CoreDomainStoreTest {
                 )
             )
             storage.enqueueOutbox(
-                PendingOutboxEntry(
+                DurableOutboxEntry(
                     id = "outbox-cloud-2",
                     cascadeId = cloudCascadeId,
                     kind = OutboxPayloadKind.USER_MESSAGE,
