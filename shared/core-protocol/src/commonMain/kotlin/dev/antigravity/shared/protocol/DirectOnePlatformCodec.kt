@@ -452,6 +452,7 @@ public object DirectOnePlatformCodec {
             originHostName = "Antigravity",
             hasResolvedTitle = hasResolvedTitle,
             lastUserViewTimeEpochMs = lastUserViewTimeMs,
+            hasAuthoritativeAnnotations = true,
         )
     }
 

@@ -445,6 +445,7 @@ public class AntigravityCoreCoordinator(
                 ?: matchedProject?.activeBranch?.takeIf { it.isNotBlank() }
                 ?: "main"
         }
+        val autoPin = workspaceStore.state.value.displayOptions.autoPinOnMessage
         conversationSyncStore.upsertSummary(
             CascadeSummary(
                 cascadeId = draftId,
@@ -457,6 +458,7 @@ public class AntigravityCoreCoordinator(
                 currentStepIndex = 0,
                 totalSteps = 0,
                 statusSubtitle = "New conversation",
+                isPinned = autoPin,
                 isCloud = resolvedIsCloud,
                 cloudProjectId = resolvedCloudProjectId,
                 localProjectId = resolvedLocalProjectId,
@@ -464,8 +466,12 @@ public class AntigravityCoreCoordinator(
                 originHostName = resolvedOriginHostName,
                 updatedAtEpochMs = dev.antigravity.shared.protocol.currentTimeMillis(),
                 hasResolvedTitle = true,
+                hasAuthoritativeAnnotations = autoPin,
             ),
         )
+        if (autoPin) {
+            conversationSyncStore.recordPendingPinOverride(draftId, isPinned = true)
+        }
         if (resolvedIsCloud) {
             knownCloudCascadeIds.update { it + draftId }
         }
@@ -2137,7 +2143,7 @@ public class AntigravityCoreCoordinator(
             localProjectId?.takeIf { it.isNotBlank() }
                 ?: resolveLocalProjectIdFromStores(workspaceUri = workspaceUri, instanceUuid = instanceUuidOverride)
         }
-        return chatStore.startConversation(
+        val createdId = chatStore.startConversation(
             client = client,
             workspaceUri = workspaceUri,
             initialPrompt = initialPrompt,
@@ -2147,6 +2153,17 @@ public class AntigravityCoreCoordinator(
             instanceUuidOverride = instanceUuidOverride,
             localProjectId = resolvedLocalProjectId,
         )
+        if (createdId.isNotBlank() && workspaceStore.state.value.displayOptions.autoPinOnMessage) {
+            conversationSyncStore.setPinned(createdId, isPinned = true, recordOverride = true)
+            if (!isVerificationMode && !createdId.startsWith("cas-") && !createdId.startsWith("cascade-new-")) {
+                dispatchAutoPinWriteToBackend(
+                    cascadeId = createdId,
+                    instanceUuidOverride = instanceUuidOverride,
+                    previousPinned = false,
+                )
+            }
+        }
+        return createdId
     }
 
     private fun resolveLocalProjectIdFromStores(
@@ -2320,6 +2337,18 @@ public class AntigravityCoreCoordinator(
     ): SendMessageOutcome {
         val effectiveIsCloud = isCloud || !cloudProjectId.isNullOrBlank()
         val optimisticWindowMs = if (effectiveIsCloud) 150_000L else 60_000L
+        val autoPinEnabled = workspaceStore.state.value.displayOptions.autoPinOnMessage
+        val preSendSummary = if (cascadeId.isNotBlank()) {
+            conversationSyncStore.state.value.summaries.firstOrNull {
+                it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+            }
+        } else {
+            null
+        }
+        val wasAlreadyPinnedOnServer = !isOptimisticDraft &&
+            !cascadeId.startsWith("cas-") &&
+            !cascadeId.startsWith("cascade-new-") &&
+            (preSendSummary?.isPinned == true)
         val effectiveLocalProjectId = if (effectiveIsCloud) {
             null
         } else {
@@ -2333,6 +2362,9 @@ public class AntigravityCoreCoordinator(
         if (cascadeId.isNotBlank()) {
             if (effectiveIsCloud) {
                 knownCloudCascadeIds.update { it + cascadeId }
+            }
+            if (autoPinEnabled) {
+                conversationSyncStore.setPinned(cascadeId, isPinned = true, recordOverride = true)
             }
             optimisticSendActiveUntilMsByCascadeId.update { it + (cascadeId to (currentTimeMillis() + optimisticWindowMs)) }
             conversationSyncStore.protectSummaryTemporarily(cascadeId, ttlMs = optimisticWindowMs)
@@ -2374,6 +2406,9 @@ public class AntigravityCoreCoordinator(
             outcome = outcome,
             isCloud = effectiveIsCloud,
             instanceUuidOverride = instanceUuidOverride,
+            autoPinEnabled = autoPinEnabled,
+            shouldSyncAutoPin = autoPinEnabled && !wasAlreadyPinnedOnServer,
+            previousPinned = wasAlreadyPinnedOnServer,
         )
         return outcome
     }
@@ -2613,6 +2648,9 @@ public class AntigravityCoreCoordinator(
         outcome: SendMessageOutcome,
         isCloud: Boolean,
         instanceUuidOverride: String?,
+        autoPinEnabled: Boolean = false,
+        shouldSyncAutoPin: Boolean = false,
+        previousPinned: Boolean = false,
     ) {
         if (outcome.resolvedCascadeId.isNotBlank() && outcome.resolvedCascadeId != originalCascadeId) {
             conversationSyncStore.replaceCascadeId(originalCascadeId, outcome.resolvedCascadeId)
@@ -2630,6 +2668,9 @@ public class AntigravityCoreCoordinator(
             if (isCloud) {
                 knownCloudCascadeIds.update { it + effectiveCid }
             }
+            if (autoPinEnabled) {
+                conversationSyncStore.recordPendingPinOverride(effectiveCid, isPinned = true)
+            }
             conversationSyncStore.protectSummaryTemporarily(effectiveCid)
             if (outcome.dispatchedLive) {
                 optimisticSendActiveUntilMsByCascadeId.update { it + (effectiveCid to (currentTimeMillis() + 60_000L)) }
@@ -2639,27 +2680,52 @@ public class AntigravityCoreCoordinator(
         }
         val existingSummary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == effectiveCid }
         if (existingSummary != null) {
+            val basePinned = existingSummary.isPinned || autoPinEnabled
+            val baseAuth = existingSummary.hasAuthoritativeAnnotations || autoPinEnabled
             val updatedSummary = when {
                 outcome.dispatchedLive -> existingSummary.copy(
                     status = CortexStepStatus.IN_PROGRESS,
                     statusSubtitle = "Running...",
                     updatedAtEpochMs = currentTimeMillis(),
+                    isPinned = basePinned,
+                    hasAuthoritativeAnnotations = baseAuth,
                 )
                 outcome.queuedInOutbox -> existingSummary.copy(
                     status = CortexStepStatus.PENDING,
                     statusSubtitle = "Queued · Will send when back online",
                     updatedAtEpochMs = currentTimeMillis(),
+                    isPinned = basePinned,
+                    hasAuthoritativeAnnotations = baseAuth,
                 )
                 !isVerificationMode && !outcome.errorMessage.isNullOrBlank() -> existingSummary.copy(
                     status = CortexStepStatus.DONE,
                     statusSubtitle = "Send failed · Tap to retry",
                     updatedAtEpochMs = currentTimeMillis(),
+                    isPinned = basePinned,
+                    hasAuthoritativeAnnotations = baseAuth,
+                )
+                autoPinEnabled && !existingSummary.isPinned -> existingSummary.copy(
+                    isPinned = true,
+                    hasAuthoritativeAnnotations = true,
                 )
                 else -> existingSummary
             }
             if (updatedSummary != existingSummary) {
                 conversationSyncStore.upsertSummary(updatedSummary)
             }
+        }
+        if (shouldSyncAutoPin &&
+            outcome.dispatchedLive &&
+            !isVerificationMode &&
+            effectiveCid.isNotBlank() &&
+            !effectiveCid.startsWith("cas-") &&
+            !effectiveCid.startsWith("cascade-new-")
+        ) {
+            dispatchAutoPinWriteToBackend(
+                cascadeId = effectiveCid,
+                instanceUuidOverride = instanceUuidOverride ?: existingSummary?.originInstanceUuid,
+                previousPinned = previousPinned,
+            )
         }
         if (outcome.dispatchedLive &&
             effectiveCid.isNotBlank() &&
@@ -2798,6 +2864,8 @@ public class AntigravityCoreCoordinator(
         val matchedModel = settingsStore.state.value.models.firstOrNull { it.containsModelId(modelId) }
         val resolvedModelId = matchedModel?.resolvedModelId(effort) ?: modelId
         val resolvedIsAlias = matchedModel?.resolvedIsModelAlias(effort) ?: !resolvedModelId.startsWith("MODEL_")
+        val autoPinEnabled = workspaceStore.state.value.displayOptions.autoPinOnMessage
+        var migratedWasOfflineDraft = false
         val replayed = chatStore.replayPendingOutbox(
             client = client,
             modelId = resolvedModelId,
@@ -2806,6 +2874,9 @@ public class AntigravityCoreCoordinator(
             isModelAlias = resolvedIsAlias,
             promotePersistentFailureToRetry = promotePersistentFailureToRetry,
             onCascadeMigrated = { oldId, newId, isCloud ->
+                if (oldId.startsWith("cas-") || oldId.startsWith("cascade-new-")) {
+                    migratedWasOfflineDraft = true
+                }
                 conversationSyncStore.replaceCascadeId(oldId, newId)
                 if (isCloud || oldId in knownCloudCascadeIds.value) {
                     knownCloudCascadeIds.update { (it - oldId) + newId }
@@ -2818,13 +2889,29 @@ public class AntigravityCoreCoordinator(
                 conversationSyncStore.protectSummaryTemporarily(cid)
                 optimisticSendActiveUntilMsByCascadeId.update { it + (cid to (currentTimeMillis() + 60_000L)) }
                 val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cid }
+                val shouldPinReplayed = autoPinEnabled || (migratedWasOfflineDraft && existing?.isPinned == true)
                 if (existing != null) {
                     conversationSyncStore.upsertSummary(
                         existing.copy(
                             status = CortexStepStatus.IN_PROGRESS,
                             statusSubtitle = "Running...",
                             updatedAtEpochMs = currentTimeMillis(),
+                            isPinned = existing.isPinned || shouldPinReplayed,
+                            hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || shouldPinReplayed,
                         )
+                    )
+                }
+                if (shouldPinReplayed &&
+                    !isVerificationMode &&
+                    cid.isNotBlank() &&
+                    !cid.startsWith("cas-") &&
+                    !cid.startsWith("cascade-new-")
+                ) {
+                    conversationSyncStore.recordPendingPinOverride(cid, isPinned = true)
+                    dispatchAutoPinWriteToBackend(
+                        cascadeId = cid,
+                        instanceUuidOverride = existing?.originInstanceUuid,
+                        previousPinned = false,
                     )
                 }
                 if (!isVerificationMode && chatStore.state.value.activeCascadeId == cid) {
@@ -2959,24 +3046,95 @@ public class AntigravityCoreCoordinator(
         conversationSyncStore.markAllRead()
     }
 
+    public fun setAutoPinOnMessage(enabled: Boolean) {
+        workspaceStore.updateDisplayOptions { it.copy(autoPinOnMessage = enabled) }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun setConversationPinned(
+        cascadeId: String,
+        isPinned: Boolean,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val previousPinned = existing?.isPinned ?: !isPinned
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.setPinned(cascadeId, isPinned = isPinned, recordOverride = true)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.pinCascade(
+                cascadeId = cascadeId,
+                isPinned = isPinned,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            conversationSyncStore.clearPendingPinOverride(cascadeId)
+            conversationSyncStore.setPinned(cascadeId, isPinned = previousPinned, recordOverride = false)
+            throw e
+        }
+    }
+
+    private fun dispatchAutoPinWriteToBackend(
+        cascadeId: String,
+        instanceUuidOverride: String?,
+        previousPinned: Boolean,
+    ) {
+        scope.launch {
+            try {
+                val client = awaitActiveClientIfConnecting() ?: return@launch
+                performLiveCapabilityWrite(
+                    client = client,
+                    capability = HostCapability.CONVERSATION_ANNOTATIONS,
+                    onUnsupported = ::reportCapabilityError,
+                    rollback = {
+                        conversationSyncStore.clearPendingPinOverride(cascadeId)
+                        conversationSyncStore.setPinned(cascadeId, isPinned = previousPinned, recordOverride = false)
+                    },
+                ) { rpc ->
+                    rpc.pinCascade(
+                        cascadeId = cascadeId,
+                        isPinned = true,
+                        instanceUuidOverride = instanceUuidOverride,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportCapabilityError(e.message ?: "Failed to update pin state")
+            }
+        }
+    }
+
     public fun toggleConversationPinned(cascadeId: String) {
-        val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
-        conversationSyncStore.togglePinned(cascadeId)
-        if (!isVerificationMode && existing != null && connectionStore.state.value.isConnected) {
-            val nextPinned = !existing.isPinned
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val previousPinned = existing?.isPinned ?: false
+        val nextPinned = !previousPinned
+        conversationSyncStore.setPinned(cascadeId, isPinned = nextPinned, recordOverride = true)
+        if (!isVerificationMode && (connectionStore.state.value.isConnected || connectionStore.state.value.hasPairedBackend)) {
             scope.launch {
                 try {
-                    val client = connectionStore.activeClient() ?: return@launch
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
                     performLiveCapabilityWrite(
                         client = client,
                         capability = HostCapability.CONVERSATION_ANNOTATIONS,
                         onUnsupported = ::reportCapabilityError,
-                        rollback = { conversationSyncStore.togglePinned(cascadeId) },
+                        rollback = {
+                            conversationSyncStore.clearPendingPinOverride(cascadeId)
+                            conversationSyncStore.setPinned(cascadeId, isPinned = previousPinned, recordOverride = false)
+                        },
                     ) { rpc ->
                         rpc.pinCascade(
                             cascadeId = cascadeId,
                             isPinned = nextPinned,
-                            instanceUuidOverride = existing.originInstanceUuid,
+                            instanceUuidOverride = existing?.originInstanceUuid,
                         )
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {

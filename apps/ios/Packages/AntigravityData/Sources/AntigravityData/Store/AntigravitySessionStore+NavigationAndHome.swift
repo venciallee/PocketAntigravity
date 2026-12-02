@@ -1109,8 +1109,17 @@ extension AntigravitySessionStore {
                     copy.isCloud = true
                     copy.originHostName = "Antigravity"
                 }
-                copy.isPinned = existing.isPinned || remote.isPinned
-                copy.isArchived = existing.isArchived || remote.isArchived
+                copy.isPinned = resolveMergedPinState(
+                    cascadeId: copy.cascadeId,
+                    existingPinned: existing.isPinned,
+                    incoming: remote,
+                    now: now
+                )
+                copy.isArchived = resolveMergedArchiveState(
+                    existingArchived: existing.isArchived,
+                    incoming: remote
+                )
+                copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(1, copy.stepCount)
@@ -1638,20 +1647,37 @@ extension AntigravitySessionStore {
         guard let idx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) else { return }
         let previousPinned = summaries[idx].isPinned
         summaries[idx].isPinned.toggle()
+        summaries[idx].hasAuthoritativeAnnotations = true
         let isPinned = summaries[idx].isPinned
+        recordPendingPinOverride(cascadeId: cascadeId, isPinned: isPinned)
         let originUuid = summaries[idx].originInstanceUuid
         let snapshot = summaries
         let storeRef = projectionStore
         let clientRef = rpcClient
+        let engineRef = kmpEngine
         let isLive = isLiveBackendActive
+        let isVerify = isVerificationMode
         Task { [weak self] in
             await storeRef.saveProjectedSummaries(snapshot)
-            guard let clientRef else { return }
+            guard !isVerify else { return }
             do {
-                try await clientRef.pinCascade(cascadeId: cascadeId, isPinned: isPinned, instanceUuidOverride: originUuid)
-                await self?.refreshHostCapabilitiesFromClient()
+                if let engineRef, engineRef.supportsNativePinSync {
+                    try await engineRef.pinConversation(
+                        cascadeId: cascadeId,
+                        isPinned: isPinned,
+                        instanceUuidOverride: originUuid
+                    )
+                } else if let activeClient = self?.rpcClient ?? clientRef {
+                    try await activeClient.pinCascade(
+                        cascadeId: cascadeId,
+                        isPinned: isPinned,
+                        instanceUuidOverride: originUuid
+                    )
+                    await self?.refreshHostCapabilitiesFromClient()
+                }
             } catch {
                 guard let self, isLive else { return }
+                self.clearPendingPinOverride(cascadeId: cascadeId)
                 if let rIdx = self.summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
                     self.summaries[rIdx].isPinned = previousPinned
                     await storeRef.saveProjectedSummaries(self.summaries)

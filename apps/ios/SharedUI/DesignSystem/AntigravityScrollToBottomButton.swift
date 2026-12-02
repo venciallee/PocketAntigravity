@@ -384,7 +384,7 @@ private struct AntigravityScrollProxyToBottomOverlayModifier<AnchorID: Hashable>
             // If the ScrollView was still decelerating when tapped or variable-height LazyVStack
             // rows expanded mid-scroll, run up to 3 bounded settle passes using @State liveIsVisible
             // while cancelling immediately if the user touches the scroll view.
-            let delaysMs = [220, 180, 180]
+            let delaysMs = [260, 180, 160]
             for (attempt, delayMs) in delaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled else {
