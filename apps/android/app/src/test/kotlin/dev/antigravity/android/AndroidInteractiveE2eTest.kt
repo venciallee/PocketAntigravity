@@ -2656,7 +2656,110 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
-    fun atc55_cloudOnlyOnlineShowsCloudHeroInSettingsAndCloudOnlyPillOnHomeWhileLocalMacsStayOffline() {
+    fun atc55_openingLongRichMarkdownChatSettlesFlushAtBottomAndStaysPinnedOnHydration() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 24ms",
+        )
+        coordinator.isVerificationMode = false
+        val cid = "hist-long-initial-scroll-e2e-1"
+        val initialSteps = (0 until 40).map { idx ->
+            if (idx % 2 == 0) {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Turn #$idx prompt checking `[Gate 1]` and `AntigravityShared.xcframework`.",
+                )
+            } else {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Turn #$idx summary: `[Gate 1]` Swift 6 XCTest and `[Gate 2.5]` KMP XCFramework passed; waiting for `[Gate 3-5]` Simulator verification.",
+                        thinking = "Checked pipeline status for turn #$idx.",
+                    ),
+                )
+            }
+        }
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(cid to initialSteps),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Entering a long rich-Markdown conversation must land flush at the bottom with no floating arrow
+        composeRule.onNodeWithText(
+            "Turn #39 summary:",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Scroll-to-bottom button must stay hidden immediately after entering a long conversation",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+
+        // 2. Fresh steps hydrated right after open must still auto-scroll (initial programmatic scroll must NOT unpin!)
+        val hydratedSteps = initialSteps + listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 40,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Hydrated follow-up prompt after open",
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 41,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "Hydrated final completion reply #41-END visible flush at bottom.",
+                ),
+            ),
+        )
+        coordinator.chatStore.applyLiveSteps(cid, hydratedSteps)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(
+            "Hydrated final completion reply #41-END visible flush at bottom.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Scroll-to-bottom button must remain hidden after post-open hydration auto-scrolls to bottom",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun atc56_cloudOnlyOnlineShowsCloudHeroInSettingsAndCloudOnlyPillOnHomeWhileLocalMacsStayOffline() {
         val offlineMacUuid = "offline-mac-android-e2e-1"
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
