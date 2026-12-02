@@ -32,13 +32,44 @@ public struct WatchDevicesView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 6)
 
-                VStack(spacing: 5) {
-                    ForEach(store.snapshot.devices) { device in
-                        deviceCard(device)
+                if store.snapshot.devices.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(store.hasSyncedFromPhone ? "No paired devices" : "Waiting for iPhone")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(WatchTheme.inkPrimary)
+                        Text("Open Pocket AGY on iPhone to sync paired hosts and Cloud.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(WatchTheme.inkSecondary)
+                        Button {
+                            WatchHaptics.click()
+                            store.requestRefreshFromPhone(userInitiated: true)
+                        } label: {
+                            Text("Sync now")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(WatchTheme.inkOnPeriwinkle)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6.5)
+                                .background(Capsule().fill(WatchTheme.accentPeriwinkle))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 3)
                     }
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: WatchTheme.cardCornerRadius, style: .continuous)
+                            .fill(WatchTheme.card)
+                    )
+                    .padding(.horizontal, WatchTheme.horizontalInset)
+                    .padding(.bottom, 16)
+                } else {
+                    VStack(spacing: 5) {
+                        ForEach(store.snapshot.devices) { device in
+                            deviceCard(device)
+                        }
+                    }
+                    .padding(.horizontal, WatchTheme.horizontalInset)
+                    .padding(.bottom, 16)
                 }
-                .padding(.horizontal, WatchTheme.horizontalInset)
-                .padding(.bottom, 16)
             }
         }
         .contentMargins(.vertical, 0, for: .scrollContent)
