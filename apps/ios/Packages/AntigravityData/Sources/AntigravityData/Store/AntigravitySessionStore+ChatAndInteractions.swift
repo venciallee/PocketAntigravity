@@ -266,12 +266,19 @@ extension AntigravitySessionStore {
         stepsByCascadeId[activeCascadeId] = currentSteps
         locallyCreatedEmptyCascadeIds.remove(activeCascadeId)
 
+        if materializedDirectly && displayOptions.autoPinOnMessage {
+            recordPendingPinOverride(cascadeId: activeCascadeId, isPinned: true)
+        }
         let currentSummary = summaries.first(where: { $0.cascadeId == activeCascadeId })
         let currentProj = projects.first(where: { $0.id == (currentSummary?.projectSlug ?? selectedProjectId) })
         let summaryIsCloud = currentSummary.map { isSummaryCloudRuntime($0) } ?? (currentProj?.runtime == .cloud)
         let summaryCloudProjId = currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
         let summaryLocalProjId = summaryIsCloud ? nil : (currentSummary?.localProjectId ?? currentProj?.localProjectId)
         let summaryOriginUuid = currentSummary?.originInstanceUuid ?? currentProj?.originInstanceUuid
+        let shouldAutoPin = displayOptions.autoPinOnMessage
+        let isOptimisticCid = activeCascadeId.isEmpty
+            || (activeCascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(activeCascadeId))
+        let previousPinned = (materializedDirectly || isOptimisticCid) ? false : (currentSummary?.isPinned ?? false)
 
         if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
             summaries[sumIdx].stepCount = currentSteps.count
@@ -287,8 +294,10 @@ extension AntigravitySessionStore {
                     settledEmptyTitleCascadeIds.remove(activeCascadeId)
                 }
             }
-            if displayOptions.autoPinOnMessage {
+            if shouldAutoPin {
                 summaries[sumIdx].isPinned = true
+                summaries[sumIdx].hasAuthoritativeAnnotations = true
+                recordPendingPinOverride(cascadeId: activeCascadeId, isPinned: true)
             }
         }
 
@@ -329,8 +338,6 @@ extension AntigravitySessionStore {
             return isVerificationMode ? "file:///Users/wl/code/ledger-svc" : ""
         }()
 
-        let isOptimisticCid = cid.isEmpty
-            || (cid.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cid))
         if shouldSendLive && !cid.isEmpty {
             recentlyCreatedCascadeExpiryById[cid] = Date().addingTimeInterval(120)
             optimisticActiveUntilByCascadeId[cid] = Date().addingTimeInterval(60)
@@ -619,6 +626,7 @@ extension AntigravitySessionStore {
                         }
                     }
                 }
+                let wasAlreadyServerPinned = !isOptimisticCid && previousPinned
                 await storeRef.removeOutboxEntry(id: outboxEntry.id)
 
                 if let self {
@@ -630,6 +638,14 @@ extension AntigravitySessionStore {
                     }
                     if self.hasPairedBackend && (!self.isLiveBackendConnected || !self.activeHost.isOnline) {
                         self.markBackendReconnected()
+                    }
+                    if shouldAutoPin && !wasAlreadyServerPinned && !targetCascadeId.isEmpty {
+                        await self.syncAutoPinToBackend(
+                            cascadeId: targetCascadeId,
+                            instanceUuidOverride: summaryOriginUuid,
+                            previousPinned: previousPinned,
+                            handledByNativeEngine: engineRef?.supportsNativePinSync == true
+                        )
                     }
                     if !targetCascadeId.isEmpty {
                         self.syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)
@@ -768,6 +784,7 @@ extension AntigravitySessionStore {
 
     private func migrateCascadeSession(from oldId: String, to newId: String, fallbackSteps: [CascadeStep]? = nil) {
         guard !newId.isEmpty, oldId != newId else { return }
+        migratePendingPinOverride(from: oldId, to: newId)
         locallyCreatedEmptyCascadeIds.remove(oldId)
         locallyCreatedEmptyCascadeIds.remove(newId)
         syncedStepsMarkerByCascadeId.removeValue(forKey: oldId)
@@ -1064,6 +1081,16 @@ extension AntigravitySessionStore {
                 if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
                     summaries[sumIdx].status = .inProgress
                     summaries[sumIdx].statusSubtitle = "Running"
+                }
+                let shouldPinReplayed = displayOptions.autoPinOnMessage
+                    || (entry.isOptimisticDraft && currentSummary?.isPinned == true)
+                if shouldPinReplayed && !targetCascadeId.isEmpty {
+                    await syncAutoPinToBackend(
+                        cascadeId: targetCascadeId,
+                        instanceUuidOverride: summaryOriginUuid,
+                        previousPinned: currentSummary?.isPinned ?? false,
+                        handledByNativeEngine: kmpEngine?.supportsNativePinSync == true
+                    )
                 }
                 if !targetCascadeId.isEmpty {
                     syncedStepsMarkerByCascadeId.removeValue(forKey: targetCascadeId)

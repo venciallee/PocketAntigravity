@@ -4570,7 +4570,12 @@ extension AntigravityRPCClient {
         // Format A: Native Desktop `language_server` map `{"trajectorySummaries": {"<cascadeId>": {...}}}`
         if let summaryMap = res["trajectorySummaries"]?.objectValue {
             let decoded = summaryMap.compactMap { cascadeId, value -> CascadeSummary? in
-                guard var s = Self.decodeTrajectorySummaryEntry(cascadeId: cascadeId, value: value, now: now) else {
+                guard var s = Self.decodeTrajectorySummaryEntry(
+                    cascadeId: cascadeId,
+                    value: value,
+                    now: now,
+                    authoritativeAnnotations: true
+                ) else {
                     return nil
                 }
                 s.originInstanceUuid = effectiveUuid
@@ -4642,7 +4647,8 @@ extension AntigravityRPCClient {
                 isUnread: obj["isUnread"]?.boolValue ?? false,
                 isCloud: isCloud,
                 originInstanceUuid: effectiveUuid,
-                originHostName: isCloud ? "Antigravity" : originHostName
+                originHostName: isCloud ? "Antigravity" : originHostName,
+                hasAuthoritativeAnnotations: true
             )
         }
     }
