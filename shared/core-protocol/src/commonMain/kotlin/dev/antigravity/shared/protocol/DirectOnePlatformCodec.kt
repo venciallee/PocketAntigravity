@@ -1079,12 +1079,22 @@ public object DirectOnePlatformCodec {
         public val setupStep: Int,
     ) {
         public val isConnected: Boolean get() = connectionState == 2
+
+        public val setupStepLabel: String
+            get() = when (setupStep) {
+                1 -> "SETTING_UP_VM"
+                2 -> "SETTING_UP_ENVIRONMENT"
+                3 -> "CLONING_REPOSITORIES"
+                4 -> "COPYING_FILES"
+                else -> if (isConnected) "CONNECTED" else "STARTING"
+            }
     }
 
     public fun encodeEnsureEnvironmentAceRequest(
         projectId: String? = null,
         vmId: String? = null,
         cascadeId: String? = null,
+        prepareSpare: Boolean = false,
     ): ByteArray {
         val aceBytes = ProtoWriter().apply {
             if (!projectId.isNullOrBlank() && !projectId.equals(STANDALONE_PROJECT_ID, ignoreCase = true)) {
@@ -1092,6 +1102,9 @@ public object DirectOnePlatformCodec {
             }
             writeStringField(2, vmId?.trim())
             writeStringField(3, cascadeId?.trim())
+            if (prepareSpare) {
+                writeBoolField(4, true)
+            }
         }.toByteArray()
         return ProtoWriter().apply {
             // oneof provider: ace = 2 (always emit even when empty AceOptions)

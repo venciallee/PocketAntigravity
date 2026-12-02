@@ -2341,6 +2341,7 @@ public class AntigravityCoreCoordinator(
         preserveDraftInput: Boolean = false,
     ): SendMessageOutcome {
         val effectiveIsCloud = isCloud || !cloudProjectId.isNullOrBlank()
+        val optimisticWindowMs = if (effectiveIsCloud) 150_000L else 60_000L
         val autoPinEnabled = workspaceStore.state.value.displayOptions.autoPinOnMessage
         val preSendSummary = if (cascadeId.isNotBlank()) {
             conversationSyncStore.state.value.summaries.firstOrNull {
@@ -2370,8 +2371,8 @@ public class AntigravityCoreCoordinator(
             if (autoPinEnabled) {
                 conversationSyncStore.setPinned(cascadeId, isPinned = true, recordOverride = true)
             }
-            optimisticSendActiveUntilMsByCascadeId.update { it + (cascadeId to (currentTimeMillis() + 60_000L)) }
-            conversationSyncStore.protectSummaryTemporarily(cascadeId)
+            optimisticSendActiveUntilMsByCascadeId.update { it + (cascadeId to (currentTimeMillis() + optimisticWindowMs)) }
+            conversationSyncStore.protectSummaryTemporarily(cascadeId, ttlMs = optimisticWindowMs)
         }
         val client = awaitActiveClientIfConnecting()
         val isReachable = connectionStore.state.value.isDeviceNetworkReachable
@@ -2570,9 +2571,10 @@ public class AntigravityCoreCoordinator(
     public suspend fun retryLastFailedMessage(cascadeId: String): SendMessageOutcome? {
         val effectiveCid = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
         val failed = chatStore.state.value.lastFailedSendByCascadeId[effectiveCid] ?: return null
+        val retryWindowMs = if (failed.isCloud) 150_000L else 60_000L
         if (effectiveCid.isNotBlank()) {
-            optimisticSendActiveUntilMsByCascadeId.update { it + (effectiveCid to (currentTimeMillis() + 60_000L)) }
-            conversationSyncStore.protectSummaryTemporarily(effectiveCid)
+            optimisticSendActiveUntilMsByCascadeId.update { it + (effectiveCid to (currentTimeMillis() + retryWindowMs)) }
+            conversationSyncStore.protectSummaryTemporarily(effectiveCid, ttlMs = retryWindowMs)
         }
         val client = awaitActiveClientIfConnecting()
         val isReachable = connectionStore.state.value.isDeviceNetworkReachable

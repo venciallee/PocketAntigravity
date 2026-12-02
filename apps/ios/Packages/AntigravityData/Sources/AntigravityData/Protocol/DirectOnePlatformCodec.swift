@@ -1110,12 +1110,23 @@ public enum DirectOnePlatformCodec: Sendable {
         public let setupStep: Int
 
         public var isConnected: Bool { connectionState == 2 }
+
+        public var setupStepLabel: String {
+            switch setupStep {
+            case 1: return "SETTING_UP_VM"
+            case 2: return "SETTING_UP_ENVIRONMENT"
+            case 3: return "CLONING_REPOSITORIES"
+            case 4: return "COPYING_FILES"
+            default: return isConnected ? "CONNECTED" : "STARTING"
+            }
+        }
     }
 
     public static func encodeEnsureEnvironmentAceRequest(
         projectId: String? = nil,
         vmId: String? = nil,
-        cascadeId: String? = nil
+        cascadeId: String? = nil,
+        prepareSpare: Bool = false
     ) -> Data {
         var ace = ProtoWriter()
         if let pid = projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1125,6 +1136,9 @@ public enum DirectOnePlatformCodec: Sendable {
         }
         ace.writeStringField(2, vmId?.trimmingCharacters(in: .whitespacesAndNewlines))
         ace.writeStringField(3, cascadeId?.trimmingCharacters(in: .whitespacesAndNewlines))
+        if prepareSpare {
+            ace.writeBoolField(4, true)
+        }
 
         var req = ProtoWriter()
         req.writeMessageField(2, ace.data, writeIfEmpty: true)
