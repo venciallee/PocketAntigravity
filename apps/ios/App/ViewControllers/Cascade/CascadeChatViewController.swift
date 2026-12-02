@@ -124,7 +124,7 @@ public struct CascadeChatViewController: View {
     }
 
     /// Tracks only the tail of the conversation (last step index, streaming lengths, status, waiting gate,
-    /// and final display item ID) so backfilling older pages at the top never triggers bogus scroll jumps.
+    /// active streaming flag, and final display item ID) so backfilling older pages at the top never triggers bogus scroll jumps.
     private var streamingFollowSignature: Int {
         let lastStep = store.activeSteps.last
         let lastIdx = lastStep?.stepIndex ?? -1
@@ -133,12 +133,14 @@ public struct CascadeChatViewController: View {
         let statusRaw = lastStep?.status.rawValue ?? 0
         let waitingIdx = store.pendingWaitingStep?.stepIndex ?? -1
         let lastDisplayHash = store.displayItems.last?.id.hashValue ?? 0
+        let streamingFlag = store.isCascadeStreaming ? 1 : 0
         return (lastIdx &* 1_000_003)
             &+ (proseLen &* 31)
             &+ (thoughtLen &* 7)
             &+ statusRaw
             &+ (waitingIdx &* 97)
             &+ (lastDisplayHash &* 13)
+            &+ (streamingFlag &* 257)
     }
 
     private var isShowingHistoryLoadPill: Bool {
@@ -355,27 +357,13 @@ public struct CascadeChatViewController: View {
                                             }
 
                                             if store.isCascadeStreaming {
-                                                HStack(spacing: 10) {
-                                                    AntigravityFourDotLoadingView(
-                                                        isAnimated: shouldAnimateLive,
-                                                        dotSize: 4.5,
-                                                        spacing: 3.5,
-                                                        tint: AntigravityTheme.accentPeriwinkle
-                                                    )
-                                                    Text(lang.t("Agent is thinking and executing steps...", "Agent 正在思考并执行步骤..."))
-                                                        .font(.system(size: 13.5, weight: .medium))
-                                                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                                                    Spacer()
-                                                }
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 10)
-                                                .background(AntigravityTheme.surfaceCard)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                                                AntigravityWorkingIndicatorView(
+                                                    title: lang.t("Working", "处理中"),
+                                                    isAnimated: shouldAnimateLive
                                                 )
-                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                                .accessibilityIdentifier("chat-inline-four-dot-loading")
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 6)
+                                                .accessibilityIdentifier("chat-inline-working-indicator")
                                             }
                                         }
 
@@ -1314,7 +1302,7 @@ public struct CascadeChatViewController: View {
             } label: {
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                        .fill(AntigravityTheme.inkReading)
+                        .fill(AntigravityTheme.composerStopIcon)
                         .frame(width: 9, height: 9)
                     Text(lang.t("Stop", "停止"))
                         .font(.system(size: 13, weight: .semibold))

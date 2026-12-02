@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -108,6 +111,7 @@ import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
+import dev.antigravity.android.core.ui.components.AntigravityWorkingIndicator
 import dev.antigravity.android.core.ui.components.DiffCounterBadge
 import dev.antigravity.android.core.ui.components.MarkdownContentView
 import dev.antigravity.android.core.ui.components.SevenSegmentProgressBar
@@ -121,6 +125,7 @@ import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
+import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.model.CascadeDisplayItem
 import dev.antigravity.shared.model.CascadeStep
@@ -229,7 +234,10 @@ fun CascadeChatScreen(
 
     val displayItems = chatState.activeDisplayItems
     val lang = LocalAppLanguage.current
-    val modelDisplayName = formatComposerModelPillName(settingsState.selectedModel?.displayName)
+    val modelPillParts = formatComposerModelPillParts(
+        model = settingsState.selectedModel,
+        selectedEffort = settingsState.selectedEffort,
+    )
     val activePermissionPreset = settingsState.permissionPresetFor(isRemote = resolvedIsCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
@@ -612,7 +620,7 @@ fun CascadeChatScreen(
                     }
                 }
 
-                // Docked Material 3 Chat Composer (`and-chat.png`)
+                // Docked Material 3 Chat Composer (Antigravity Remote Control aligned)
                 ChatComposerCard(
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
@@ -623,8 +631,9 @@ fun CascadeChatScreen(
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
-                    modelLabel = modelDisplayName,
+                    modelParts = modelPillParts,
                     permissionLabel = permissionLabel,
+                    isStreaming = isCascadeStreaming && !coordinator.isVerificationMode,
                     voiceController = voiceController,
                     voiceContextHint = voiceContextHint,
                     onAddContext = onOpenAddContext,
@@ -637,6 +646,21 @@ fun CascadeChatScreen(
                             contextTextHint = voiceContextHint,
                         ) { updated ->
                             coordinator.chatStore.setDraftInputText(updated)
+                        }
+                    },
+                    onStop = {
+                        voiceController.stopRecording()
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            try {
+                                coordinator.cancelActiveTurn(
+                                    cascadeId = activeCascadeId,
+                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                )
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                // Best-effort cancel; local state already transitioned to cancelled.
+                            }
                         }
                     },
                     onSend = {
@@ -1093,6 +1117,7 @@ fun CascadeChatScreen(
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
                 val lastActiveStep = chatState.activeSteps.lastOrNull()
+                val hasWorkingFooter = isCascadeStreaming && !coordinator.isVerificationMode
                 val tailFollowSignature = remember(
                     lastActiveStep?.stepIndex,
                     lastActiveStep?.plannerResponse?.response?.length,
@@ -1101,6 +1126,7 @@ fun CascadeChatScreen(
                     renderedItems.lastOrNull()?.id,
                     renderedItems.size,
                     hiddenPrefixCount > 0,
+                    hasWorkingFooter,
                 ) {
                     var h = (lastActiveStep?.stepIndex ?: -1) * 31
                     h = h * 31 + (lastActiveStep?.plannerResponse?.response?.length ?: 0)
@@ -1109,6 +1135,7 @@ fun CascadeChatScreen(
                     h = h * 31 + (renderedItems.lastOrNull()?.id?.hashCode() ?: 0)
                     h = h * 31 + renderedItems.size
                     h = h * 31 + if (hiddenPrefixCount > 0) 1 else 0
+                    h = h * 31 + if (hasWorkingFooter) 1 else 0
                     h
                 }
 
@@ -1127,7 +1154,9 @@ fun CascadeChatScreen(
                 LaunchedEffect(activeCascadeId, tailFollowSignature) {
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val hasSentinel = hiddenPrefixCount > 0
-                        val lastIdx = renderedItems.lastIndex + if (hasSentinel) 1 else 0
+                        val lastIdx = renderedItems.lastIndex +
+                            (if (hasSentinel) 1 else 0) +
+                            (if (hasWorkingFooter) 1 else 0)
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
                         if (isInitialAnchor || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
                             // Multi-frame settle loop guarantees the final tall Markdown item is
@@ -1336,8 +1365,37 @@ fun CascadeChatScreen(
                                     onOpenPullRequest = { pr ->
                                         coordinator.markPullRequestOpenedExternally(pr)
                                     },
+                                    showFooterActions = !coordinator.isVerificationMode,
+                                    onRevertToStep = { targetIndex ->
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            try {
+                                                coordinator.chatStore.revertToStep(
+                                                    client = coordinator.connectionStore.activeClient(),
+                                                    cascadeId = activeCascadeId,
+                                                    stepIndex = targetIndex,
+                                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                                )
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (_: Throwable) {
+                                                // Error surfaced via chatStore.stepLoadErrorText
+                                            }
+                                        }
+                                    },
                                 )
                             }
+                        }
+                    }
+
+                    if (hasWorkingFooter) {
+                        item(key = "chat-inline-working-indicator") {
+                            AntigravityWorkingIndicator(
+                                text = tr("Working", "处理中"),
+                                animated = !coordinator.isVerificationMode,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .testTag("chat-inline-working-indicator"),
+                            )
                         }
                     }
                 }
@@ -1398,6 +1456,8 @@ private fun CascadeStepItemView(
     resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
     onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
     onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
+    showFooterActions: Boolean = false,
+    onRevertToStep: (Int) -> Unit = {},
 ) {
     when {
         // 1. Run Command Approval / Output Card (must take precedence over generic fallback gate)
@@ -1474,18 +1534,47 @@ private fun CascadeStepItemView(
                 resolvePullRequest = resolvePullRequest,
                 onResolvePullRequests = onResolvePullRequests,
                 onOpenPullRequest = onOpenPullRequest,
+                showFooterActions = showFooterActions,
             )
         }
 
-        // 7. User Input Step (compact mention strip for initial prompt, crisp bubble for follow-ups)
+        // 7. User Input Step (snug pill bubble + Remote Control metadata/action footer)
         step.type == CortexStepType.USER_INPUT -> {
             UserInputStepView(
                 step = step,
                 isBackendOnline = isBackendOnline,
                 onFlushQueuedOutbox = onFlushQueuedOutbox,
+                showFooterActions = showFooterActions,
+                onRevertToStep = { onRevertToStep(step.stepIndex) },
             )
         }
     }
+}
+
+private fun formatChatRelativeTime(
+    epochMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    language: AppLanguage,
+): String? {
+    if (epochMs <= 1_000_000_000_000L) return null
+    val elapsedSeconds = ((nowMs - epochMs) / 1000L).coerceAtLeast(0L)
+    if (elapsedSeconds < 60L) {
+        return language.t("just now", "刚刚")
+    }
+    val minutes = elapsedSeconds / 60L
+    if (minutes < 60L) {
+        return language.t("${minutes}m ago", "${minutes}分钟前")
+    }
+    val hours = minutes / 60L
+    if (hours < 24L) {
+        return language.t("${hours}h ago", "${hours}小时前")
+    }
+    val days = hours / 24L
+    if (days < 30L) {
+        return language.t("${days}d ago", "${days}天前")
+    }
+    val sdf = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
+    return sdf.format(java.util.Date(epochMs))
 }
 
 @Composable
@@ -1493,24 +1582,39 @@ private fun UserInputStepView(
     step: CascadeStep,
     isBackendOnline: Boolean = false,
     onFlushQueuedOutbox: () -> Unit = {},
+    showFooterActions: Boolean = false,
+    onRevertToStep: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
+    val lang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var didCopy by remember(step.id) { mutableStateOf(false) }
+    var showRevertDialog by remember(step.id) { mutableStateOf(false) }
+
     val text = step.userInput?.takeIf { it.isNotBlank() }
         ?: "Add a token-bucket limiter to POST /transfers. Per tenant, configurable."
-    Row(
+    val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
+        formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp),
-        horizontalArrangement = Arrangement.End,
+            .padding(top = 6.dp)
+            .testTag("step-user-${step.stepIndex}"),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(0.84f),
+            modifier = Modifier.widthIn(max = 310.dp),
             shape = RoundedCornerShape(20.dp),
-            color = colors.surfaceActiveTab,
+            color = colors.composerUserBubble,
+            border = BorderStroke(0.75.dp, colors.cardBorder),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = text,
@@ -1518,10 +1622,37 @@ private fun UserInputStepView(
                         fontSize = 15.5.sp,
                         lineHeight = 22.sp,
                     ),
-                    color = colors.pillActiveForeground,
+                    color = colors.inkReading,
                 )
+
+                if (step.attachedMentions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        step.attachedMentions.forEach { chip ->
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.surfacePopover,
+                            ) {
+                                Text(
+                                    text = chip,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 12.sp,
+                                        fontFamily = if (chip.startsWith("@")) FontFamily.Monospace else FontFamily.Default,
+                                    ),
+                                    color = colors.inkLabel,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (step.isQueuedInOutbox) {
                     Row(
+                        modifier = Modifier.testTag("step-user-queued-badge"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1548,6 +1679,96 @@ private fun UserInputStepView(
                 }
             }
         }
+
+        if (showFooterActions && !step.isQueuedInOutbox) {
+            Row(
+                modifier = Modifier.padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (!relativeTimeLabel.isNullOrBlank()) {
+                    Text(
+                        text = relativeTimeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = colors.inkMuted,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Message", text))
+                            didCopy = true
+                            scope.launch {
+                                delay(1_500L)
+                                didCopy = false
+                            }
+                        }
+                        .testTag("btn-user-copy-${step.stepIndex}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = if (didCopy) tr("Copied", "已复制") else tr("Copy message", "复制消息"),
+                        tint = if (didCopy) colors.statusDone else colors.inkSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable { showRevertDialog = true }
+                        .testTag("btn-user-revert-${step.stepIndex}"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = tr("Revert to this message", "回退到此消息"),
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRevertDialog) {
+        AlertDialog(
+            onDismissRequest = { showRevertDialog = false },
+            containerColor = colors.surfaceSheet,
+            titleContentColor = colors.inkReading,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(tr("Revert conversation to this message?", "回退对话到此消息？"))
+            },
+            text = {
+                Text(tr("Steps after this message will be removed.", "此消息之后的步骤将被移除。"))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRevertDialog = false
+                        onRevertToStep()
+                    },
+                    modifier = Modifier.testTag("btn-confirm-user-revert"),
+                ) {
+                    Text(tr("Revert", "回退"), color = colors.statusError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRevertDialog = false }) {
+                    Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                }
+            },
+        )
     }
 }
 
@@ -1638,9 +1859,18 @@ private fun PlannerResponseStepView(
     resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
     onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
     onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
+    showFooterActions: Boolean = false,
 ) {
     val colors = LocalAntigravityColors.current
+    val lang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var didCopyProse by remember(step.id) { mutableStateOf(false) }
     val planner = step.plannerResponse ?: return
+    val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
+    val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
+        formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
+    }
     val seconds = planner.thinkingDurationSeconds?.toInt()
     val thoughtTag = if (seconds == 14) "row-thought-14s" else "row-thought-${step.stepIndex}"
     val extractedPrs = remember(planner.response) {
@@ -1679,6 +1909,47 @@ private fun PlannerResponseStepView(
         // Markdown Prose Response
         if (planner.response.isNotBlank()) {
             MarkdownContentView(markdown = planner.response)
+
+            if (showFooterActions && !isStepActivelyStreaming && step.status != CortexStepStatus.ERROR) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Response", planner.response))
+                                didCopyProse = true
+                                scope.launch {
+                                    delay(1_500L)
+                                    didCopyProse = false
+                                }
+                            }
+                            .testTag("btn-assistant-copy-${step.stepIndex}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (didCopyProse) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (didCopyProse) tr("Copied", "已复制") else tr("Copy response", "复制回复"),
+                            tint = if (didCopyProse) colors.statusDone else colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    if (!relativeTimeLabel.isNullOrBlank()) {
+                        Text(
+                            text = relativeTimeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Normal,
+                            ),
+                            color = colors.inkMuted,
+                        )
+                    }
+                }
+            }
         }
 
         if (extractedPrs.isNotEmpty()) {
@@ -2765,14 +3036,16 @@ private fun ChatComposerCard(
     onDraftChange: (String) -> Unit,
     chips: List<ComposerAttachmentChip>,
     onRemoveChip: (String) -> Unit,
-    modelLabel: String,
+    modelParts: ComposerModelPillParts,
     permissionLabel: String,
+    isStreaming: Boolean = false,
     voiceController: VoiceDictationController,
     voiceContextHint: String? = null,
     onAddContext: () -> Unit,
     onOpenModelAndMode: () -> Unit,
     onOpenPermissionsPreset: () -> Unit,
     onOpenVoice: () -> Unit,
+    onStop: () -> Unit = {},
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2785,202 +3058,234 @@ private fun ChatComposerCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.cardBorder),
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, colors.composerOuterRim),
     ) {
-        Column(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(3.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surfaceCard,
+            border = BorderStroke(1.dp, colors.cardBorder),
         ) {
-            // Attached Image Thumbnails & Context Chips Row (shown whenever attachments are present)
-            if (chips.isNotEmpty()) {
-                ComposerAttachmentsStrip(
-                    chips = chips,
-                    onRemoveChip = onRemoveChip,
-                )
-            }
-
-            if (!voiceErrorMessage.isNullOrBlank()) {
-                Text(
-                    text = voiceErrorMessage,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                    color = colors.statusWaiting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp)
-                        .clickable(onClick = { voiceController.clearError() })
-                        .testTag("composer-voice-error"),
-                )
-            }
-
-            // Message Input Field
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (draftText.isEmpty()) {
-                    Text(
-                        text = tr("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                        color = colors.inkMuted,
+                // Attached Image Thumbnails & Context Chips Row (shown whenever attachments are present)
+                if (chips.isNotEmpty()) {
+                    ComposerAttachmentsStrip(
+                        chips = chips,
+                        onRemoveChip = onRemoveChip,
                     )
                 }
-                BasicTextField(
-                    value = draftText,
-                    onValueChange = onDraftChange,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 16.sp,
-                        lineHeight = 22.sp,
-                        color = colors.inkReading,
-                    ),
-                    cursorBrush = SolidColor(colors.accentPeriwinkle),
-                    maxLines = 3,
+
+                if (!voiceErrorMessage.isNullOrBlank()) {
+                    Text(
+                        text = voiceErrorMessage,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = colors.statusWaiting,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp)
+                            .clickable(onClick = { voiceController.clearError() })
+                            .testTag("composer-voice-error"),
+                    )
+                }
+
+                // Message Input Field
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("composer-text-input"),
-                )
-            }
-
-            // Single-line Bottom Composer Toolbar: +, Gemini 4 Neon ⌄, 🛡 Default ⌄, 🎤, →
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                IconButton(
-                    onClick = onAddContext,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("composer-btn-add-context"),
+                        .padding(horizontal = 2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = tr("Add context", "添加上下文"),
-                        tint = colors.inkReading,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-
-                // Single-line Model selector (`Gemini 4 Neon ⌄`); thinking effort shown inside sheet
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onOpenModelAndMode)
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
-                        .testTag("composer-pill-model"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = modelLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
+                    if (draftText.isEmpty()) {
+                        Text(
+                            text = tr("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                            color = colors.inkMuted,
+                        )
+                    }
+                    BasicTextField(
+                        value = draftText,
+                        onValueChange = onDraftChange,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            color = colors.inkReading,
                         ),
-                        color = colors.inkReading,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = tr("Select model", "选择模型"),
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(16.dp),
+                        cursorBrush = SolidColor(colors.accentPeriwinkle),
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("composer-text-input"),
                     )
                 }
 
-                // Permissions Preset trigger (`🛡 Default ⌄`)
+                // Single-line Bottom Composer Toolbar: +, Gemini 4 Neon Extra High ⌄, 🛡, 🎤, → / ■
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onOpenPermissionsPreset)
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                        .testTag("composer-pill-permissions"),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = colors.inkLabel,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = permissionLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.5.sp),
-                        color = colors.inkReading,
-                        maxLines = 1,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = tr("Select permissions", "选择权限"),
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+                    IconButton(
+                        onClick = onAddContext,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("composer-btn-add-context"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = tr("Add context", "添加上下文"),
+                            tint = colors.inkLabel,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
 
-                Spacer(modifier = Modifier.weight(1f))
+                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenModelAndMode)
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .testTag("composer-pill-model"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = modelParts.name,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkReading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!modelParts.effort.isNullOrBlank()) {
+                            Text(
+                                text = modelParts.effort,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
+                                ),
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = tr("Select model", "选择模型"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
 
-                var chatVoiceMenuExpanded by remember { mutableStateOf(false) }
-                Box {
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    // Compact Permissions Preset shield trigger (`🛡`)
                     Box(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .combinedClickable(
-                                onClick = onOpenVoice,
-                                onLongClick = { chatVoiceMenuExpanded = true },
-                            )
-                            .testTag("composer-btn-voice"),
+                            .clickable(onClick = onOpenPermissionsPreset)
+                            .testTag("composer-pill-permissions"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (isVoiceRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                            contentDescription = if (isVoiceRecording) tr("Stop dictation", "停止听写") else tr("Dictate message", "语音听写"),
-                            tint = when {
-                                isVoiceRecording -> colors.statusError
-                                isVoiceStarting -> colors.accentPeriwinkle
-                                else -> colors.inkLabel
-                            },
-                            modifier = Modifier.size(if (isVoiceRecording) 17.dp else 20.dp),
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(17.dp),
                         )
                     }
-                    VoiceLanguageDropdownMenu(
-                        expanded = chatVoiceMenuExpanded,
-                        selectedLanguage = voiceController.preferredLanguage,
-                        onDismiss = { chatVoiceMenuExpanded = false },
-                        onSelect = { chosen ->
-                            chatVoiceMenuExpanded = false
-                            voiceController.selectLanguage(
-                                language = chosen,
-                                appLanguage = appLanguage,
-                                existingDraft = draftText,
-                                contextTextHint = voiceContextHint,
-                                onDraftUpdated = onDraftChange,
-                            )
-                        },
-                    )
-                }
 
-                val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
-                Surface(
-                    onClick = onSend,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("composer-btn-send"),
-                    shape = CircleShape,
-                    color = if (hasContent) colors.accentPeriwinkle else Color(0xFF2E2E35),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = tr("Send message", "发送消息"),
-                            tint = if (hasContent) colors.inkOnPrimaryCta else colors.inkSecondary,
-                            modifier = Modifier.size(19.dp),
+                    var chatVoiceMenuExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = onOpenVoice,
+                                    onLongClick = { chatVoiceMenuExpanded = true },
+                                )
+                                .testTag("composer-btn-voice"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = if (isVoiceRecording) tr("Stop dictation", "停止听写") else tr("Dictate message", "语音听写"),
+                                tint = when {
+                                    isVoiceRecording -> colors.statusError
+                                    isVoiceStarting -> colors.accentPeriwinkle
+                                    else -> colors.inkSecondary
+                                },
+                                modifier = Modifier.size(if (isVoiceRecording) 16.dp else 19.dp),
+                            )
+                        }
+                        VoiceLanguageDropdownMenu(
+                            expanded = chatVoiceMenuExpanded,
+                            selectedLanguage = voiceController.preferredLanguage,
+                            onDismiss = { chatVoiceMenuExpanded = false },
+                            onSelect = { chosen ->
+                                chatVoiceMenuExpanded = false
+                                voiceController.selectLanguage(
+                                    language = chosen,
+                                    appLanguage = appLanguage,
+                                    existingDraft = draftText,
+                                    contextTextHint = voiceContextHint,
+                                    onDraftUpdated = onDraftChange,
+                                )
+                            },
                         )
+                    }
+
+                    val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
+                    val showStopAction = !hasContent && isStreaming
+                    Surface(
+                        onClick = {
+                            if (showStopAction) {
+                                onStop()
+                            } else if (hasContent) {
+                                onSend()
+                            }
+                        },
+                        enabled = hasContent || showStopAction,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag(if (showStopAction) "composer-btn-stop" else "composer-btn-send"),
+                        shape = CircleShape,
+                        color = when {
+                            hasContent -> colors.accentPeriwinkle
+                            showStopAction -> colors.composerStopBackground
+                            else -> colors.surfacePopover
+                        },
+                        border = if (showStopAction) BorderStroke(1.dp, colors.cardBorder) else null,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (showStopAction) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(11.5.dp)
+                                        .clip(RoundedCornerShape(2.5.dp))
+                                        .background(colors.composerStopIcon),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = tr("Send message", "发送消息"),
+                                    tint = if (hasContent) colors.inkOnPrimaryCta else colors.inkSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -8,12 +8,12 @@ import UIKit
 
 /// Native Matte Obsidian Composer (`ChatComposerView`) pinned at the bottom of `UE01` (New Conversation Home)
 /// and `UE07_CHAT_AND_COMPOSER` (`docs/ue/ios/Main.png` & `docs/ue/ios/ios-chat.png`).
-/// Unified toolbar across Live and ESDD verification modes:
+/// Unified toolbar across Live and ESDD verification modes aligned with Antigravity Remote Control:
 /// - Clean multi-line `TextField` on top (contextual `/` slash popup, `@` mention popup, attached image
 ///   thumbnails & file chips, workflow pill, and queued follow-ups appear only when active)
-/// - Single-line bottom toolbar: `+` (`AddContextSheetView` with Photos & Files), single-line `[Gemini 4 Neon ⌄]`
-///   (`ModelAndModeSheetView` displaying 4-level thinking effort when opened), `[🛡 Default ⌄]`
-///   (`PermissionsSheetView`), `mic` dictation button, and adaptive primary action circle (`→` / `■`).
+/// - Single-line bottom toolbar: `+` (`AddContextSheetView` with Photos & Files), single-line
+///   `[Gemini 4 Neon Extra High ⌄]` (`ModelAndModeSheetView`), compact `🛡` (`PermissionsSheetView`),
+///   `mic` dictation button, and adaptive primary action circle (`→` send / dark-circle red `■` stop).
 public struct ChatComposerView: View {
     private enum PrimaryActionMode: Equatable {
         case disabledSend
@@ -204,34 +204,6 @@ public struct ChatComposerView: View {
         )
     }
 
-    private var permissionShortLabel: String {
-        switch resolvedPermissionPreset {
-        case .requestReview: return lang.t("Ask", "询问")
-        case .defaultPolicy: return lang.t("Default", "默认")
-        case .auto: return lang.t("Auto", "自动")
-        case .turbo: return lang.t("Turbo", "极速")
-        case .inheritGlobal: return lang.t("Default", "默认")
-        }
-    }
-
-    private var primaryActionIconName: String {
-        switch primaryActionMode {
-        case .disabledSend, .send:
-            return "arrow.right"
-        case .stop:
-            return "stop.fill"
-        }
-    }
-
-    private var primaryActionIconSize: CGFloat {
-        switch primaryActionMode {
-        case .disabledSend, .send:
-            return 15.5
-        case .stop:
-            return 12.5
-        }
-    }
-
     private var primaryActionForeground: Color {
         switch primaryActionMode {
         case .send:
@@ -239,7 +211,7 @@ public struct ChatComposerView: View {
         case .disabledSend:
             return AntigravityTheme.inkSecondary
         case .stop:
-            return AntigravityTheme.pillActiveForeground
+            return AntigravityTheme.composerStopIcon
         }
     }
 
@@ -250,7 +222,7 @@ public struct ChatComposerView: View {
         case .disabledSend:
             return AntigravityTheme.surfacePopover
         case .stop:
-            return AntigravityTheme.pillActiveBackground
+            return AntigravityTheme.composerStopBackground
         }
     }
 
@@ -276,9 +248,7 @@ public struct ChatComposerView: View {
         if let placeholderOverride {
             return placeholderOverride
         }
-        return store.isCascadeStreaming
-            ? lang.t("Ask a follow-up...", "继续追问...")
-            : lang.t("Ask anything, @ to mention, / for actions", "输入任何问题，@ 引用上下文，/ 使用快捷指令")
+        return lang.t("Ask anything, @ to mention, / for actions", "输入任何问题，@ 引用上下文，/ 使用快捷指令")
     }
 
     public var body: some View {
@@ -509,7 +479,7 @@ public struct ChatComposerView: View {
                 .padding(.top, 2)
                 .accessibilityIdentifier("composer-text-input")
 
-                // Unified Single-Line Bottom Toolbar (`+`, `Gemini 4 Neon ⌄`, `🛡 Default ⌄`, `mic`, `→`)
+                // Unified Single-Line Bottom Toolbar (`+`, `Gemini 4 Neon Extra High ⌄`, `🛡`, `mic`, `→` / `■`)
                 unifiedComposerToolbar
             }
             .padding(.horizontal, 12)
@@ -517,10 +487,17 @@ public struct ChatComposerView: View {
             .padding(.bottom, 8)
             .background(isHomeComposer ? AntigravityTheme.surfaceElevated.opacity(0.65) : AntigravityTheme.surfaceCard)
             .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                RoundedRectangle(cornerRadius: isHomeComposer ? 22 : 20, style: .continuous)
                     .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: isHomeComposer ? 22 : 20, style: .continuous))
+            .padding(isHomeComposer ? 0 : 3)
+            .overlay {
+                if !isHomeComposer {
+                    RoundedRectangle(cornerRadius: 23, style: .continuous)
+                        .stroke(AntigravityTheme.composerOuterRim, lineWidth: 1)
+                }
+            }
         }
         .onAppear {
             if !isHomeComposer && !store.composerDraftText.isEmpty {
@@ -778,18 +755,18 @@ public struct ChatComposerView: View {
         )
     }
 
-    // MARK: - Unified Single-Line Toolbar (`Main.png` & `ios-chat.png`)
+    // MARK: - Unified Single-Line Toolbar (Antigravity Remote Control Aligned)
 
     private var unifiedComposerToolbar: some View {
         let modelPill = modelPillComponents
-        return HStack(spacing: 5) {
+        return HStack(spacing: 4) {
             // 1. `+` Add Context Button (Photos, Files, Workspace Mentions & Actions)
             Button {
                 openComposerSheet(.addContext)
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .font(.system(size: 17.5, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkLabel)
                     .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
                     .contentShape(Rectangle())
             }
@@ -797,17 +774,25 @@ public struct ChatComposerView: View {
             .accessibilityLabel(lang.t("Add context", "添加上下文"))
             .accessibilityIdentifier("composer-btn-add-context")
 
-            // 2. Single-line `[Gemini 4 Neon ⌄]` Model Picker (Thinking Effort shown inside sheet when opened)
+            // 2. Single-line `[Gemini 4 Neon Extra High ⌄]` Model & Effort Picker
             Button {
                 openComposerSheet(.modelAndMode)
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Text(modelPill.name)
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .truncationMode(.tail)
+                    if let effort = modelPill.effort, !effort.isEmpty {
+                        Text(effort)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
@@ -825,26 +810,15 @@ public struct ChatComposerView: View {
 
             Spacer(minLength: 2)
 
-            // 3. Permission Preset Pill (`🛡 Default ⌄`)
+            // 3. Compact Permission Preset Icon (`🛡`)
             Button {
                 openComposerSheet(.permissions)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "shield")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                    Text(permissionShortLabel)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-                .padding(.horizontal, 4)
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                .contentShape(Rectangle())
+                Image(systemName: "shield")
+                    .font(.system(size: 14.5, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(lang.t("Permissions \(resolvedPermissionPreset.localizedTitle(for: lang))", "权限 \(resolvedPermissionPreset.localizedTitle(for: lang))"))
@@ -864,11 +838,11 @@ public struct ChatComposerView: View {
                 }
             } label: {
                 Image(systemName: voiceManager.isRecording ? "stop.fill" : "mic")
-                    .font(.system(size: voiceManager.isRecording ? 12.5 : 16, weight: .regular))
+                    .font(.system(size: voiceManager.isRecording ? 12.5 : 15.5, weight: .regular))
                     .foregroundStyle(
                         voiceManager.isRecording
                             ? AntigravityTheme.statusError
-                            : ((voiceManager.isStarting || voiceManager.isRefining) ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkReading)
+                            : ((voiceManager.isStarting || voiceManager.isRefining) ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
                     )
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
@@ -901,18 +875,33 @@ public struct ChatComposerView: View {
             .accessibilityLabel(voiceManager.isRecording ? lang.t("Stop dictation", "停止语音输入") : lang.t("Dictate message", "语音输入"))
             .accessibilityIdentifier("composer-btn-mic")
 
-            // 5. Adaptive Primary Action Circle (`→` Send / `■` Stop / Dimmed `→` when empty)
+            // 5. Adaptive Primary Action Circle (`→` Send / Dark-circle Coral-Red `■` Stop / Dimmed `→` when empty)
             Button {
                 handlePrimaryAction()
             } label: {
-                Image(systemName: primaryActionIconName)
-                    .font(.system(size: primaryActionIconSize, weight: .bold))
-                    .foregroundStyle(primaryActionForeground)
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 36, height: 36)
-                    .background(primaryActionBackground, in: Circle())
-                    .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
-                    .contentShape(Rectangle())
+                ZStack {
+                    Circle()
+                        .fill(primaryActionBackground)
+                        .overlay {
+                            if primaryActionMode == .stop {
+                                Circle()
+                                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+
+                    if primaryActionMode == .stop {
+                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                            .fill(primaryActionForeground)
+                            .frame(width: 11.5, height: 11.5)
+                    } else {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundStyle(primaryActionForeground)
+                    }
+                }
+                .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(primaryActionMode == .disabledSend)

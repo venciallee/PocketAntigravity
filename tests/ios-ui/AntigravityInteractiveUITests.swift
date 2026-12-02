@@ -1188,7 +1188,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Create with Prompt must NOT immediately start streaming before user taps Send"
         )
         XCTAssertFalse(
-            app.descendants(matching: .any)["chat-inline-four-dot-loading"].firstMatch.exists,
+            app.descendants(matching: .any)["chat-inline-working-indicator"].firstMatch.exists,
             "Create with Prompt must NOT immediately start agent execution"
         )
         attachScreenshot(named: "03d_Automations_CreateWithPrompt_Draft")
@@ -1323,6 +1323,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             waitForTextContaining("收到来自 iOS 真模拟器的实时指令", in: app, timeout: 20),
             "Sending a message in Composer must dispatch StartCascade + SendUserCascadeMessage and render streamed reply"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-user-copy-0"].waitForExistence(timeout: 5),
+            "Live user prompt bubble must render Remote Control Copy footer action"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-user-revert-0"].waitForExistence(timeout: 5),
+            "Live user prompt bubble must render Remote Control Revert footer action"
+        )
+        XCTAssertTrue(
+            app.buttons["btn-assistant-copy-1"].waitForExistence(timeout: 5),
+            "Completed assistant reply must render Remote Control Copy footer action"
         )
         attachScreenshot(named: "04_Live_Composed_And_Streamed_Reply")
     }
