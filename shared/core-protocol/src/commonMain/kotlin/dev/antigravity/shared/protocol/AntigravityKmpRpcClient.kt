@@ -7931,7 +7931,7 @@ public class AntigravityKmpRpcClient(
                             if (!unknownField.equals("projectEnvConfig", ignoreCase = true) && attempt < 2) {
                                 continue
                             }
-                        } else if (effectiveLocalProjectId != null) {
+                        } else {
                             evictLocalProjectId(effectiveLocalProjectId, instanceUuidOverride)
                         }
                         localEnvError = e

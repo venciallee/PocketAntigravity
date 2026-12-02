@@ -3812,101 +3812,103 @@ class CoreDomainStoreTest {
 
     @Test
     fun localProjectIdPropagatesFromSyncThroughDraftToStartCascade() = runTest {
-        val localProjUuid = "4cacb7b4-08e9-474d-bc42-4f61dee31321"
-        val workspaceUri = "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity"
-        val startPayloads = mutableListOf<String>()
-        val lock = Mutex()
+        withContext(Dispatchers.Default) {
+            val localProjUuid = "4cacb7b4-08e9-474d-bc42-4f61dee31321"
+            val workspaceUri = "file:///Users/dev/workspace/PocketAntigravity/PocketAntigravity"
+            val startPayloads = mutableListOf<String>()
+            val lock = Mutex()
 
-        val engine = MockEngine { request ->
-            val path = request.url.encodedPath
-            val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
-            when {
-                path.endsWith("/GetWorkspaceInfos") -> respond(
-                    content = """{"workspaces":[{"workspaceUri":"$workspaceUri","displayName":"PocketAntigravity","activeBranch":"main"}]}""",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
-                path.endsWith("/GetAllCascadeTrajectories") -> respond(
-                    content = """{"trajectorySummaries":{"hist-01":{"summary":"Existing local session","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","trajectoryMetadata":{"projectId":"$localProjUuid","workspaceUris":["$workspaceUri"]}}}}""",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
-                path.endsWith("/StartCascade") -> {
-                    lock.withLock { startPayloads.add(bodyText) }
-                    respond(
-                        content = """{"cascadeId":"cas-local-proj-bound-99"}""",
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                when {
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaces":[{"workspaceUri":"$workspaceUri","displayName":"PocketAntigravity","activeBranch":"main"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"hist-01":{"summary":"Existing local session","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","trajectoryMetadata":{"projectId":"$localProjUuid","workspaceUris":["$workspaceUri"]}}}}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    path.endsWith("/StartCascade") -> {
+                        lock.withLock { startPayloads.add(bodyText) }
+                        respond(
+                            content = """{"cascadeId":"cas-local-proj-bound-99"}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    path.endsWith("/SendUserCascadeMessage") -> respond(
+                        content = "{}",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                    else -> respond(
+                        content = "{}",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
                 }
-                path.endsWith("/SendUserCascadeMessage") -> respond(
-                    content = "{}",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
-                else -> respond(
-                    content = "{}",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
             }
+
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayKey,
+                        tlsConfig = tls,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectDirectLan(
+                endpointUrlString = "http://127.0.0.1:18789",
+                csrfToken = "csrf-local-proj",
+                hostName = "MacBook Pro",
+                startSummaryStream = false,
+            )
+
+            val syncedProj = coordinator.syncState.value.projects.firstOrNull { it.workspaceUri == workspaceUri }
+            assertNotNull(syncedProj, "Synced local project must exist")
+            assertEquals(localProjUuid, syncedProj.localProjectId, "Synced local ProjectWorkspace must capture observed localProjectId")
+            assertNull(syncedProj.cloudProjectId, "Local ProjectWorkspace must keep cloudProjectId null")
+
+            val draftId = coordinator.createLocalDraftConversation(
+                workspaceUri = workspaceUri,
+                projectSlug = syncedProj.id,
+                isCloud = false,
+            )
+            val draftSummary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == draftId }
+            assertNotNull(draftSummary)
+            assertEquals(localProjUuid, draftSummary.localProjectId)
+            assertTrue(lock.withLock { startPayloads.isEmpty() }, "Draft creation must remain lazy without calling StartCascade")
+
+            val outcome = coordinator.sendMessage(
+                cascadeId = draftId,
+                message = "Keep this inside PocketAntigravity project",
+                workspaceUri = workspaceUri,
+                isCloud = false,
+                isOptimisticDraft = true,
+            )
+            assertTrue(outcome.dispatchedLive)
+            assertEquals("cas-local-proj-bound-99", outcome.resolvedCascadeId)
+
+            val sentStart = lock.withLock { startPayloads.single() }
+            assertTrue(sentStart.contains(""""projectId":"$localProjUuid""""), "StartCascade must bind localProjectId via projectEnvConfig: $sentStart")
+            assertTrue(sentStart.contains(""""defaultProjectEnvironment":{}"""))
+            assertFalse(sentStart.contains("BACKEND_TYPE_REMOTE_AICODE"))
+            coordinator.close()
         }
-
-        val coordinator = AntigravityCoreCoordinator(
-            preferencesStore = InMemoryPreferencesStore(),
-            projectionStorage = InMemoryProjectionStorage(),
-            autoPreloadConversations = false,
-            enableForegroundHeartbeatLoop = false,
-            clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
-                AntigravityKmpRpcClient(
-                    host = host,
-                    csrfToken = csrf,
-                    sessionCookie = cookie,
-                    authUser = authUser,
-                    resolvedInstanceUuid = resolvedUuid,
-                    relayApiKey = relayKey,
-                    tlsConfig = tls,
-                    httpClientOverride = HttpClient(engine),
-                )
-            },
-        )
-        coordinator.connectDirectLan(
-            endpointUrlString = "http://127.0.0.1:18789",
-            csrfToken = "csrf-local-proj",
-            hostName = "MacBook Pro",
-            startSummaryStream = false,
-        )
-
-        val syncedProj = coordinator.syncState.value.projects.firstOrNull { it.workspaceUri == workspaceUri }
-        assertNotNull(syncedProj, "Synced local project must exist")
-        assertEquals(localProjUuid, syncedProj.localProjectId, "Synced local ProjectWorkspace must capture observed localProjectId")
-        assertNull(syncedProj.cloudProjectId, "Local ProjectWorkspace must keep cloudProjectId null")
-
-        val draftId = coordinator.createLocalDraftConversation(
-            workspaceUri = workspaceUri,
-            projectSlug = syncedProj.id,
-            isCloud = false,
-        )
-        val draftSummary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == draftId }
-        assertNotNull(draftSummary)
-        assertEquals(localProjUuid, draftSummary.localProjectId)
-        assertTrue(lock.withLock { startPayloads.isEmpty() }, "Draft creation must remain lazy without calling StartCascade")
-
-        val outcome = coordinator.sendMessage(
-            cascadeId = draftId,
-            message = "Keep this inside PocketAntigravity project",
-            workspaceUri = workspaceUri,
-            isCloud = false,
-            isOptimisticDraft = true,
-        )
-        assertTrue(outcome.dispatchedLive)
-        assertEquals("cas-local-proj-bound-99", outcome.resolvedCascadeId)
-
-        val sentStart = lock.withLock { startPayloads.single() }
-        assertTrue(sentStart.contains(""""projectId":"$localProjUuid""""), "StartCascade must bind localProjectId via projectEnvConfig: $sentStart")
-        assertTrue(sentStart.contains(""""defaultProjectEnvironment":{}"""))
-        assertFalse(sentStart.contains("BACKEND_TYPE_REMOTE_AICODE"))
-        coordinator.close()
     }
 
     @Test
