@@ -2938,6 +2938,8 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun switchToRelayInstance(instance: RelayInstanceInfo) {
         hostSwitchGeneration += 1L
+        postConnectSyncJob?.cancel()
+        postConnectSyncJob = null
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = null
         connectionStore.switchToRelayInstance(instance)
@@ -2965,11 +2967,20 @@ public class AntigravityCoreCoordinator(
         if (!connState.hasPairedBackend && !connState.isConnected) return
 
         val generation = ++hostSwitchGeneration
-        hostSwitchJob?.cancel()
+        val stalePostConnect = postConnectSyncJob
+        postConnectSyncJob = null
+        stalePostConnect?.cancel()
+        val staleHostSwitch = hostSwitchJob
+        staleHostSwitch?.cancel()
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = null
         hostSwitchJob = scope.launch {
             try {
+                stalePostConnect?.join()
+                staleHostSwitch?.join()
+                if (!isActive || hostSwitchGeneration != generation || !connectionStore.state.value.hasPairedBackend) {
+                    return@launch
+                }
                 val client = connectionStore.activeClient() ?: return@launch
                 if (targetScope is AgentsHostFilterScope.LocalHost &&
                     connState.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
@@ -4178,14 +4189,18 @@ public class AntigravityCoreCoordinator(
                 (!handshake.initialSyncCompleted || (handshake.summaries.isEmpty() && handshake.workspaces.isEmpty()))
             ) {
                 val activeScope = connectionStore.state.value.selectedHostScope
+                val generation = hostSwitchGeneration
+                postConnectSyncJob?.cancel()
                 postConnectSyncJob = scope.launch {
                     try {
+                        if (!isActive || hostSwitchGeneration != generation) return@launch
                         val synced = conversationSyncStore.refreshWorkspacesAndSummaries(
                             client = client,
                             host = host,
                             hostScope = activeScope,
                             skipRelayListRefresh = true,
                         )
+                        if (!isActive || hostSwitchGeneration != generation) return@launch
                         val liveScope = connectionStore.state.value.selectedHostScope
                         if (synced.availableRelayInstances.isNotEmpty()) {
                             connectionStore.syncRelayInstances(
