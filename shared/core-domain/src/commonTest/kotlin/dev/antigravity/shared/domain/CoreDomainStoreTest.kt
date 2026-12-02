@@ -4469,5 +4469,135 @@ class CoreDomainStoreTest {
         )
         coordinator.close()
     }
+
+    @Test
+    fun testRelayTopologyHeartbeatPolicyAndStaleThrottleAndStreamErrorReconciliationWithoutLoop() = runTest {
+        withContext(Dispatchers.Default) {
+            // 1. Dedicated Cloud Relay topology heartbeat interval stays above cellular RRC tail-time (~12s)
+            //    while keeping multi-host status sync responsive (15s Wi-Fi / 25s expensive, x2 Low Power).
+            assertEquals(15.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = false, isExpensiveNetwork = false))
+            assertEquals(25.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = false, isExpensiveNetwork = true))
+            assertEquals(30.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = true, isExpensiveNetwork = false))
+            assertEquals(50.0, dev.antigravity.shared.protocol.ConnectionPowerPolicy.relayTopologyHeartbeatIntervalSeconds(isLowPowerMode = true, isExpensiveNetwork = true))
+
+            val darkRayUuid = "dark-ray-uuid-v2"
+            val macMiniUuid = "mac-mini-uuid-v2"
+            val vencialUuid = "venciallee-uuid-v2"
+            var macMiniCode = 1
+            var vencialCode = 2
+            var listInstancesCount = 0
+            var streamShouldFailUnregistered = false
+            val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        listInstancesCount += 1
+                        respond(
+                            content = """[[["$darkRayUuid",["mbp01a2b3c-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["devstation-mac-mini","2.36.0",true],$macMiniCode,[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],$vencialCode,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/StreamProxyCommand") -> {
+                        if (streamShouldFailUnregistered) {
+                            respond(
+                                content = boqUnregistered,
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = "[]",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val payload = """{"workspaces":[],"trajectorySummaries":{}}"""
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            // Mirror iOS configuration: enableForegroundHeartbeatLoop = false
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = darkRayUuid,
+                relayApiKey = "AI" + "zaSySTATUSPARITY000000000000000000000",
+                hostName = "mbp01a2b3c-dark-ray",
+                startSummaryStream = false,
+            )
+            val listCountAfterHandshake = listInstancesCount
+            assertTrue(coordinator.isLocalHostOnline(macMiniUuid, "devstation-mac-mini"))
+            assertFalse(coordinator.isLocalHostOnline(vencialUuid, "Venciallee"))
+
+            // 2. Throttled refreshAvailableRelayHostsIfStale skips redundant probe within minIntervalMs
+            val skipped = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 60_000L, verifyEndToEnd = false)
+            assertNull(skipped, "Fresh handshake must skip redundant ListInstances within minIntervalMs")
+            assertEquals(listCountAfterHandshake, listInstancesCount)
+
+            // 3. Once stale (minIntervalMs = 0), refreshAvailableRelayHostsIfStale reflects live server flips immediately
+            macMiniCode = 2
+            vencialCode = 1
+            val refreshed = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 0L, verifyEndToEnd = false)
+            assertNotNull(refreshed)
+            assertFalse(
+                coordinator.isLocalHostOnline(macMiniUuid, "devstation-mac-mini"),
+                "Disconnected peer must flip Offline immediately after stale ListInstances refresh",
+            )
+            assertTrue(
+                coordinator.isLocalHostOnline(vencialUuid, "Venciallee"),
+                "Reconnected peer must flip Online immediately after stale ListInstances refresh",
+            )
+
+            // 4. Even with enableForegroundHeartbeatLoop = false (iOS mode), a summary stream INSTANCE_NOT_REGISTERED
+            //    error MUST reconcile connectionStore immediately instead of being dropped.
+            streamShouldFailUnregistered = true
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = darkRayUuid,
+                relayApiKey = "AI" + "zaSySTATUSPARITY000000000000000000000",
+                hostName = "mbp01a2b3c-dark-ray",
+                startSummaryStream = true,
+            )
+            for (i in 0 until 60) {
+                if (!coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray")) break
+                delay(25L)
+            }
+            assertFalse(
+                coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"),
+                "Stream INSTANCE_NOT_REGISTERED error must mark host offline in connectionState even when enableForegroundHeartbeatLoop=false",
+            )
+            coordinator.close()
+        }
+    }
 }
 

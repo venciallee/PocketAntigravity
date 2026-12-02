@@ -381,7 +381,23 @@ fun AgentsHomeScreen(
                 ) {
                     Box {
                         Surface(
-                            onClick = { hostMenuExpanded = true },
+                            onClick = {
+                                hostMenuExpanded = true
+                                if (!coordinator.isVerificationMode && connectionState.hasPairedBackend) {
+                                    scope.launch {
+                                        try {
+                                            coordinator.refreshAvailableRelayHostsIfStale(
+                                                minIntervalMs = 5_000L,
+                                                verifyEndToEnd = false,
+                                            )
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Throwable) {
+                                            // Best-effort live host status refresh when opening switcher.
+                                        }
+                                    }
+                                }
+                            },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 40.dp)
                                 .testTag("host-switcher-pill"),
