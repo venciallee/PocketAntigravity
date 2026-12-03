@@ -745,7 +745,7 @@ public class ConversationSyncStore(
             }
             val nextSettled = when {
                 updated.hasResolvedTitle -> prev.settledEmptyTitleCascadeIds - cascadeId
-                steps.isEmpty() && current.needsTitleHydration -> prev.settledEmptyTitleCascadeIds + cascadeId
+                current.needsTitleHydration -> prev.settledEmptyTitleCascadeIds + cascadeId
                 else -> prev.settledEmptyTitleCascadeIds
             }
             prev.copy(
@@ -895,9 +895,15 @@ public class ConversationSyncStore(
                 stepCount = nextStepCount,
                 isUnread = current.isUnread,
             )
+            val shouldSettleEmptyTitle = steps.isNotEmpty() &&
+                !isRunning &&
+                current.needsTitleHydration &&
+                !shouldUpdateTitle &&
+                cascadeId !in prev.settledEmptyTitleCascadeIds
             if (nextStatus == current.status &&
                 nextStepCount == current.stepCount &&
                 !shouldUpdateTitle &&
+                !shouldSettleEmptyTitle &&
                 canonicalId == current.cascadeId &&
                 pendingTitle == current.pendingInteractionTitle &&
                 nextSubtitle == current.statusSubtitle
@@ -916,9 +922,19 @@ public class ConversationSyncStore(
                 pendingInteractionTitle = pendingTitle,
             )
             val nextList = prev.summaries.toMutableList().apply { this[idx] = updated }
+            val nextSettled = when {
+                updated.hasResolvedTitle -> prev.settledEmptyTitleCascadeIds - cascadeId
+                shouldSettleEmptyTitle -> prev.settledEmptyTitleCascadeIds + cascadeId
+                else -> prev.settledEmptyTitleCascadeIds
+            }
             prev.copy(
                 summaries = nextList,
-                hydratingCascadeIds = if (updated.hasResolvedTitle) prev.hydratingCascadeIds - cascadeId else prev.hydratingCascadeIds,
+                hydratingCascadeIds = if (updated.hasResolvedTitle || shouldSettleEmptyTitle) {
+                    prev.hydratingCascadeIds - cascadeId
+                } else {
+                    prev.hydratingCascadeIds
+                },
+                settledEmptyTitleCascadeIds = nextSettled,
                 cachedStepCascadeIds = if (steps.isNotEmpty()) prev.cachedStepCascadeIds + cascadeId else prev.cachedStepCascadeIds,
             )
         }

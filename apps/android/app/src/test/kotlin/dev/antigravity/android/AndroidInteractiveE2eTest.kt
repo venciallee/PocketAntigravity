@@ -992,8 +992,6 @@ class AndroidInteractiveE2eTest {
         )
         coordinator.conversationSyncStore.markHydrating(unhydratedId)
 
-        // Disable auto-advance while indeterminate CircularProgressIndicator is visible
-        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {
                 dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
@@ -1010,13 +1008,17 @@ class AndroidInteractiveE2eTest {
                 )
             }
         }
-        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
 
-        // Unhydrated row renders Loading... indicator instead of placeholder "New Conversation"
-        composeRule.onNodeWithTag("conversation-loading-$unhydratedId", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Loading...", useUnmergedTree = true).assertIsDisplayed()
+        // Aligned 1:1 with Antigravity Web: unhydrated row renders static "Untitled conversation"
+        // immediately (never placeholder "New Conversation" and never a stuck "Loading..." spinner).
+        composeRule.onNodeWithText("Untitled conversation", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("Loading...", useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
 
-        // Once hydrated metadata arrives, the real derived title immediately replaces Loading...
+        // Once hydrated metadata arrives, the real derived title silently replaces "Untitled conversation"
         kotlinx.coroutines.runBlocking {
             coordinator.conversationSyncStore.applyHydratedStepsMetadata(
                 host = null,
@@ -1033,12 +1035,7 @@ class AndroidInteractiveE2eTest {
                 persist = false,
             )
         }
-        composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
-        assertEquals(
-            0,
-            composeRule.onAllNodesWithTag("conversation-loading-$unhydratedId", useUnmergedTree = true).fetchSemanticsNodes().size,
-        )
         composeRule.onNodeWithText("Fix SampleApp startup cold cache").assertIsDisplayed()
     }
 
