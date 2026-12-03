@@ -39,14 +39,14 @@ internal actual fun logProtocolDiagnostic(message: String) {
     println("[CloudRelay] $message")
 }
 
-internal actual fun createPlatformHttpClient(
+internal actual fun createManagedPlatformHttpClient(
     endpointHost: String,
     config: TlsEngineConfig,
-): HttpClient {
+): ManagedPlatformHttpClient {
     val pinnedHex = config.normalizedPinnedHex
     val isLocalHost = LocalHostClassifier.isPrivateOrTailscaleHost(endpointHost)
 
-    return HttpClient(Darwin) {
+    val client = HttpClient(Darwin) {
         expectSuccess = false
         engine {
             configureSession {
@@ -105,6 +105,10 @@ internal actual fun createPlatformHttpClient(
             }
         }
     }
+    return ManagedPlatformHttpClient(
+        client = client,
+        onEvictIdleConnections = null,
+    )
 }
 
 private fun extractLeafCertSha256Hex(serverTrust: platform.Security.SecTrustRef): String? {

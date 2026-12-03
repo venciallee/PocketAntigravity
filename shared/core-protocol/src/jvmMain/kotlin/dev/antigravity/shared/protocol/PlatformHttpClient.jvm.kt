@@ -2,6 +2,7 @@ package dev.antigravity.shared.protocol
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
 import okio.ByteString.Companion.toByteString
@@ -24,17 +25,19 @@ internal actual fun logProtocolDiagnostic(message: String) {
     println("[CloudRelay] $message")
 }
 
-internal actual fun createPlatformHttpClient(
+internal actual fun createManagedPlatformHttpClient(
     endpointHost: String,
     config: TlsEngineConfig,
-): HttpClient {
+): ManagedPlatformHttpClient {
     val pinnedHex = config.normalizedPinnedHex
     val isLocalHost = LocalHostClassifier.isPrivateOrTailscaleHost(endpointHost)
+    val pool = ConnectionPool(5, 5, TimeUnit.MINUTES)
 
-    return HttpClient(OkHttp) {
+    val client = HttpClient(OkHttp) {
         expectSuccess = false
         engine {
             config {
+                connectionPool(pool)
                 dispatcher(
                     Dispatcher().apply {
                         maxRequests = 64
@@ -78,6 +81,10 @@ internal actual fun createPlatformHttpClient(
             }
         }
     }
+    return ManagedPlatformHttpClient(
+        client = client,
+        onEvictIdleConnections = { pool.evictAll() },
+    )
 }
 
 private fun defaultSystemTrustManager(): X509TrustManager {

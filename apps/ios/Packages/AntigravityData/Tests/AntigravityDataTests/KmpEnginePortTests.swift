@@ -2388,6 +2388,129 @@ final class KmpEnginePortTests: XCTestCase {
         let cachedAfterSignOut = await projection.loadModelCatalog()
         XCTAssertNil(cachedAfterSignOut)
     }
+
+    /// Regression:
+    /// 1. Non-critical `GetUserStatus` `-1001` timeout must never poison an online Cloud Relay host into `.disconnected` / cooldown.
+    /// 2. Offline Cloud Relay local host must skip `refreshUserProfile()` without firing `GetUserStatus`.
+    /// 3. `resumeNetworkingFromForeground()` and `reconnectNow()` must reset stale HTTP/2 connection pools.
+    @MainActor
+    func testMetadataRpcTimeoutDoesNotPoisonOnlineHostAndReconnectResetsTransportPool() async throws {
+        let hostUuid = "uuid-ios-meta-timeout-v2"
+        let host = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: "mbp01a2b3c-dark-ray",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true
+        )
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MetadataTimeoutMockRelayURLProtocol.self]
+        MetadataTimeoutMockRelayURLProtocol.reset(hostUuid: hostUuid)
+        let mockSession = URLSession(configuration: config)
+
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_live; SID=sid_live",
+            authUser: "0",
+            resolvedInstanceUuid: hostUuid,
+            relayApiKey: "AI" + "zaSyIOSMETATIMEOUT000000000000000000",
+            urlSession: mockSession
+        )
+        await client.setAllowCloudDesktopRelayFallback(false)
+
+        // 1. Seed online host via ListInstances
+        let resolved = try await client.resolveCloudRelayInstance(
+            preferredIdentifier: hostUuid,
+            allowCrossHostFallback: false
+        )
+        XCTAssertEqual(resolved.selected.status, .connected)
+
+        // 2. Repeated GetUserStatus -1001 timeouts must NOT mark host dead/timed-out
+        for _ in 0..<3 {
+            let profile = await client.fetchUserProfile(instanceUuidOverride: hostUuid, timeoutInterval: 1.0)
+            XCTAssertNil(profile)
+        }
+        XCTAssertEqual(MetadataTimeoutMockRelayURLProtocol.userStatusCallCount(), 3)
+        let cachedAfterTimeouts = await client.currentCachedRelayInstances()
+        XCTAssertEqual(
+            cachedAfterTimeouts.first?.status,
+            .connected,
+            "GetUserStatus -1001 timeout must never poison online host to .disconnected"
+        )
+        let synced = try await client.fetchFederatedWorkspacesAndSummaries(
+            skipRelayListRefresh: false,
+            targetInstanceUuid: nil,
+            includeLocal: true,
+            includeCloud: false
+        )
+        XCTAssertTrue(
+            synced.succeededInstanceUuids.contains(hostUuid),
+            "Online host must stay reachable for core sync after GetUserStatus timeouts"
+        )
+
+        // 3. Offline local Mac on store must skip refreshUserProfile() completely
+        let kmpDouble = NilClientRecoveryKmpEngineDouble(hostUuid: hostUuid, hostName: "mbp01a2b3c-dark-ray")
+        await kmpDouble.setNextConnectOutcome(.succeedOnline)
+        await kmpDouble.setHasActiveClient(true)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-meta-guard-test-\(UUID().uuidString)", isDirectory: true)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: kmpDouble
+        )
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isLiveBackendConnected = false
+        store.activeHost = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: "mbp01a2b3c-dark-ray",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: false
+        )
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: hostUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .disconnected)
+        ]
+        store.rpcClient = client
+        let callsBeforeOfflineRefresh = MetadataTimeoutMockRelayURLProtocol.userStatusCallCount()
+        await store.refreshUserProfile()
+        XCTAssertEqual(
+            MetadataTimeoutMockRelayURLProtocol.userStatusCallCount(),
+            callsBeforeOfflineRefresh,
+            "refreshUserProfile must not fire GetUserStatus when local Mac is offline"
+        )
+
+        // 4. Foreground resume & manual reconnectNow must reset transport connection pools
+        store.hostRefreshExecutorOverrideForTesting = { _ in
+            ScopedWorkspaceSyncResult(
+                workspaces: [],
+                summaries: [],
+                cloudProjects: [],
+                cloudWarmingUp: false,
+                relayInstances: store.availableRelayInstances,
+                refreshedLocalHostUuids: [],
+                refreshedLocalHostNames: [],
+                refreshedCloud: false,
+                targetReachable: false,
+                latencyMs: 10
+            )
+        }
+        let resetsBeforeFg = await client.transportPoolResetCount
+        store.suspendNetworkingForBackground()
+        await store.resumeNetworkingFromForeground()
+        let resetsAfterFg = await client.transportPoolResetCount
+        XCTAssertGreaterThan(resetsAfterFg, resetsBeforeFg, "Foreground resume must reset stale URLSession pool")
+
+        let kmpResetsBeforeReconnect = await kmpDouble.poolResetCount
+        await store.reconnectNow(userInitiated: true)
+        let resetsAfterReconnect = await client.transportPoolResetCount
+        let kmpResetsAfterReconnect = await kmpDouble.poolResetCount
+        XCTAssertGreaterThan(resetsAfterReconnect, resetsAfterFg, "User reconnectNow must force-reset URLSession pool")
+        XCTAssertGreaterThan(kmpResetsAfterReconnect, kmpResetsBeforeReconnect, "User reconnectNow must force-reset KMP transport pool")
+        store.suspendNetworkingForBackground()
+    }
 }
 
 private actor ModelCatalogKmpEngineDouble: AntigravityKmpEnginePort {
@@ -2521,6 +2644,7 @@ private actor NilClientRecoveryKmpEngineDouble: AntigravityKmpEnginePort {
     private let hostName: String
     private var nextOutcome: ConnectOutcome = .fail404
     private let activeClientBox = LockedBoolBox(false)
+    private(set) var poolResetCount: Int = 0
 
     init(hostUuid: String, hostName: String) {
         self.hostUuid = hostUuid
@@ -2531,9 +2655,114 @@ private actor NilClientRecoveryKmpEngineDouble: AntigravityKmpEnginePort {
         nextOutcome = outcome
     }
 
+    func setHasActiveClient(_ active: Bool) {
+        activeClientBox.set(active)
+    }
+
+    func resetTransportConnectionPool(reason: String, force: Bool) async {
+        poolResetCount += 1
+    }
+
     nonisolated var engineName: String { "NilClientRecoveryKmpEngineDouble" }
     nonisolated var lastHandshakeDiagnostic: String { "engine=NilClientRecoveryKmpEngineDouble" }
     nonisolated var hasActiveBackendClient: Bool { activeClientBox.get() }
+}
+
+private final class MetadataTimeoutMockState: @unchecked Sendable {
+    private let lock = NSLock()
+    var hostUuid: String = "uuid-ios-meta-timeout-v2"
+    var userStatusCalls: Int = 0
+
+    func reset(hostUuid: String) {
+        lock.lock()
+        self.hostUuid = hostUuid
+        self.userStatusCalls = 0
+        lock.unlock()
+    }
+
+    func recordUserStatus() {
+        lock.lock()
+        self.userStatusCalls += 1
+        lock.unlock()
+    }
+
+    func snapshot() -> (String, Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (hostUuid, userStatusCalls)
+    }
+}
+
+private final class MetadataTimeoutMockRelayURLProtocol: URLProtocol {
+    static let state = MetadataTimeoutMockState()
+
+    static func reset(hostUuid: String) {
+        state.reset(hostUuid: hostUuid)
+    }
+
+    static func userStatusCallCount() -> Int {
+        state.snapshot().1
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let path = url.path
+        let query = url.query ?? ""
+        let hostUuid = Self.state.snapshot().0
+
+        if path.hasSuffix("/ListInstances") {
+            let body = "[[[\"\(hostUuid)\",[\"mbp01a2b3c-dark-ray\",\"2.36.0\",true],1,[1740000000,0]]],5]"
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json+protobuf"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        if path.hasSuffix("/ProxyCommand") && query.contains("GetUserStatus") {
+            Self.state.recordUserStatus()
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
+
+        if path.hasSuffix("/ProxyCommand") {
+            let inner = query.contains("GetAllCascadeTrajectories")
+                ? #"{"trajectorySummaries":{}}"#
+                : #"{"workspaceInfos":[]}"#
+            let b64 = Data(inner.utf8).base64EncodedString()
+            let body = "[\"\(b64)\",[[\"content-type\",\"application/json\"]]]"
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json+protobuf"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+private extension NilClientRecoveryKmpEngineDouble {
 
     func connectDirectLan(
         endpointURLString: String,

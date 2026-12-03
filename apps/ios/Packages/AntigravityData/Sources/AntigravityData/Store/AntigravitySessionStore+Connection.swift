@@ -1504,13 +1504,17 @@ extension AntigravitySessionStore {
         if wasSuspended {
             connectionLifecyclePhase = .connecting
         }
+        if wasSuspended || !isLiveBackendConnected {
+            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
+        }
 
         await refreshWorkspacesAndSummaries(
             forceFullSync: true,
             includeAutomations: selectedTab == .automations,
             verifyRelayEndToEnd: true
         )
-        if userDisplayName == nil {
+        if userDisplayName == nil &&
+            (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in
                 await self?.refreshUserProfile()
             }
@@ -1557,6 +1561,10 @@ extension AntigravitySessionStore {
             }
             return
         }
+
+        let resetReason = userInitiated ? "user_reconnect" : "auto_reconnect"
+        await rpcClient?.resetTransportConnectionPool(reason: resetReason, force: userInitiated)
+        await kmpEngine?.resetTransportConnectionPool(reason: resetReason, force: userInitiated)
 
         await refreshWorkspacesAndSummaries(
             forceFullSync: true,
@@ -2441,29 +2449,32 @@ extension AntigravitySessionStore {
     /// dual-pool usage quota, custom agents, and Cloud GitHub repos (KMP-first when attached).
     public func refreshModelCatalog(forceRefresh: Bool = false) async {
         guard kmpEngine != nil || rpcClient != nil else { return }
-        isRefreshingModels = true
-        defer { isRefreshingModels = false }
+        let canQueryLocalHost = activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost
+        if canQueryLocalHost || forceRefresh {
+            isRefreshingModels = true
+            defer { isRefreshingModels = false }
 
-        var resolvedResult: AntigravityRPCClient.LiveModelCatalogResult? = nil
-        if let engine = kmpEngine {
-            resolvedResult = await engine.fetchModelCatalog(forceRefresh: forceRefresh)
-        }
-        if (resolvedResult == nil || resolvedResult?.isFromLiveServer == false),
-           let client = rpcClient {
-            let swiftResult = await client.fetchModelCatalog(forceRefresh: forceRefresh)
-            if swiftResult.isFromLiveServer || resolvedResult == nil {
-                resolvedResult = swiftResult
+            var resolvedResult: AntigravityRPCClient.LiveModelCatalogResult? = nil
+            if let engine = kmpEngine {
+                resolvedResult = await engine.fetchModelCatalog(forceRefresh: forceRefresh)
             }
-        }
+            if (resolvedResult == nil || resolvedResult?.isFromLiveServer == false),
+               let client = rpcClient {
+                let swiftResult = await client.fetchModelCatalog(forceRefresh: forceRefresh)
+                if swiftResult.isFromLiveServer || resolvedResult == nil {
+                    resolvedResult = swiftResult
+                }
+            }
 
-        if let result = resolvedResult {
-            if let quota = result.usageQuota {
-                usageQuota = quota
-                await projectionStore.saveUsageQuota(quota)
-            }
-            applyModelCatalogResult(result)
-            if !isVerificationMode, result.isFromLiveServer, !result.models.isEmpty {
-                await projectionStore.saveModelCatalog(result)
+            if let result = resolvedResult {
+                if let quota = result.usageQuota {
+                    usageQuota = quota
+                    await projectionStore.saveUsageQuota(quota)
+                }
+                applyModelCatalogResult(result)
+                if !isVerificationMode, result.isFromLiveServer, !result.models.isEmpty {
+                    await projectionStore.saveModelCatalog(result)
+                }
             }
         }
 
@@ -2916,7 +2927,6 @@ extension AntigravitySessionStore {
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()
             } else if isCloudRelay && cloudOnline {
-                await self?.refreshUserProfile()
                 await self?.refreshModelCatalog()
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()
@@ -2947,6 +2957,13 @@ extension AntigravitySessionStore {
     /// `AntigravityRPCClient`) and caches the real signed-in user's greeting name for instant cold starts.
     public func refreshUserProfile() async {
         guard !isVerificationMode || hasPairedBackend || isLiveBackendConnected else { return }
+        let knownLocalCloudHostOffline = activeHost.channel == .cloudRelay
+            && !isLiveBackendConnected
+            && !hasAnyOnlineLocalHost
+            && (!availableRelayInstances.isEmpty || activeHost.instanceId != "unpaired")
+        if knownLocalCloudHostOffline {
+            return
+        }
         var resolvedName: String? = nil
         if let engine = kmpEngine {
             resolvedName = await engine.fetchUserDisplayName()

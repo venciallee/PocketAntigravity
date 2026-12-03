@@ -5433,6 +5433,90 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testOfflineLocalHostSkipsGetUserStatusAndModelCatalogProxyCallsAndResetsPoolOnReconnect() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "uuid-offline-meta-guard-v2"
+            var userStatusCalls = 0
+            var modelConfigCalls = 0
+            val createdClients = mutableListOf<AntigravityKmpRpcClient>()
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val unique = request.url.parameters["\$unique"].orEmpty()
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],2,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") && unique == "GetUserStatus" -> {
+                        userStatusCalls += 1
+                        respond("", HttpStatusCode.GatewayTimeout)
+                    }
+                    path.endsWith("/ProxyCommand") && (unique == "GetCascadeModelConfigs" || unique == "GetCascadeModelConfigData" || unique == "GetAvailableModels") -> {
+                        modelConfigCalls += 1
+                        respond("", HttpStatusCode.GatewayTimeout)
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    ).also { createdClients.add(it) }
+                },
+            )
+
+            // Connect while local Mac is DISCONNECTED (status=2)
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                authUser = "0",
+                resolvedInstanceUuid = hostUuid,
+                relayApiKey = "AI" + "zaSyMETAGUARD00000000000000000000000",
+                hostName = "devmac01a2-dark-ray",
+                isRestoringSavedSession = true,
+                startSummaryStream = false,
+            )
+            // Explicit calls while local Mac is offline must skip local ProxyCommand metadata RPCs
+            assertNull(coordinator.refreshUserProfile())
+            assertNull(coordinator.refreshModelCatalog(forceRefresh = false))
+            delay(50)
+            assertEquals(0, userStatusCalls, "Offline local host must never fire GetUserStatus ProxyCommand")
+            assertEquals(0, modelConfigCalls, "Offline local host must never fire GetCascadeModelConfigs ProxyCommand")
+
+            // Foreground resume and explicit reconnectNow must trigger transport connection pool resets
+            val client = createdClients.last()
+            val resetsBefore = client.transportPoolResetCount
+            coordinator.onForeground()
+            assertTrue(
+                client.transportPoolResetCount > resetsBefore,
+                "onForeground must reset stale HTTP/2 transport connection pool",
+            )
+            val resetsBeforeReconnect = client.transportPoolResetCount
+            coordinator.reconnectNow()
+            assertTrue(
+                client.transportPoolResetCount > resetsBeforeReconnect,
+                "reconnectNow must force-reset stale HTTP/2 transport connection pool",
+            )
+            coordinator.close()
+        }
+    }
 }
 
 
