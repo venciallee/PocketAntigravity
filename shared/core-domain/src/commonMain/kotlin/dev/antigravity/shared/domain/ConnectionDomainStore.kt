@@ -109,7 +109,7 @@ public data class ConnectionState(
                 if (exact != null) {
                     if (exact.status.isReachable) return true
                     // Same physical machine after Desktop restart / Cloud Relay UUID+suffix rotation
-                    // (e.g. `fvtj1w3x2h-dark-ray` -> `fvtj1w3x2h-bright-sky`):
+                    // (e.g. `mbp01a2b3c-dark-ray` -> `mbp01a2b3c-bright-sky`):
                     // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance.
                     // Deliberately require a rotated hostname (`!equals(..., ignoreCase = true)`) so
                     // two separate devices sharing an identical plain display name keep strict per-UUID status.

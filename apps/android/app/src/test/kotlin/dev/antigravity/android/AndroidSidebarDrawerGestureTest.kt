@@ -125,7 +125,7 @@ class AndroidSidebarDrawerGestureTest {
 
     @Test
     fun longHostNameDoesNotOverlapTopBarButtonsAndTapOpensAndClosesDrawer() {
-        val longHostName = "huangjiafandemac-mini-local-swift-vapor"
+        val longHostName = "devstation-mac-mini-local-swift-vapor"
         val miniHost = RemoteHostInstance(
             instanceId = "uuid-macmini",
             hostname = longHostName,
@@ -189,7 +189,7 @@ class AndroidSidebarDrawerGestureTest {
         )
         val miniHost = RemoteHostInstance(
             instanceId = "uuid-macmini",
-            hostname = "huangjiafandemac-mini-local-swift-vapor",
+            hostname = "devstation-mac-mini-local-swift-vapor",
             channel = RemoteConnectionChannel.CLOUD_RELAY,
             endpointUrl = "https://antigravity.google.com/r/uuid-macmini",
             isOnline = true,

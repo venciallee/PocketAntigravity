@@ -68,8 +68,8 @@ public struct RelayInstanceInfo: Codable, Sendable, Equatable, Identifiable {
         )
     }
 
-    /// Matches either the full relay UUID (`0f5819ac-9308-40d8-a308-98b55122c533-v2`),
-    /// human-readable device slug (`lt74xt6l0m-golden-star`), or UUID prefix.
+    /// Matches either the full relay UUID (`a1b2c3d4-0001-4000-8000-000000000001-v2`),
+    /// human-readable device slug (`mac09x8y7z-golden-star`), or UUID prefix.
     public func matches(identifier rawIdentifier: String) -> Bool {
         let needle = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !needle.isEmpty else { return false }
@@ -85,8 +85,8 @@ public struct RelayInstanceInfo: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Returns `true` when `rawIdentifier` belongs to another Antigravity Desktop window on the same machine
-    /// (for example `huangjiafandemac-mini-local-swift-vapor` vs `huangjiafandemac-mini-local-game-loop`,
-    /// or `lt74xt6l0m-golden-star` vs `lt74xt6l0m-silver-moon`).
+    /// (for example `devstation-mac-mini-local-swift-vapor` vs `devstation-mac-mini-local-game-loop`,
+    /// or `mac09x8y7z-golden-star` vs `mac09x8y7z-silver-moon`).
     public func sameHostFamily(as rawIdentifier: String) -> Bool {
         let needle = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let candidate = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

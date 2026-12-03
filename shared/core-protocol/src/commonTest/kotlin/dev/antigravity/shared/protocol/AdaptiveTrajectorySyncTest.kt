@@ -535,7 +535,7 @@ class AdaptiveTrajectorySyncTest {
     @Test
     fun testCloudRelayDormantHistoricalCloudTrajectoryWakesViaBareLoadTrajectoryAndSkipsExtraListInstances() = runTest {
         withContext(Dispatchers.Default) {
-            val instanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val wokenIds = mutableSetOf<String>()
             var listInstancesCalls = 0
             val loadPayloads = mutableListOf<JsonObject>()
@@ -650,7 +650,7 @@ class AdaptiveTrajectorySyncTest {
     @Test
     fun testCloudRelayFallbackToGetCascadeTrajectoryWhenStepsReturns404() = runTest {
         withContext(Dispatchers.Default) {
-            val instanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val json = Json { ignoreUnknownKeys = true }
             var getTrajectoryCalls = 0
 
@@ -854,7 +854,7 @@ class AdaptiveTrajectorySyncTest {
     @Test
     fun testCloudStreamAgentStateUpdatesLoadsActiveCloudTrajectoryWhenLegacyStepsReturns404() = runTest {
         withContext(Dispatchers.Default) {
-            val instanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val cloudCascadeId = "v1/default/jetski_remote_agents_3p_devbox/356aa3f9-503f-447a-8319-3e1baae4c634"
             var streamCalls = 0
             var proxyCommandCalls = 0
@@ -1233,9 +1233,9 @@ class AdaptiveTrajectorySyncTest {
             client.allowCloudDesktopRelayFallback = true
 
             val minted = client.startCascade(
-                workspaceUri = "cloud://slardar_app_ai",
+                workspaceUri = "cloud://sample_app_ai",
                 isCloud = true,
-                cloudProjectId = "cp-slardar",
+                cloudProjectId = "cp-sample-app",
             )
             assertEquals("v1/cloud-minted-99", minted)
             assertTrue(startPayloads.isNotEmpty())
@@ -2776,7 +2776,7 @@ class AdaptiveTrajectorySyncTest {
                 "TUNNEL_UNAVAILABLE / tunnel not found must be classified as dead/unregistered instance",
             )
 
-            val deadUuid = "fee0ee43-dead-4000-8000-000000000001"
+            val deadUuid = "a1b2c3d4-dead-4000-8000-000000000001"
             val healthyUuid = "d25a1fd8-good-4000-8000-000000000002"
             val cloudCid = "e996e1b8-59ba-4636-a766-87ad00000001"
             val json = Json { ignoreUnknownKeys = true }
@@ -4426,7 +4426,7 @@ class AdaptiveTrajectorySyncTest {
                     }
                     path.endsWith("/ListInstances") -> {
                         // Online Desktop Mac (`status = 1` CONNECTED) MUST NOT hijack pure Cloud conversations!
-                        val onlineJspb = """[[["online-mac-1",["huangjiafandemac-mini","2.34.0",true],1,[1740000000,0]]],5]"""
+                        val onlineJspb = """[[["online-mac-1",["devstation-mac-mini","2.34.0",true],1,[1740000000,0]]],5]"""
                         respond(onlineJspb, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
                     }
                     path.endsWith("/ProxyCommand") -> {
@@ -4443,7 +4443,7 @@ class AdaptiveTrajectorySyncTest {
             val client = AntigravityKmpRpcClient(
                 host = RemoteHostInstance(
                     instanceId = "online-mac-1",
-                    hostname = "huangjiafandemac-mini",
+                    hostname = "devstation-mac-mini",
                     channel = RemoteConnectionChannel.CLOUD_RELAY,
                     endpointUrl = "https://antigravity.google.com/r/online-mac-1",
                     isOnline = true,
@@ -4619,7 +4619,7 @@ class AdaptiveTrajectorySyncTest {
             val encodedStart = DirectOnePlatformCodec.encodeStartCascadeRequest(
                 initialPrompt = "这么多 Git 命令要显示吗",
                 modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
-                projectId = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+                projectId = "a1b2c3d4-0002-4000-8000-000000000002-v2",
                 workspaceUris = listOf("cloud://venciallee/PocketAntigravity", "https://github.com/venciallee/PocketAntigravity"),
             )
             val encodedStartStr = encodedStart.decodeToString()
@@ -4754,7 +4754,7 @@ class AdaptiveTrajectorySyncTest {
                 message = "Fix slow send",
                 modelId = "MODEL_PLACEHOLDER_M99",
                 permissionPreset = AgentPermissionPreset.DEFAULT_POLICY,
-                cloudProjectId = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+                cloudProjectId = "a1b2c3d4-0002-4000-8000-000000000002-v2",
             )
             assertEquals(createdDirectId, created)
             assertEquals(2, mutex.withLock { ensureEnvCalls }, "EnsureEnvironment must poll STARTING -> CONNECTED before StartCascade")
@@ -4801,7 +4801,7 @@ class AdaptiveTrajectorySyncTest {
                     workspaceUri = "cloud://venciallee/PocketAntigravity",
                     initialPrompt = "",
                     modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
-                    cloudProjectId = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+                    cloudProjectId = "a1b2c3d4-0002-4000-8000-000000000002-v2",
                     isCloud = true,
                 )
             }
@@ -4835,7 +4835,7 @@ class AdaptiveTrajectorySyncTest {
                 workspaceUri = "cloud://venciallee/PocketAntigravity",
                 initialPrompt = "",
                 modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
-                cloudProjectId = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+                cloudProjectId = "a1b2c3d4-0002-4000-8000-000000000002-v2",
                 isCloud = true,
             )
             assertEquals(bareStartedUuid, emptyStartedId)
@@ -5172,7 +5172,7 @@ class AdaptiveTrajectorySyncTest {
     fun testRelayStartedCloudCascadeSendsFirstMultiPhotoTurnWithLearnedBackendFieldInOneRpc() = runTest {
         withContext(Dispatchers.Default) {
             val hostUuid = "d25a1fd8-86d5-4478-b0c1-2155382cd6c7-v2"
-            val peerUuid = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
+            val peerUuid = "a1b2c3d4-0002-4000-8000-000000000002-v2"
             val mintedBareUuid = "d2f5d693-b602-40bb-b27e-539e00000001"
             val mutex = kotlinx.coroutines.sync.Mutex()
             var loadTrajectoryCalls = 0
@@ -5192,7 +5192,7 @@ class AdaptiveTrajectorySyncTest {
                         respond(status403, HttpStatusCode.Forbidden, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                     }
                     path.endsWith("/ListInstances") -> respond(
-                        content = """[[["$hostUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]],["$peerUuid",["mac-mini-peer","2.36.0",true],1,[1740000000,0]]],5]""",
+                        content = """[[["$hostUuid",["mbp01a2b3c-dark-ray","2.36.0",true],1,[1740000000,0]],["$peerUuid",["mac-mini-peer","2.36.0",true],1,[1740000000,0]]],5]""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
@@ -5259,7 +5259,7 @@ class AdaptiveTrajectorySyncTest {
             val client = AntigravityKmpRpcClient(
                 host = RemoteHostInstance(
                     instanceId = hostUuid,
-                    hostname = "fvtj1w3x2h-dark-ray",
+                    hostname = "mbp01a2b3c-dark-ray",
                     channel = RemoteConnectionChannel.CLOUD_RELAY,
                     endpointUrl = "https://antigravity.google.com/r/$hostUuid",
                     isOnline = true,
@@ -5272,10 +5272,10 @@ class AdaptiveTrajectorySyncTest {
             client.resolveCloudRelayInstance()
 
             val startedId = client.startCascade(
-                workspaceUri = "cloud://slardar_app_ai",
+                workspaceUri = "cloud://sample_app_ai",
                 initialPrompt = "Test geo fallback",
                 modelId = "MODEL_GOOGLE_GEMINI_4_NEON",
-                cloudProjectId = "proj-slardar-cloud",
+                cloudProjectId = "proj-sample-cloud",
                 isCloud = true,
             )
             assertEquals(mintedBareUuid, startedId)

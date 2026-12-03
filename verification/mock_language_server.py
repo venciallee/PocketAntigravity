@@ -313,8 +313,8 @@ class LiveMockServer:
                             instances_jspb = [
                                 [
                                     [
-                                        "0f5819ac-9308-40d8-a308-98b55122c533-v2",
-                                        ["lt74xt6l0m-golden-star", "2.32.0", 1],
+                                        "a1b2c3d4-0001-4000-8000-000000000001-v2",
+                                        ["mac09x8y7z-golden-star", "2.32.0", 1],
                                         1,
                                         [1794406100, 0],
                                     ]
@@ -332,7 +332,7 @@ class LiveMockServer:
                         rpc_path = arr[1]
                         inner_b64 = arr[2] or ""
                         inner_headers = {k.lower(): v for k, v in (arr[3] or [])}
-                        if target_uuid != "0f5819ac-9308-40d8-a308-98b55122c533-v2":
+                        if target_uuid != "a1b2c3d4-0001-4000-8000-000000000001-v2":
                             self._send_json(404, {"error": f"Unknown instance UUID {target_uuid}"})
                             return
                         inner_method = rpc_path[len(prefix) :] if rpc_path.startswith(prefix) else rpc_path
@@ -461,10 +461,10 @@ class LiveMockServer:
                                         "version": 2,
                                     },
                                     {
-                                        "artifactPath": "/Users/bytedance/.gemini/antigravity/brain/71d80260-b9b2-4f5f-b568-5374f6aebbdd/fig4-verification-pyramid.html",
-                                        "title": "Fig 4 · Verification Pyramid",
+                                        "artifactPath": "/Users/dev/.gemini/antigravity/brain/a1b2c3d4-0003-4000-8000-000000000003/fig4-architecture-overview.html",
+                                        "title": "Fig 4 · Architecture Overview",
                                         "kind": "generativeUIHTML",
-                                        "content": "<!doctype html><html><body><h3>6-Layer Verification Pyramid</h3></body></html>",
+                                        "content": "<!doctype html><html><body><h3>Architecture Overview Diagram</h3></body></html>",
                                     },
                                 ]
                             }
@@ -941,11 +941,11 @@ class LiveMockServer:
                                     "content": "<html><body style='background:#090A0D;color:#F5F6F8'><h3>2,000 req/s</h3></body></html>",
                                 },
                                 {
-                                    "artifactPath": "/Users/bytedance/.gemini/antigravity/brain/71d80260-b9b2-4f5f-b568-5374f6aebbdd/fig4-verification-pyramid.html",
-                                    "title": "Fig 4 · Verification Pyramid",
-                                    "summary": "6-Layer Full-Stack Verification Pyramid",
+                                    "artifactPath": "/Users/dev/.gemini/antigravity/brain/a1b2c3d4-0003-4000-8000-000000000003/fig4-architecture-overview.html",
+                                    "title": "Fig 4 · Architecture Overview",
+                                    "summary": "Architecture Overview Diagram",
                                     "kind": "generativeUIHTML",
-                                    "content": "<!doctype html><html><body style='background:#090A0D;color:#F5F7FA;font-family:-apple-system,sans-serif;padding:16px'><h3 style='margin:0 0 8px;color:#8EB4FF'>6-Layer Verification Pyramid</h3><div style='background:#141519;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:10px'>L1–L6 Parity Verified</div></body></html>",
+                                    "content": "<!doctype html><html><body style='background:#090A0D;color:#F5F7FA;font-family:-apple-system,sans-serif;padding:16px'><h3 style='margin:0 0 8px;color:#8EB4FF'>Architecture Overview Diagram</h3><div style='background:#141519;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:10px'>All Layers Verified</div></body></html>",
                                 },
                             ]
                         },
@@ -1218,8 +1218,8 @@ class LiveMockServer:
                     outer_state.record(method, req)
                     sample_html = (
                         "<!doctype html><html><body style='background:#090A0D;color:#F5F7FA;font-family:-apple-system,sans-serif;padding:16px'>"
-                        "<h3 style='margin:0 0 8px;color:#8EB4FF'>6-Layer Verification Pyramid</h3>"
-                        "<div style='background:#141519;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:10px'>L1–L6 Parity Verified</div>"
+                        "<h3 style='margin:0 0 8px;color:#8EB4FF'>Architecture Overview Diagram</h3>"
+                        "<div style='background:#141519;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:10px'>All Layers Verified</div>"
                         "</body></html>"
                     )
                     if method == "ReadArtifactFile":
@@ -1239,8 +1239,8 @@ class LiveMockServer:
                             {
                                 "artifacts": [
                                     {
-                                        "artifactPath": "/Users/bytedance/.gemini/antigravity/brain/71d80260-b9b2-4f5f-b568-5374f6aebbdd/fig4-verification-pyramid.html",
-                                        "title": "Fig 4 · Verification Pyramid",
+                                        "artifactPath": "/Users/dev/.gemini/antigravity/brain/a1b2c3d4-0003-4000-8000-000000000003/fig4-architecture-overview.html",
+                                        "title": "Fig 4 · Architecture Overview",
                                         "content": sample_html,
                                     }
                                 ]

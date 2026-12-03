@@ -1452,7 +1452,7 @@ public class AntigravityKmpRpcClient(
         }
         // Only allow direct-UUID fallback when ListInstances genuinely succeeded (HTTP 200) with empty results,
         // AND prove liveness via a short ProxyCommand probe before reporting CONNECTED so an unregistered/offline
-        // host (like `huangjiafandemac-mini-local-swift-vapor`) is never fabricated as `.CONNECTED`.
+        // host (like `devstation-mac-mini-local-swift-vapor`) is never fabricated as `.CONNECTED`.
         if (anySucceededCall && lastError == null && !isWildcard && (rawTarget.endsWith("-v2") || rawTarget.length >= 32)) {
             val auth = stateMutex.withLock { currentAuthUser }
             val probeOutcome = probeRelayInstanceLiveness(rawTarget, timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)

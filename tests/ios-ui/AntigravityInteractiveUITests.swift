@@ -102,7 +102,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 "stepCount": 0,
                 "status": "CASCADE_RUN_STATUS_IDLE",
                 "workspaces": [
-                    ["workspaceFolderAbsoluteUri": "file:///Users/dev/slardar_app_ai"]
+                    ["workspaceFolderAbsoluteUri": "file:///Users/dev/sample_app_ai"]
                 ]
             ],
             // Synthetic probe session that MUST be filtered out on iOS
@@ -130,8 +130,8 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 ]
             ],
             // Unread completed Desktop session
-            "cid-slardar-review": [
-                "summary": "Slardar Tag Code Review",
+            "cid-sample-review": [
+                "summary": "Sample Tag Code Review",
                 "stepCount": 5,
                 "status": "CASCADE_RUN_STATUS_DONE",
                 "lastModifiedTime": "2026-11-11T08:50:12.481920114Z",
@@ -140,14 +140,14 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 ],
                 "workspaces": [
                     [
-                        "workspaceFolderAbsoluteUri": "file:///Users/dev/slardar_app_ai",
+                        "workspaceFolderAbsoluteUri": "file:///Users/dev/sample_app_ai",
                         "gitBranch": "main"
                     ]
                 ]
             ],
             // Previously viewed idle Desktop session
-            "cid-slardar-tracking": [
-                "summary": "Slardar App AI 埋点梳理",
+            "cid-sample-tracking": [
+                "summary": "Sample App AI 事件梳理",
                 "stepCount": 2,
                 "status": "CASCADE_RUN_STATUS_IDLE",
                 "lastModifiedTime": "2026-11-11T07:10:00.000000000Z",
@@ -156,7 +156,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 ],
                 "workspaces": [
                     [
-                        "workspaceFolderAbsoluteUri": "file:///Users/dev/slardar_app_ai",
+                        "workspaceFolderAbsoluteUri": "file:///Users/dev/sample_app_ai",
                         "gitBranch": "main"
                     ]
                 ]
@@ -203,7 +203,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             ]
         ]
 
-        trajectoriesByCascadeId["cid-slardar-review"] = [
+        trajectoriesByCascadeId["cid-sample-review"] = [
             [
                 "stepIndex": 0,
                 "type": "CORTEX_STEP_TYPE_USER_INPUT",
@@ -211,11 +211,11 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 "userInput": [
                     "userResponse": "",
                     "items": [
-                        ["text": "请帮我 Review Slardar Tag 核心代码逻辑"],
+                        ["text": "请帮我 Review Sample Tag 核心代码逻辑"],
                         [
                             "item": [
                                 "file": [
-                                    "absoluteUri": "file:///Users/dev/slardar_app_ai/internal/tag/manager.go"
+                                    "absoluteUri": "file:///Users/dev/sample_app_ai/internal/tag/manager.go"
                                 ]
                             ]
                         ]
@@ -232,7 +232,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 "type": "CORTEX_STEP_TYPE_VIEW_FILE",
                 "status": "CORTEX_STEP_STATUS_DONE",
                 "viewFile": [
-                    "absolutePathUri": "file:///Users/dev/slardar_app_ai/internal/tag/manager.go",
+                    "absolutePathUri": "file:///Users/dev/sample_app_ai/internal/tag/manager.go",
                     "startLine": 1,
                     "endLine": 88
                 ]
@@ -242,7 +242,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 "type": "CORTEX_STEP_TYPE_GREP_SEARCH",
                 "status": "CORTEX_STEP_STATUS_DONE",
                 "grepSearch": [
-                    "query": "RegisterTagValidator",
+                    "query": "ValidateTagPayload",
                     "searchPath": "internal/tag"
                 ]
             ],
@@ -252,21 +252,21 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 "status": "CORTEX_STEP_STATUS_DONE",
                 "plannerResponse": [
                     "modifiedResponse": "",
-                    "response": "已完成 Slardar Tag 模块审查：建议在 RegisterTagValidator 增加空值保护。",
+                    "response": "已完成 Sample Tag 模块审查：建议在 ValidateTagPayload 增加空值保护。",
                     "thinking": "Checked manager.go and validator chain.",
                     "thinkingDuration": "5.2s"
                 ]
             ]
         ]
 
-        trajectoriesByCascadeId["cid-slardar-tracking"] = [
+        trajectoriesByCascadeId["cid-sample-tracking"] = [
             [
                 "stepIndex": 0,
                 "type": "CORTEX_STEP_TYPE_USER_INPUT",
                 "status": "CORTEX_STEP_STATUS_DONE",
                 "userInput": [
                     "items": [
-                        ["text": "梳理 Slardar App AI 全链路埋点上报时机"]
+                        ["text": "梳理 Sample App AI 全链路事件上报时机"]
                     ]
                 ]
             ],
@@ -464,7 +464,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                         "gitBranch": "main"
                     ],
                     [
-                        "workspaceUri": "file:///Users/dev/slardar_app_ai",
+                        "workspaceUri": "file:///Users/dev/sample_app_ai",
                         "gitBranch": "main"
                     ]
                 ]
@@ -499,8 +499,8 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
         } else if path.hasSuffix("/StartCascade") {
             createdCounter += 1
             let newId = "cid-live-created-\(createdCounter)"
-            let wsUris = (jsonBody["workspaceUris"] as? [String]) ?? ["file:///Users/dev/slardar_app_ai"]
-            let wsUri = wsUris.first ?? "file:///Users/dev/slardar_app_ai"
+            let wsUris = (jsonBody["workspaceUris"] as? [String]) ?? ["file:///Users/dev/sample_app_ai"]
+            let wsUri = wsUris.first ?? "file:///Users/dev/sample_app_ai"
             summariesMap[newId] = [
                 "summary": "New Conversation",
                 "stepCount": 0,
@@ -672,10 +672,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         attachScreenshot(named: "01_Live_Agents_Home")
 
         sidebarButton.tap()
-        let reviewRow = app.buttons["drawer-conv-cid-slardar-review"]
+        let reviewRow = app.buttons["drawer-conv-cid-sample-review"]
         XCTAssertTrue(
             reviewRow.waitForExistence(timeout: 12),
-            "Live Desktop conversation row 'Slardar Tag Code Review' must render inside Sidebar Drawer"
+            "Live Desktop conversation row 'Sample Tag Code Review' must render inside Sidebar Drawer"
         )
         let archResearchRow = app.buttons["drawer-conv-cid-arch-research"]
         XCTAssertTrue(
@@ -727,7 +727,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             navTitle.waitForExistence(timeout: 6),
             "Tapping a conversation row in Sidebar Drawer MUST navigate to CascadeChatViewController"
         )
-        XCTAssertTrue(navTitle.label.contains("Slardar Tag Code Review"))
+        XCTAssertTrue(navTitle.label.contains("Sample Tag Code Review"))
         XCTAssertTrue(
             app.buttons["btn-back-sessions"].waitForExistence(timeout: 5),
             "CascadeChatViewController must render top-left back button (btn-back-sessions)"
@@ -738,31 +738,31 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
 
         XCTAssertTrue(
-            waitForTextContaining("请帮我 Review Slardar Tag 核心代码逻辑", in: app, timeout: 6),
+            waitForTextContaining("请帮我 Review Sample Tag 核心代码逻辑", in: app, timeout: 6),
             "Real Desktop userInput items[].text must render inside CascadeChatViewController"
         )
         XCTAssertTrue(
-            waitForTextContaining("已完成 Slardar Tag 模块审查", in: app, timeout: 6),
+            waitForTextContaining("已完成 Sample Tag 模块审查", in: app, timeout: 6),
             "Real Desktop plannerResponse must render even when modifiedResponse is empty"
         )
 
         // 2b. Simulate PC sending a new message while iOS is viewing this conversation -> verify iOS auto-updates in real time!
         server.injectPCMessage(
-            cascadeId: "cid-slardar-review",
+            cascadeId: "cid-sample-review",
             userText: "PC 端新增的实时追问消息：请补充单元测试",
-            assistantReply: "已为您补充 RegisterTagValidator 的边界单元测试。"
+            assistantReply: "已为您补充 ValidateTagPayload 的边界单元测试。"
         )
         XCTAssertTrue(
             waitForTextContaining("PC 端新增的实时追问消息：请补充单元测试", in: app, timeout: 12),
             "New message added on PC must automatically appear on iOS within seconds without touching the screen"
         )
         XCTAssertTrue(
-            waitForTextContaining("已为您补充 RegisterTagValidator 的边界单元测试", in: app, timeout: 6),
+            waitForTextContaining("已为您补充 ValidateTagPayload 的边界单元测试", in: app, timeout: 6),
             "New assistant reply from PC must automatically appear on iOS"
         )
 
         // 2c. Inject outside-workspace `list_dir` permission gate -> verify BOTH inline approval card AND status strip Approve button appear, then tap Allow Once!
-        let waitingStepIdx = server.injectWaitingPermissionStep(cascadeId: "cid-slardar-review")
+        let waitingStepIdx = server.injectWaitingPermissionStep(cascadeId: "cid-sample-review")
         let statusApproveButton = app.buttons["btn-status-review-approval"]
         XCTAssertTrue(
             statusApproveButton.waitForExistence(timeout: 12),
@@ -787,7 +787,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // 2d. Verify Codex-style Liquid Glass scroll-to-bottom button appears when scrolled up (content covered by composer) and hides after tapping
         for turn in 1...4 {
             server.injectPCMessage(
-                cascadeId: "cid-slardar-review",
+                cascadeId: "cid-sample-review",
                 userText: "第 \(turn) 轮补充验证：检查滚动超出输入框区域后的液态玻璃回到底部按钮表现",
                 assistantReply: "第 \(turn) 轮回复完成：已确认长对话内容足够超过一屏高度，向上滑动时下方内容会被输入框遮住并触发悬浮向下箭头。"
             )
@@ -912,7 +912,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
 
         for turn in 1...8 {
             server.injectPCMessage(
-                cascadeId: "cid-slardar-review",
+                cascadeId: "cid-sample-review",
                 userText: "冷进入长对话滚底回归测试第 \(turn) 轮：校验 `[Gate 1]`、`[Gate 2.5]` 与 `AntigravityShared.xcframework` 多行富文本行高展开。",
                 assistantReply: turn == 8
                     ? markdownTableTurnReply
@@ -921,7 +921,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         }
 
         sidebarButton.tap()
-        let reviewRowReenter = app.buttons["drawer-conv-cid-slardar-review"]
+        let reviewRowReenter = app.buttons["drawer-conv-cid-sample-review"]
         XCTAssertTrue(
             reviewRowReenter.waitForExistence(timeout: 6),
             "Conversation row must appear in Sidebar Drawer for re-entry verification"
@@ -1018,7 +1018,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
 
         let app = launchLiveApp(
             serverPort: server.port,
-            hostName: "huangjiafandemac-mini-local-swift-vapor"
+            hostName: "devstation-mac-mini-local-swift-vapor"
         )
 
         let sidebarButton = app.buttons["btn-sidebar"]
@@ -1068,7 +1068,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             drawerPanel.waitForExistence(timeout: 5),
             "Swiping left-to-right from the left edge on Home must slide open the Sidebar Drawer"
         )
-        let reviewRow = app.buttons["drawer-conv-cid-slardar-review"]
+        let reviewRow = app.buttons["drawer-conv-cid-sample-review"]
         XCTAssertTrue(reviewRow.waitForExistence(timeout: 12))
 
         performSwipeCloseDrawer(in: app)
@@ -1123,7 +1123,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
 
         // 2. Both the chevron toggle AND tapping the project header directly collapse/expand conversations (no Project Detail page)
-        let projectToggle = app.buttons["btn-toggle-project-slardar_app_ai"]
+        let projectToggle = app.buttons["btn-toggle-project-sample_app_ai"]
         XCTAssertTrue(
             projectToggle.waitForExistence(timeout: 5),
             "Non-empty project group in sidebar must expose collapse/expand toggle button"
@@ -1133,7 +1133,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForNonExistence(reviewRow, timeout: 4),
             "Tapping project collapse toggle must hide project conversation rows"
         )
-        let collapsedBadge = app.descendants(matching: .any)["project-collapsed-count-slardar_app_ai"].firstMatch
+        let collapsedBadge = app.descendants(matching: .any)["project-collapsed-count-sample_app_ai"].firstMatch
         XCTAssertTrue(
             collapsedBadge.waitForExistence(timeout: 4),
             "Collapsed project header must display muted conversation count badge"
@@ -1144,7 +1144,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Tapping project collapse toggle a second time must expand project conversation rows back"
         )
 
-        let projectHeader = app.buttons["project-header-slardar_app_ai"]
+        let projectHeader = app.buttons["project-header-sample_app_ai"]
         XCTAssertTrue(projectHeader.waitForExistence(timeout: 5))
         projectHeader.tap()
         XCTAssertTrue(
@@ -1166,7 +1166,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
 
         // 3. Open tracking conversation from sidebar -> verify NOTIFY_USER content -> edge-swipe back to Home
-        let trackingRow = app.buttons["drawer-conv-cid-slardar-tracking"]
+        let trackingRow = app.buttons["drawer-conv-cid-sample-tracking"]
         XCTAssertTrue(trackingRow.waitForExistence(timeout: 5))
         trackingRow.tap()
 
@@ -1175,7 +1175,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
             backToSessionsButton.waitForExistence(timeout: 5),
             "Tapping a conversation row in Sidebar must open CascadeChatViewController with back button"
         )
-        XCTAssertTrue(app.descendants(matching: .any)["chat-nav-title"].firstMatch.label.contains("Slardar App AI 埋点梳理"))
+        XCTAssertTrue(app.descendants(matching: .any)["chat-nav-title"].firstMatch.label.contains("Sample App AI 事件梳理"))
         XCTAssertTrue(
             waitForTextContaining("已整理完冷启动", in: app, timeout: 5),
             "CORTEX_STEP_TYPE_NOTIFY_USER content must render in CascadeChatViewController"
@@ -1434,12 +1434,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
         homePermDone.tap()
 
-        // Switching to local project `slardar_app_ai` must switch Home composer to local runtime & expose Auto permission mode
+        // Switching to local project `sample_app_ai` must switch Home composer to local runtime & expose Auto permission mode
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
         projectSelector.tap()
-        let localProjectOption = app.buttons["slardar_app_ai"].firstMatch
-        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project slardar_app_ai must appear in project selector menu")
+        let localProjectOption = app.buttons["sample_app_ai"].firstMatch
+        XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
         localProjectOption.tap()
 
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
@@ -1590,12 +1590,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
         attachScreenshot(named: "06d_AgentsHome_Light_Mode")
 
         sidebarButton.tap()
-        let reviewRow = app.buttons["drawer-conv-cid-slardar-review"]
+        let reviewRow = app.buttons["drawer-conv-cid-sample-review"]
         XCTAssertTrue(reviewRow.waitForExistence(timeout: 6))
         reviewRow.tap()
 
         XCTAssertTrue(
-            waitForTextContaining("已完成 Slardar Tag 模块审查", in: app, timeout: 6),
+            waitForTextContaining("已完成 Sample Tag 模块审查", in: app, timeout: 6),
             "Cascade Chat messages must render cleanly in Light Mode"
         )
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))

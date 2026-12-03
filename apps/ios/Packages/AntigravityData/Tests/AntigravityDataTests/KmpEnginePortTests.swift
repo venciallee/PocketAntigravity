@@ -403,7 +403,7 @@ final class KmpEnginePortTests: XCTestCase {
 
         // Initially scoped to MacBook Pro: MacBook Pro repo should match, Cloud and Mac mini repos must not
         let mbpScope = AgentsHostFilterScope.localHost(id: "uuid-mbp", name: "MacBook Pro")
-        let miniScope = AgentsHostFilterScope.localHost(id: "uuid-macmini", name: "huangjiafandemac-mini-local-swift-vapor")
+        let miniScope = AgentsHostFilterScope.localHost(id: "uuid-macmini", name: "devstation-mac-mini-local-swift-vapor")
 
         // Legacy/untagged project with hostName == "MacBook Pro" must NOT leak into Mac mini scope
         let untaggedMbpProject = ProjectWorkspace(
@@ -480,7 +480,7 @@ final class KmpEnginePortTests: XCTestCase {
             "firstUserInputStep": .object([
                 "step": .object([
                     "userInput": .object([
-                        "userResponse": .string("Investigate Slardar cold start\nperformance")
+                        "userResponse": .string("Investigate SampleApp cold start\nperformance")
                     ])
                 ])
             ])
@@ -492,7 +492,7 @@ final class KmpEnginePortTests: XCTestCase {
             )
         )
         XCTAssertTrue(decodedNested.hasResolvedTitle)
-        XCTAssertEqual(decodedNested.title, "Investigate Slardar cold start performance")
+        XCTAssertEqual(decodedNested.title, "Investigate SampleApp cold start performance")
 
         // 2. Verify live store shows Loading... (never "New Conversation") for unhydrated remote conversations,
         //    preloads & caches steps to disk, and survives reconnect + cold start
@@ -516,8 +516,8 @@ final class KmpEnginePortTests: XCTestCase {
         let previewUnresolved = CascadeSummary(
             cascadeId: unhydratedId,
             title: "New Conversation",
-            projectSlug: "slardar_app_ai",
-            workspaceUri: "file:///Users/dev/slardar_app_ai",
+            projectSlug: "sample_app_ai",
+            workspaceUri: "file:///Users/dev/sample_app_ai",
             status: .done,
             stepCount: 2,
             hasResolvedTitle: false
@@ -547,7 +547,7 @@ final class KmpEnginePortTests: XCTestCase {
 
         let hydratedSummary = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == unhydratedId }))
         XCTAssertTrue(hydratedSummary.hasResolvedTitle)
-        XCTAssertEqual(hydratedSummary.title, "Fix Slardar startup tracing")
+        XCTAssertEqual(hydratedSummary.title, "Fix SampleApp startup tracing")
         XCTAssertFalse(store.isSummaryTitleLoading(hydratedSummary))
         XCTAssertEqual(store.stepsByCascadeId[unhydratedId]?.count, 2)
         let preloadCalls = await engine.preloadCalls
@@ -567,12 +567,12 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertTrue(reconnected)
         let afterReconnect = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == unhydratedId }))
         XCTAssertTrue(afterReconnect.hasResolvedTitle)
-        XCTAssertEqual(afterReconnect.title, "Fix Slardar startup tracing")
+        XCTAssertEqual(afterReconnect.title, "Fix SampleApp startup tracing")
 
         // 4. Persist project collapse state & verify cold-start store restores both cached steps/title and collapsed project
-        XCTAssertFalse(store.isProjectCollapsed("slardar_app_ai"))
-        store.toggleProjectCollapsedPersisted("slardar_app_ai")
-        XCTAssertTrue(store.isProjectCollapsed("slardar_app_ai"))
+        XCTAssertFalse(store.isProjectCollapsed("sample_app_ai"))
+        store.toggleProjectCollapsedPersisted("sample_app_ai")
+        XCTAssertTrue(store.isProjectCollapsed("sample_app_ai"))
         try? await Task.sleep(nanoseconds: 100_000_000)
 
         let coldStore = AntigravitySessionStore.makeLiveStore(
@@ -584,10 +584,10 @@ final class KmpEnginePortTests: XCTestCase {
         await coldStore.loadPersistedV233Preferences()
 
         let restoredSummary = try XCTUnwrap(coldStore.summaries.first(where: { $0.cascadeId == unhydratedId }))
-        XCTAssertEqual(restoredSummary.title, "Fix Slardar startup tracing")
+        XCTAssertEqual(restoredSummary.title, "Fix SampleApp startup tracing")
         XCTAssertTrue(restoredSummary.hasResolvedTitle)
         XCTAssertEqual(coldStore.stepsByCascadeId[unhydratedId]?.count, 2)
-        XCTAssertTrue(coldStore.isProjectCollapsed("slardar_app_ai"))
+        XCTAssertTrue(coldStore.isProjectCollapsed("sample_app_ai"))
 
         // Selecting a cached conversation renders immediately without blocking loading state
         coldStore.selectCascade(unhydratedId)
@@ -595,7 +595,7 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertEqual(coldStore.activeSteps.count, 2)
 
         // Locally created new draft still displays without loading spinner
-        let draftId = coldStore.createConversationInProject("slardar_app_ai")
+        let draftId = coldStore.createConversationInProject("sample_app_ai")
         let draftSummary = try XCTUnwrap(coldStore.summaries.first(where: { $0.cascadeId == draftId }))
         XCTAssertFalse(coldStore.isSummaryTitleLoading(draftSummary))
     }
@@ -619,7 +619,7 @@ final class KmpEnginePortTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         let projectionStore = LocalProjectionStore(storageDirectory: tempRoot)
 
-        let hostUuid = "huangjiafandemac-mini-local-swift-vapor"
+        let hostUuid = "devstation-mac-mini-local-swift-vapor"
         await projectionStore.saveHostProjections([
             HostProjectionSnapshot(
                 hostKey: "host:\(hostUuid)",
@@ -842,13 +842,13 @@ final class KmpEnginePortTests: XCTestCase {
             CascadeSummary(
                 cascadeId: originalId,
                 title: "介绍下这个仓库",
-                projectSlug: "slardar_app_ai",
-                workspaceUri: "cloud://slardar_app_ai",
-                branchName: "feat/support_slardar_pc",
+                projectSlug: "sample_app_ai",
+                workspaceUri: "cloud://sample_app_ai",
+                branchName: "feat/support_desktop_sync",
                 status: .done,
                 stepCount: 1,
                 isCloud: true,
-                cloudProjectId: "cp-slardar",
+                cloudProjectId: "cp-sample-app",
                 originHostName: "Antigravity"
             )
         ]
@@ -1526,8 +1526,8 @@ final class KmpEnginePortTests: XCTestCase {
 
     @MainActor
     func testKmpStepSyncNeverPoisonsRelayOnlineStateFromStaleSwiftRpcClient() async throws {
-        let hostUuid = "uuid-fvtj1w3x2h-v2"
-        let hostName = "fvtj1w3x2h-dark-ray"
+        let hostUuid = "uuid-mbp01a2b3c-v2"
+        let hostName = "mbp01a2b3c-dark-ray"
         let cid = "cid-voice-retry-bug"
         let remoteSteps: [CascadeStep] = [
             CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Turn 1"),
@@ -1613,8 +1613,8 @@ final class KmpEnginePortTests: XCTestCase {
 
     @MainActor
     func testKmpConnectionStateStreamHealsOfflineHostReflectsStreamHealthAndFlushesQueue() async throws {
-        let hostUuid = "uuid-fvtj1w3x2h-v2"
-        let hostName = "fvtj1w3x2h-dark-ray"
+        let hostUuid = "uuid-mbp01a2b3c-v2"
+        let hostName = "mbp01a2b3c-dark-ray"
         let cid = "cid-voice-retry-recovery"
         let pcUpdatedSteps: [CascadeStep] = [
             CascadeStep(cascadeId: cid, stepIndex: 0, type: .userInput, status: .done, userInput: "Turn 1"),
@@ -1722,8 +1722,8 @@ final class KmpEnginePortTests: XCTestCase {
 
     @MainActor
     func testSameHostFamilyUuidRotationKeepsHostOnlineAndMigratesSummaryOrigin() {
-        let oldUuid = "uuid-old-fvtj1w3x2h-v2"
-        let newUuid = "uuid-new-fvtj1w3x2h-v2"
+        let oldUuid = "uuid-old-mbp01a2b3c-v2"
+        let newUuid = "uuid-new-mbp01a2b3c-v2"
         let otherUuid = "uuid-office-imac-v2"
         let store = AntigravitySessionStore.makeLiveStore()
         store.hasPairedBackend = true
@@ -1731,7 +1731,7 @@ final class KmpEnginePortTests: XCTestCase {
         store.isDeviceNetworkReachable = true
         store.activeHost = RemoteHostInstance(
             instanceId: oldUuid,
-            hostname: "fvtj1w3x2h-dark-ray",
+            hostname: "mbp01a2b3c-dark-ray",
             channel: .cloudRelay,
             endpointURL: URL(string: "https://antigravity.google.com/r/\(oldUuid)")!,
             isOnline: true
@@ -1748,21 +1748,21 @@ final class KmpEnginePortTests: XCTestCase {
                 updatedAt: Date(),
                 isCloud: false,
                 originInstanceUuid: oldUuid,
-                originHostName: "fvtj1w3x2h-dark-ray",
+                originHostName: "mbp01a2b3c-dark-ray",
                 hasResolvedTitle: true
             )
         ]
 
         // ListInstances retains the old DISCONNECTED UUID alongside the new CONNECTED instance on the same Mac.
         let rotatedInstances = [
-            RelayInstanceInfo(uuid: oldUuid, name: "fvtj1w3x2h-dark-ray", status: .disconnected),
-            RelayInstanceInfo(uuid: newUuid, name: "fvtj1w3x2h-bright-sky", status: .connected),
+            RelayInstanceInfo(uuid: oldUuid, name: "mbp01a2b3c-dark-ray", status: .disconnected),
+            RelayInstanceInfo(uuid: newUuid, name: "mbp01a2b3c-bright-sky", status: .connected),
             RelayInstanceInfo(uuid: otherUuid, name: "Office iMac", status: .disconnected)
         ]
         store.availableRelayInstances = rotatedInstances
 
         XCTAssertTrue(
-            store.isLocalHostOnline(instanceId: oldUuid, hostname: "fvtj1w3x2h-dark-ray"),
+            store.isLocalHostOnline(instanceId: oldUuid, hostname: "mbp01a2b3c-dark-ray"),
             "Same physical Mac with rotated Relay UUID must remain Online when its host family is CONNECTED"
         )
         XCTAssertFalse(
@@ -1776,7 +1776,7 @@ final class KmpEnginePortTests: XCTestCase {
             persistKeychainIfChanged: false
         )
         XCTAssertEqual(store.summaries.first?.originInstanceUuid, newUuid)
-        XCTAssertEqual(store.summaries.first?.originHostName, "fvtj1w3x2h-bright-sky")
+        XCTAssertEqual(store.summaries.first?.originHostName, "mbp01a2b3c-bright-sky")
     }
 
     @MainActor
@@ -1792,13 +1792,13 @@ final class KmpEnginePortTests: XCTestCase {
         let cascadeId = "relay-live-status-check-1"
 
         let initialInstances = [
-            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected),
-            RelayInstanceInfo(uuid: macMiniUuid, name: "huangjiafandemac-mini", version: "2.36.0", status: .disconnected),
+            RelayInstanceInfo(uuid: darkRayUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: macMiniUuid, name: "devstation-mac-mini", version: "2.36.0", status: .disconnected),
             RelayInstanceInfo(uuid: vencialUuid, name: "Venciallee", version: "2.36.0", status: .connected)
         ]
         let updatedInstances = [
-            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected),
-            RelayInstanceInfo(uuid: macMiniUuid, name: "huangjiafandemac-mini", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: darkRayUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: macMiniUuid, name: "devstation-mac-mini", version: "2.36.0", status: .connected),
             RelayInstanceInfo(uuid: vencialUuid, name: "Venciallee", version: "2.36.0", status: .disconnected)
         ]
 
@@ -1813,16 +1813,16 @@ final class KmpEnginePortTests: XCTestCase {
             relayURLString: "https://antigravity.google.com/r/\(darkRayUuid)",
             sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
             resolvedInstanceUuid: darkRayUuid,
-            hostName: "fvtj1w3x2h-dark-ray"
+            hostName: "mbp01a2b3c-dark-ray"
         )
         XCTAssertTrue(ok)
-        XCTAssertFalse(store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini"))
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "devstation-mac-mini"))
         XCTAssertTrue(store.isLocalHostOnline(instanceId: vencialUuid, hostname: "Venciallee"))
 
         // 1. Live KMP probe updates relay roster (macMini -> Online, Venciallee -> Offline),
         //    while the unused Swift rpcClient still holds the launch-time seeded snapshot.
         await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
-        XCTAssertTrue(store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini"))
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "devstation-mac-mini"))
         XCTAssertFalse(store.isLocalHostOnline(instanceId: vencialUuid, hostname: "Venciallee"))
 
         // 2. Syncing steps for a conversation via KMP MUST NOT overwrite availableRelayInstances
@@ -1835,7 +1835,7 @@ final class KmpEnginePortTests: XCTestCase {
         }
         XCTAssertFalse((store.stepsByCascadeId[cascadeId] ?? []).isEmpty)
         XCTAssertTrue(
-            store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "huangjiafandemac-mini"),
+            store.isLocalHostOnline(instanceId: macMiniUuid, hostname: "devstation-mac-mini"),
             "syncStepsForCascade must not revert live KMP Online status back to stale launch-time rpcClient cache"
         )
         XCTAssertFalse(
@@ -1859,7 +1859,7 @@ final class KmpEnginePortTests: XCTestCase {
                 isConnected: false,
                 isConnecting: false,
                 activeHostInstanceId: darkRayUuid,
-                activeHostName: "fvtj1w3x2h-dark-ray",
+                activeHostName: "mbp01a2b3c-dark-ray",
                 activeHostIsOnline: false,
                 isCloudRelay: true,
                 availableRelayInstances: updatedInstances,
@@ -1899,7 +1899,7 @@ final class KmpEnginePortTests: XCTestCase {
             HostProjectionSnapshot(
                 hostKey: "host:dark-ray",
                 instanceId: "dark-ray",
-                hostname: "fvtj1w3x2h-dark-ray",
+                hostname: "mbp01a2b3c-dark-ray",
                 isCloud: false,
                 summaries: [],
                 projects: []
@@ -1960,10 +1960,10 @@ final class KmpEnginePortTests: XCTestCase {
         let projectionStore = LocalProjectionStore(storageDirectory: tempDir)
         let double = RelayStatusSyncKmpEngineDouble(
             initialInstances: [
-                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected)
+                RelayInstanceInfo(uuid: darkRayUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .connected)
             ],
             probeInstances: [
-                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .disconnected)
+                RelayInstanceInfo(uuid: darkRayUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .disconnected)
             ],
             cascadeId: localCid
         )
@@ -1979,7 +1979,7 @@ final class KmpEnginePortTests: XCTestCase {
             relayURLString: "https://antigravity.google.com/r/\(darkRayUuid)",
             sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
             resolvedInstanceUuid: darkRayUuid,
-            hostName: "fvtj1w3x2h-dark-ray"
+            hostName: "mbp01a2b3c-dark-ray"
         )
         XCTAssertTrue(ok)
 
@@ -2021,7 +2021,7 @@ final class KmpEnginePortTests: XCTestCase {
         let diskCached = await projectionStore.loadProjectedSteps(cascadeId: localCid)
         XCTAssertEqual(diskCached.count, 2)
         await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
-        XCTAssertFalse(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray"))
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "mbp01a2b3c-dark-ray"))
         store.stepsByCascadeId.removeValue(forKey: localCid)
         store.selectCascade(localCid)
         for _ in 0..<60 where (store.stepsByCascadeId[localCid] ?? []).isEmpty {
@@ -2040,11 +2040,11 @@ final class KmpEnginePortTests: XCTestCase {
         let double = RelayStatusSyncKmpEngineDouble(
             initialInstances: [
                 RelayInstanceInfo(uuid: onlineMacUuid, name: "mac-online", version: "2.36.0", status: .connected),
-                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .disconnected)
+                RelayInstanceInfo(uuid: darkRayUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .disconnected)
             ],
             probeInstances: [
                 RelayInstanceInfo(uuid: onlineMacUuid, name: "mac-online", version: "2.36.0", status: .connected),
-                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected)
+                RelayInstanceInfo(uuid: darkRayUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .connected)
             ],
             cascadeId: "other-chat"
         )
@@ -2061,27 +2061,27 @@ final class KmpEnginePortTests: XCTestCase {
             CascadeSummary(
                 cascadeId: darkRayCid,
                 title: "Resolving Git Merge Conflicts",
-                projectSlug: "slardar_app_ai",
-                workspaceUri: "file:///Users/dev/slardar_app_ai",
+                projectSlug: "sample_app_ai",
+                workspaceUri: "file:///Users/dev/sample_app_ai",
                 status: .done,
                 stepCount: 2,
                 isCloud: false,
                 originInstanceUuid: darkRayUuid,
-                originHostName: "fvtj1w3x2h-dark-ray",
+                originHostName: "mbp01a2b3c-dark-ray",
                 hasResolvedTitle: true
             )
         )
         store.activeRoute = .cascadeChat(darkRayCid)
         store.activeCascadeId = darkRayCid
-        store.stepLoadErrorText = "fvtj1w3x2h-dark-ray is currently offline and this conversation has not been cached on this device yet."
-        XCTAssertFalse(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray"))
+        store.stepLoadErrorText = "mbp01a2b3c-dark-ray is currently offline and this conversation has not been cached on this device yet."
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "mbp01a2b3c-dark-ray"))
 
         // Peer Mac comes back online during ListInstances probe -> active chat auto-syncs & clears offline error!
         await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
         for _ in 0..<60 where (store.stepsByCascadeId[darkRayCid] ?? []).isEmpty {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        XCTAssertTrue(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray"))
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "mbp01a2b3c-dark-ray"))
         XCTAssertEqual(store.stepsByCascadeId[darkRayCid]?.count, 2, "Peer reconnect probe must auto-load viewed uncached conversation")
         XCTAssertNil(store.stepLoadErrorText, "Auto-load on peer reconnect must clear offline error text")
     }
@@ -2553,7 +2553,7 @@ private actor MultiHostKmpEngineDouble: AntigravityKmpEnginePort {
 
     private let mbpUuid = "uuid-mbp"
     private let miniUuid = "uuid-macmini"
-    private let miniName = "huangjiafandemac-mini-local-swift-vapor"
+    private let miniName = "devstation-mac-mini-local-swift-vapor"
 
     var refreshedScopes: [AgentsHostFilterScope] = []
     var switchedInstances: [String] = []
@@ -2738,8 +2738,8 @@ private actor PreloadTestingKmpEngineDouble: AntigravityKmpEnginePort {
             latencyMs: 12,
             workspaces: [
                 WorkspaceInfo(
-                    workspaceUri: "file:///Users/dev/slardar_app_ai",
-                    displayName: "slardar_app_ai",
+                    workspaceUri: "file:///Users/dev/sample_app_ai",
+                    displayName: "sample_app_ai",
                     activeBranch: "main"
                 )
             ],
@@ -2747,8 +2747,8 @@ private actor PreloadTestingKmpEngineDouble: AntigravityKmpEnginePort {
                 CascadeSummary(
                     cascadeId: unhydratedCascadeId,
                     title: "New Conversation",
-                    projectSlug: "slardar_app_ai",
-                    workspaceUri: "file:///Users/dev/slardar_app_ai",
+                    projectSlug: "sample_app_ai",
+                    workspaceUri: "file:///Users/dev/sample_app_ai",
                     status: .done,
                     stepCount: 2,
                     hasResolvedTitle: false
@@ -2795,7 +2795,7 @@ private actor PreloadTestingKmpEngineDouble: AntigravityKmpEnginePort {
                 stepIndex: 0,
                 type: .userInput,
                 status: .done,
-                userInput: "Fix Slardar startup tracing"
+                userInput: "Fix SampleApp startup tracing"
             ),
             CascadeStep(
                 cascadeId: cascadeId,

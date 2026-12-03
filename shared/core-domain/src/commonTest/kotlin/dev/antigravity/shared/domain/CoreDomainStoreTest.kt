@@ -334,7 +334,7 @@ class CoreDomainStoreTest {
 
             val err = assertFailsWith<AntigravityRpcError.HttpError> {
                 coordinator.connectCloudRelay(
-                    relayUrlString = "https://antigravity.google/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                    relayUrlString = "https://antigravity.google/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
                     sessionCookie = "SAPISID=secret_cookie_value; SID=sid_value",
                     relayApiKey = "AI" + "zaSyDIAGTEST0000000000000000000000000",
                     startSummaryStream = false,
@@ -353,7 +353,7 @@ class CoreDomainStoreTest {
     @Test
     fun testCoordinatorHydratesConversationsInBackgroundWhenInitialHandshakeDefersSync() = runTest {
         withContext(Dispatchers.Default) {
-            val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val validKey = "AI" + "zaSyDEFERREDSYNC000000000000000000000"
             val countMutex = Mutex()
             var workspaceCalls = 0
@@ -445,7 +445,7 @@ class CoreDomainStoreTest {
     @Test
     fun testLiveUserDisplayNameHydratesFromGetUserStatusAndPersistsAcrossRestart() = runTest {
         withContext(Dispatchers.Default) {
-            val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val validKey = "AI" + "zaSyUSERPROFILE0000000000000000000000"
             val prefs = InMemoryPreferencesStore()
 
@@ -465,7 +465,7 @@ class CoreDomainStoreTest {
                             bodyText.contains("GetUserStatus") ->
                                 """{"userStatus":{"name":"Vencial Lee","email":"venciallee@gmail.com","userTier":{"name":"Google AI Ultra"}}}"""
                             bodyText.contains("GetWorkspaceInfos") ->
-                                """{"workspaces":[{"workspaceUri":"file:///Users/vencial/dsh-superagent","displayName":"dsh-superagent"}]}"""
+                                """{"workspaces":[{"workspaceUri":"file:///Users/dev/demo-agent","displayName":"demo-agent"}]}"""
                             bodyText.contains("GetAllCascadeTrajectories") ->
                                 """{"trajectorySummaries":{}}"""
                             else -> """{"projects":[]}"""
@@ -533,7 +533,7 @@ class CoreDomainStoreTest {
         withContext(Dispatchers.Default) {
             val mbpUuid = "11111111-1111-4111-8111-111111111111-v2"
             val macMiniUuid = "22222222-2222-4222-8222-222222222222-v2"
-            val macMiniName = "huangjiafandemac-mini-local-swift-vapor"
+            val macMiniName = "devstation-mac-mini-local-swift-vapor"
             val validKey = "AI" + "zaSyMULTIHOSTTEST00000000000000000000"
 
             fun pbLen(field: Int, payload: ByteArray): ByteArray =
@@ -696,7 +696,7 @@ class CoreDomainStoreTest {
         )
         val miniHost = RemoteHostInstance(
             instanceId = "uuid-mini",
-            hostname = "huangjiafandemac-mini-local-swift-vapor",
+            hostname = "devstation-mac-mini-local-swift-vapor",
             channel = RemoteConnectionChannel.CLOUD_RELAY,
             endpointUrl = "https://antigravity.google.com/r/uuid-mini",
             isOnline = true,
@@ -768,7 +768,7 @@ class CoreDomainStoreTest {
                         val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
                         val jsonPayload = when {
                             bodyText.contains("GetWorkspaceInfos") ->
-                                """{"workspaces":[{"workspaceUri":"file:///Users/dev/slardar_app_ai","displayName":"slardar_app_ai"}]}"""
+                                """{"workspaces":[{"workspaceUri":"file:///Users/dev/sample_app_ai","displayName":"sample_app_ai"}]}"""
                             bodyText.contains("GetAllCascadeTrajectories") ->
                                 """{
                                     "trajectorySummaries": {
@@ -776,14 +776,14 @@ class CoreDomainStoreTest {
                                             "stepCount": 2,
                                             "status": "CASCADE_RUN_STATUS_IDLE",
                                             "lastModifiedTime": "2026-04-01T10:00:00Z",
-                                            "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/slardar_app_ai"}]
+                                            "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/sample_app_ai"}]
                                         },
                                         "$resolvedId": {
                                             "summary": "Optimize startup trace",
                                             "stepCount": 2,
                                             "status": "CASCADE_RUN_STATUS_IDLE",
                                             "lastModifiedTime": "2026-04-02T10:00:00Z",
-                                            "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/slardar_app_ai"}]
+                                            "workspaces": [{"workspaceFolderAbsoluteUri": "file:///Users/dev/sample_app_ai"}]
                                         }
                                     }
                                 }"""
@@ -794,7 +794,7 @@ class CoreDomainStoreTest {
                                             "stepIndex": 0,
                                             "type": "CORTEX_STEP_TYPE_USER_INPUT",
                                             "status": "CORTEX_STEP_STATUS_DONE",
-                                            "userInput": {"userResponse": "Investigate Slardar cold start regression"}
+                                            "userInput": {"userResponse": "Investigate SampleApp cold start regression"}
                                         },
                                         {
                                             "stepIndex": 1,
@@ -828,8 +828,8 @@ class CoreDomainStoreTest {
                 cascadeId = unhydratedId,
                 title = "New Conversation",
                 hasResolvedTitle = false,
-                projectSlug = "slardar_app_ai",
-                workspaceUri = "file:///Users/dev/slardar_app_ai",
+                projectSlug = "sample_app_ai",
+                workspaceUri = "file:///Users/dev/sample_app_ai",
                 status = CortexStepStatus.DONE,
                 stepCount = 2,
             )
@@ -841,8 +841,8 @@ class CoreDomainStoreTest {
 
             // Local user-created drafts must still display their draft title without loading spinner
             val localDraftId = previewCoordinator.createLocalDraftConversation(
-                workspaceUri = "file:///Users/dev/slardar_app_ai",
-                projectSlug = "slardar_app_ai",
+                workspaceUri = "file:///Users/dev/sample_app_ai",
+                projectSlug = "sample_app_ai",
                 title = "New Conversation",
             )
             val localDraftSummary = previewCoordinator.syncState.value.summaries.first { it.cascadeId == localDraftId }
@@ -885,7 +885,7 @@ class CoreDomainStoreTest {
                 }
                 delay(25L)
             }
-            assertEquals("Investigate Slardar cold start regression", hydratedTitle)
+            assertEquals("Investigate SampleApp cold start regression", hydratedTitle)
             assertEquals(2, storage.loadSteps(unhydratedId).size)
             assertFalse(coordinator.isSummaryTitleLoading(coordinator.syncState.value.summaries.first { it.cascadeId == unhydratedId }))
 
@@ -897,21 +897,21 @@ class CoreDomainStoreTest {
             )
             coldStarted.hydrateOfflineCache()
             val restoredSummary = coldStarted.syncState.value.summaries.firstOrNull { it.cascadeId == unhydratedId }
-            assertEquals("Investigate Slardar cold start regression", restoredSummary?.title)
+            assertEquals("Investigate SampleApp cold start regression", restoredSummary?.title)
             assertTrue(restoredSummary?.hasResolvedTitle == true)
             assertEquals(2, coldStarted.chatState.value.stepsByCascadeId[unhydratedId]?.size)
 
             // 4. Collapsing a project persists across restarts via KeyValuePreferencesStore
-            assertFalse(coordinator.workspaceStore.isProjectCollapsed("slardar_app_ai"))
-            coordinator.workspaceStore.toggleProjectExpanded("slardar_app_ai")
-            assertTrue(coordinator.workspaceStore.isProjectCollapsed("slardar_app_ai"))
+            assertFalse(coordinator.workspaceStore.isProjectCollapsed("sample_app_ai"))
+            coordinator.workspaceStore.toggleProjectExpanded("sample_app_ai")
+            assertTrue(coordinator.workspaceStore.isProjectCollapsed("sample_app_ai"))
 
             val restartedAfterCollapse = AntigravityCoreCoordinator(
                 preferencesStore = prefs,
                 projectionStorage = storage,
                 autoPreloadConversations = false,
             )
-            assertTrue(restartedAfterCollapse.workspaceStore.isProjectCollapsed("slardar_app_ai"))
+            assertTrue(restartedAfterCollapse.workspaceStore.isProjectCollapsed("sample_app_ai"))
 
             previewCoordinator.close()
             coldStarted.close()
@@ -921,7 +921,7 @@ class CoreDomainStoreTest {
 
     @Test
     fun testFailedOrDeferredHandshakePreservesCachedProjectsAndSummaries() = runTest {
-        val hostUuid = "huangjiafandemac-mini-local-swift-vapor"
+        val hostUuid = "devstation-mac-mini-local-swift-vapor"
         val storage = InMemoryProjectionStorage()
         storage.saveHostShards(
             listOf(
@@ -996,7 +996,7 @@ class CoreDomainStoreTest {
     fun testSendMessageAgainstUnregisteredRelayQueuesOutboxMarksHostOfflineAndStopsStreaming() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSySENDUNREG400000000000000000000000"
-            val hostUuid = "huangjiafandemac-mini-local-swift-vapor"
+            val hostUuid = "devstation-mac-mini-local-swift-vapor"
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
             val callMutex = Mutex()
             var startCascadeCalls = 0
@@ -1470,13 +1470,13 @@ class CoreDomainStoreTest {
                 CascadeSummary(
                     cascadeId = evictedId,
                     title = "介绍下这个仓库",
-                    projectSlug = "slardar_app_ai",
-                    workspaceUri = "cloud://slardar_app_ai",
-                    branchName = "feat/support_slardar_pc",
+                    projectSlug = "sample_app_ai",
+                    workspaceUri = "cloud://sample_app_ai",
+                    branchName = "feat/support_desktop_sync",
                     status = CortexStepStatus.DONE,
                     stepCount = 1,
                     isCloud = true,
-                    cloudProjectId = "cp-slardar",
+                    cloudProjectId = "cp-sample-app",
                     originHostName = "Antigravity",
                 ),
             )
@@ -1499,9 +1499,9 @@ class CoreDomainStoreTest {
             val outcome = coordinator.sendMessage(
                 cascadeId = evictedId,
                 message = "Who is the most violent",
-                workspaceUri = "cloud://slardar_app_ai",
+                workspaceUri = "cloud://sample_app_ai",
                 isCloud = true,
-                cloudProjectId = "cp-slardar",
+                cloudProjectId = "cp-sample-app",
                 isOptimisticDraft = false,
             )
 
@@ -1578,8 +1578,8 @@ class CoreDomainStoreTest {
                 CascadeSummary(
                     cascadeId = existingId,
                     title = "Multi-turn thread",
-                    projectSlug = "slardar_app_ai",
-                    workspaceUri = "cloud://slardar_app_ai",
+                    projectSlug = "sample_app_ai",
+                    workspaceUri = "cloud://sample_app_ai",
                     status = CortexStepStatus.DONE,
                     stepCount = 2,
                     isCloud = true,
@@ -1599,7 +1599,7 @@ class CoreDomainStoreTest {
             val firstOutcome = coordinator.sendMessage(
                 cascadeId = existingId,
                 message = "Follow up question",
-                workspaceUri = "cloud://slardar_app_ai",
+                workspaceUri = "cloud://sample_app_ai",
                 isCloud = true,
             )
             assertFalse(firstOutcome.dispatchedLive)
@@ -1633,14 +1633,14 @@ class CoreDomainStoreTest {
         coordinator.workspaceStore.seedFixture(
             projects = listOf(
                 ProjectWorkspace(
-                    id = "slardar_app_ai",
-                    name = "slardar_app_ai",
+                    id = "sample_app_ai",
+                    name = "sample_app_ai",
                     pathDisplay = "Antigravity Cloud",
-                    workspaceUri = "cloud://slardar_app_ai",
+                    workspaceUri = "cloud://sample_app_ai",
                     runtime = ProjectRuntimeTarget.CLOUD,
                     hostName = "Antigravity",
-                    activeBranch = "feat/support_slardar_pc",
-                    cloudProjectId = "cp-slardar",
+                    activeBranch = "feat/support_desktop_sync",
+                    cloudProjectId = "cp-sample-app",
                 ),
             ),
             automations = emptyList(),
@@ -1648,15 +1648,15 @@ class CoreDomainStoreTest {
             contextCandidates = emptyList(),
         )
         val draftId = coordinator.createLocalDraftConversation(
-            projectSlug = "slardar_app_ai",
+            projectSlug = "sample_app_ai",
             title = "介绍下这个仓库",
         )
         val summary = coordinator.syncState.value.summaries.firstOrNull { it.cascadeId == draftId }
         assertNotNull(summary)
         assertTrue(summary.isCloud)
-        assertEquals("cp-slardar", summary.cloudProjectId)
+        assertEquals("cp-sample-app", summary.cloudProjectId)
         assertEquals("Antigravity", summary.originHostName)
-        assertEquals("feat/support_slardar_pc", summary.branchName)
+        assertEquals("feat/support_desktop_sync", summary.branchName)
         coordinator.close()
     }
 
@@ -2591,7 +2591,7 @@ class CoreDomainStoreTest {
                 when {
                     path.endsWith("/ListInstances") -> {
                         respond(
-                            content = """[[["$offlineMiniUuid",["huangjiafandemac-mini","2.36.0-2",true],2,[1740000000,0]],["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0-2",true],1,[1740000000,0]]],5]""",
+                            content = """[[["$offlineMiniUuid",["devstation-mac-mini","2.36.0-2",true],2,[1740000000,0]],["$darkRayUuid",["mbp01a2b3c-dark-ray","2.36.0-2",true],1,[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
@@ -2654,7 +2654,7 @@ class CoreDomainStoreTest {
             coordinator.refreshAvailableRelayHosts(verifyEndToEnd = true)
             assertTrue(coordinator.connectionState.value.isConnected)
             assertEquals(darkRayUuid, coordinator.connectionState.value.activeHost?.instanceId)
-            assertTrue(coordinator.connectionState.value.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
+            assertTrue(coordinator.connectionState.value.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"))
             assertNull(coordinator.connectionState.value.errorText)
             coordinator.close()
         }
@@ -2669,7 +2669,7 @@ class CoreDomainStoreTest {
             val sentMessages = mutableListOf<String>()
 
             val initialFrame = ConnectEnvelope.encode(
-                """{"update":{"status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":1,"indices":[0],"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"MQ 机制还需要优化吗，要怎么优化"}}]}}}}""".encodeToByteArray()
+                """{"update":{"status":"CASCADE_RUN_STATUS_RUNNING","mainTrajectoryUpdate":{"stepsUpdate":{"totalLength":1,"indices":[0],"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"消息队列机制还需要优化吗，要怎么优化"}}]}}}}""".encodeToByteArray()
             )
 
             val engine = MockEngine { request ->
@@ -2677,12 +2677,12 @@ class CoreDomainStoreTest {
                 val contentType = request.headers["Content-Type"] ?: request.body.contentType?.toString().orEmpty()
                 when {
                     path.endsWith("/GetWorkspaceInfos") -> respond(
-                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/slardar_app_ai"}]}""",
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample_app_ai"}]}""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
                     path.endsWith("/GetAllCascadeTrajectories") -> respond(
-                        content = """{"trajectorySummaries":{"$cid":{"summary":"Slardar Tag 链路分析与 MQ 机制","stepCount":1,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/slardar_app_ai"}]}}}""",
+                        content = """{"trajectorySummaries":{"$cid":{"summary":"Sample Tag 链路分析与队列机制","stepCount":1,"status":"CASCADE_RUN_STATUS_RUNNING","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample_app_ai"}]}}}""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
@@ -2704,7 +2704,7 @@ class CoreDomainStoreTest {
                         } else if (serverHasErrorStep) {
                             respond(
                                 content = """{"steps":[
-                                    {"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"MQ 机制还需要优化吗，要怎么优化"}},
+                                    {"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"消息队列机制还需要优化吗，要怎么优化"}},
                                     {"stepIndex":1,"type":"CORTEX_STEP_TYPE_SYSTEM_MESSAGE","status":"CORTEX_STEP_STATUS_DONE","systemMessage":{"content":"[Message] timestamp=2026-11-30T03:34:31Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Server restart."}},
                                     {"stepIndex":2,"type":"CORTEX_STEP_TYPE_ERROR_MESSAGE","status":"CORTEX_STEP_STATUS_DONE","errorMessage":{"error":{"userErrorMessage":"Agent execution terminated due to error.","fullError":"HTTP 400 Bad Request: User location is not supported for the API use.","errorCode":"400"}}}
                                 ]}""",
@@ -2713,7 +2713,7 @@ class CoreDomainStoreTest {
                             )
                         } else {
                             respond(
-                                content = """{"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"MQ 机制还需要优化吗，要怎么优化"}}]}""",
+                                content = """{"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"text":"消息队列机制还需要优化吗，要怎么优化"}}]}""",
                                 status = HttpStatusCode.OK,
                                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
                             )
@@ -2802,7 +2802,7 @@ class CoreDomainStoreTest {
             assertTrue(retryOutcome.dispatchedLive)
             assertEquals("unsent draft note", coordinator.chatState.value.draftInputText, "Retry must preserve composer draft")
             assertTrue(
-                sentMessages.lastOrNull().orEmpty().contains("MQ 机制还需要优化吗，要怎么优化"),
+                sentMessages.lastOrNull().orEmpty().contains("消息队列机制还需要优化吗，要怎么优化"),
                 "Retry must re-send the failed user prompt: ${sentMessages.lastOrNull()}",
             )
             for (i in 0 until 20) {
@@ -3071,7 +3071,7 @@ class CoreDomainStoreTest {
         withContext(Dispatchers.Default) {
             val secretStore = dev.antigravity.shared.platform.InMemorySecretStore()
             val validKey = "AI" + "zaSyLIVECOOKIEKEY00000000000000000000"
-            val instanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             var currentJarCookie: String? = "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v1; _ga=drop_me"
             var clearCookiesCallCount = 0
 
@@ -3674,7 +3674,7 @@ class CoreDomainStoreTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyOUTBOXDEADLOCK0000000000000000000"
             val hostUuid = "inst-cloud-outbox-auto"
-            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/slardar-photo-turn"
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/sample-photo-turn"
             val localCid = "cas-local-outbox-auto-turn"
             var mode = "timeout"
             var sendCalls = 0
@@ -3703,7 +3703,7 @@ class CoreDomainStoreTest {
                         }
                     }
                     path.endsWith("/ListInstances") -> respond(
-                        content = """[[["$hostUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                        content = """[[["$hostUuid",["mbp01a2b3c-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
@@ -3765,7 +3765,7 @@ class CoreDomainStoreTest {
             val timeoutOutcome = coordinator.sendMessage(
                 cascadeId = cloudCid,
                 message = "为什么移动端会话页要显示这么多细节啊？",
-                workspaceUri = "cloud://slardar_app_ai",
+                workspaceUri = "cloud://sample_app_ai",
                 attachments = photos,
                 isCloud = true,
             )
@@ -3782,7 +3782,7 @@ class CoreDomainStoreTest {
             val cloud503Outcome = coordinator.sendMessage(
                 cascadeId = cloudCid,
                 message = "Transient Cloud 503 turn",
-                workspaceUri = "cloud://slardar_app_ai",
+                workspaceUri = "cloud://sample_app_ai",
                 attachments = photos,
                 isCloud = true,
             )
@@ -3795,7 +3795,7 @@ class CoreDomainStoreTest {
             val queuedLocalOutcome = coordinator.sendMessage(
                 cascadeId = localCid,
                 message = "Transient local drop turn",
-                workspaceUri = "file:///Users/dev/code/slardar_app_ai",
+                workspaceUri = "file:///Users/dev/code/sample_app_ai",
                 attachments = photos,
                 isCloud = false,
             )
@@ -4148,7 +4148,7 @@ class CoreDomainStoreTest {
             coordinator.connectDirectLan(
                 endpointUrlString = "https://127.0.0.1:42100",
                 csrfToken = "csrf-test",
-                hostName = "fvtj1w3x2h-dark-ray",
+                hostName = "mbp01a2b3c-dark-ray",
                 startSummaryStream = false,
             )
 
@@ -4188,12 +4188,12 @@ class CoreDomainStoreTest {
 
     @Test
     fun testSameHostFamilyUuidRotationTreatsHostOnlineInConnectionState() {
-        val oldUuid = "uuid-old-fvtj1w3x2h-v2"
-        val newUuid = "uuid-new-fvtj1w3x2h-v2"
+        val oldUuid = "uuid-old-mbp01a2b3c-v2"
+        val newUuid = "uuid-new-mbp01a2b3c-v2"
         val otherUuid = "uuid-office-imac-v2"
         val activeHost = RemoteHostInstance(
             instanceId = newUuid,
-            hostname = "fvtj1w3x2h-bright-sky",
+            hostname = "mbp01a2b3c-bright-sky",
             channel = RemoteConnectionChannel.CLOUD_RELAY,
             endpointUrl = "https://antigravity.google.com/r/$newUuid",
             isOnline = true,
@@ -4203,13 +4203,13 @@ class CoreDomainStoreTest {
             isConnected = true,
             activeHost = activeHost,
             availableRelayInstances = listOf(
-                RelayInstanceInfo(uuid = oldUuid, name = "fvtj1w3x2h-dark-ray", status = RelayInstanceStatus.DISCONNECTED),
-                RelayInstanceInfo(uuid = newUuid, name = "fvtj1w3x2h-bright-sky", status = RelayInstanceStatus.CONNECTED),
+                RelayInstanceInfo(uuid = oldUuid, name = "mbp01a2b3c-dark-ray", status = RelayInstanceStatus.DISCONNECTED),
+                RelayInstanceInfo(uuid = newUuid, name = "mbp01a2b3c-bright-sky", status = RelayInstanceStatus.CONNECTED),
                 RelayInstanceInfo(uuid = otherUuid, name = "Office iMac", status = RelayInstanceStatus.DISCONNECTED),
             ),
         )
         assertTrue(
-            state.isLocalHostOnline(oldUuid, "fvtj1w3x2h-dark-ray"),
+            state.isLocalHostOnline(oldUuid, "mbp01a2b3c-dark-ray"),
             "Rotated Relay UUID on the same host family must report Online",
         )
         assertFalse(
@@ -4587,7 +4587,7 @@ class CoreDomainStoreTest {
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/ListInstances") -> respond(
-                        content = """[[["$onlineHostUuid",["MacBook Pro","2.36.0",true],1,[1740000000,0]],["$offlineHostUuid",["fvtj1w3x2h-pc","2.36.0",true],2,[1740000000,0]]],5]""",
+                        content = """[[["$onlineHostUuid",["MacBook Pro","2.36.0",true],1,[1740000000,0]],["$offlineHostUuid",["mbp01a2b3c-pc","2.36.0",true],2,[1740000000,0]]],5]""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
@@ -4634,7 +4634,7 @@ class CoreDomainStoreTest {
                 stepCount = 1,
                 isCloud = false,
                 originInstanceUuid = offlineHostUuid,
-                originHostName = "fvtj1w3x2h-pc",
+                originHostName = "mbp01a2b3c-pc",
             )
             val onlineSummary = CascadeSummary(
                 cascadeId = "cas-online-mac",
@@ -4703,7 +4703,7 @@ class CoreDomainStoreTest {
                     path.endsWith("/ListInstances") -> {
                         listInstancesCount.update { it + 1 }
                         respond(
-                            content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["huangjiafandemac-mini","2.36.0",true],${macMiniCode.value},[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],${vencialCode.value},[1740000000,0]]],5]""",
+                            content = """[[["$darkRayUuid",["mbp01a2b3c-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["devstation-mac-mini","2.36.0",true],${macMiniCode.value},[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],${vencialCode.value},[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
@@ -4759,11 +4759,11 @@ class CoreDomainStoreTest {
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
                 resolvedInstanceUuid = darkRayUuid,
                 relayApiKey = "AI" + "zaSySTATUSPARITY000000000000000000000",
-                hostName = "fvtj1w3x2h-dark-ray",
+                hostName = "mbp01a2b3c-dark-ray",
                 startSummaryStream = false,
             )
             val listCountAfterHandshake = listInstancesCount.value
-            assertTrue(coordinator.isLocalHostOnline(macMiniUuid, "huangjiafandemac-mini"))
+            assertTrue(coordinator.isLocalHostOnline(macMiniUuid, "devstation-mac-mini"))
             assertFalse(coordinator.isLocalHostOnline(vencialUuid, "Venciallee"))
 
             // 2. Throttled refreshAvailableRelayHostsIfStale skips redundant probe within minIntervalMs
@@ -4777,7 +4777,7 @@ class CoreDomainStoreTest {
             val refreshed = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 0L, verifyEndToEnd = false)
             assertNotNull(refreshed)
             assertFalse(
-                coordinator.isLocalHostOnline(macMiniUuid, "huangjiafandemac-mini"),
+                coordinator.isLocalHostOnline(macMiniUuid, "devstation-mac-mini"),
                 "Disconnected peer must flip Offline immediately after stale ListInstances refresh",
             )
             assertTrue(
@@ -4793,15 +4793,15 @@ class CoreDomainStoreTest {
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
                 resolvedInstanceUuid = darkRayUuid,
                 relayApiKey = "AI" + "zaSySTATUSPARITY000000000000000000000",
-                hostName = "fvtj1w3x2h-dark-ray",
+                hostName = "mbp01a2b3c-dark-ray",
                 startSummaryStream = true,
             )
             for (i in 0 until 60) {
-                if (!coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray")) break
+                if (!coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray")) break
                 delay(25L)
             }
             assertFalse(
-                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"),
                 "Stream INSTANCE_NOT_REGISTERED error must mark host offline in connectionState even when enableForegroundHeartbeatLoop=false",
             )
             coordinator.close()
@@ -4822,7 +4822,7 @@ class CoreDomainStoreTest {
                 when {
                     url.contains("ApiService/ListInstances") -> {
                         respond(
-                            content = """[[["$offlineMacUuid",["huangjiafandemac-mini","2.36.0",true],2,[1740000000,0]]],5]""",
+                            content = """[[["$offlineMacUuid",["devstation-mac-mini","2.36.0",true],2,[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
@@ -4878,7 +4878,7 @@ class CoreDomainStoreTest {
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
                 resolvedInstanceUuid = offlineMacUuid,
                 relayApiKey = validKey,
-                hostName = "huangjiafandemac-mini",
+                hostName = "devstation-mac-mini",
                 startSummaryStream = false,
             )
 
@@ -4890,7 +4890,7 @@ class CoreDomainStoreTest {
             assertNull(conn.errorText, "Cloud-only online state must not display a scary offline error banner")
             assertTrue(conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud))
             assertTrue(conn.isHostScopeOnline(AgentsHostFilterScope.AllHosts))
-            assertFalse(conn.isLocalHostOnline(offlineMacUuid, "huangjiafandemac-mini"))
+            assertFalse(conn.isLocalHostOnline(offlineMacUuid, "devstation-mac-mini"))
 
             val cloudSummary = CascadeSummary(
                 cascadeId = cloudCascadeId,
@@ -4912,7 +4912,7 @@ class CoreDomainStoreTest {
                 stepCount = 1,
                 isCloud = false,
                 originInstanceUuid = offlineMacUuid,
-                originHostName = "huangjiafandemac-mini",
+                originHostName = "devstation-mac-mini",
             )
             coordinator.conversationSyncStore.upsertSummary(cloudSummary)
             coordinator.conversationSyncStore.upsertSummary(localSummary)
@@ -4990,14 +4990,14 @@ class CoreDomainStoreTest {
                         )
                     }
                     url.contains("ApiService/ListInstances") -> respond(
-                        content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
+                        content = """[[["$darkRayUuid",["mbp01a2b3c-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                     )
                     url.contains("ApiService/ProxyCommand") -> {
                         val payload = when {
-                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/slardar_app_ai","gitRootUri":"file:///Users/dev/slardar_app_ai"}]}"""
-                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{"$localCid":{"summary":"Resolving Git Merge Conflicts","stepCount":2,"lastModifiedTime":"2026-12-01T10:00:00Z","status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/slardar_app_ai","branchName":"feat/support_slardar_pc"}]}}}"""
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample_app_ai","gitRootUri":"file:///Users/dev/sample_app_ai"}]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{"$localCid":{"summary":"Resolving Git Merge Conflicts","stepCount":2,"lastModifiedTime":"2026-12-01T10:00:00Z","status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample_app_ai","branchName":"feat/support_desktop_sync"}]}}}"""
                             body.contains("GetCascadeTrajectorySteps") -> {
                                 localFetchCount += 1
                                 """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix the git merge conflicts"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Resolved both merge conflicts cleanly."}}]}"""
@@ -5039,7 +5039,7 @@ class CoreDomainStoreTest {
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
                 resolvedInstanceUuid = darkRayUuid,
                 relayApiKey = "AI" + "zaSyPRELOADRELAY00000000000000000000",
-                hostName = "fvtj1w3x2h-dark-ray",
+                hostName = "mbp01a2b3c-dark-ray",
                 startSummaryStream = false,
             )
 
@@ -5071,7 +5071,7 @@ class CoreDomainStoreTest {
             // Now the Mac goes offline -> opening the previously unopened conversation reads disk cache with zero errors!
             darkRayStatusCode = 2
             coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
-            assertFalse(coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
+            assertFalse(coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"))
 
             val fetchCountBeforeOfflineOpen = localFetchCount
             val loadedOffline = coordinator.syncSteps(
@@ -5110,7 +5110,7 @@ class CoreDomainStoreTest {
                     url.contains("ApiService/ListInstances") -> {
                         listInstancesCalls += 1
                         respond(
-                            content = """[[["$onlineMacUuid",["mac-online","2.36.0",true],1,[1740000000,0]],["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
+                            content = """[[["$onlineMacUuid",["mac-online","2.36.0",true],1,[1740000000,0]],["$darkRayUuid",["mbp01a2b3c-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
@@ -5169,19 +5169,19 @@ class CoreDomainStoreTest {
                     CascadeSummary(
                         cascadeId = darkRayCid,
                         title = "Resolving Git Merge Conflicts",
-                        projectSlug = "slardar_app_ai",
-                        workspaceUri = "file:///Users/dev/slardar_app_ai",
+                        projectSlug = "sample_app_ai",
+                        workspaceUri = "file:///Users/dev/sample_app_ai",
                         status = CortexStepStatus.DONE,
                         stepCount = 2,
                         isCloud = false,
                         originInstanceUuid = darkRayUuid,
-                        originHostName = "fvtj1w3x2h-dark-ray",
+                        originHostName = "mbp01a2b3c-dark-ray",
                         hasResolvedTitle = true,
                     )
                 )
             }
             assertFalse(
-                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"),
                 "dark-ray must initially be reported offline; instances=${coordinator.connectionState.value.availableRelayInstances}",
             )
 
@@ -5200,7 +5200,7 @@ class CoreDomainStoreTest {
             assertNotNull(offlineErr, "Uncached offline peer must surface 503 offline status without cross-host failover")
             assertEquals(0, darkRayProxyStepCalls, "Confirmed-offline peer must not receive dead ProxyCommand step calls")
             assertTrue(
-                coordinator.chatState.value.stepLoadErrorText.orEmpty().contains("fvtj1w3x2h-dark-ray"),
+                coordinator.chatState.value.stepLoadErrorText.orEmpty().contains("mbp01a2b3c-dark-ray"),
                 "Offline guidance should name the offline host; actual=${coordinator.chatState.value.stepLoadErrorText}",
             )
 
@@ -5218,7 +5218,7 @@ class CoreDomainStoreTest {
                 "forceSyncSteps on offline peer must probe live ListInstances (before=$listCountBeforeHeal after=$listInstancesCalls)",
             )
             assertTrue(
-                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                coordinator.isLocalHostOnline(darkRayUuid, "mbp01a2b3c-dark-ray"),
                 "dark-ray must flip online after live ListInstances heal; instances=${coordinator.connectionState.value.availableRelayInstances}",
             )
             assertEquals(2, healedSteps.size, "Once ListInstances reports peer online, steps must load seamlessly")

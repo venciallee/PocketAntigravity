@@ -938,7 +938,7 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
                 return parseRemoteControlTargetInternal("https://\(trimmed)", depth: depth + 1)
             }
 
-            // Bare instance UUID or device slug (e.g. `lt74xt6l0m-golden-star` or `0f5819ac-9308-40d8-a308-98b55122c533-v2`)
+            // Bare instance UUID or device slug (e.g. `mac09x8y7z-golden-star` or `a1b2c3d4-0001-4000-8000-000000000001-v2`)
             let isBareSlug =
                 trimmed.count >= 3
                 && trimmed.count <= 128

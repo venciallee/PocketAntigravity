@@ -130,8 +130,8 @@ class MockLanguageServerE2eTest {
             listConn.disconnect()
 
             assertEquals(1, instances.size)
-            assertEquals("0f5819ac-9308-40d8-a308-98b55122c533-v2", instances[0].uuid)
-            assertTrue(instances[0].matches("lt74xt6l0m-golden-star"))
+            assertEquals("a1b2c3d4-0001-4000-8000-000000000001-v2", instances[0].uuid)
+            assertTrue(instances[0].matches("mac09x8y7z-golden-star"))
 
             // 4. Official Cloud Relay `ApiService/ProxyCommand` tunneling 605 binary Protobuf steps
             val proxyReqBytes = CloudRelayJspbCodec.encodeProxyCommandRequest(

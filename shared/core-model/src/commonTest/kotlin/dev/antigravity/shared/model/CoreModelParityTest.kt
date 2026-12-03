@@ -67,13 +67,13 @@ class CoreModelParityTest {
     fun testRemoteControlTargetParserParity() {
         // Direct official QR URL with conversation query param
         val direct = RemoteHostInstance.parseRemoteControlTarget(
-            "https://antigravity.google.com/r/lt74xt6l0m-golden-star?p=c%2Fcas-123&authuser=2"
+            "https://antigravity.google.com/r/mac09x8y7z-golden-star?p=c%2Fcas-123&authuser=2"
         )
         assertNotNull(direct)
-        assertEquals("lt74xt6l0m-golden-star", direct.instanceId)
+        assertEquals("mac09x8y7z-golden-star", direct.instanceId)
         assertEquals("cas-123", direct.conversationId)
         assertEquals("2", direct.authUser)
-        assertEquals("https://antigravity.google.com/r/lt74xt6l0m-golden-star", direct.canonicalRelayUrlString)
+        assertEquals("https://antigravity.google.com/r/mac09x8y7z-golden-star", direct.canonicalRelayUrlString)
 
         // Google AccountChooser redirect wrapper
         val wrapped = RemoteHostInstance.parseRemoteControlTarget(
@@ -89,9 +89,9 @@ class CoreModelParityTest {
         assertTrue(shortlink.requiresRedirectResolution)
 
         // Bare slug
-        val bare = RemoteHostInstance.parseRemoteControlTarget("lt74xt6l0m-golden-star")
+        val bare = RemoteHostInstance.parseRemoteControlTarget("mac09x8y7z-golden-star")
         assertNotNull(bare)
-        assertEquals("lt74xt6l0m-golden-star", bare.instanceId)
+        assertEquals("mac09x8y7z-golden-star", bare.instanceId)
 
         // Direct LAN pairing URI must not be parsed as Cloud Relay target
         val pocketAgyLanUri = "pocketagy://pair?url=http://192.168.1.5:8787&csrf=secret-token"
@@ -107,12 +107,12 @@ class CoreModelParityTest {
         assertEquals("antigravity.google.com", RemoteHostInstance.canonicalRelayHost("antigravity.google"))
         assertEquals("antigravity.google.com", RemoteHostInstance.canonicalRelayHost("ANTIGRAVITY.GOOGLE"))
         assertEquals("staging.antigravity.google.com", RemoteHostInstance.canonicalRelayHost("staging.antigravity.google"))
-        val vanity = RemoteHostInstance.parseRemoteControlTarget("https://antigravity.google/r/lt74xt6l0m-golden-star")
+        val vanity = RemoteHostInstance.parseRemoteControlTarget("https://antigravity.google/r/mac09x8y7z-golden-star")
         assertNotNull(vanity)
-        assertEquals("https://antigravity.google.com/r/lt74xt6l0m-golden-star", vanity.canonicalRelayUrlString)
+        assertEquals("https://antigravity.google.com/r/mac09x8y7z-golden-star", vanity.canonicalRelayUrlString)
         assertEquals(
-            "https://antigravity.google.com/r/lt74xt6l0m-golden-star",
-            RemoteHostInstance.resolveEffectiveRelayTarget("https://antigravity.google/r/lt74xt6l0m-golden-star", null),
+            "https://antigravity.google.com/r/mac09x8y7z-golden-star",
+            RemoteHostInstance.resolveEffectiveRelayTarget("https://antigravity.google/r/mac09x8y7z-golden-star", null),
         )
     }
 
@@ -209,7 +209,7 @@ class CoreModelParityTest {
         // Rejects placeholders and raw UUIDs
         assertEquals(null, UserGreetingFormatter.formatGreetingName("unknown"))
         assertEquals(null, UserGreetingFormatter.formatGreetingName("Anonymous"))
-        assertEquals(null, UserGreetingFormatter.formatGreetingName("0f5819ac-9308-40d8-a308-98b55122c533"))
+        assertEquals(null, UserGreetingFormatter.formatGreetingName("a1b2c3d4-0001-4000-8000-000000000001"))
 
         // Greeting copy renders real name when available, and clean nameless fallback otherwise
         assertEquals(

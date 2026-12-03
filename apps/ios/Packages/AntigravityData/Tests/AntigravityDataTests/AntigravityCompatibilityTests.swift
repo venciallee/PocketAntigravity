@@ -1166,7 +1166,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
     // MARK: - 10. Historical Dormant Cloud/Local Trajectory Wake & Boq Error Unwrapping
 
     func testCloudRelayDormantHistoricalCloudTrajectoryWakesViaBareLoadTrajectoryAndSkipsExtraListInstances() async throws {
-        let instanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        let instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
         let state = CompatCloudWakeProbeState()
 
         let session = makeMockSession { req in
@@ -1352,7 +1352,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
     }
 
     func testCloudStreamAgentStateUpdatesLoadsActiveCloudTrajectoryWhenLegacyStepsReturns404() async throws {
-        let instanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        let instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
         let cloudCascadeId = "v1/default/jetski_remote_agents_3p_devbox/356aa3f9-503f-447a-8319-3e1baae4c634"
         let counter = CompatRequestCounter()
 
@@ -1621,8 +1621,8 @@ final class AntigravityCompatibilityTests: XCTestCase {
         await client.setAllowCloudDesktopRelayFallback(true)
 
         let minted = try await client.startCascade(
-            workspaceUri: "cloud://slardar_app_ai",
-            cloudProjectId: "cp-slardar",
+            workspaceUri: "cloud://sample_app_ai",
+            cloudProjectId: "cp-sample-app",
             isCloud: true
         )
         XCTAssertEqual(minted, "v1/cloud-minted-swift")
@@ -2688,7 +2688,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             "TUNNEL_UNAVAILABLE / tunnel not found must be classified as dead/unregistered instance"
         )
 
-        let deadUuid = "fee0ee43-dead-4000-8000-000000000001"
+        let deadUuid = "a1b2c3d4-dead-4000-8000-000000000001"
         let healthyUuid = "d25a1fd8-good-4000-8000-000000000002"
         let cloudCid = "e996e1b8-59ba-4636-a766-87ad00000001"
         let counter = CompatRequestCounter()
@@ -2785,7 +2785,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             }
         }
 
-        let instanceUuid = "fee0ee43-fast-4000-8000-000000000001"
+        let instanceUuid = "a1b2c3d4-fast-4000-8000-000000000001"
         let cloudCid = "47c64272-a9c9-4550-bff8-eedc26f4e897"
         let counter = CompatRequestCounter()
         let probeBox = ProbeBox()
@@ -3836,7 +3836,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             stepIndex: 524,
             type: .userInput,
             status: .done,
-            userInput: "MQ 机制还需要优化吗，要怎么优化"
+            userInput: "消息队列机制还需要优化吗，要怎么优化"
         )
         let errStep = CascadeStep(
             cascadeId: cid,
@@ -3904,7 +3904,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
 
         XCTAssertEqual(
             CascadeStep.resolveErrorTurnRetryPrompt(in: turnSteps, errorStepIndex: 526),
-            "MQ 机制还需要优化吗，要怎么优化"
+            "消息队列机制还需要优化吗，要怎么优化"
         )
         XCTAssertTrue(errStep.formatErrorDebugInfo().contains("Error ID: \(cid)-526"))
 
@@ -3918,10 +3918,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
         )
         let summary = CascadeSummary(
             cascadeId: cid,
-            title: "Slardar Tag",
-            projectSlug: "slardar_app_ai",
-            workspaceUri: "file:///Users/dev/slardar_app_ai",
-            branchName: "feat/support_slardar_pc",
+            title: "Sample Tag",
+            projectSlug: "sample_app_ai",
+            workspaceUri: "file:///Users/dev/sample_app_ai",
+            branchName: "feat/support_desktop_sync",
             status: .inProgress,
             stepCount: 525,
             currentStepIndex: 525,
@@ -3962,7 +3962,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         store.retryErrorTurn(forErrorStepIndex: 526)
         XCTAssertEqual(store.composerDraftText, "keep my draft")
         let appendedUserStep = store.activeSteps.last(where: { $0.type == .userInput })
-        XCTAssertEqual(appendedUserStep?.userInput, "MQ 机制还需要优化吗，要怎么优化")
+        XCTAssertEqual(appendedUserStep?.userInput, "消息队列机制还需要优化吗，要怎么优化")
     }
 
     @MainActor
@@ -4575,7 +4575,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             }
             if path.hasSuffix("/ListInstances") {
                 let onlineJspb = """
-                [[["online-mac-1",["huangjiafandemac-mini","2.34.0",true],1,[1740000000,0]]],5]
+                [[["online-mac-1",["devstation-mac-mini","2.34.0",true],1,[1740000000,0]]],5]
                 """
                 return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!, Data(onlineJspb.utf8))
             }
@@ -4592,7 +4592,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let client = AntigravityRPCClient(
             host: RemoteHostInstance(
                 instanceId: "online-mac-1",
-                hostname: "huangjiafandemac-mini",
+                hostname: "devstation-mac-mini",
                 channel: .cloudRelay,
                 endpointURL: URL(string: "https://antigravity.google.com/r/online-mac-1")!,
                 isOnline: true
@@ -4821,7 +4821,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let encodedStart = DirectOnePlatformCodec.encodeStartCascadeRequest(
             initialPrompt: "这么多 Git 命令要显示吗",
             modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
-            projectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+            projectId: "a1b2c3d4-0002-4000-8000-000000000002-v2",
             workspaceUris: ["cloud://venciallee/PocketAntigravity", "https://github.com/venciallee/PocketAntigravity"]
         )
         let encodedStartStr = String(decoding: encodedStart, as: UTF8.self)
@@ -4965,7 +4965,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             message: "Fix slow send",
             modelId: "MODEL_PLACEHOLDER_M99",
             permissionPreset: .defaultPolicy,
-            cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
+            cloudProjectId: "a1b2c3d4-0002-4000-8000-000000000002-v2"
         )
         XCTAssertEqual(created, createdDirectId)
         XCTAssertEqual(box.snapshot().ensureEnv, 2, "EnsureEnvironment must poll STARTING -> CONNECTED before StartCascade")
@@ -5018,7 +5018,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 workspaceUri: "cloud://venciallee/PocketAntigravity",
                 initialPrompt: "",
                 modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
-                cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+                cloudProjectId: "a1b2c3d4-0002-4000-8000-000000000002-v2",
                 isCloud: true
             )
             XCTFail("Expected HTTP 400 on empty Cloud prompt by default")
@@ -5053,7 +5053,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             workspaceUri: "cloud://venciallee/PocketAntigravity",
             initialPrompt: "",
             modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
-            cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2",
+            cloudProjectId: "a1b2c3d4-0002-4000-8000-000000000002-v2",
             isCloud: true
         )
         XCTAssertEqual(emptyStarted, bareStartedUuid)
@@ -5074,7 +5074,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
             runtime: .cloud,
             hostName: "Antigravity Cloud",
             activeBranch: "main",
-            cloudProjectId: "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
+            cloudProjectId: "a1b2c3d4-0002-4000-8000-000000000002-v2"
         )
         store.projects = [cloudProj]
         let lazyDraftId = store.createConversationInProject(cloudProj.id, isCloudOverride: true)
@@ -5439,7 +5439,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         // 3. Explicit opt-in Desktop Cloud Relay fallback: StartCascade -> SendUserCascadeMessage with 3 photos
         //    must reuse learned `backend: BACKEND_TYPE_REMOTE_AICODE` on Attempt 1 without LoadTrajectory!
         let hostUuid = "d25a1fd8-86d5-4478-b0c1-2155382cd6c7-v2"
-        let peerUuid = "fee0ee43-66d4-49c0-b88c-4a42d75370c8-v2"
+        let peerUuid = "a1b2c3d4-0002-4000-8000-000000000002-v2"
         let mintedBareUuid = "d2f5d693-b602-40bb-b27e-539e00000001"
         let probe = CompatCloudWakeProbeState()
         let counter = CompatRequestCounter()
@@ -5453,7 +5453,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
                 return (resp, Data())
             }
             if path.hasSuffix("/ListInstances") {
-                let listJson = "[[[\"\(hostUuid)\",[\"fvtj1w3x2h-dark-ray\",\"2.36.0\",true],1,[1740000000,0]],[\"\(peerUuid)\",[\"mac-mini-peer\",\"2.36.0\",true],1,[1740000000,0]]],5]"
+                let listJson = "[[[\"\(hostUuid)\",[\"mbp01a2b3c-dark-ray\",\"2.36.0\",true],1,[1740000000,0]],[\"\(peerUuid)\",[\"mac-mini-peer\",\"2.36.0\",true],1,[1740000000,0]]],5]"
                 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
                 return (resp, Data(listJson.utf8))
             }
@@ -5491,7 +5491,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let client = AntigravityRPCClient(
             host: RemoteHostInstance(
                 instanceId: hostUuid,
-                hostname: "fvtj1w3x2h-dark-ray",
+                hostname: "mbp01a2b3c-dark-ray",
                 channel: .cloudRelay,
                 endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
                 isOnline: true
@@ -5504,10 +5504,10 @@ final class AntigravityCompatibilityTests: XCTestCase {
         _ = try await client.resolveCloudRelayInstance()
 
         let startedId = try await client.startCascade(
-            workspaceUri: "cloud://slardar_app_ai",
+            workspaceUri: "cloud://sample_app_ai",
             initialPrompt: "Test geo fallback",
             modelId: "MODEL_GOOGLE_GEMINI_4_NEON",
-            cloudProjectId: "proj-slardar-cloud",
+            cloudProjectId: "proj-sample-cloud",
             isCloud: true
         )
         XCTAssertEqual(startedId, mintedBareUuid)

@@ -117,8 +117,8 @@ fi
 # 2. Build ordered list of Signing Plans: (TEAM_ID, BUNDLE_PREFIX, REASON)
 #    - Auto-reads Xcode Accounts (`IDEProvisioningTeams` / `IDEProvisioningTeamByIdentifier`) via live `defaults export`
 #      and prioritizes your Personal Team (`isFreeProvisioningTeam` / `(Personal Team)`) FIRST!
-#    - Prevents corporate Keychain-only certs (e.g. `CG2SCM6AV5` with no Xcode Account) from blocking Personal Team signing.
-#    - Avoids shared corporate username collisions (e.g. `id -un == bytedance` -> `com.bytedance.*` rejected by Personal Team)
+#    - Prevents enterprise/MDM Keychain-only certs (with no Xcode Account) from blocking Personal Team signing.
+#    - Avoids shared/generic macOS username collisions (e.g. generic corp usernames -> com.<user>.* rejected by Personal Team)
 #    - Reuses cached unexpired exact/wildcard `.mobileprovision` profiles covering DEVICE_UDID when available.
 PROBE_UDID=""
 if [[ -n "$DEVICE_LINE" ]]; then

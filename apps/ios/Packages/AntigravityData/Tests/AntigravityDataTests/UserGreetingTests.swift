@@ -24,7 +24,7 @@ final class UserGreetingTests: XCTestCase {
         // Rejects generic placeholders and raw UUIDs
         XCTAssertNil(UserGreetingFormatter.formatGreetingName("unknown"))
         XCTAssertNil(UserGreetingFormatter.formatGreetingName("Anonymous"))
-        XCTAssertNil(UserGreetingFormatter.formatGreetingName("0f5819ac-9308-40d8-a308-98b55122c533"))
+        XCTAssertNil(UserGreetingFormatter.formatGreetingName("a1b2c3d4-0001-4000-8000-000000000001"))
 
         // Greeting copy renders real name when present, or clean nameless fallback
         XCTAssertEqual(

@@ -147,17 +147,17 @@ class KtorCoordinatorMockServerE2eTest {
         val secretStore = InMemorySecretStore()
         val coordinator = AntigravityCoreCoordinator(secretStore = secretStore)
         try {
-            // Connect to mock Cloud Relay (`http://127.0.0.1:<port>/r/lt74xt6l0m-golden-star`) without explicit authuser.
+            // Connect to mock Cloud Relay (`http://127.0.0.1:<port>/r/mac09x8y7z-golden-star`) without explicit authuser.
             // Mock server only owns the instance on authuser=2 -> Ktor client must auto-discover authuser=2!
             val handshake = coordinator.connectCloudRelay(
-                relayUrlString = "http://127.0.0.1:$port/r/lt74xt6l0m-golden-star",
+                relayUrlString = "http://127.0.0.1:$port/r/mac09x8y7z-golden-star",
                 sessionCookie = "SAPISID=kmp-phase2-sapisid; SID=kmp-sid",
                 hostName = "Golden Star Mac",
                 startSummaryStream = false,
             )
             assertEquals("2", handshake.resolvedAuthUser)
-            assertEquals("0f5819ac-9308-40d8-a308-98b55122c533-v2", handshake.resolvedInstanceUuid)
-            assertEquals("lt74xt6l0m-golden-star", handshake.resolvedHostname)
+            assertEquals("a1b2c3d4-0001-4000-8000-000000000001-v2", handshake.resolvedInstanceUuid)
+            assertEquals("mac09x8y7z-golden-star", handshake.resolvedHostname)
             assertEquals(1, handshake.workspaces.size)
             assertEquals("ledger-svc", handshake.workspaces.first().displayName)
             assertEquals(1, handshake.summaries.size)
