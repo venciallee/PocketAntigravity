@@ -200,7 +200,7 @@ class ModelCatalogGroupingTest {
     fun testUsageQuotaParsesResetTimestampsAndSynthesizesFromPerModelQuotaInfo() {
         val nowMs = 1_764_800_000_000L // 2025-12-03T22:13:20Z
         // 1. Direct usageQuota with ISO-8601 reset timestamps & compact countdown formatting
-        val quotaObj = json.parseToJsonElement(
+        val quotaObj = Json.parseToJsonElement(
             """
             {
               "geminiWeeklyRemaining": 0.87,
@@ -214,7 +214,7 @@ class ModelCatalogGroupingTest {
               "planDisplayName": "Google AI Ultra"
             }
             """.trimIndent(),
-        ) as JsonObject
+        ).jsonObject
 
         val parsed = V233RpcPayloadCodec.parseUsageQuota(quotaObj, nowEpochMs = nowMs)
         assertEquals(87, parsed.geminiWeeklyPercent)
@@ -230,7 +230,7 @@ class ModelCatalogGroupingTest {
         assertEquals("Resets in 2h 47m", parsed.resolvedPartnerFiveHourResetText(dev.antigravity.shared.model.AppLanguage.ENGLISH))
 
         // 2. Fallback synthesis from per-model quotaInfo when top-level usageQuota is absent
-        val modelConfigsPayload = json.parseToJsonElement(
+        val modelConfigsPayload = Json.parseToJsonElement(
             """
             {
               "clientModelConfigs": [
@@ -249,7 +249,7 @@ class ModelCatalogGroupingTest {
               ]
             }
             """.trimIndent(),
-        ) as JsonObject
+        ).jsonObject
 
         val synthesized = V233RpcPayloadCodec.synthesizeUsageQuotaFromClientModelConfigs(
             configs = modelConfigsPayload["clientModelConfigs"] as kotlinx.serialization.json.JsonArray,

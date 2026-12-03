@@ -3405,7 +3405,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("usage-partner-5h").assertIsDisplayed()
         composeRule.onNodeWithText("Resets in 6d 16h", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("48% left", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("72% left", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(2, composeRule.onAllNodesWithText("72% left", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("84% left", useUnmergedTree = true).assertIsDisplayed()
 
         // 3. Close Usage sub-popover -> returns cleanly to Model popover
         composeRule.onNodeWithTag("composer-btn-close-usage").performClick()
