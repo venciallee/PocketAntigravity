@@ -441,11 +441,29 @@ class HostCapabilityRegistryAndCompatTest {
         val stepsWithTrailingCheckpoint = listOf(userStep, sysStep, errStep, trailingCheckpoint)
         assertEquals(CortexStepStatus.ERROR, CascadeStep.latestTurnTerminalStatus(stepsWithTrailingCheckpoint))
         assertTrue(CascadeStep.hasTerminalTurnOutcome(stepsWithTrailingCheckpoint))
+        assertTrue(CascadeStep.isTerminalErrorStep(stepsWithTrailingCheckpoint, 526))
         assertTrue(CascadeStep.canRetryErrorStep(stepsWithTrailingCheckpoint, 526))
         assertEquals(
             "MQ 机制还需要优化吗，要怎么优化",
             CascadeStep.resolveErrorTurnRetryPrompt(stepsWithTrailingCheckpoint, 526),
         )
+
+        // Same-turn auto-retry: transient API error (attempt 1) followed by active streaming Thinking step
+        // is NOT a terminal error (collapses to subtle gray disclosure row instead of red card).
+        val autoRetryThinking = CascadeStep(
+            cascadeId = cid,
+            stepIndex = 527,
+            type = CortexStepType.PLANNER_RESPONSE,
+            status = CortexStepStatus.IN_PROGRESS,
+            plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                response = "",
+                thinking = "Retrying stream after TCP reset...",
+                thinkingDurationSeconds = 12.0,
+            ),
+        )
+        val autoRetriedSteps = listOf(userStep, errStep, autoRetryThinking)
+        assertFalse(CascadeStep.isTerminalErrorStep(autoRetriedSteps, 526))
+        assertFalse(CascadeStep.canRetryErrorStep(autoRetriedSteps, 526))
 
         val debugInfo = errStep.formatErrorDebugInfo()
         assertTrue(debugInfo.contains("Trajectory ID: $cid"))
@@ -482,6 +500,7 @@ class HostCapabilityRegistryAndCompatTest {
             plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(response = "All good now."),
         )
         val recoveredSteps = listOf(userStep, errStep, nextUser, nextReply)
+        assertFalse(CascadeStep.isTerminalErrorStep(recoveredSteps, 526))
         assertFalse(CascadeStep.canRetryErrorStep(recoveredSteps, 526))
         assertEquals(CortexStepStatus.DONE, CascadeStep.latestTurnTerminalStatus(recoveredSteps))
     }

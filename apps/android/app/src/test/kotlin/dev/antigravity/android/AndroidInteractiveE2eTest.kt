@@ -1277,26 +1277,38 @@ class AndroidInteractiveE2eTest {
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-101"))
         }
+        // Non-terminal error step (101, followed by 102) collapses into a subtle single-line gray disclosure row
         composeRule.onNodeWithTag("step-error-101").assertIsDisplayed()
-        composeRule.onNodeWithText("Model quota reached for Gemini 4 Neon.", substring = true, useUnmergedTree = true)
+        composeRule.onNodeWithTag("row-step-error-collapsed-101", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("HTTP 429 · Model quota reached for Gemini 4 Neon.", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
-        composeRule.onNodeWithText("HTTP 429", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-101").fetchSemanticsNodes().size)
-        // Non-trailing historical error card exposes Copy debug info, NOT Retry
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-copy-101", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-101", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Tap collapsed gray row to expand full error message, Copy debug info (still no Retry), and Show details
+        composeRule.onNodeWithTag("row-step-error-collapsed-101", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
+        }
         composeRule.onNodeWithTag("btn-step-error-copy-101", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-101", useUnmergedTree = true).fetchSemanticsNodes().size)
 
-        // Expand technical details
+        // Expand technical details inside the expanded disclosure card
         composeRule.onNodeWithText("Show details", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
+        }
         composeRule.onNodeWithText("rpc error: code = ResourceExhausted", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
 
-        // Legacy cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_ERROR_MESSAGE renders ErrorMessageStepCard too
-        // and as the trailing error step it exposes both Copy debug info AND Retry!
+        // Legacy cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_ERROR_MESSAGE renders full terminal red ErrorMessageStepCard
+        // and as the trailing terminal error step it exposes both Copy debug info AND Retry without collapsing!
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
         }
         composeRule.onNodeWithTag("step-error-102").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("row-step-error-collapsed-102", useUnmergedTree = true).fetchSemanticsNodes().size)
         composeRule.onNodeWithText(
             "Antigravity Desktop encountered an error while processing this turn.",
             substring = true,
@@ -1305,6 +1317,61 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-102").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("btn-step-error-copy-102", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-step-error-retry-102", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun testTransientRetriedErrorCollapsesAndStreamingThinkingDefaultsCollapsed() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 201,
+                    type = CortexStepType.ERROR_MESSAGE,
+                    status = CortexStepStatus.ERROR,
+                    errorMessage = dev.antigravity.shared.model.ErrorMessagePayload(
+                        message = "API error (attempt 1): stream reading error: read tcp 10.200.58.9->172.217.117.4:443: connection reset by peer",
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 202,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "",
+                        thinking = "Discrepancy identified between agent implementations regarding parameter conventions.",
+                        thinkingDurationSeconds = 168.0,
+                    ),
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-201"))
+        }
+        // Transient retried error collapses into a single-line gray disclosure row (no red card, no Copy/Retry visible until tapped)
+        composeRule.onNodeWithTag("row-step-error-collapsed-201", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-copy-201", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-201", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Streaming thinking row defaults to collapsed; tapping expands the reasoning preview
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-thought-202"))
+        }
+        composeRule.onNodeWithTag("row-thought-202", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("thought-body-202", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("row-thought-202", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("thought-body-202", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
