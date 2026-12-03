@@ -16,6 +16,7 @@ internal struct RichMarkdownInlineBlockView: View {
     let lineSpacing: CGFloat
     let textAlignment: TextAlignment
     let expandsToProposedWidth: Bool
+    let maxLayoutWidth: CGFloat?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -26,7 +27,8 @@ internal struct RichMarkdownInlineBlockView: View {
         defaultColor: Color,
         lineSpacing: CGFloat,
         textAlignment: TextAlignment = .leading,
-        expandsToProposedWidth: Bool = true
+        expandsToProposedWidth: Bool = true,
+        maxLayoutWidth: CGFloat? = nil
     ) {
         self.inlines = inlines
         self.baseSize = baseSize
@@ -35,6 +37,7 @@ internal struct RichMarkdownInlineBlockView: View {
         self.lineSpacing = lineSpacing
         self.textAlignment = textAlignment
         self.expandsToProposedWidth = expandsToProposedWidth
+        self.maxLayoutWidth = maxLayoutWidth
     }
 
     var body: some View {
@@ -47,6 +50,7 @@ internal struct RichMarkdownInlineBlockView: View {
             lineSpacing: lineSpacing,
             textAlignment: textAlignment,
             expandsToProposedWidth: expandsToProposedWidth,
+            maxLayoutWidth: maxLayoutWidth,
             colorScheme: colorScheme
         )
         #else
@@ -168,10 +172,11 @@ internal final class InlineCodePillLayoutManager: NSLayoutManager {
                 let clampedMinX = max(glyphBounds.minX, usedRect.minX)
                 var clampedMaxX = min(glyphBounds.maxX, usedRect.maxX)
 
-                // If we applied synthetic trailing spacing kern on the last character of this pill and
-                // another glyph follows on the same line, subtract that kern so the pill hugs the text symmetrically.
+                // If we applied synthetic trailing spacing kern on the last character of this pill,
+                // subtract that kern so the pill hugs the text symmetrically both mid-line and at wrapped
+                // line ends (TextKit includes trailing `.kern` in `boundingRect` even at line end).
                 let lastCharIdx = segEnd - 1
-                if NSMaxRange(trimmedSegGlyphRange) < NSMaxRange(lineGlyphRange),
+                if segEnd == end,
                    let trailingKern = storage.attribute(.agyTrailingPillKern, at: lastCharIdx, effectiveRange: nil) as? CGFloat,
                    trailingKern > 0,
                    (clampedMaxX - clampedMinX) > trailingKern + 1.5 {
@@ -235,7 +240,7 @@ internal final class RichMarkdownUITextView: UITextView {
         isSelectable = true
         isScrollEnabled = false
         clipsToBounds = false
-        textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+        textContainerInset = UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 0)
         dataDetectorTypes = []
         adjustsFontForContentSizeCategory = false
         linkTextAttributes = [
@@ -250,15 +255,20 @@ internal final class RichMarkdownUITextView: UITextView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
+    func syncTextContainerWidthIfNeeded() {
         let horizontalInset = textContainerInset.left + textContainerInset.right
+        guard bounds.width > horizontalInset + 1 else { return }
         let targetWidth = max(1.0, bounds.width - horizontalInset)
         if abs(textContainer.size.width - targetWidth) > 0.5 {
             textContainer.size = CGSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
             pillLayoutManager.ensureLayout(for: textContainer)
             setNeedsDisplay()
         }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        syncTextContainerWidthIfNeeded()
     }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
@@ -273,8 +283,12 @@ internal final class RichMarkdownUITextView: UITextView {
         let previousSize = textContainer.size
         defer {
             if bounds.width > horizontalInset + 1 {
-                textContainer.size = CGSize(width: bounds.width - horizontalInset, height: CGFloat.greatestFiniteMagnitude)
-            } else {
+                let targetWidth = bounds.width - horizontalInset
+                if abs(textContainer.size.width - targetWidth) > 0.5 {
+                    textContainer.size = CGSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+                    pillLayoutManager.ensureLayout(for: textContainer)
+                }
+            } else if !availableWidth.isFinite {
                 textContainer.size = previousSize
             }
         }
@@ -282,7 +296,7 @@ internal final class RichMarkdownUITextView: UITextView {
         pillLayoutManager.ensureLayout(for: textContainer)
         let usedRect = pillLayoutManager.usedRect(for: textContainer)
         let finalWidth = min(availableWidth, ceil(usedRect.width)) + horizontalInset
-        let finalHeight = ceil(usedRect.height) + verticalInset
+        let finalHeight = ceil(max(usedRect.height, usedRect.maxY)) + verticalInset
         return CGSize(width: max(1.0, finalWidth), height: max(1.0, finalHeight))
     }
 }
@@ -295,6 +309,7 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
     let lineSpacing: CGFloat
     let textAlignment: TextAlignment
     let expandsToProposedWidth: Bool
+    let maxLayoutWidth: CGFloat?
     let colorScheme: ColorScheme
 
     @Environment(\.openURL) private var openURL
@@ -375,6 +390,7 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
                 traitCollection: traits
             )
             context.coordinator.lastRenderKey = key
+            uiView.syncTextContainerWidthIfNeeded()
             uiView.invalidateIntrinsicContentSize()
             uiView.setNeedsDisplay()
         }
@@ -393,13 +409,16 @@ internal struct RichMarkdownTextViewRepresentable: UIViewRepresentable {
                 return CGSize(width: 0, height: minHeight)
             }
             if proposedW.isFinite {
-                let measured = uiView.sizeThatFits(CGSize(width: proposedW, height: CGFloat.greatestFiniteMagnitude))
-                let finalW = expandsToProposedWidth ? proposedW : min(proposedW, ceil(measured.width))
+                let effectiveW = maxLayoutWidth.map { min(proposedW, $0) } ?? proposedW
+                let measured = uiView.sizeThatFits(CGSize(width: effectiveW, height: CGFloat.greatestFiniteMagnitude))
+                let finalW = expandsToProposedWidth ? effectiveW : min(effectiveW, ceil(measured.width))
                 return CGSize(width: finalW, height: ceil(measured.height))
             }
         }
-        let measured = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
-        return CGSize(width: ceil(measured.width), height: ceil(measured.height))
+        let unconstrainedW = maxLayoutWidth ?? CGFloat.greatestFiniteMagnitude
+        let measured = uiView.sizeThatFits(CGSize(width: unconstrainedW, height: CGFloat.greatestFiniteMagnitude))
+        let finalW = maxLayoutWidth.map { min($0, ceil(measured.width)) } ?? ceil(measured.width)
+        return CGSize(width: finalW, height: ceil(measured.height))
     }
 
     @MainActor
@@ -491,7 +510,8 @@ internal enum UIKitInlineAttributedBuilder {
             return defaultUI
         }
 
-        func resolvedPillStyle(tightLeading: Bool, tightTrailing: Bool, traits: UITraitCollection) -> InlinePillVisualStyle? {
+        func resolvedPillStyle(baseSize: CGFloat, tightLeading: Bool, tightTrailing: Bool, traits: UITraitCollection) -> InlinePillVisualStyle? {
+            let compactVertical = baseSize <= 13.5
             if isKeyboardKey {
                 return InlinePillVisualStyle(
                     fillColor: AntigravityTheme.surfaceKbdUIColor.resolvedColor(with: traits),
@@ -499,7 +519,7 @@ internal enum UIKitInlineAttributedBuilder {
                     cornerRadius: 5.0,
                     leftOutset: tightLeading ? 2.6 : 3.2,
                     rightOutset: tightTrailing ? 2.6 : 3.2,
-                    verticalOutset: 1.4,
+                    verticalOutset: compactVertical ? 1.1 : 1.4,
                     borderWidth: 1.0
                 )
             }
@@ -512,7 +532,7 @@ internal enum UIKitInlineAttributedBuilder {
                         cornerRadius: 5.0,
                         leftOutset: 2.6,
                         rightOutset: 2.6,
-                        verticalOutset: 1.2,
+                        verticalOutset: compactVertical ? 1.0 : 1.2,
                         borderWidth: 0.75
                     )
                 }
@@ -522,7 +542,7 @@ internal enum UIKitInlineAttributedBuilder {
                     cornerRadius: 5.0,
                     leftOutset: 2.6,
                     rightOutset: 2.6,
-                    verticalOutset: 1.2,
+                    verticalOutset: compactVertical ? 1.0 : 1.2,
                     borderWidth: 0.75
                 )
             }
@@ -539,6 +559,35 @@ internal enum UIKitInlineAttributedBuilder {
             }
             return nil
         }
+    }
+
+    static func measureSingleLineWidth(
+        _ nodes: [MarkdownInline],
+        baseSize: CGFloat,
+        baseWeight: Font.Weight,
+        defaultColor: Color,
+        lineSpacing: CGFloat,
+        textAlignment: TextAlignment,
+        traitCollection: UITraitCollection
+    ) -> CGFloat {
+        guard !nodes.isEmpty else { return 0 }
+        let attributed = build(
+            nodes,
+            baseSize: baseSize,
+            baseWeight: baseWeight,
+            defaultColor: defaultColor,
+            lineSpacing: lineSpacing,
+            textAlignment: textAlignment,
+            traitCollection: traitCollection
+        )
+        guard attributed.length > 0 else { return 0 }
+        let rect = attributed.boundingRect(
+            with: CGSize(width: 10_000, height: 10_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        // Include breathing room for rounded inline code pill outsets (`leftOutset + rightOutset`) + rounding.
+        return ceil(rect.width) + 6.0
     }
 
     static func build(
@@ -720,7 +769,7 @@ internal enum UIKitInlineAttributedBuilder {
         } else if style.isSubscript {
             attrs[.baselineOffset] = -(baseSize * 0.16)
         }
-        if let pill = style.resolvedPillStyle(tightLeading: tightLeading, tightTrailing: tightTrailing, traits: traits) {
+        if let pill = style.resolvedPillStyle(baseSize: baseSize, tightLeading: tightLeading, tightTrailing: tightTrailing, traits: traits) {
             attrs[.agyInlinePillStyle] = pill
         }
         if let dest = style.linkDestination,

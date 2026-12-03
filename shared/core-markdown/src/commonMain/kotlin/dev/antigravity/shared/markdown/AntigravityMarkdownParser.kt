@@ -928,22 +928,30 @@ public object AntigravityMarkdownParser {
         if (s.endsWith('|') && !s.endsWith("\\|")) s = s.dropLast(1)
         val cells = mutableListOf<String>()
         val buf = StringBuilder()
-        var inCode = false
+        var inCodeTicks = 0
         var i = 0
         while (i < s.length) {
             val ch = s[i]
-            if (ch == '\\' && i + 1 < s.length && s[i + 1] == '|') {
+            if (ch == '\\' && i + 1 < s.length && inCodeTicks == 0 && s[i + 1] == '|') {
                 buf.append('|')
                 i += 2
                 continue
             }
             if (ch == '`') {
-                inCode = !inCode
-                buf.append(ch)
-                i += 1
+                var ticks = 0
+                while (i + ticks < s.length && s[i + ticks] == '`') {
+                    ticks += 1
+                }
+                if (inCodeTicks == 0) {
+                    inCodeTicks = ticks
+                } else if (ticks == inCodeTicks) {
+                    inCodeTicks = 0
+                }
+                repeat(ticks) { buf.append('`') }
+                i += ticks
                 continue
             }
-            if (ch == '|' && !inCode) {
+            if (ch == '|' && inCodeTicks == 0) {
                 cells.add(buf.toString().trim())
                 buf.clear()
                 i += 1

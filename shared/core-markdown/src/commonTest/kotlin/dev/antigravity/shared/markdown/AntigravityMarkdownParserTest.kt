@@ -220,4 +220,26 @@ class AntigravityMarkdownParserTest {
         assertEquals(112, prs[1].number)
         assertEquals("UNKNOWN", prs[1].normalizedState)
     }
+
+    @Test
+    fun testGfmTablePreservesMultiBacktickPipesAndLongDescriptions() {
+        val md = """
+        | 顺序 | PR | `main` Commit | 核心冲突解决说明 |
+        | :--- | :---: | :--- | :--- |
+        | 1 | [#130](https://github.com/venciallee/PocketAntigravity/pull/130) | `85371b5` | 在 `CascadeChatViewController` 中保留 ``a | b`` 与转义 \| 管道符并验证 `AntigravityScrollToBottom`。 |
+        | 2 | [#136](https://github.com/venciallee/PocketAntigravity/pull/136) | `8e4be30` | 保留历史会话发送气泡并校验 `./scripts/verify.py` 门禁。 |
+        """.trimIndent()
+
+        val blocks = AntigravityMarkdownParser.parse(md)
+        assertEquals(1, blocks.size)
+        val table = blocks[0] as MarkdownBlock.Table
+        assertEquals(4, table.headers.size)
+        assertEquals(2, table.rows.size)
+        assertEquals(4, table.rows[0].size)
+        assertEquals(4, table.rows[1].size)
+        val row0Desc = table.rows[0][3].joinToString("") { it.plainText }
+        assertTrue(row0Desc.contains("a | b"), "Double-backtick pipe inside table cell must not split cell: $row0Desc")
+        assertTrue(row0Desc.contains("| 管道符"), "Escaped pipe inside table cell must stay inside cell: $row0Desc")
+        assertTrue(row0Desc.contains("AntigravityScrollToBottom"))
+    }
 }
