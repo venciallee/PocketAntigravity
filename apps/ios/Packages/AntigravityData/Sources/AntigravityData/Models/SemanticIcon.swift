@@ -33,6 +33,7 @@ public enum SemanticIcon: String, ResilientStringEnum, Equatable, Hashable, Case
     case commandPlan
     case commandGrillMe
     case commandGoal
+    case commandCompact
     case commandBoost
     case commandSwarm
     case commandTeamwork
@@ -41,11 +42,17 @@ public enum SemanticIcon: String, ResilientStringEnum, Equatable, Hashable, Case
     case commandSchedule
     case commandBrowser
     case commandLearn
+    case commandPlugin
     case commandCustomizations
     case commandGuide
     case commandAutomation
     case commandGenerativeUI
     case commandVoice
+    case commandNewChat
+    case commandModel
+    case commandPermissions
+    case commandConversations
+    case commandMigrate
     case commandCustomSkill
 
     public static var unknownFallback: SemanticIcon { .embedArtifact }

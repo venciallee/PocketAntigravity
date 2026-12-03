@@ -1239,7 +1239,12 @@ internal object V233RpcPayloadCodec {
             )
         }
 
-        if (skills.isEmpty() && rules.isEmpty() && servers.isEmpty() && plugins.isEmpty()) {
+        val hasExplicitCatalogPayload = res.containsKey("skills") ||
+            res.containsKey("rules") ||
+            res.containsKey("mcpServers") ||
+            res.containsKey("plugins") ||
+            res.containsKey("hooks")
+        if (!hasExplicitCatalogPayload && skills.isEmpty() && rules.isEmpty() && servers.isEmpty() && plugins.isEmpty()) {
             return CustomizationsCatalog.defaultCatalog
         }
         return CustomizationsCatalog(

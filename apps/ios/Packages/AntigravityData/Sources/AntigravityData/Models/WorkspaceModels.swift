@@ -2268,7 +2268,22 @@ public enum SlashCommandCategory: String, ResilientStringEnum, CaseIterable {
     public static var unknownFallback: SlashCommandCategory { .featured }
 }
 
-/// Represents a `/slash` workflow command available in `ChatComposerView`.
+public enum SlashCommandExecutionKind: String, ResilientStringEnum, CaseIterable {
+    case promptPrefix = "prompt_prefix"
+    case clientAction = "client_action"
+
+    public static var unknownFallback: SlashCommandExecutionKind { .promptPrefix }
+}
+
+public struct SlashCommandMatchContext: Sendable, Equatable {
+    public var query: String
+    public var tokenStartIndex: String.Index
+    public var precedingCommands: Set<String>
+
+    public var isChainedCommand: Bool { !precedingCommands.isEmpty }
+}
+
+/// Represents a `/slash` workflow command or skill available in `ChatComposerView`.
 public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
     public var id: String { command }
     public var command: String
@@ -2278,6 +2293,16 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
     public var category: SlashCommandCategory
     public var availableInRemoteAgent: Bool
     public var requiresPaidPlan: Bool
+    public var aliases: [String]
+    public var executionKind: SlashCommandExecutionKind
+    public var availableInNewConversation: Bool
+    public var scopeLabel: String?
+    public var isBuiltInSkill: Bool
+
+    /// True when this command belongs under the `Skills` section in the `/` picker.
+    public var isSkillSection: Bool {
+        category == .customSkill || isBuiltInSkill
+    }
 
     public init(
         command: String,
@@ -2286,7 +2311,12 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
         icon: SemanticIcon,
         category: SlashCommandCategory = .featured,
         availableInRemoteAgent: Bool = true,
-        requiresPaidPlan: Bool = false
+        requiresPaidPlan: Bool = false,
+        aliases: [String] = [],
+        executionKind: SlashCommandExecutionKind = .promptPrefix,
+        availableInNewConversation: Bool = true,
+        scopeLabel: String? = nil,
+        isBuiltInSkill: Bool = false
     ) {
         self.command = command
         self.title = title
@@ -2295,43 +2325,94 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
         self.category = category
         self.availableInRemoteAgent = availableInRemoteAgent
         self.requiresPaidPlan = requiresPaidPlan
+        self.aliases = aliases
+        self.executionKind = executionKind
+        self.availableInNewConversation = availableInNewConversation
+        self.scopeLabel = scopeLabel
+        self.isBuiltInSkill = isBuiltInSkill
     }
 
-    /// Complete catalog of all 15 official Antigravity 2.0 App slash commands (v2.33.0).
+    private enum CodingKeys: String, CodingKey {
+        case command, title, summary, icon, category, availableInRemoteAgent, requiresPaidPlan
+        case aliases, executionKind, availableInNewConversation, scopeLabel, isBuiltInSkill
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.command = try c.decode(String.self, forKey: .command)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.summary = try c.decode(String.self, forKey: .summary)
+        self.icon = try c.decode(SemanticIcon.self, forKey: .icon)
+        self.category = try c.decodeIfPresent(SlashCommandCategory.self, forKey: .category) ?? .featured
+        self.availableInRemoteAgent = try c.decodeIfPresent(Bool.self, forKey: .availableInRemoteAgent) ?? true
+        self.requiresPaidPlan = try c.decodeIfPresent(Bool.self, forKey: .requiresPaidPlan) ?? false
+        self.aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
+        self.executionKind = try c.decodeIfPresent(SlashCommandExecutionKind.self, forKey: .executionKind) ?? .promptPrefix
+        self.availableInNewConversation = try c.decodeIfPresent(Bool.self, forKey: .availableInNewConversation) ?? true
+        self.scopeLabel = try c.decodeIfPresent(String.self, forKey: .scopeLabel)
+        self.isBuiltInSkill = try c.decodeIfPresent(Bool.self, forKey: .isBuiltInSkill) ?? false
+    }
+
+    /// Complete catalog of official Antigravity 2.0 Web / App slash commands & built-in skills (v2.37 aligned).
     public static let allCommands: [SlashCommandItem] = [
+        // Core Actions — Planning, Context, Autonomy & Orchestration
         SlashCommandItem(
             command: "/plan",
             title: "Implementation Plan",
-            summary: "Draft a reviewable step-by-step architecture & verification plan before coding",
+            summary: "Explore first, then draft a reviewable step-by-step plan before editing",
             icon: .commandPlan,
-            category: .featured
+            category: .featured,
+            aliases: ["/planning"]
         ),
         SlashCommandItem(
             command: "/grill-me",
             title: "Design Alignment Interview",
-            summary: "Clarify ambiguous trade-offs via structured interactive question cards",
+            summary: "Interview one question at a time to resolve design decisions before building",
             icon: .commandGrillMe,
             category: .featured
         ),
         SlashCommandItem(
             command: "/goal",
             title: "Autonomous Goal Loop",
-            summary: "Run thorough multi-turn execution until all acceptance criteria pass",
+            summary: "Keep working autonomously until the goal is verified complete",
             icon: .commandGoal,
             category: .featured
         ),
         SlashCommandItem(
+            command: "/compact",
+            title: "Compact Context",
+            summary: "Summarize conversation history to free up context; optionally add a next instruction",
+            icon: .commandCompact,
+            category: .featured,
+            availableInNewConversation: false
+        ),
+        SlashCommandItem(
+            command: "/schedule",
+            title: "Schedule Task",
+            summary: "Run an instruction on a recurring cron schedule or a one-time timer",
+            icon: .commandSchedule,
+            category: .appAndCLI
+        ),
+        SlashCommandItem(
+            command: "/browser",
+            title: "Browser Subagent",
+            summary: "Browse the web, inspect live pages, and interact with web applications",
+            icon: .commandBrowser,
+            category: .appAndCLI,
+            availableInRemoteAgent: false
+        ),
+        SlashCommandItem(
             command: "/boost",
             title: "Deep Reasoning Boost",
-            summary: "Iterative multi-agent deep reasoning & adversarial verification pass",
+            summary: "Deep thinking, strategic planning, multiple perspectives, and rigorous verification",
             icon: .commandBoost,
             category: .featured,
             requiresPaidPlan: true
         ),
         SlashCommandItem(
             command: "/swarm",
-            title: "Agent Swarm Board",
-            summary: "Coordinate named parallel workers & a verifier over a shared message board",
+            title: "Agent Swarm",
+            summary: "Coordinate named parallel workers and a verifier over a shared message board",
             icon: .commandSwarm,
             category: .featured,
             requiresPaidPlan: true
@@ -2339,10 +2420,11 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
         SlashCommandItem(
             command: "/teamwork",
             title: "Collaborative Agent Team",
-            summary: "Multi-milestone agent team with scoping interview, Orchestrator & Auditor gates",
+            summary: "Tackle large multi-step projects with a team of autonomous agents",
             icon: .commandTeamwork,
             category: .featured,
-            requiresPaidPlan: true
+            requiresPaidPlan: true,
+            aliases: ["/teamwork-preview"]
         ),
         SlashCommandItem(
             command: "/run-workflow",
@@ -2353,82 +2435,270 @@ public struct SlashCommandItem: Codable, Sendable, Equatable, Identifiable {
             requiresPaidPlan: true
         ),
         SlashCommandItem(
-            command: "/schedule",
-            title: "In-Conversation Schedule",
-            summary: "Set a timer or recurring cron check-in inside the active conversation",
-            icon: .commandSchedule,
-            category: .appAndCLI
-        ),
-        SlashCommandItem(
-            command: "/browser",
-            title: "Browser Subagent",
-            summary: "Launch a browser subagent to playtest pages, inspect console/network & capture screenshots",
-            icon: .commandBrowser,
-            category: .appAndCLI,
-            availableInRemoteAgent: false
-        ),
-        SlashCommandItem(
             command: "/learn",
             title: "Learn Rules & Skills",
-            summary: "Capture corrections from this session into persistent rules and skills",
+            summary: "Persist corrections and setups from this session as reusable rules and skills",
             icon: .commandLearn,
-            category: .appAndCLI
-        ),
-        SlashCommandItem(
-            command: "/agy-customizations",
-            title: "Manage Customizations",
-            summary: "Inspect and author rules, skills, plugins, hooks, and MCP servers",
-            icon: .commandCustomizations,
-            category: .appAndCLI
-        ),
-        SlashCommandItem(
-            command: "/antigravity-guide",
-            title: "Antigravity Guide",
-            summary: "Interactive built-in guide to Antigravity 2.0 features and workflows",
-            icon: .commandGuide,
             category: .appAndCLI
         ),
         SlashCommandItem(
             command: "/automation",
             title: "Create Automation",
-            summary: "Walk through creating a recurring scheduled automation across projects",
+            summary: "Interactive guide to design and create a recurring scheduled automation",
             icon: .commandAutomation,
             category: .appOnly
         ),
         SlashCommandItem(
-            command: "/generative_ui",
-            title: "Interactive Generative UI",
-            summary: "Render rich interactive HTML charts, diagrams, and control widgets inline",
-            icon: .commandGenerativeUI,
-            category: .appOnly
+            command: "/plugin",
+            title: "Manage Plugins",
+            summary: "Install, enable, disable, or author plugins bundling skills, rules, and MCP servers",
+            icon: .commandPlugin,
+            category: .appAndCLI,
+            aliases: ["/plugins"]
         ),
+        // Client-Executed Session & UI Shortcuts
         SlashCommandItem(
             command: "/voice",
             title: "Voice Mode",
-            summary: "Start Gemini Live interactive voice session with your agent",
+            summary: "Start a Gemini Live two-way interactive voice session with your agent",
             icon: .commandVoice,
             category: .appOnly,
-            availableInRemoteAgent: true
+            availableInRemoteAgent: true,
+            executionKind: .clientAction
+        ),
+        SlashCommandItem(
+            command: "/new",
+            title: "New Conversation",
+            summary: "Clear the current thread view and start a fresh conversation",
+            icon: .commandNewChat,
+            category: .appAndCLI,
+            aliases: ["/clear"],
+            executionKind: .clientAction,
+            availableInNewConversation: false
+        ),
+        SlashCommandItem(
+            command: "/model",
+            title: "Switch Model",
+            summary: "Open the Model & Thinking Effort selector",
+            icon: .commandModel,
+            category: .appAndCLI,
+            aliases: ["/mode"],
+            executionKind: .clientAction
+        ),
+        SlashCommandItem(
+            command: "/permissions",
+            title: "Permissions Preset",
+            summary: "Choose Request Review, Default, Auto, or Turbo permissions for this conversation",
+            icon: .commandPermissions,
+            category: .appAndCLI,
+            executionKind: .clientAction
+        ),
+        // Built-in Antigravity Skills
+        SlashCommandItem(
+            command: "/generative_ui",
+            title: "Generative UI",
+            summary: "Render rich interactive HTML charts, diagrams, and control widgets inline",
+            icon: .commandGenerativeUI,
+            category: .appOnly,
+            aliases: ["/generative-ui"],
+            scopeLabel: "Built-in",
+            isBuiltInSkill: true
+        ),
+        SlashCommandItem(
+            command: "/agy-customizations",
+            title: "Customizations Guide",
+            summary: "Inspect and author rules, skills, plugins, hooks, and MCP servers",
+            icon: .commandCustomizations,
+            category: .appAndCLI,
+            scopeLabel: "Built-in",
+            isBuiltInSkill: true
+        ),
+        SlashCommandItem(
+            command: "/antigravity-guide",
+            title: "Antigravity Guide",
+            summary: "Quick reference and documentation guide for Antigravity App, CLI, IDE & SDK",
+            icon: .commandGuide,
+            category: .appAndCLI,
+            scopeLabel: "Built-in",
+            isBuiltInSkill: true
+        ),
+        SlashCommandItem(
+            command: "/conversations",
+            title: "Manage Conversations",
+            summary: "List, search, rename, pin, archive, tag, or create local conversations",
+            icon: .commandConversations,
+            category: .appOnly,
+            availableInRemoteAgent: false,
+            scopeLabel: "Built-in",
+            isBuiltInSkill: true
+        ),
+        SlashCommandItem(
+            command: "/mcp-app-development",
+            title: "MCP App Development",
+            summary: "Build, package, theme, and debug interactive MCP Apps for Antigravity",
+            icon: .commandPlugin,
+            category: .appOnly,
+            scopeLabel: "Built-in",
+            isBuiltInSkill: true
+        ),
+        SlashCommandItem(
+            command: "/migrate-agent-settings",
+            title: "Migrate Agent Settings",
+            summary: "Import MCP servers, skills, commands & rules from Claude Code, Codex, or Cursor",
+            icon: .commandMigrate,
+            category: .appAndCLI,
+            availableInRemoteAgent: false,
+            scopeLabel: "Built-in",
+            isBuiltInSkill: true
+        ),
+        SlashCommandItem(
+            command: "/migrate-workflows",
+            title: "Migrate Legacy Workflows",
+            summary: "Migrate legacy workflow files to modern Agent Skills",
+            icon: .commandMigrate,
+            category: .appAndCLI,
+            availableInRemoteAgent: false,
+            scopeLabel: "Built-in",
+            isBuiltInSkill: true
         )
     ]
 
-    public static func commands(isRemoteAgent: Bool, customSkills: [SkillSummary] = []) -> [SlashCommandItem] {
-        var list = allCommands.filter { !isRemoteAgent || $0.availableInRemoteAgent }
+    public static func commands(
+        isRemoteAgent: Bool,
+        customSkills: [SkillSummary] = [],
+        isNewConversation: Bool = false
+    ) -> [SlashCommandItem] {
+        let builtIns = allCommands.filter { item in
+            (!isRemoteAgent || item.availableInRemoteAgent) &&
+                (!isNewConversation || item.availableInNewConversation)
+        }
+        var seen = Set(builtIns.map { $0.command.lowercased() })
+        var dynamicSkills: [SlashCommandItem] = []
         for skill in customSkills where skill.isEnabled {
-            let cmd = "/\(skill.name)"
-            if !list.contains(where: { $0.command.caseInsensitiveCompare(cmd) == .orderedSame }) {
-                list.append(
+            let trimmed = skill.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanName = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
+            guard !cleanName.isEmpty else { continue }
+            let cmd = "/\(cleanName)"
+            if seen.insert(cmd.lowercased()).inserted {
+                let scope = skill.scope.trimmingCharacters(in: .whitespacesAndNewlines)
+                dynamicSkills.append(
                     SlashCommandItem(
                         command: cmd,
-                        title: skill.name,
-                        summary: skill.description,
+                        title: cleanName,
+                        summary: skill.description.isEmpty ? "\(scope.isEmpty ? "Workspace" : scope) skill" : skill.description,
                         icon: .commandCustomSkill,
-                        category: .customSkill
+                        category: .customSkill,
+                        scopeLabel: scope.isEmpty ? "Workspace" : scope
                     )
                 )
             }
         }
-        return list
+        let actions = builtIns.filter { !$0.isSkillSection }
+        let builtInSkills = builtIns.filter { $0.isSkillSection }
+        return actions + dynamicSkills + builtInSkills
+    }
+
+    /// Detects an active trailing `/command` token in `draft` (including composable chains
+    /// such as `/plan /gr`), returning `nil` once trailing whitespace or normal prose begins.
+    public static func activeSlashContext(in draft: String) -> SlashCommandMatchContext? {
+        guard let lastChar = draft.last, !lastChar.isWhitespace else { return nil }
+        guard let leadingStart = draft.firstIndex(where: { !$0.isWhitespace }),
+              draft[leadingStart] == "/" else {
+            return nil
+        }
+
+        var tokenStart = draft.endIndex
+        while tokenStart > leadingStart {
+            let prev = draft.index(before: tokenStart)
+            if draft[prev].isWhitespace { break }
+            tokenStart = prev
+        }
+        let activeToken = draft[tokenStart...]
+        guard activeToken.hasPrefix("/") else { return nil }
+
+        let prefixSegment = draft[leadingStart..<tokenStart].trimmingCharacters(in: .whitespacesAndNewlines)
+        var preceding: Set<String> = []
+        if !prefixSegment.isEmpty {
+            let tokens = prefixSegment.split(whereSeparator: \.isWhitespace)
+            for token in tokens {
+                guard token.hasPrefix("/"), token.count >= 2 else { return nil }
+                preceding.insert(String(token).lowercased())
+            }
+        }
+
+        return SlashCommandMatchContext(
+            query: String(activeToken.dropFirst()).lowercased(),
+            tokenStartIndex: tokenStart,
+            precedingCommands: preceding
+        )
+    }
+
+    public static func filterForDraft(
+        _ draft: String,
+        isRemoteAgent: Bool,
+        customSkills: [SkillSummary] = [],
+        isNewConversation: Bool = false
+    ) -> [SlashCommandItem] {
+        guard let ctx = activeSlashContext(in: draft) else { return [] }
+        let eligible = commands(
+            isRemoteAgent: isRemoteAgent,
+            customSkills: customSkills,
+            isNewConversation: isNewConversation
+        ).filter { item in
+            let lowerCmd = item.command.lowercased()
+            if ctx.precedingCommands.contains(lowerCmd) { return false }
+            if item.aliases.contains(where: { ctx.precedingCommands.contains($0.lowercased()) }) { return false }
+            if ctx.isChainedCommand && item.executionKind == .clientAction { return false }
+            return true
+        }
+        let q = ctx.query
+        guard !q.isEmpty else { return eligible }
+
+        func matchRank(_ item: SlashCommandItem) -> Int? {
+            let cmdName = String(item.command.dropFirst()).lowercased()
+            let aliasNames = item.aliases.map {
+                let lower = $0.lowercased()
+                return lower.hasPrefix("/") ? String(lower.dropFirst()) : lower
+            }
+            if cmdName == q || aliasNames.contains(q) { return 0 }
+            if cmdName.hasPrefix(q) || aliasNames.contains(where: { $0.hasPrefix(q) }) { return 1 }
+            if cmdName.contains(q) || aliasNames.contains(where: { $0.contains(q) }) { return 2 }
+            if item.title.lowercased().contains(q) { return 3 }
+            if item.summary.lowercased().contains(q) { return 4 }
+            return nil
+        }
+
+        return eligible.enumerated()
+            .compactMap { idx, item -> (Int, Int, SlashCommandItem)? in
+                guard let rank = matchRank(item) else { return nil }
+                return (rank, idx, item)
+            }
+            .sorted { lhs, rhs in
+                if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+                return lhs.1 < rhs.1
+            }
+            .map(\.2)
+    }
+
+    /// Replaces the active trailing `/token` in `draft` with `item.command + " "`,
+    /// preserving composed prefixes such as `/plan /gr` -> `/plan /grill-me `.
+    public static func applySelection(_ item: SlashCommandItem, toDraft draft: String) -> String {
+        guard let ctx = activeSlashContext(in: draft) else {
+            let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "\(item.command) " : "\(item.command) \(trimmed)"
+        }
+        let prefix = draft[..<ctx.tokenStartIndex]
+        return "\(prefix)\(item.command) "
+    }
+
+    /// Matches an exact standalone client-action command (including aliases like `/clear` -> `/new`).
+    public static func matchImmediateClientAction(for draft: String) -> SlashCommandItem? {
+        let normalized = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalized.hasPrefix("/"), !normalized.contains(where: \.isWhitespace) else { return nil }
+        return allCommands.first { item in
+            item.executionKind == .clientAction &&
+                (item.command.lowercased() == normalized || item.aliases.contains(where: { $0.lowercased() == normalized }))
+        }
     }
 }
 

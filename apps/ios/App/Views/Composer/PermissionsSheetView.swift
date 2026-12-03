@@ -447,23 +447,47 @@ public struct SlashCommandMenuOverlayView: View {
     private var lang: AppLanguage { store.appearancePreferences.language }
 
     private var actionItems: [(cmd: String, desc: String)] {
-        var items: [(String, String)] = [
-            ("/plan", lang.t("Explore first, then draft a reviewable plan", "先探索代码库，再起草可审查的方案")),
-            ("/goal", lang.t("Keep working until the goal is verified", "持续执行直至目标验证通过")),
-            ("/schedule", lang.t("Wake this conversation later", "稍后自动唤醒此对话")),
-            ("/automation", lang.t("Set up a recurring automation", "配置定时循环自动化任务"))
-        ]
-        if store.includeSideQuestionInSlashMenu {
-            items.append(("/btw", lang.t("Side question in a read-only fork", "在只读分支中提出临时旁路问题")))
+        if store.isVerificationMode {
+            var items: [(String, String)] = [
+                ("/plan", lang.t("Explore first, then draft a reviewable plan", "先探索代码库，再起草可审查的方案")),
+                ("/goal", lang.t("Keep working until the goal is verified", "持续执行直至目标验证通过")),
+                ("/schedule", lang.t("Wake this conversation later", "稍后自动唤醒此对话")),
+                ("/automation", lang.t("Set up a recurring automation", "配置定时循环自动化任务"))
+            ]
+            if store.includeSideQuestionInSlashMenu {
+                items.append(("/btw", lang.t("Side question in a read-only fork", "在只读分支中提出临时旁路问题")))
+            }
+            return items
         }
-        return items
+        let isRemote = store.activeRoute == .tabRoot
+            ? store.isHomeSelectedProjectCloud
+            : store.isActiveSessionCloud
+        return SlashCommandItem.commands(
+            isRemoteAgent: isRemote,
+            customSkills: store.effectiveCustomSkillsForSlashMenu,
+            isNewConversation: store.activeRoute == .tabRoot
+        )
+        .filter { !$0.isSkillSection }
+        .map { ($0.command, $0.summary) }
     }
 
     private var skillItems: [(cmd: String, desc: String)] {
-        [
-            ("/go-testing", lang.t("Table-driven tests with -race", "带 -race 检测的表驱动测试")),
-            ("/api-review", lang.t("Check handlers against API rules", "按 API 规范检查接口处理器"))
-        ]
+        if store.isVerificationMode {
+            return [
+                ("/go-testing", lang.t("Table-driven tests with -race", "带 -race 检测的表驱动测试")),
+                ("/api-review", lang.t("Check handlers against API rules", "按 API 规范检查接口处理器"))
+            ]
+        }
+        let isRemote = store.activeRoute == .tabRoot
+            ? store.isHomeSelectedProjectCloud
+            : store.isActiveSessionCloud
+        return SlashCommandItem.commands(
+            isRemoteAgent: isRemote,
+            customSkills: store.effectiveCustomSkillsForSlashMenu,
+            isNewConversation: store.activeRoute == .tabRoot
+        )
+        .filter { $0.isSkillSection }
+        .map { ($0.command, $0.summary) }
     }
 
     public var body: some View {
@@ -481,100 +505,15 @@ public struct SlashCommandMenuOverlayView: View {
             }
 
             VStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(lang.t("Actions", "快捷指令"))
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 14)
-
-                    ForEach(Array(actionItems.enumerated()), id: \.element.cmd) { idx, item in
-                        let isHighlighted = (idx == 0)
-                        Button {
-                            if let onSelectCommand {
-                                onSelectCommand(item.cmd)
-                            } else {
-                                store.composerDraftText = "\(item.cmd) "
-                            }
-                            onDismiss?()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "slash.circle")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(isHighlighted ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.textSecondary)
-                                    .frame(width: 28, height: 28)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isHighlighted ? AntigravityTheme.surfaceSelectionTint : AntigravityTheme.surfaceElevated)
-                                    )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.cmd)
-                                        .font(.system(size: 15.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.textPrimary)
-                                    Text(item.desc)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(AntigravityTheme.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(isHighlighted ? AntigravityTheme.surfaceElevated : Color.clear)
-                            )
-                            .contentShape(Rectangle())
+                Group {
+                    if store.isVerificationMode {
+                        slashMenuCardContent
+                    } else {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            slashMenuCardContent
                         }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 8)
-                        .accessibilityIdentifier("slash-item-\(item.cmd.dropFirst())")
+                        .frame(maxHeight: 460)
                     }
-
-                    Text(lang.t("Skills", "技能"))
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 6)
-
-                    ForEach(skillItems, id: \.cmd) { item in
-                        Button {
-                            if let onSelectCommand {
-                                onSelectCommand(item.cmd)
-                            } else {
-                                store.composerDraftText = "\(item.cmd) "
-                            }
-                            onDismiss?()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "cube")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.textSecondary)
-                                    .frame(width: 28, height: 28)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(AntigravityTheme.surfaceElevated)
-                                    )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.cmd)
-                                        .font(.system(size: 15.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(AntigravityTheme.textPrimary)
-                                    Text(item.desc)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(AntigravityTheme.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 8)
-                        .accessibilityIdentifier("slash-skill-\(item.cmd.dropFirst())")
-                    }
-                    .padding(.bottom, 10)
                 }
                 .background(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -601,6 +540,106 @@ public struct SlashCommandMenuOverlayView: View {
             }
         }
         .background((showHomeBackdrop ? AntigravityTheme.canvasObsidian : Color.clear).ignoresSafeArea())
+    }
+
+    private var slashMenuCardContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(lang.t("Actions", "快捷指令"))
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(AntigravityTheme.textSecondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+
+            ForEach(Array(actionItems.enumerated()), id: \.element.cmd) { idx, item in
+                let isHighlighted = (idx == 0)
+                Button {
+                    if let onSelectCommand {
+                        onSelectCommand(item.cmd)
+                    } else {
+                        store.composerDraftText = "\(item.cmd) "
+                    }
+                    onDismiss?()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "slash.circle")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(isHighlighted ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.textSecondary)
+                            .frame(width: 28, height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isHighlighted ? AntigravityTheme.surfaceSelectionTint : AntigravityTheme.surfaceElevated)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.cmd)
+                                .font(.system(size: 15.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.textPrimary)
+                            Text(item.desc)
+                                .font(.system(size: 13))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(isHighlighted ? AntigravityTheme.surfaceElevated : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .accessibilityIdentifier("slash-item-\(item.cmd.dropFirst())")
+            }
+
+            if !skillItems.isEmpty {
+                Text(lang.t("Skills", "技能"))
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+
+                ForEach(skillItems, id: \.cmd) { item in
+                    Button {
+                        if let onSelectCommand {
+                            onSelectCommand(item.cmd)
+                        } else {
+                            store.composerDraftText = "\(item.cmd) "
+                        }
+                        onDismiss?()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "cube")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(AntigravityTheme.surfaceElevated)
+                                )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.cmd)
+                                    .font(.system(size: 15.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(AntigravityTheme.textPrimary)
+                                Text(item.desc)
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 8)
+                    .accessibilityIdentifier("slash-skill-\(item.cmd.dropFirst())")
+                }
+            }
+        }
+        .padding(.bottom, 10)
     }
 }
 

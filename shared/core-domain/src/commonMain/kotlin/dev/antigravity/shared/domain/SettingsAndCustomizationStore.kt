@@ -48,6 +48,7 @@ public data class SettingsState(
     public val remotePermissionPreset: AgentPermissionPreset = AgentPermissionPreset.TURBO,
     public val permissionRules: List<PermissionRuleEntry> = emptyList(),
     public val customizations: CustomizationsCatalog = CustomizationsCatalog.defaultCatalog,
+    public val hasLiveCustomizationsCatalog: Boolean = false,
     public val appearance: AppAppearancePreferences = AppAppearancePreferences(),
     public val isRefreshingModels: Boolean = false,
     public val hasLiveModelCatalog: Boolean = false,
@@ -313,6 +314,11 @@ public class SettingsAndCustomizationStore(
         }
     }
 
+    public fun resetLiveCustomizationsCatalog() {
+        _state.update { it.copy(hasLiveCustomizationsCatalog = false) }
+    }
+
+    @Throws(Throwable::class)
     public suspend fun refreshCustomizations(
         client: AntigravityKmpRpcClient?,
     ): CustomizationsCatalog {
@@ -322,6 +328,7 @@ public class SettingsAndCustomizationStore(
             _state.update { prev ->
                 prev.copy(
                     customizations = catalog,
+                    hasLiveCustomizationsCatalog = true,
                     availableAgentPersonas = catalog.customAgents.ifEmpty { prev.availableAgentPersonas },
                     lastCapabilityError = null,
                 )

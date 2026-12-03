@@ -743,6 +743,9 @@ extension AntigravitySessionStore {
                 client: candidateClient,
                 handshake: handshake
             )
+            Task { [weak self] in
+                await self?.refreshCustomizations()
+            }
             startKmpSummarySubscriptionIfNeeded()
             let savedCredentials = SavedBackendCredentials(
                 endpointURLString: url.absoluteString,
@@ -1382,6 +1385,7 @@ extension AntigravitySessionStore {
         refreshingHostScopeKeys.removeAll()
         isRefreshingRelayHosts = false
         if !isVerificationMode {
+            hasLiveCustomizationsCatalog = false
             hosts = []
             projects = []
             workspaces = []

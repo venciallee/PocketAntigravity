@@ -692,17 +692,18 @@ extension AntigravitySessionStore {
 
     // MARK: - Composer Suggestions (`UE07`)
 
+    /// Custom workspace/global/plugin skills eligible for the `/` slash command menu.
+    /// In live paired mode, suppresses offline ESDD fixture skills until real host skills are hydrated.
+    public var effectiveCustomSkillsForSlashMenu: [SkillSummary] {
+        if !isVerificationMode && (hasPairedBackend || isLiveBackendConnected) && !hasLiveCustomizationsCatalog {
+            return []
+        }
+        return customizations.skills
+    }
+
     public var activeSlashCommandSuggestions: [SlashCommandItem] {
         guard !isSlashPopupDismissedManually else { return [] }
-        let trimmed = composerDraftText.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("/") else { return [] }
-        let token = String(trimmed.split(separator: " ").first ?? Substring(trimmed)).lowercased()
-        if token == "/" {
-            return SlashCommandItem.allCommands
-        }
-        return SlashCommandItem.allCommands.filter {
-            $0.command.lowercased().hasPrefix(token) || $0.title.lowercased().contains(token.dropFirst())
-        }
+        return filteredSlashCommands(for: composerDraftText)
     }
 
     public var activeFileMentionSuggestions: [String] {
@@ -2004,18 +2005,18 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func filteredSlashCommands(for draft: String) -> [SlashCommandItem] {
-        let trimmed = draft.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("/") else { return [] }
-        let query = String(trimmed.dropFirst()).lowercased()
-        let isRemote = activeSummary?.isCloud ?? false
-        let all = SlashCommandItem.commands(isRemoteAgent: isRemote, customSkills: customizations.skills)
-        guard !query.isEmpty else { return all }
-        return all.filter { item in
-            item.command.lowercased().contains(query)
-                || item.title.lowercased().contains(query)
-                || item.summary.lowercased().contains(query)
-        }
+    public func filteredSlashCommands(
+        for draft: String,
+        isRemoteOverride: Bool? = nil,
+        isNewConversation: Bool = false
+    ) -> [SlashCommandItem] {
+        let isRemote = isRemoteOverride ?? (activeSummary?.isCloud ?? false)
+        return SlashCommandItem.filterForDraft(
+            draft,
+            isRemoteAgent: isRemote,
+            customSkills: effectiveCustomSkillsForSlashMenu,
+            isNewConversation: isNewConversation
+        )
     }
 
     public func filteredMentionCandidates(for query: String) -> [ContextCandidateItem] {
