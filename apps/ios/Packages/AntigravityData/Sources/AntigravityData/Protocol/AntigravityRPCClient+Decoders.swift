@@ -770,46 +770,36 @@ extension AntigravityRPCClient {
                     || (ca["isArtifactFile"]?.boolValue == true)
                     || lowerUri.contains("/.gemini/")
                     || lowerUri.contains("/brain/")
+                let maxContentBytes = (isArtifact || ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri)) ? 524_288 : 262_144
                 var capturedContent: String? = nil
-                if isArtifact || ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri) {
-                    let directCandidates: [String?] = [
-                        ca["codeContent"]?.stringValue,
-                        ca["content"]?.stringValue,
-                        ca["fileContent"]?.stringValue,
-                        createFileSpec?["codeContent"]?.stringValue,
-                        createFileSpec?["content"]?.stringValue,
-                        createFileSpec?["fileContent"]?.stringValue,
-                        createFileSpec?["instruction"]?.stringValue
-                    ]
-                    for cand in directCandidates {
-                        if let c = nonEmptyString(cand), c.utf8.count <= 524_288 {
-                            capturedContent = c
-                            break
-                        }
+                let directCandidates: [String?] = [
+                    ca["codeContent"]?.stringValue,
+                    ca["content"]?.stringValue,
+                    ca["fileContent"]?.stringValue,
+                    createFileSpec?["codeContent"]?.stringValue,
+                    createFileSpec?["content"]?.stringValue,
+                    createFileSpec?["fileContent"]?.stringValue,
+                    createFileSpec?["instruction"]?.stringValue
+                ]
+                for cand in directCandidates {
+                    if let c = nonEmptyString(cand), c.utf8.count <= maxContentBytes {
+                        capturedContent = c
+                        break
                     }
-                    // Fallback: reconstruct newly created artifact content from `actionResult.edit.diff.unifiedDiff.lines`
-                    if capturedContent == nil,
-                       let diffLines = ca["actionResult"]?.objectValue?["edit"]?.objectValue?["diff"]?.objectValue?["unifiedDiff"]?.objectValue?["lines"]?.arrayValue {
-                        var addedLines: [String] = []
-                        var hasRemoved = false
-                        for lineItem in diffLines {
-                            if let lineObj = lineItem.objectValue {
-                                let lineText = lineObj["text"]?.stringValue ?? ""
-                                let kind = (lineObj["type"]?.stringValue ?? "").uppercased()
-                                if kind.contains("DELETE") || kind.contains("REMOVE") {
-                                    hasRemoved = true
-                                } else {
-                                    addedLines.append(lineText)
-                                }
-                            } else if let rawLine = lineItem.stringValue {
-                                if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
-                                    addedLines.append(String(rawLine.dropFirst()))
-                                } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
-                                    hasRemoved = true
-                                }
-                            }
-                        }
-                        if !hasRemoved && !addedLines.isEmpty {
+                }
+
+                let diffPreviewLines = Self.extractCodeActionDiffLines(ca: ca, actionSpec: actionSpec)
+
+                // Fallback: reconstruct newly created artifact content from unified diff lines
+                if capturedContent == nil,
+                   (isArtifact || ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri)),
+                   !diffPreviewLines.isEmpty {
+                    let hasRemoved = diffPreviewLines.contains { $0.hasPrefix("-") && !$0.hasPrefix("---") }
+                    if !hasRemoved {
+                        let addedLines = diffPreviewLines
+                            .filter { $0.hasPrefix("+") && !$0.hasPrefix("+++") }
+                            .map { String($0.dropFirst()) }
+                        if !addedLines.isEmpty {
                             let joined = addedLines.joined(separator: "\n")
                             if joined.utf8.count <= 524_288 {
                                 capturedContent = joined
@@ -818,14 +808,41 @@ extension AntigravityRPCClient {
                     }
                 }
 
+                let explicitAdds = ca["additions"]?.intValue ?? 0
+                let explicitDels = ca["deletions"]?.intValue ?? 0
+                let computedAdds: Int
+                let computedDels: Int
+                if explicitAdds > 0 || explicitDels > 0 {
+                    computedAdds = explicitAdds
+                    computedDels = explicitDels
+                } else if !diffPreviewLines.isEmpty {
+                    computedAdds = diffPreviewLines.filter { $0.hasPrefix("+") && !$0.hasPrefix("+++") }.count
+                    computedDels = diffPreviewLines.filter { $0.hasPrefix("-") && !$0.hasPrefix("---") }.count
+                } else if let content = capturedContent, !content.isEmpty, createFileSpec != nil {
+                    computedAdds = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").count
+                    computedDels = 0
+                } else {
+                    computedAdds = 0
+                    computedDels = 0
+                }
+                let startLine = ca["startLine"]?.intValue
+                    ?? actionSpec?["replaceFileContent"]?.objectValue?["startLine"]?.intValue
+                    ?? actionSpec?["editFile"]?.objectValue?["startLine"]?.intValue
+                let endLine = ca["endLine"]?.intValue
+                    ?? actionSpec?["replaceFileContent"]?.objectValue?["endLine"]?.intValue
+                    ?? actionSpec?["editFile"]?.objectValue?["endLine"]?.intValue
+
                 codeActionPayload = CodeActionPayload(
                     targetFileUri: uri,
                     description: nonEmptyString(ca["description"]?.stringValue)
                         ?? nonEmptyString(ca["instruction"]?.stringValue)
                         ?? "Updated file",
-                    additions: ca["additions"]?.intValue ?? 0,
-                    deletions: ca["deletions"]?.intValue ?? 0,
+                    additions: computedAdds,
+                    deletions: computedDels,
                     isArtifactFile: isArtifact,
+                    startLine: startLine,
+                    endLine: endLine,
+                    diffPreviewLines: diffPreviewLines,
                     fileContent: capturedContent
                 )
                 if stepType == .unspecified { stepType = .codeAction }
@@ -1596,5 +1613,131 @@ extension AntigravityRPCClient {
             hasMainTrajectoryUpdate: hasMainTrajectoryUpdate,
             runStatus: runStatus
         )
+    }
+
+    private static func extractCodeActionDiffLines(
+        ca: [String: JSONValue],
+        actionSpec: [String: JSONValue]?
+    ) -> [String] {
+        let maxLines = 1200
+        let maxBytes = 262_144
+        var result: [String] = []
+        var totalBytes = 0
+
+        @discardableResult
+        func appendLine(_ line: String) -> Bool {
+            guard result.count < maxLines else { return false }
+            let lineBytes = line.utf8.count + 1
+            guard totalBytes + lineBytes <= maxBytes else { return false }
+            result.append(line)
+            totalBytes += lineBytes
+            return true
+        }
+
+        // 1. Structured unified diff line arrays (`actionResult.edit.diff.unifiedDiff.lines`, etc.)
+        let lineArrays: [[JSONValue]] = [
+            ca["actionResult"]?.objectValue?["edit"]?.objectValue?["diff"]?.objectValue?["unifiedDiff"]?.objectValue?["lines"]?.arrayValue,
+            ca["diff"]?.objectValue?["unifiedDiff"]?.objectValue?["lines"]?.arrayValue,
+            ca["unifiedDiff"]?.objectValue?["lines"]?.arrayValue,
+            ca["diffPreviewLines"]?.arrayValue
+        ].compactMap { $0 }
+
+        for arr in lineArrays where !arr.isEmpty {
+            for item in arr {
+                let formatted: String?
+                if let lineObj = item.objectValue {
+                    let lineText = lineObj["text"]?.stringValue ?? ""
+                    let kind = (lineObj["type"]?.stringValue ?? "").uppercased()
+                    if kind.contains("DELETE") || kind.contains("REMOVE") {
+                        formatted = "-\(lineText)"
+                    } else if kind.contains("INSERT") || kind.contains("ADD") {
+                        formatted = "+\(lineText)"
+                    } else if kind.contains("HUNK") || kind.contains("HEADER") {
+                        formatted = lineText
+                    } else {
+                        formatted = " \(lineText)"
+                    }
+                } else if let rawLine = item.stringValue {
+                    formatted = rawLine
+                } else {
+                    formatted = nil
+                }
+                if let formatted, !appendLine(formatted) {
+                    break
+                }
+            }
+            if !result.isEmpty { return result }
+        }
+
+        // 2. Raw unified diff text strings (`unifiedDiff`, `patch`, `diff`)
+        let rawPatches: [String] = [
+            ca["actionResult"]?.objectValue?["edit"]?.objectValue?["diff"]?.objectValue?["unifiedDiff"]?.stringValue,
+            ca["unifiedDiff"]?.stringValue,
+            ca["patch"]?.stringValue,
+            ca["diff"]?.stringValue
+        ].compactMap { value in
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return value
+        }
+        for rawPatch in rawPatches {
+            for line in rawPatch.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+                if !appendLine(line) { break }
+            }
+            if !result.isEmpty { return result }
+        }
+
+        // 3. `replacementChunks` or direct `targetContent` -> `replacementContent`
+        let chunks = ca["replacementChunks"]?.arrayValue
+            ?? ca["ReplacementChunks"]?.arrayValue
+            ?? actionSpec?["replaceFileContent"]?.objectValue?["replacementChunks"]?.arrayValue
+            ?? actionSpec?["editFile"]?.objectValue?["replacementChunks"]?.arrayValue
+        if let chunks, !chunks.isEmpty {
+            for chunkVal in chunks {
+                guard let chunk = chunkVal.objectValue else { continue }
+                if let startLine = chunk["startLine"]?.intValue ?? chunk["StartLine"]?.intValue, startLine > 0 {
+                    if !appendLine("@@ -\(startLine) +\(startLine) @@") { break }
+                }
+                if let target = chunk["targetContent"]?.stringValue ?? chunk["TargetContent"]?.stringValue, !target.isEmpty {
+                    for line in target.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+                        if !appendLine("-\(line)") { break }
+                    }
+                }
+                if let replacement = chunk["replacementContent"]?.stringValue ?? chunk["ReplacementContent"]?.stringValue, !replacement.isEmpty {
+                    for line in replacement.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+                        if !appendLine("+\(line)") { break }
+                    }
+                }
+            }
+            if !result.isEmpty { return result }
+        }
+
+        let directTarget = ca["targetContent"]?.stringValue
+            ?? ca["TargetContent"]?.stringValue
+            ?? actionSpec?["replaceFileContent"]?.objectValue?["targetContent"]?.stringValue
+        let directReplacement = ca["replacementContent"]?.stringValue
+            ?? ca["ReplacementContent"]?.stringValue
+            ?? actionSpec?["replaceFileContent"]?.objectValue?["replacementContent"]?.stringValue
+        if (directTarget?.isEmpty == false) || (directReplacement?.isEmpty == false) {
+            if let startLine = ca["startLine"]?.intValue
+                ?? ca["StartLine"]?.intValue
+                ?? actionSpec?["replaceFileContent"]?.objectValue?["startLine"]?.intValue,
+               startLine > 0 {
+                appendLine("@@ -\(startLine) +\(startLine) @@")
+            }
+            if let directTarget, !directTarget.isEmpty {
+                for line in directTarget.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+                    if !appendLine("-\(line)") { break }
+                }
+            }
+            if let directReplacement, !directReplacement.isEmpty {
+                for line in directReplacement.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+                    if !appendLine("+\(line)") { break }
+                }
+            }
+        }
+
+        return result
     }
 }

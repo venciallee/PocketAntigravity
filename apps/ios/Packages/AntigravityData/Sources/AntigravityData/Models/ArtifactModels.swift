@@ -344,6 +344,243 @@ public struct FilePatchDiff: Codable, Sendable, Equatable, Identifiable {
         self.compareScope = compareScope
         self.lines = lines
     }
+
+    public static func parseUnifiedDiffText(_ unifiedDiff: String) -> [DiffLine] {
+        guard !unifiedDiff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let normalized = unifiedDiff.replacingOccurrences(of: "\r\n", with: "\n")
+        return parseUnifiedDiffLines(normalized.components(separatedBy: "\n"))
+    }
+
+    public static func parseUnifiedDiffLines(_ rawLines: [String], startLineHint: Int? = nil) -> [DiffLine] {
+        guard !rawLines.isEmpty else { return [] }
+        var result: [DiffLine] = []
+        result.reserveCapacity(rawLines.count)
+        var oldNum = max(1, startLineHint ?? 1)
+        var newNum = max(1, startLineHint ?? 1)
+        for (idx, rawLine) in rawLines.enumerated() {
+            if rawLine.hasPrefix("@@") {
+                if let (o, n) = parseHunkStartLines(rawLine) {
+                    oldNum = o
+                    newNum = n
+                }
+                result.append(DiffLine(id: idx, kind: .hunkHeader, text: rawLine))
+            } else if rawLine.hasPrefix("---") || rawLine.hasPrefix("+++") {
+                continue
+            } else if rawLine.hasPrefix("+") {
+                result.append(
+                    DiffLine(
+                        id: idx,
+                        kind: .addition,
+                        oldLineNumber: nil,
+                        newLineNumber: newNum,
+                        text: String(rawLine.dropFirst())
+                    )
+                )
+                newNum += 1
+            } else if rawLine.hasPrefix("-") {
+                result.append(
+                    DiffLine(
+                        id: idx,
+                        kind: .deletion,
+                        oldLineNumber: oldNum,
+                        newLineNumber: nil,
+                        text: String(rawLine.dropFirst())
+                    )
+                )
+                oldNum += 1
+            } else {
+                let content = rawLine.hasPrefix(" ") ? String(rawLine.dropFirst()) : rawLine
+                result.append(
+                    DiffLine(
+                        id: idx,
+                        kind: .context,
+                        oldLineNumber: oldNum,
+                        newLineNumber: newNum,
+                        text: content
+                    )
+                )
+                oldNum += 1
+                newNum += 1
+            }
+        }
+        return result
+    }
+
+    public static func cleanDisplayFilePath(_ rawUri: String) -> String {
+        var cleaned = rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("file://") {
+            cleaned = String(cleaned.dropFirst("file://".count))
+        }
+        if let decoded = cleaned.removingPercentEncoding {
+            cleaned = decoded
+        }
+        while cleaned.count > 1 && cleaned.hasSuffix("/") {
+            cleaned.removeLast()
+        }
+        guard !cleaned.isEmpty else { return rawUri.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if cleaned.hasPrefix("/") {
+            let segments = cleaned.split(separator: "/").map(String.init)
+            if segments.count >= 4 && (segments[0] == "Users" || segments[0] == "home") {
+                let markers: Set<String> = ["workspace", "code", "repos", "projects", "src"]
+                if let repoIdx = segments.firstIndex(where: { markers.contains($0) }),
+                   repoIdx >= 1,
+                   repoIdx + 2 < segments.count {
+                    return segments[(repoIdx + 2)...].joined(separator: "/")
+                }
+                return segments.suffix(3).joined(separator: "/")
+            }
+        }
+        return cleaned
+    }
+
+    public static func matchesFilePath(_ candidate: String, _ target: String) -> Bool {
+        let normA = normalizeComparisonPath(candidate)
+        let normB = normalizeComparisonPath(target)
+        guard !normA.isEmpty, !normB.isEmpty else { return false }
+        if normA == normB { return true }
+        if normA.hasSuffix("/\(normB)") || normB.hasSuffix("/\(normA)") { return true }
+        let baseA = (normA as NSString).lastPathComponent
+        let baseB = (normB as NSString).lastPathComponent
+        return !baseA.isEmpty && baseA == baseB && (!normA.contains("/") || !normB.contains("/"))
+    }
+
+    public static func synthesizeFromSteps(_ steps: [CascadeStep]) -> [FilePatchDiff] {
+        struct Acc {
+            let displayPath: String
+            var turnNumber: Int
+            var additions: Int
+            var deletions: Int
+            var hunkHeader: String
+            var statusLetter: GitFileStatusLetter
+            var lines: [DiffLine]
+        }
+
+        var orderedKeys: [String] = []
+        var byKey: [String: Acc] = [:]
+        var currentTurn = 0
+
+        for step in steps {
+            if step.type == .userInput {
+                currentTurn += 1
+                continue
+            }
+            guard let ca = step.codeAction, !ca.isArtifactFile else { continue }
+
+            let turn = max(1, currentTurn)
+            let displayPath = cleanDisplayFilePath(ca.targetFileUri)
+            let key = normalizeComparisonPath(displayPath)
+
+            let parsedLines: [DiffLine]
+            if !ca.diffPreviewLines.isEmpty {
+                parsedLines = parseUnifiedDiffLines(ca.diffPreviewLines, startLineHint: ca.startLine)
+            } else if let content = ca.fileContent, !content.isEmpty {
+                let rawContentLines = content
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .components(separatedBy: "\n")
+                    .prefix(800)
+                parsedLines = rawContentLines.enumerated().map { idx, lineText in
+                    DiffLine(
+                        id: idx,
+                        kind: .addition,
+                        oldLineNumber: nil,
+                        newLineNumber: idx + 1,
+                        text: lineText
+                    )
+                }
+            } else {
+                parsedLines = []
+            }
+
+            let inferredAdds = ca.additions > 0
+                ? ca.additions
+                : parsedLines.filter { $0.kind == .addition }.count
+            let inferredDels = ca.deletions > 0
+                ? ca.deletions
+                : parsedLines.filter { $0.kind == .deletion }.count
+            let firstHunk = parsedLines.first(where: { $0.kind == .hunkHeader })?.text ?? ""
+            let isNewFile = inferredDels == 0 && (
+                ca.description.localizedCaseInsensitiveContains("creat")
+                    || ((ca.fileContent?.isEmpty == false) && ca.diffPreviewLines.isEmpty)
+            )
+
+            if var existing = byKey[key] {
+                existing.turnNumber = turn
+                existing.additions += inferredAdds
+                existing.deletions += inferredDels
+                if existing.hunkHeader.isEmpty && !firstHunk.isEmpty {
+                    existing.hunkHeader = firstHunk
+                }
+                if !parsedLines.isEmpty {
+                    let baseId = existing.lines.count
+                    for (idx, line) in parsedLines.enumerated() {
+                        var copy = line
+                        copy.id = baseId + idx
+                        existing.lines.append(copy)
+                    }
+                }
+                byKey[key] = existing
+            } else {
+                orderedKeys.append(key)
+                byKey[key] = Acc(
+                    displayPath: displayPath,
+                    turnNumber: turn,
+                    additions: inferredAdds,
+                    deletions: inferredDels,
+                    hunkHeader: firstHunk,
+                    statusLetter: isNewFile ? .added : .modified,
+                    lines: parsedLines
+                )
+            }
+        }
+
+        return orderedKeys.compactMap { key -> FilePatchDiff? in
+            guard let acc = byKey[key] else { return nil }
+            return FilePatchDiff(
+                turnNumber: acc.turnNumber,
+                filePath: acc.displayPath,
+                additions: acc.additions,
+                deletions: acc.deletions,
+                hunkHeader: acc.hunkHeader,
+                isReviewed: false,
+                statusLetter: acc.statusLetter,
+                isStaged: false,
+                compareScope: .agentEdits,
+                lines: acc.lines
+            )
+        }
+    }
+
+    private static func normalizeComparisonPath(_ raw: String) -> String {
+        var norm = cleanDisplayFilePath(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        while norm.hasPrefix("/") {
+            norm.removeFirst()
+        }
+        return norm.lowercased()
+    }
+
+    private static func parseHunkStartLines(_ header: String) -> (Int, Int)? {
+        guard let minusIdx = header.firstIndex(of: "-") else { return nil }
+        let afterMinus = header.index(after: minusIdx)
+        guard let oldStart = readLeadingInt(header, from: afterMinus) else { return nil }
+        guard let plusIdx = header[afterMinus...].firstIndex(of: "+") else {
+            return (max(1, oldStart), max(1, oldStart))
+        }
+        let afterPlus = header.index(after: plusIdx)
+        let newStart = readLeadingInt(header, from: afterPlus) ?? oldStart
+        return (max(1, oldStart), max(1, newStart))
+    }
+
+    private static func readLeadingInt(_ s: String, from start: String.Index) -> Int? {
+        var idx = start
+        var value = 0
+        var found = false
+        while idx < s.endIndex, let ascii = s[idx].asciiValue, ascii >= 48, ascii <= 57 {
+            value = value * 10 + Int(ascii - 48)
+            found = true
+            idx = s.index(after: idx)
+        }
+        return found ? value : nil
+    }
 }
 
 /// Inline review annotation attached to a specific line in `TurnDiffReviewViewController` (`UE12`).

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
@@ -174,6 +175,7 @@ fun CascadeChatScreen(
     onBack: () -> Unit,
     onOpenDiffReview: () -> Unit,
     onOpenPlanReview: () -> Unit,
+    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenAddContext: () -> Unit,
     onOpenModelAndMode: () -> Unit,
     onOpenPermissionsPreset: () -> Unit = {},
@@ -1653,6 +1655,8 @@ fun CascadeChatScreen(
                                     item = item,
                                     expanded = item.id in chatState.expandedEvidenceGroupIds,
                                     onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(item.id) },
+                                    onOpenFileDiff = onOpenFileDiff,
+                                    onOpenPlanReview = onOpenPlanReview,
                                 )
                             }
 
@@ -1663,6 +1667,7 @@ fun CascadeChatScreen(
                                     isThinkingExpanded = step.id in chatState.expandedThinkingStepIds,
                                     onToggleThinking = { coordinator.chatStore.toggleThinkingExpanded(step.id) },
                                     onOpenPlanReview = onOpenPlanReview,
+                                    onOpenFileDiff = onOpenFileDiff,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
                                     onApproveCommand = {
                                         onBiometricPrompt("Approve command execution") {
@@ -1844,6 +1849,7 @@ private fun CascadeStepItemView(
     isThinkingExpanded: Boolean,
     onToggleThinking: () -> Unit,
     onOpenPlanReview: () -> Unit,
+    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenSwarmBoard: () -> Unit,
     onApproveCommand: () -> Unit,
     onDenyCommand: () -> Unit,
@@ -1929,6 +1935,93 @@ private fun CascadeStepItemView(
         // 5b. Browser Subagent / URL Fetch Compact Activity Card
         step.type == CortexStepType.BROWSER_SUBAGENT || step.type == CortexStepType.READ_URL_CONTENT -> {
             BrowserActivityStepCard(step = step)
+        }
+
+        // 5c. Standalone Code Action File Card -> lightweight single-file diff sheet
+        step.type == CortexStepType.CODE_ACTION && step.codeAction != null -> {
+            val ca = requireNotNull(step.codeAction)
+            val colors = LocalAntigravityColors.current
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val lower = ca.targetFileUri.lowercase()
+                        if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
+                            onOpenPlanReview()
+                        } else {
+                            onOpenFileDiff(ca.targetFileUri, step.stepIndex)
+                        }
+                    }
+                    .testTag("step-code-action-${step.stepIndex}"),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
+                        contentDescription = null,
+                        tint = colors.accentPeriwinkle,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = ca.fileName,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.inkReading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (ca.description.isNotBlank()) {
+                            Text(
+                                text = ca.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (ca.additions > 0 || ca.deletions > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (ca.additions > 0) {
+                                Text(
+                                    text = "+${ca.additions}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = colors.statusDone,
+                                )
+                            }
+                            if (ca.deletions > 0) {
+                                Text(
+                                    text = "-${ca.deletions}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = colors.statusError,
+                                )
+                            }
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
 
         // 6. Planner Response (Collapsible Thinking + Markdown Prose + Plan Artifact Card + Live PR Pills)
@@ -2204,6 +2297,8 @@ private fun EvidenceGroupCompactRow(
     item: CascadeDisplayItem.EvidenceGroup,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
+    onOpenPlanReview: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
     val isRunning = item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
@@ -2250,26 +2345,115 @@ private fun EvidenceGroupCompactRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item.steps.forEach { ev ->
-                        val label = ev.codeAction?.let {
-                            tr(
-                                "Edited ${it.fileName} (+${it.additions} -${it.deletions})",
-                                "已编辑 ${it.fileName} (+${it.additions} -${it.deletions})",
-                            )
-                        } ?: ev.viewFile?.let {
-                            tr(
-                                "Viewed ${it.fileName} (L${it.startLine}–${it.endLine})",
-                                "已查看 ${it.fileName} (L${it.startLine}–${it.endLine})",
-                            )
-                        } ?: ev.runCommand?.let { cmd ->
-                            ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
-                        } ?: ev.search?.let {
-                            "Search: " + it.query
-                        } ?: ev.type.name
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkSecondary,
-                        )
+                        val ca = ev.codeAction
+                        val vf = ev.viewFile
+                        when {
+                            ca != null -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            val lower = ca.targetFileUri.lowercase()
+                                            if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
+                                                onOpenPlanReview()
+                                            } else {
+                                                onOpenFileDiff(ca.targetFileUri, ev.stepIndex)
+                                            }
+                                        }
+                                        .padding(vertical = 3.dp, horizontal = 2.dp)
+                                        .testTag("evidence-code-action-${ev.stepIndex}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
+                                        contentDescription = null,
+                                        tint = colors.accentPeriwinkle,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = ca.fileName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkReading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (ca.additions > 0 || ca.deletions > 0) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            if (ca.additions > 0) {
+                                                Text(
+                                                    text = "+${ca.additions}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = colors.statusDone,
+                                                )
+                                            }
+                                            if (ca.deletions > 0) {
+                                                Text(
+                                                    text = "-${ca.deletions}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = colors.statusError,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+
+                            vf != null -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            onOpenFileDiff(vf.fileUri, ev.stepIndex)
+                                        }
+                                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Description,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = vf.fileName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkReading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "L${vf.startLine}–${vf.endLine}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkSecondary,
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                val label = ev.runCommand?.let { cmd ->
+                                    ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
+                                } ?: ev.search?.let {
+                                    "Search: " + it.query
+                                } ?: ev.type.name
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
                     }
                 }
             }
