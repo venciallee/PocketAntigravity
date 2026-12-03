@@ -779,7 +779,8 @@ internal struct MarkdownTableCardView: View {
                                     expandsToProposedWidth: true,
                                     maxLayoutWidth: colContentWidth
                                 )
-                                .frame(width: colContentWidth, minHeight: 18, alignment: frameAlignment(for: colIdx))
+                                .frame(width: colContentWidth, alignment: frameAlignment(for: colIdx))
+                                .frame(minHeight: 18, alignment: .top)
                                 .padding(.horizontal, Self.cellHorizontalPadding)
                                 .padding(.vertical, 9)
                             }
@@ -811,7 +812,8 @@ internal struct MarkdownTableCardView: View {
                                     expandsToProposedWidth: true,
                                     maxLayoutWidth: colContentWidth
                                 )
-                                .frame(width: colContentWidth, minHeight: 18, alignment: frameAlignment(for: colIdx))
+                                .frame(width: colContentWidth, alignment: frameAlignment(for: colIdx))
+                                .frame(minHeight: 18, alignment: .top)
                                 .padding(.horizontal, Self.cellHorizontalPadding)
                                 .padding(.vertical, 8)
                             }
