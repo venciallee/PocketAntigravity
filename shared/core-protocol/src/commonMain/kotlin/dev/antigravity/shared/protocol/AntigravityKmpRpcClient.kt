@@ -158,7 +158,7 @@ public class AntigravityKmpRpcClient(
     authUser: String? = null,
     resolvedInstanceUuid: String? = null,
     relayApiKey: String? = null,
-    tlsConfig: TlsEngineConfig = TlsEngineConfig(
+    private val tlsConfig: TlsEngineConfig = TlsEngineConfig(
         pinnedFingerprintSha256 = host.certificateFingerprintSha256
             .takeIf { it.isNotBlank() && it != "TOFU-LOCAL-TLS" && !it.startsWith("SHA256:9F:86:D0") },
         allowLocalSelfSignedTofu = host.channel == RemoteConnectionChannel.DIRECT_HOST,
@@ -182,6 +182,15 @@ public class AntigravityKmpRpcClient(
         )
 
         private val localDesktopOnlyMethods = setOf("OpenWorkspaceInFinder", "ReadArtifactFile")
+        internal val NON_CRITICAL_METADATA_RPC_METHODS: Set<String> = setOf(
+            "GetUserStatus",
+            "GetCascadeModelConfigs",
+            "GetCascadeModelConfigData",
+            "GetAvailableModels",
+            "GetAllCustomAgentConfigs",
+            "GetCommandModelConfigs",
+            "GetUnleashData",
+        )
 
         public fun extractUnknownProtoFieldName(message: String): String? =
             ProtocolCompatibilityEngine.extractUnknownProtoFieldName(message)
@@ -601,18 +610,96 @@ public class AntigravityKmpRpcClient(
     }
 
     private val hasCustomHttpClientOverride: Boolean = httpClientOverride != null
-    private val httpClient: HttpClient = httpClientOverride ?: createPlatformHttpClient(
-        endpointHost = endpointHost,
-        config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
-    )
-    private val streamingHttpClient: HttpClient = httpClientOverride ?: createPlatformHttpClient(
-        endpointHost = endpointHost,
-        config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 120_000L)),
-    )
+    private var managedHttpClient: ManagedPlatformHttpClient? = if (httpClientOverride == null) {
+        createManagedPlatformHttpClient(
+            endpointHost = endpointHost,
+            config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
+        )
+    } else {
+        null
+    }
+    private var managedStreamingHttpClient: ManagedPlatformHttpClient? = if (httpClientOverride == null) {
+        createManagedPlatformHttpClient(
+            endpointHost = endpointHost,
+            config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 120_000L)),
+        )
+    } else {
+        null
+    }
+    @kotlin.concurrent.Volatile
+    private var httpClient: HttpClient = httpClientOverride ?: managedHttpClient!!.client
+    @kotlin.concurrent.Volatile
+    private var streamingHttpClient: HttpClient = httpClientOverride ?: managedStreamingHttpClient!!.client
     // Reuse the handshake-warmed HTTP/2 + TLS 1.3 connection pool for foreground
     // StreamAgentStateUpdates instead of paying a cold handshake on first tap, while permanent
     // background JetboxSubscribeToSummaries streams stay isolated on streamingHttpClient.
-    private val interactiveStreamHttpClient: HttpClient = httpClient
+    @kotlin.concurrent.Volatile
+    private var interactiveStreamHttpClient: HttpClient = httpClient
+    private val retiredHttpClients = mutableListOf<HttpClient>()
+    private var lastTransportPoolResetAtMs: Long = 0L
+    @kotlin.concurrent.Volatile
+    public var transportPoolResetCount: Int = 0
+        private set
+
+    /**
+     * Evicts idle / half-open HTTP/2 keep-alive connections after mobile background suspension,
+     * explicit `Reconnect Now`, or core RPC transport timeouts so follow-up probes do not stall
+     * on a zombie TCP socket until `-1001`.
+     */
+    @Throws(Throwable::class)
+    public suspend fun resetTransportConnectionPool(
+        reason: String = "reconnect",
+        force: Boolean = false,
+    ) {
+        val nowMs = currentTimeMillis()
+        val clientsToClose = mutableListOf<HttpClient>()
+        var didReset = false
+        stateMutex.withLock {
+            if (!force && nowMs - lastTransportPoolResetAtMs < 3_000L) {
+                return
+            }
+            lastTransportPoolResetAtMs = nowMs
+            transportPoolResetCount += 1
+            didReset = true
+            if (!ownsHttpClients) {
+                return@withLock
+            }
+            val unary = managedHttpClient
+            val stream = managedStreamingHttpClient
+            if (unary?.canEvictInPlace == true && stream?.canEvictInPlace == true) {
+                unary.evictIdleConnections()
+                stream.evictIdleConnections()
+            } else {
+                // Close any previously retired Darwin sessions (now drained past the debounce window)
+                // before retiring the current sessions and constructing fresh TLS 1.3 + HTTP/2 pools.
+                clientsToClose.addAll(retiredHttpClients)
+                retiredHttpClients.clear()
+                retiredHttpClients.add(httpClient)
+                if (streamingHttpClient !== httpClient) {
+                    retiredHttpClients.add(streamingHttpClient)
+                }
+                val nextUnary = createManagedPlatformHttpClient(
+                    endpointHost = endpointHost,
+                    config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 30_000L)),
+                )
+                val nextStream = createManagedPlatformHttpClient(
+                    endpointHost = endpointHost,
+                    config = tlsConfig.copy(requestTimeoutMs = max(tlsConfig.requestTimeoutMs, 120_000L)),
+                )
+                managedHttpClient = nextUnary
+                managedStreamingHttpClient = nextStream
+                httpClient = nextUnary.client
+                streamingHttpClient = nextStream.client
+                interactiveStreamHttpClient = nextUnary.client
+            }
+        }
+        for (stale in clientsToClose) {
+            runCatching { stale.close() }
+        }
+        if (didReset) {
+            logProtocolDiagnostic("Transport pool reset reason=$reason owns=$ownsHttpClients count=$transportPoolResetCount")
+        }
+    }
 
     public val channel: RemoteConnectionChannel
         get() = host.channel
@@ -2636,17 +2723,24 @@ public class AntigravityKmpRpcClient(
             val isInstanceUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
             val isTransportTimeout = isTransportTimeoutError(e)
             val isHeavyInteractiveWrite = method == "SendUserCascadeMessage" || method == "StartCascade"
+            val isNonCriticalMetadataRpc = method in NON_CRITICAL_METADATA_RPC_METHODS
             if (isInstanceUnregistered) {
                 markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered = true)
-            } else if (isTransportTimeout && !ignoreCachedOfflineStatus && !isHeavyInteractiveWrite) {
+            } else if (isTransportTimeout && !ignoreCachedOfflineStatus && !isHeavyInteractiveWrite && !isNonCriticalMetadataRpc) {
                 markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered = false)
-            } else if (isTransportTimeout ||
-                e !is AntigravityRpcError ||
-                (e is AntigravityRpcError.HttpError && e.statusCode in setOf(502, 503, 504))
+            } else if (!isNonCriticalMetadataRpc && (
+                isTransportTimeout ||
+                    e !is AntigravityRpcError ||
+                    (e is AntigravityRpcError.HttpError && e.statusCode in setOf(502, 503, 504))
+                )
             ) {
                 invalidateRelayInstanceVerification(initialTargetUuid)
             }
+            if (isTransportTimeout && !isNonCriticalMetadataRpc) {
+                resetTransportConnectionPool(reason = "proxy_timeout_$method", force = false)
+            }
             if (ignoreCachedOfflineStatus) throw e
+            if (isNonCriticalMetadataRpc && isTransportTimeout) throw e
             val isShortBoundedProbe = perCallTimeoutMs != null && perCallTimeoutMs <= 10_000L
             if (isShortBoundedProbe && !isInstanceUnregistered) throw e
             val isHttp404 = e is AntigravityRpcError.HttpError && e.statusCode == 404
@@ -9507,7 +9601,7 @@ public class AntigravityKmpRpcClient(
                 body = metaReq,
                 instanceUuidOverride = instanceUuidOverride,
                 respectNegativeCache = false,
-                perCallTimeoutMs = 5_000L,
+                perCallTimeoutMs = 10_000L,
             )
         } catch (e: CancellationException) {
             throw e
@@ -11784,11 +11878,15 @@ public class AntigravityKmpRpcClient(
 
     public fun close() {
         if (ownsHttpClients) {
-            httpClient.close()
-            streamingHttpClient.close()
+            runCatching { httpClient.close() }
+            runCatching { streamingHttpClient.close() }
             if (interactiveStreamHttpClient !== httpClient) {
-                interactiveStreamHttpClient.close()
+                runCatching { interactiveStreamHttpClient.close() }
             }
+            for (retired in retiredHttpClients) {
+                runCatching { retired.close() }
+            }
+            retiredHttpClients.clear()
         }
     }
 
