@@ -728,6 +728,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Tapping a conversation row in Sidebar Drawer MUST navigate to CascadeChatViewController"
         )
         XCTAssertTrue(navTitle.label.contains("Sample Tag Code Review"))
+        let localEnvBadge = app.descendants(matching: .any)["chat-env-badge"].firstMatch
+        XCTAssertTrue(
+            localEnvBadge.waitForExistence(timeout: 5),
+            "CascadeChatViewController must render leading non-truncatable environment icon badge (chat-env-badge)"
+        )
+        XCTAssertEqual(
+            localEnvBadge.value as? String,
+            "local",
+            "Local conversation header badge must advertise 'local' environment semantics"
+        )
+        XCTAssertGreaterThanOrEqual(localEnvBadge.frame.width, 20.0)
+        XCTAssertLessThanOrEqual(localEnvBadge.frame.width, 36.0)
         XCTAssertTrue(
             app.buttons["btn-back-sessions"].waitForExistence(timeout: 5),
             "CascadeChatViewController must render top-left back button (btn-back-sessions)"
@@ -1009,6 +1021,36 @@ final class AntigravityInteractiveUITests: XCTestCase {
             52.0,
             "Multi-line description table row 2 must expand vertically to fit wrapped lines (got \(row2Frame))"
         )
+
+        // 2g. Switch to a Cloud VM conversation -> verify leading chat-env-badge switches to icon-only 'cloud' semantics
+        backToSessionsBtn.tap()
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 6),
+            "Returning from chat before Cloud badge check must show Agents Home with btn-sidebar"
+        )
+        sidebarButton.tap()
+        let cloudRowAfterBack = app.buttons["drawer-conv-cid-arch-research"]
+        XCTAssertTrue(
+            cloudRowAfterBack.waitForExistence(timeout: 6),
+            "Cloud VM conversation row must appear in Sidebar Drawer"
+        )
+        cloudRowAfterBack.tap()
+        XCTAssertTrue(
+            navTitle.waitForExistence(timeout: 6),
+            "Tapping Cloud conversation row must push CascadeChatViewController"
+        )
+        let cloudEnvBadge = app.descendants(matching: .any)["chat-env-badge"].firstMatch
+        XCTAssertTrue(
+            cloudEnvBadge.waitForExistence(timeout: 5),
+            "Cloud conversation header must render leading non-truncatable environment icon badge (chat-env-badge)"
+        )
+        XCTAssertEqual(
+            cloudEnvBadge.value as? String,
+            "cloud",
+            "Cloud conversation header badge must advertise 'cloud' environment semantics"
+        )
+        XCTAssertGreaterThanOrEqual(cloudEnvBadge.frame.width, 20.0)
+        XCTAssertLessThanOrEqual(cloudEnvBadge.frame.width, 36.0)
     }
 
     /// Domain: Sidebar Drawer Swipe Open/Close (`UE01B`) + Direct Project Collapse/Expand + Conversation Navigation & Left-Edge Swipe-Back.

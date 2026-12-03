@@ -1354,7 +1354,18 @@ public object JsonStepAndSummaryDecoder {
             ?: ""
 
         val detail = when {
-            fullErr != null && fullErr != primary -> fullErr
+            fullErr != null && fullErr != primary -> {
+                if (shortErr != null &&
+                    shortErr != primary &&
+                    userMsg != null &&
+                    shortErr.contains(' ') &&
+                    !fullErr.contains(shortErr, ignoreCase = true)
+                ) {
+                    "$shortErr\n\n$fullErr"
+                } else {
+                    fullErr
+                }
+            }
             shortErr != null && shortErr != primary && userMsg != null -> shortErr
             else -> null
         }

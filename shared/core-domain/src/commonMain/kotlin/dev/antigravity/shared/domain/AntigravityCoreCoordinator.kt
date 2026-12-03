@@ -15,6 +15,7 @@ import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
+import dev.antigravity.shared.model.CustomizationsCatalog
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.LiveModelCatalogResult
@@ -27,6 +28,8 @@ import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.QueuedMessageItem
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.SkillSummary
+import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
@@ -241,8 +244,50 @@ public class AntigravityCoreCoordinator(
     public fun hasActiveBackendClient(): Boolean =
         connectionStore.hasActiveBackendClient()
 
+    @Throws(Throwable::class)
+    public suspend fun resetTransportConnectionPool(
+        reason: String = "reconnect",
+        force: Boolean = false,
+    ) {
+        connectionStore.activeClient()?.resetTransportConnectionPool(reason = reason, force = force)
+    }
+
     public val chatState: StateFlow<CascadeChatState>
         get() = chatStore.state
+
+    /**
+     * Custom workspace/global/plugin skills eligible for the `/` slash command picker.
+     * Suppresses offline ESDD fixture skills on live paired hosts until real host customizations hydrate.
+     */
+    public fun effectiveCustomSkillsForSlashMenu(): List<SkillSummary> {
+        val conn = connectionStore.state.value
+        val settings = settingsStore.state.value
+        val isLive = !isVerificationMode && (conn.hasPairedBackend || conn.isConnected)
+        if (isLive && !settings.hasLiveCustomizationsCatalog) {
+            return emptyList()
+        }
+        return settings.customizations.skills
+    }
+
+    public fun filteredSlashCommands(
+        draft: String,
+        isRemoteAgent: Boolean,
+        isNewConversation: Boolean = false,
+    ): List<SlashCommandItem> = SlashCommandItem.filterForDraft(
+        draft = draft,
+        isRemoteAgent = isRemoteAgent,
+        customSkills = effectiveCustomSkillsForSlashMenu(),
+        isNewConversation = isNewConversation,
+    )
+
+    @Throws(Throwable::class)
+    public suspend fun refreshCustomizations(): CustomizationsCatalog {
+        val client = connectionStore.activeClient() ?: return settingsStore.state.value.customizations
+        if (client.capabilityProfile().isMethodKnownUnsupported("GetCustomizationsCatalog")) {
+            return settingsStore.state.value.customizations
+        }
+        return settingsStore.refreshCustomizations(client)
+    }
 
     public fun dismissCapabilityError() {
         _capabilityErrorBanner.value = null
@@ -676,6 +721,7 @@ public class AntigravityCoreCoordinator(
             }
         }
 
+        connectionStore.activeClient()?.resetTransportConnectionPool(reason = "reconnectNow", force = true)
         val allowCrossHost = conn.selectedHostScope !is AgentsHostFilterScope.LocalHost
         val probe = try {
             probeHostReachability(
@@ -868,7 +914,12 @@ public class AntigravityCoreCoordinator(
         reconcileSelectedProjectForScope(effectiveScope)
         conversationSyncStore.resetSettledEmptyTitles()
         scheduleConversationPreload()
-        if (!isVerificationMode && connectionStore.state.value.userDisplayName == null) {
+        val connAfterSync = connectionStore.state.value
+        val canQueryLocalMetadataAfterSync =
+            connAfterSync.activeHost?.channel != RemoteConnectionChannel.CLOUD_RELAY ||
+                connAfterSync.isConnected ||
+                connAfterSync.hasAnyOnlineLocalHost
+        if (!isVerificationMode && connAfterSync.userDisplayName == null && canQueryLocalMetadataAfterSync) {
             scope.launch {
                 try {
                     refreshUserProfile()
@@ -3865,6 +3916,10 @@ public class AntigravityCoreCoordinator(
         val client = connectionStore.activeClient()
         val host = conn.activeHost
 
+        if (client != null && conn.hasPairedBackend && conn.isDeviceNetworkReachable) {
+            client.resetTransportConnectionPool(reason = "foreground", force = false)
+        }
+
         if (!enableForegroundHeartbeatLoop) {
             if (client != null && host != null && conn.isConnected) {
                 startManagedSummaryStream(client, host)
@@ -4051,6 +4106,7 @@ public class AntigravityCoreCoordinator(
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
         chatStore.clear()
+        settingsStore.resetLiveCustomizationsCatalog()
         connectionStore.disconnectAndClearCredentials()
     }
 
@@ -4087,7 +4143,15 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun refreshModelCatalog(forceRefresh: Boolean = false): LiveModelCatalogResult? {
-        if (isVerificationMode && !connectionStore.state.value.hasPairedBackend) {
+        val conn = connectionStore.state.value
+        if (isVerificationMode && !conn.hasPairedBackend) {
+            return null
+        }
+        if (!forceRefresh &&
+            conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            !conn.isConnected &&
+            !conn.hasAnyOnlineLocalHost
+        ) {
             return null
         }
         val client = connectionStore.activeClient() ?: return null
@@ -4096,10 +4160,17 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun refreshUserProfile(): String? {
-        if (isVerificationMode && !connectionStore.state.value.hasPairedBackend) {
-            return connectionStore.state.value.userDisplayName
+        val conn = connectionStore.state.value
+        if (isVerificationMode && !conn.hasPairedBackend) {
+            return conn.userDisplayName
         }
-        val client = connectionStore.activeClient() ?: return connectionStore.state.value.userDisplayName
+        if (conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+            !conn.isConnected &&
+            !conn.hasAnyOnlineLocalHost
+        ) {
+            return conn.userDisplayName
+        }
+        val client = connectionStore.activeClient() ?: return conn.userDisplayName
         val profile = client.fetchUserProfile()
         if (profile?.displayName != null) {
             connectionStore.setUserDisplayName(profile.displayName, persist = !isVerificationMode)
@@ -4620,39 +4691,58 @@ public class AntigravityCoreCoordinator(
             } else if (handshake.isSelectedHostOnline) {
                 scheduleConversationPreload()
             }
-            scope.launch {
-                try {
-                    refreshModelCatalog()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Best-effort live model catalog hydration; sheet refreshes again on open.
-                }
-            }
-            scope.launch {
-                try {
-                    refreshUserProfile()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Best-effort signed-in user profile hydration; greeting falls back cleanly without blocking handshake.
-                }
-            }
-            scope.launch {
-                try {
-                    val liveConn = connectionStore.state.value
-                    if (liveConn.isConnected || liveConn.isCloudOnline) {
-                        val settings = settingsStore.state.value
-                        replayPendingOutbox(
-                            modelId = settings.selectedModelId,
-                            effort = settings.selectedEffort,
-                            mode = settings.selectedMode,
-                        )
+            val hasLocalHostForMetadata =
+                host.channel != RemoteConnectionChannel.CLOUD_RELAY ||
+                    handshake.isSelectedHostOnline ||
+                    connectionStore.state.value.hasAnyOnlineLocalHost
+            if (hasLocalHostForMetadata) {
+                scope.launch {
+                    try {
+                        refreshModelCatalog()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort live model catalog hydration; sheet refreshes again on open.
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Best-effort outbox replay after reconnect; never crash process.
+                }
+                scope.launch {
+                    try {
+                        refreshUserProfile()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort signed-in user profile hydration; greeting falls back cleanly without blocking handshake.
+                    }
+                }
+                if (host.channel != RemoteConnectionChannel.CLOUD_RELAY) {
+                    scope.launch {
+                        try {
+                            refreshCustomizations()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort live skills/customizations hydration on direct hosts.
+                        }
+                    }
+                }
+            }
+            if (projectionStorage.loadPendingOutbox().isNotEmpty()) {
+                scope.launch {
+                    try {
+                        val liveConn = connectionStore.state.value
+                        if (liveConn.isConnected || liveConn.isCloudOnline) {
+                            val settings = settingsStore.state.value
+                            replayPendingOutbox(
+                                modelId = settings.selectedModelId,
+                                effort = settings.selectedEffort,
+                                mode = settings.selectedMode,
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort outbox replay after reconnect; never crash process.
+                    }
                 }
             }
         }

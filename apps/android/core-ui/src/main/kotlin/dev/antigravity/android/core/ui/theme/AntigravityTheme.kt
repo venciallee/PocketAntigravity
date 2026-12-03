@@ -94,7 +94,16 @@ data class AntigravityExtendedColors(
     val composerStopIcon: Color = if (isDark) Color(0xFFE5534B) else Color(0xFFCF372E),
     val composerOuterRim: Color = if (isDark) Color.White.copy(alpha = 0.055f) else Color.Black.copy(alpha = 0.06f),
     val composerUserBubble: Color = if (isDark) Color(0xFF18191D) else Color(0xFFE8ECF4),
+    /** Deep rich cobalt CTA fill for crisp white-label pills (e.g. error card Retry) on tinted surfaces. */
+    val accentCobaltCta: Color = if (isDark) Color(0xFF2B63D9) else Color(0xFF2558C9),
 ) {
+    /** Subtle coral surface tint for compact terminal error cards (aligned with iOS `surfaceErrorCardTint`). */
+    val surfaceErrorCardTint: Color
+        get() = statusError.copy(alpha = if (isDark) 0.085f else 0.055f)
+
+    /** Hairline coral border for compact terminal error cards (aligned with iOS `borderErrorCard`). */
+    val borderErrorCard: Color
+        get() = statusError.copy(alpha = if (isDark) 0.28f else 0.24f)
     val canvasBackgroundHex: Int
         get() = canvasObsidian.toArgb()
 
@@ -259,6 +268,7 @@ object AntigravityDesignTokens {
         ringTrack = Color(0xFF4C566A),
         surfaceInput = Color(0xFF353C4A),
         surfaceBadge = Color(0xFF434C5E),
+        accentCobaltCta = Color(0xFF43648E),
     )
 
     private val NordLight = ObsidianLight.copy(
@@ -285,6 +295,7 @@ object AntigravityDesignTokens {
         ringTrack = Color(0xFFC8D2E3),
         surfaceInput = Color(0xFFFFFFFF),
         surfaceBadge = Color(0xFFD8DEE9),
+        accentCobaltCta = Color(0xFF43648E),
     )
 
     private val EverforestDark = ObsidianDark.copy(
@@ -317,6 +328,7 @@ object AntigravityDesignTokens {
         ringTrack = Color(0xFF495156),
         surfaceInput = Color(0xFF2B3339),
         surfaceBadge = Color(0xFF374145),
+        accentCobaltCta = Color(0xFF3A7D5C),
     )
 
     private val EverforestLight = ObsidianLight.copy(
@@ -349,6 +361,7 @@ object AntigravityDesignTokens {
         ringTrack = Color(0xFFDCD6BE),
         surfaceInput = Color(0xFFFFFBEF),
         surfaceBadge = Color(0xFFEAE4CA),
+        accentCobaltCta = Color(0xFF2D6E94),
     )
 
     fun extendedColors(

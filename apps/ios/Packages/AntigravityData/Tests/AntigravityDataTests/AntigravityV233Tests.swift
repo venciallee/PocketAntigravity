@@ -590,10 +590,54 @@ final class AntigravityV233Tests: XCTestCase {
             customSkills: [SkillSummary(name: "antigravity-doc-sync", description: "Sync docs", scope: "Workspace")]
         )
         XCTAssertFalse(localCmds.contains(where: { $0.command == "/btw" }))
+        XCTAssertTrue(localCmds.contains(where: { $0.command == "/compact" }))
+        XCTAssertTrue(localCmds.contains(where: { $0.command == "/plugin" }))
+        XCTAssertTrue(localCmds.contains(where: { $0.command == "/new" }))
+        XCTAssertTrue(localCmds.contains(where: { $0.command == "/model" }))
+        XCTAssertTrue(localCmds.contains(where: { $0.command == "/permissions" }))
+        XCTAssertTrue(localCmds.contains(where: { $0.command == "/conversations" }))
+        XCTAssertTrue(localCmds.contains(where: { $0.command == "/mcp-app-development" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/swarm" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/run-workflow" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/voice" }))
         XCTAssertTrue(localCmds.contains(where: { $0.command == "/antigravity-doc-sync" }))
+
+        // Remote agent hides local-only commands; new conversation hides thread-only commands
+        let remoteCmds = SlashCommandItem.commands(isRemoteAgent: true)
+        XCTAssertFalse(remoteCmds.contains(where: { $0.command == "/browser" }))
+        XCTAssertFalse(remoteCmds.contains(where: { $0.command == "/conversations" }))
+        XCTAssertTrue(remoteCmds.contains(where: { $0.command == "/compact" }))
+
+        let homeCmds = SlashCommandItem.commands(isRemoteAgent: false, isNewConversation: true)
+        XCTAssertFalse(homeCmds.contains(where: { $0.command == "/compact" }))
+        XCTAssertFalse(homeCmds.contains(where: { $0.command == "/new" }))
+
+        // Prefix ranking, alias resolution, trailing-space dismissal & composable chaining
+        let compactMatches = SlashCommandItem.filterForDraft("/co", isRemoteAgent: false)
+        XCTAssertEqual(compactMatches.first?.command, "/compact")
+        XCTAssertEqual(SlashCommandItem.filterForDraft("/clear", isRemoteAgent: false).first?.command, "/new")
+        XCTAssertEqual(SlashCommandItem.matchImmediateClientAction(for: "/clear")?.command, "/new")
+        XCTAssertEqual(SlashCommandItem.matchImmediateClientAction(for: "/permissions")?.command, "/permissions")
+        XCTAssertTrue(SlashCommandItem.filterForDraft("/plan ", isRemoteAgent: false).isEmpty)
+        XCTAssertTrue(SlashCommandItem.filterForDraft("/plan fix auth", isRemoteAgent: false).isEmpty)
+
+        let chained = SlashCommandItem.filterForDraft("/plan /gr", isRemoteAgent: false)
+        XCTAssertEqual(chained.first?.command, "/grill-me")
+        XCTAssertFalse(chained.contains(where: { $0.command == "/plan" }))
+        XCTAssertFalse(chained.contains(where: { $0.executionKind == .clientAction }))
+        XCTAssertEqual(
+            SlashCommandItem.applySelection(chained[0], toDraft: "/plan /gr"),
+            "/plan /grill-me "
+        )
+
+        // Live paired host suppresses offline ESDD fixture skills until real customizations hydrate
+        let liveStore = AntigravitySessionStore.makeESDDVerificationStore()
+        liveStore.isVerificationMode = false
+        liveStore.hasPairedBackend = true
+        liveStore.hasLiveCustomizationsCatalog = false
+        XCTAssertTrue(liveStore.effectiveCustomSkillsForSlashMenu.isEmpty)
+        liveStore.hasLiveCustomizationsCatalog = true
+        XCTAssertFalse(liveStore.effectiveCustomSkillsForSlashMenu.isEmpty)
 
         let store = AntigravitySessionStore.makeESDDVerificationStore()
         // Typo-tolerant subsequence match: "rtlm" matches ratelimit.go
