@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CloudRelayAuthAndSyncRegressionTest {
@@ -1908,5 +1909,104 @@ class CloudRelayAuthAndSyncRegressionTest {
         assertEquals("Auto-retrying in 12s", ConnectionPowerPolicy.formatRetryCountdownLabel(12, isChinese = false))
         assertEquals("12 秒后自动重连", ConnectionPowerPolicy.formatRetryCountdownLabel(12, isChinese = true))
         assertEquals("Retrying now…", ConnectionPowerPolicy.formatRetryCountdownLabel(0, isChinese = false))
+    }
+
+    @Test
+    fun testNonCriticalMetadataRpcTimeoutDoesNotPoisonOnlineHostAndPoolResetDebounces() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyMETATIMEOUT000000000000000000000"
+            val hostUuid = "uuid-meta-timeout-v2"
+            var userStatusTimeouts = 0
+            var workspaceSuccesses = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                val unique = request.url.parameters["\$unique"].orEmpty()
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") && unique == "GetUserStatus" -> {
+                        userStatusTimeouts += 1
+                        respond(
+                            content = """{"error":{"message":"Gateway timeout"}}""",
+                            status = HttpStatusCode.GatewayTimeout,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        workspaceSuccesses += 1
+                        val payload = if (unique == "GetAllCascadeTrajectories") {
+                            """{"trajectorySummaries":{}}"""
+                        } else {
+                            """{"workspaceInfos":[]}"""
+                        }
+                        val b64 = ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "devmac01a2-dark-ray",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.allowCloudDesktopRelayFallback = false
+
+            // 1. Seed online host via ListInstances
+            val resolved = client.resolveCloudRelayInstance(preferredIdentifier = hostUuid, allowCrossHostFallback = false)
+            assertEquals(RelayInstanceStatus.CONNECTED, resolved.selected.status)
+
+            // 2. Repeated GetUserStatus 504 timeouts must NOT poison the online host into DISCONNECTED / cooldown
+            repeat(3) {
+                assertNull(client.fetchUserProfile(instanceUuidOverride = hostUuid))
+            }
+            assertEquals(3, userStatusTimeouts)
+            assertEquals(
+                RelayInstanceStatus.CONNECTED,
+                client.currentCachedRelayInstances().first().status,
+                "Non-critical GetUserStatus timeout must never downgrade online host to DISCONNECTED",
+            )
+
+            // 3. Subsequent core sync must succeed immediately without being suppressed by timeout cooldown
+            val synced = client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = false,
+                targetInstanceUuid = null,
+                includeLocal = true,
+                includeCloud = false,
+            )
+            assertTrue(
+                synced.succeededInstanceUuids.contains(hostUuid),
+                "Online host must stay reachable after GetUserStatus timeouts; succeeded=${synced.succeededInstanceUuids}",
+            )
+            assertTrue(workspaceSuccesses > 0)
+
+            // 4. Transport connection pool reset debounces rapid non-forced calls and honors force=true
+            assertEquals(0, client.transportPoolResetCount)
+            client.resetTransportConnectionPool(reason = "foreground", force = false)
+            assertEquals(1, client.transportPoolResetCount)
+            client.resetTransportConnectionPool(reason = "duplicate_within_3s", force = false)
+            assertEquals(1, client.transportPoolResetCount, "Non-forced pool reset within 3s must debounce")
+            client.resetTransportConnectionPool(reason = "reconnectNow", force = true)
+            assertEquals(2, client.transportPoolResetCount, "Forced pool reset must execute immediately")
+            client.close()
+        }
     }
 }
