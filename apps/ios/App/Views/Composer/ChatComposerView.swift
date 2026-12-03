@@ -1392,7 +1392,7 @@ public struct ChatComposerView: View {
     }
 
     private func handleImmediateClientAction(_ cmd: SlashCommandItem) {
-        dismissKeyboard()
+        dismissComposerKeyboard()
         switch cmd.command.lowercased() {
         case "/model":
             openComposerSheet(.modelAndMode)
