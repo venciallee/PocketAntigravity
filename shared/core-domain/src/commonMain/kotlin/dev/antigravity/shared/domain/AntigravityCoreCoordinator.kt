@@ -1890,55 +1890,41 @@ public class AntigravityCoreCoordinator(
     }
 
     /**
-     * Returns `true` when [summary] represents a server conversation whose title has not finished
-     * hydrating yet (and should render a loading indicator instead of `"New Conversation"`).
+     * Aligned 1:1 with Antigravity Web Remote Control: sidebar, search, and chat header titles
+     * never render a per-row `"Loading..."` spinner when a summary lacks a server title.
+     * Untitled server conversations immediately display `"Untitled conversation"` and upgrade
+     * silently whenever a summary push, foreground open, or background preload resolves a title.
      */
-    public fun isSummaryTitleLoading(summary: CascadeSummary): Boolean {
-        val conn = connectionStore.state.value
-        if (isVerificationMode && !conn.hasPairedBackend && !conn.isConnected) {
-            return false
-        }
-        if (summary.cascadeId.startsWith("cascade-new-")) {
-            return false
-        }
-        if (!summary.needsTitleHydration) return false
-        val sync = conversationSyncStore.state.value
-        if (summary.cascadeId in sync.hydratingCascadeIds) return true
-        if (summary.cascadeId in sync.settledEmptyTitleCascadeIds) return false
-        if (!conn.isDeviceNetworkReachable) return false
-        if (!conn.isConnected && conn.isConnecting) return true
-        return isSummaryHostReachable(summary, conn) && (conn.isConnected || conn.hasPairedBackend)
-    }
+    public fun isSummaryTitleLoading(summary: CascadeSummary): Boolean = false
 
     /**
      * Returns the user-facing display title for [summary], replacing placeholder `"New Conversation"`
-     * on unloaded server conversations with `"Loading..."` or `"Untitled conversation"`.
+     * on unloaded server conversations immediately with `"Untitled conversation"` (matching
+     * Antigravity Web) while preserving `"New Conversation"` for unsent local drafts.
      */
     public fun displayTitleForSummary(summary: CascadeSummary): String {
         if (summary.cascadeId.startsWith("cascade-new-")) {
             return summary.title.ifBlank { CascadeSummaryTitleResolver.PLACEHOLDER_TITLE }
         }
         if (summary.needsTitleHydration) {
-            return if (isSummaryTitleLoading(summary)) {
-                "Loading..."
-            } else {
-                CascadeSummaryTitleResolver.UNTITLED_FALLBACK
-            }
+            return CascadeSummaryTitleResolver.UNTITLED_FALLBACK
         }
         return summary.title
     }
 
     /**
      * Enqueues a visible conversation at the front of the background preload queue so scrolling
-     * through long project lists hydrates titles and caches steps immediately.
+     * through long project lists silently hydrates titles and caches lightweight steps.
      */
     public fun prioritizeConversationPreload(cascadeId: String) {
         if (!autoPreloadConversations || isVerificationMode || cascadeId.isBlank()) return
         if (cascadeId.startsWith("cascade-new-")) return
         val conn = connectionStore.state.value
-        val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId } ?: return
+        val sync = conversationSyncStore.state.value
+        val summary = sync.summaries.firstOrNull { it.cascadeId == cascadeId } ?: return
         if (conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY) {
             if (isSummaryCloud(summary) || !isSummaryHostReachable(summary, conn)) return
+            if (summary.stepCount > MAX_CLOUD_RELAY_PRELOAD_STEP_COUNT) return
             val canWarmRelayLocalSteps = !powerStateProvider.isLowPowerModeEnabled &&
                 !conn.isNetworkExpensiveOrConstrained
             val activeUuid = conn.activeHost?.instanceId
@@ -1946,13 +1932,14 @@ public class AntigravityCoreCoordinator(
             if (!canWarmRelayLocalSteps && (!summary.needsTitleHydration || !isActiveHostLocal)) return
         }
         val hasCachedSteps = !chatStore.state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()
-        if (!summary.needsTitleHydration && hasCachedSteps) return
+        if ((!summary.needsTitleHydration || cascadeId in sync.settledEmptyTitleCascadeIds) && hasCachedSteps) return
         scheduleConversationPreload(priorityCascadeIds = listOf(cascadeId))
     }
 
     /**
      * Schedules bounded-concurrency background preloading of unhydrated conversation titles and
-     * top recent conversations' steps so both sidebar titles and offline history browsing work cleanly.
+     * top recent lightweight conversations' steps so both sidebar titles and offline history
+     * browsing work cleanly without head-of-line blocking Cloud Relay on giant trajectories.
      */
     public fun scheduleConversationPreload(priorityCascadeIds: List<String> = emptyList()) {
         if (!autoPreloadConversations || isVerificationMode) return
@@ -1978,6 +1965,9 @@ public class AntigravityCoreCoordinator(
             // conversations hydrate directly via 1-hop `aicode.clients6.google.com/GetConversation`
             // even when all paired Desktop Macs are offline.
             if (isSummaryCloud(s) || !isSummaryHostReachable(s, conn)) return false
+            // Never block the single-concurrency Cloud Relay worker with oversized trajectories
+            // (e.g. 500+ steps); oversized histories load via tail-first fast-paint when opened.
+            if (s.stepCount > MAX_CLOUD_RELAY_PRELOAD_STEP_COUNT) return false
             if (canWarmRelayLocalSteps) return true
             if (!s.needsTitleHydration) return false
             return s.originInstanceUuid == null || s.originInstanceUuid == activeHostUuid
@@ -1995,7 +1985,19 @@ public class AntigravityCoreCoordinator(
                 }
             }
             for (cid in priorityCascadeIds) addIfEligible(cid)
-            // 1. Warm recent local Desktop conversations on Direct LAN and on Cloud Relay (Wi-Fi + normal power)
+            // 1. Prioritize lightweight unresolved-title conversations in expanded projects BEFORE
+            //    bulk offline step warming so small untitled chats never wait behind large histories.
+            val unresolvedExpanded = sync.summaries.filter { s ->
+                !s.isArchived && s.needsTitleHydration &&
+                    s.cascadeId !in sync.settledEmptyTitleCascadeIds &&
+                    s.projectSlug !in collapsedIds &&
+                    isSummaryHostReachable(s, conn) &&
+                    isRelayPreloadEligible(s)
+            }
+            for (s in unresolvedExpanded.take(maxHydrateCount)) {
+                addIfEligible(s.cascadeId)
+            }
+            // 2. Warm recent local Desktop conversations on Direct LAN and on Cloud Relay (Wi-Fi + normal power)
             //    so recent histories remain readable offline if the paired Mac sleeps or disconnects later.
             if (maxRecentCount > 0) {
                 val recentExpanded = sync.summaries.filter { s ->
@@ -2021,17 +2023,6 @@ public class AntigravityCoreCoordinator(
                         addIfEligible(s.cascadeId)
                     }
                 }
-            }
-            // 2. Hydrate remaining unresolved-title conversations in expanded projects
-            val unresolvedExpanded = sync.summaries.filter { s ->
-                !s.isArchived && s.needsTitleHydration &&
-                    s.cascadeId !in sync.settledEmptyTitleCascadeIds &&
-                    s.projectSlug !in collapsedIds &&
-                    isSummaryHostReachable(s, conn) &&
-                    isRelayPreloadEligible(s)
-            }
-            for (s in unresolvedExpanded.take(maxHydrateCount)) {
-                addIfEligible(s.cascadeId)
             }
             // 3. Lastly hydrate unresolved-title conversations in collapsed projects (Direct LAN only)
             if (!isCloudRelay) {
@@ -2243,6 +2234,11 @@ public class AntigravityCoreCoordinator(
                 conversationSyncStore.markSettledEmptyTitle(cascadeId)
             }
         } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                preloadMutex.withLock {
+                    preloadAttemptedAtMs.remove(cascadeId)
+                }
+            }
             throw e
         } catch (_: Throwable) {
             // Settle cleanly so the row does not spin indefinitely; refresh/reconnect or tapping retries.
@@ -4678,6 +4674,7 @@ public class AntigravityCoreCoordinator(
         private const val MAX_BACKGROUND_HYDRATE_COUNT: Int = 32
         private const val MAX_RECENT_STEP_PRELOAD_COUNT: Int = 8
         private const val MAX_CLOUD_RELAY_RECENT_STEP_PRELOAD_COUNT: Int = 12
+        internal const val MAX_CLOUD_RELAY_PRELOAD_STEP_COUNT: Int = 120
         private const val PRELOAD_RETRY_COOLDOWN_MS: Long = 30_000L
         private const val OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS: Long = 5_000L
 

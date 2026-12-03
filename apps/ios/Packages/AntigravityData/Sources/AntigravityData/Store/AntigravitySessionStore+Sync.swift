@@ -1928,19 +1928,23 @@ extension AntigravitySessionStore {
                                 self.summaries[sumIdx].totalSteps = max(self.summaries[sumIdx].totalSteps, nextStepCount)
                                 summaryDidMutate = true
                             }
-                            if self.summaries[sumIdx].needsTitleHydration,
-                               let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: effectiveRemoteSteps) {
-                                self.summaries[sumIdx].title = derivedTitle
-                                self.summaries[sumIdx].hasResolvedTitle = true
-                                self.hydratingCascadeIds.remove(cascadeId)
-                                self.settledEmptyTitleCascadeIds.remove(cascadeId)
-                                summaryDidMutate = true
-                            }
                             let reconciled = Self.reconcileSummaryStreamingStatus(
                                 currentStatus: self.summaries[sumIdx].status,
                                 remoteSteps: effectiveRemoteSteps,
                                 withinOptimisticSendWindow: withinOptimisticWindow
                             )
+                            if self.summaries[sumIdx].needsTitleHydration {
+                                if let derivedTitle = CascadeSummaryTitleResolver.deriveTitle(from: effectiveRemoteSteps) {
+                                    self.summaries[sumIdx].title = derivedTitle
+                                    self.summaries[sumIdx].hasResolvedTitle = true
+                                    self.hydratingCascadeIds.remove(cascadeId)
+                                    self.settledEmptyTitleCascadeIds.remove(cascadeId)
+                                    summaryDidMutate = true
+                                } else if !reconciled.stillActive {
+                                    self.hydratingCascadeIds.remove(cascadeId)
+                                    self.settledEmptyTitleCascadeIds.insert(cascadeId)
+                                }
+                            }
                             self.summaries[sumIdx].status = reconciled.status
                             stillActive = reconciled.stillActive
                             if !reconciled.stillActive {
@@ -2285,43 +2289,26 @@ extension AntigravitySessionStore {
 
     // MARK: - Conversation Title Loading State & Smart Background Preloader
 
-    /// Returns `true` when `summary` is a server conversation whose title has not been hydrated yet
-    /// and should render an inline loading indicator instead of `"New Conversation"`.
+    internal static let maxCloudRelayPreloadStepCount: Int = 120
+
+    /// Aligned 1:1 with Antigravity Web Remote Control: sidebar, search, and chat header titles
+    /// never render a per-row `"Loading..."` spinner when a summary lacks a server title.
+    /// Untitled server conversations immediately display `"Untitled conversation"` and upgrade
+    /// silently whenever a summary push, foreground open, or background preload resolves a title.
     public func isSummaryTitleLoading(_ summary: CascadeSummary) -> Bool {
-        if isVerificationMode && !hasPairedBackend && !isLiveBackendConnected {
-            return false
-        }
-        if locallyCreatedEmptyCascadeIds.contains(summary.cascadeId) {
-            return false
-        }
-        if summary.cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(summary.cascadeId) {
-            return false
-        }
-        guard summary.needsTitleHydration else { return false }
-        if hydratingCascadeIds.contains(summary.cascadeId) {
-            return true
-        }
-        if settledEmptyTitleCascadeIds.contains(summary.cascadeId) {
-            return false
-        }
-        guard isDeviceNetworkReachable else { return false }
-        if !isLiveBackendConnected && (isConnectingToBackend || connectionLifecyclePhase == .connecting) {
-            return true
-        }
-        return isSummaryHostOnline(summary) && (isLiveBackendConnected || hasPairedBackend)
+        false
     }
 
-    /// Returns the user-facing display title for `summary`, preventing unloaded server conversations
-    /// from falling back to `"New Conversation"`.
+    /// Returns the user-facing display title for `summary`, replacing placeholder `"New Conversation"`
+    /// on unloaded server conversations immediately with `"Untitled conversation"` (matching
+    /// Antigravity Web) while preserving `"New Conversation"` for unsent local drafts.
     public func displayTitle(for summary: CascadeSummary) -> String {
         if locallyCreatedEmptyCascadeIds.contains(summary.cascadeId)
             || (summary.cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(summary.cascadeId)) {
             return summary.title.isEmpty ? CascadeSummaryTitleResolver.placeholderTitle : summary.title
         }
         if summary.needsTitleHydration {
-            return isSummaryTitleLoading(summary)
-                ? "Loading..."
-                : CascadeSummaryTitleResolver.untitledFallback
+            return CascadeSummaryTitleResolver.untitledFallback
         }
         return summary.title
     }
@@ -2403,6 +2390,7 @@ extension AntigravitySessionStore {
         guard let summary = summaries.first(where: { $0.cascadeId == cascadeId }) else { return }
         if activeHost.channel == .cloudRelay {
             guard !isSummaryCloudRuntime(summary), isSummaryHostOnline(summary) else { return }
+            guard summary.stepCount <= Self.maxCloudRelayPreloadStepCount else { return }
             let canWarmRelayLocalSteps = !isLowPowerModeEnabled && !isNetworkExpensiveOrConstrained
             let isActiveHostLocal = summary.originInstanceUuid == nil || summary.originInstanceUuid == activeHost.instanceId
             if !canWarmRelayLocalSteps && (!summary.needsTitleHydration || !isActiveHostLocal) {
@@ -2410,14 +2398,15 @@ extension AntigravitySessionStore {
             }
         }
         let hasCachedSteps = !(stepsByCascadeId[cascadeId] ?? []).isEmpty
-        if !summary.needsTitleHydration && hasCachedSteps {
+        if (!summary.needsTitleHydration || settledEmptyTitleCascadeIds.contains(cascadeId)) && hasCachedSteps {
             return
         }
         scheduleConversationPreload(priorityCascadeIds: [cascadeId])
     }
 
     /// Schedules bounded-concurrency background preloading of top recent conversations' steps and
-    /// unhydrated conversation titles so opening recent chats is instant and local histories remain readable offline.
+    /// unhydrated conversation titles so opening recent chats is instant and local histories remain
+    /// readable offline without head-of-line blocking Cloud Relay on giant trajectories.
     public func scheduleConversationPreload(priorityCascadeIds: [String] = []) {
         guard !isVerificationMode, !isNetworkingSuspended, isDeviceNetworkReachable else { return }
         guard isLiveBackendConnected || (hasPairedBackend && activeHost.isOnline) else { return }
@@ -2438,6 +2427,9 @@ extension AntigravitySessionStore {
             // conversations hydrate directly via 1-hop `aicode.clients6.google.com/GetConversation`
             // even when all paired Desktop Macs are offline.
             guard !isSummaryCloudRuntime(s), isSummaryHostOnline(s) else { return false }
+            // Never block the single-concurrency Cloud Relay background worker with oversized
+            // trajectories (e.g. 500+ steps); large histories load via tail-first fast-paint on tap.
+            guard s.stepCount <= Self.maxCloudRelayPreloadStepCount else { return false }
             if canWarmRelayLocalSteps {
                 return true
             }
@@ -2465,7 +2457,20 @@ extension AntigravitySessionStore {
             appendCandidate(cid)
         }
 
-        // 1. Preload recent local Desktop conversations on Direct LAN and on Cloud Relay (Wi-Fi + normal power)
+        // 1. Prioritize lightweight unhydrated titles in expanded projects BEFORE bulk offline
+        //    step warming so small untitled chats never wait behind large histories.
+        let unresolvedExpanded = summaries.filter { s in
+            !s.isArchived && s.needsTitleHydration
+                && !settledEmptyTitleCascadeIds.contains(s.cascadeId)
+                && !collapsedIds.contains(s.projectSlug)
+                && isSummaryHostOnline(s)
+                && isRelayPreloadEligible(s)
+        }
+        for s in unresolvedExpanded.prefix(maxBackgroundHydrateCount) {
+            appendCandidate(s.cascadeId)
+        }
+
+        // 2. Preload recent local Desktop conversations on Direct LAN and on Cloud Relay (Wi-Fi + normal power)
         //    so recent local histories remain readable offline if the paired Mac sleeps or disconnects later.
         if maxRecentStepPreloadCount > 0 {
             let recentExpanded = summaries.filter { s in
@@ -2491,18 +2496,6 @@ extension AntigravitySessionStore {
                     appendCandidate(s.cascadeId)
                 }
             }
-        }
-
-        // 2. Hydrate remaining unhydrated titles in expanded projects
-        let unresolvedExpanded = summaries.filter { s in
-            !s.isArchived && s.needsTitleHydration
-                && !settledEmptyTitleCascadeIds.contains(s.cascadeId)
-                && !collapsedIds.contains(s.projectSlug)
-                && isSummaryHostOnline(s)
-                && isRelayPreloadEligible(s)
-        }
-        for s in unresolvedExpanded.prefix(maxBackgroundHydrateCount) {
-            appendCandidate(s.cascadeId)
         }
 
         // 3. Hydrate unhydrated titles in collapsed projects last (Direct LAN only)
@@ -2683,7 +2676,10 @@ extension AntigravitySessionStore {
         if !wasPreempted {
             inFlightPreloadTasksByCascadeId.removeValue(forKey: cascadeId)
         }
-        guard !Task.isCancelled, !wasPreempted, hostSwitchGeneration == expectedGeneration, !isNetworkingSuspended else { return }
+        if Task.isCancelled || wasPreempted || hostSwitchGeneration != expectedGeneration || isNetworkingSuspended {
+            preloadAttemptedAtByCascadeId.removeValue(forKey: cascadeId)
+            return
+        }
 
         if !remoteSteps.isEmpty {
             let mergedRemote = mergeRemoteStepsPreservingOptimisticTurn(

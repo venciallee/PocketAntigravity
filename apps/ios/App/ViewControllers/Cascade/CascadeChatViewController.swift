@@ -1274,10 +1274,6 @@ public struct CascadeChatViewController: View {
 
     private var chatTopNavigationBar: some View {
         let isLiveOrPaired = store.hasPairedBackend || store.isLiveBackendConnected
-        let isNavTitleLoading: Bool = {
-            guard activePendingDraft == nil, let activeSummary = store.activeSummary else { return false }
-            return store.isSummaryTitleLoading(activeSummary)
-        }()
         let navTitle = activePendingDraft?.title
             ?? store.activeSummary.map { store.displayTitle(for: $0) }
             ?? (isLiveOrPaired ? lang.t("Conversation", "对话") : "Add rate limiter to /transfers")
@@ -1318,25 +1314,12 @@ public struct CascadeChatViewController: View {
             .accessibilityIdentifier("btn-back-sessions")
 
             VStack(alignment: .leading, spacing: 2) {
-                if isNavTitleLoading {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(AntigravityTheme.inkSecondary)
-                        Text(lang.t("Loading...", "加载中..."))
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .lineLimit(1)
-                    }
+                Text(navTitle)
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .accessibilityIdentifier("chat-nav-title")
-                } else {
-                    Text(navTitle)
-                        .font(.system(size: 15.5, weight: .bold))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityIdentifier("chat-nav-title")
-                }
 
                 if store.hasPairedBackend && !isActiveSessionHostOnline {
                     Button {

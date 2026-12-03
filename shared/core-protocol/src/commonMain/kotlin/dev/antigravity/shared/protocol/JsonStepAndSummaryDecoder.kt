@@ -120,6 +120,50 @@ public object JsonStepAndSummaryDecoder {
         )
     }
 
+    private fun isHiddenInternalConversationSummary(
+        obj: JsonObject,
+        annotations: JsonObject?,
+        trajMeta: JsonObject?,
+        sourceMetadata: JsonObject?,
+    ): Boolean {
+        val containers = listOfNotNull(obj, sourceMetadata, annotations, trajMeta)
+        val hasParentConversation = containers.any { container ->
+            nonEmpty(container.str("parentConversationId")) != null ||
+                nonEmpty(container.str("parent_conversation_id")) != null ||
+                nonEmpty(container.str("parentCascadeId")) != null ||
+                nonEmpty(container.str("parent_cascade_id")) != null
+        }
+        if (hasParentConversation) return true
+
+        val isBattleModeFork = containers.any { container ->
+            container.bool("isBattleModeFork") == true ||
+                container.bool("is_battle_mode_fork") == true
+        }
+        if (isBattleModeFork) return true
+
+        val hideFromList = containers.any { container ->
+            container.bool("hideFromConversationList") == true ||
+                container.bool("hide_from_conversation_list") == true
+        }
+        if (hideFromList) return true
+
+        val sourceTokens = containers.flatMap { container ->
+            listOfNotNull(
+                container.str("source"),
+                container.str("conversationSource"),
+                container.str("conversation_source"),
+                container.str("trajectoryType"),
+                container.str("trajectory_type"),
+                container.str("kind"),
+                container.str("type"),
+            )
+        }
+        return sourceTokens.any { token ->
+            val upper = token.trim().uppercase()
+            upper.contains("SIDE_QUESTION") || upper.contains("COMMIT_MESSAGE_GENERATION")
+        }
+    }
+
     public fun decodeTrajectorySummaryEntry(
         cascadeId: String,
         value: JsonElement,
@@ -132,6 +176,14 @@ public object JsonStepAndSummaryDecoder {
         val obj = value as? JsonObject ?: return null
         val annotations = obj.obj("annotations") ?: obj.obj("conversationAnnotations")
         val trajMeta = obj.obj("trajectoryMetadata")
+        val sourceMetadata = obj.obj("sourceMetadata") ?: obj.obj("source_metadata")
+
+        // Align 1:1 with Antigravity Web Remote Control (`Fo`): exclude subagent/child
+        // trajectories, battle-mode forks, hidden system entries, side questions, and
+        // commit-message generation cascades from user-facing conversation lists.
+        if (isHiddenInternalConversationSummary(obj, annotations, trajMeta, sourceMetadata)) {
+            return null
+        }
 
         val nestedUserTitle = extractSummaryStepUserPrompt(obj.obj("firstUserInputStep"))
             ?: extractSummaryStepUserPrompt(obj.obj("latestUserInputStep"))
@@ -140,6 +192,7 @@ public object JsonStepAndSummaryDecoder {
             ?.obj("taskBoundary")
             ?.str("taskName")
 
+        val isCoordinator = annotations?.bool("coordinator") == true || obj.bool("coordinator") == true
         val resolvedTitle = listOf(
             annotations?.str("title"),
             annotations?.str("customTitle"),
@@ -162,7 +215,7 @@ public object JsonStepAndSummaryDecoder {
         ).firstNotNullOfOrNull { candidate ->
             CascadeSummaryTitleResolver.cleanSingleLine(candidate)
                 ?.takeIf { !CascadeSummaryTitleResolver.isPlaceholderTitle(it) }
-        }
+        } ?: if (isCoordinator) "Coordinator" else null
 
         val stepCount = obj.int("stepCount") ?: obj.int("stepTotal") ?: 0
         val rawProjectId = listOf(

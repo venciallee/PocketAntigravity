@@ -1142,7 +1142,6 @@ public struct AgentsSidebarDrawerPanelView: View {
         let isPinned: Bool
         let timestampLabel: String
         let isSelected: Bool
-        var isTitleLoading: Bool = false
     }
 
     private struct DrawerProjectGroup: Identifiable {
@@ -1336,8 +1335,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             isSelected: summary.cascadeId == store.activeCascadeId && {
                 if case .cascadeChat = store.activeRoute { return true }
                 return false
-            }(),
-            isTitleLoading: store.isSummaryTitleLoading(summary)
+            }()
         )
     }
 
@@ -1853,24 +1851,11 @@ public struct AgentsSidebarDrawerPanelView: View {
             }
         } label: {
             HStack(spacing: 10) {
-                if row.isTitleLoading {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(AntigravityTheme.textMuted)
-                        Text(lang.t("Loading...", "加载中..."))
-                            .font(.system(size: 14.5, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.textMuted)
-                            .lineLimit(1)
-                    }
-                    .accessibilityIdentifier("drawer-conv-loading-\(row.id)")
-                } else {
-                    Text(row.title)
-                        .font(.system(size: 15.5, weight: .regular))
-                        .foregroundStyle(AntigravityTheme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
+                Text(row.title)
+                    .font(.system(size: 15.5, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
                 Spacer(minLength: 6)
 
@@ -2006,28 +1991,15 @@ private struct GlobalConversationSearchSheet: View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(matchingConversations) { summary in
-                        let isTitleLoading = store.isSummaryTitleLoading(summary)
                         Button {
                             onSelectConversation(summary.cascadeId)
                         } label: {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    if isTitleLoading {
-                                        HStack(spacing: 8) {
-                                            ProgressView()
-                                                .controlSize(.mini)
-                                                .tint(AntigravityTheme.textMuted)
-                                            Text(lang.t("Loading...", "加载中..."))
-                                                .font(.system(size: 14.5, weight: .medium))
-                                                .foregroundStyle(AntigravityTheme.textMuted)
-                                                .lineLimit(1)
-                                        }
-                                    } else {
-                                        Text(store.displayTitle(for: summary))
-                                            .font(.system(size: 15.5, weight: .medium))
-                                            .foregroundStyle(AntigravityTheme.textPrimary)
-                                            .lineLimit(1)
-                                    }
+                                    Text(store.displayTitle(for: summary))
+                                        .font(.system(size: 15.5, weight: .medium))
+                                        .foregroundStyle(AntigravityTheme.textPrimary)
+                                        .lineLimit(1)
                                     let displayProject = AntigravityCloudDetector.displayProjectLabel(
                                         summary.projectSlug,
                                         fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")

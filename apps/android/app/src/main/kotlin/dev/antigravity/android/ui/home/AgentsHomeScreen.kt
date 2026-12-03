@@ -1376,7 +1376,6 @@ private fun GlobalSearchSection(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(filtered, key = { it.cascadeId }) { item ->
-                val isTitleLoading = coordinator.isSummaryTitleLoading(item)
                 val displayTitle = coordinator.displayTitleForSummary(item)
                 LaunchedEffect(item.cascadeId, item.hasResolvedTitle) {
                     if (!coordinator.isVerificationMode) {
@@ -1395,26 +1394,7 @@ private fun GlobalSearchSection(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            if (isTitleLoading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 1.8.dp,
-                                        color = colors.inkMuted,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = tr("Loading...", "加载中…"),
-                                        color = colors.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            } else {
-                                Text(displayTitle, color = colors.inkReading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            Text(displayTitle, color = colors.inkReading, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val displayProject = AntigravityCloudDetector.displayProjectLabel(
                                 rawSlug = item.projectSlug,
                                 fallback = tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
@@ -1680,7 +1660,6 @@ fun AgentsSidebarDrawerContent(
                         summary = summary,
                         isSelected = summary.cascadeId == activeHighlightCascadeId,
                         indented = false,
-                        isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                         displayTitle = coordinator.displayTitleForSummary(summary),
                         onVisible = {
                             if (!coordinator.isVerificationMode) {
@@ -1936,7 +1915,6 @@ fun AgentsSidebarDrawerContent(
                             summary = summary,
                             isSelected = summary.cascadeId == activeHighlightCascadeId,
                             indented = true,
-                            isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                             displayTitle = coordinator.displayTitleForSummary(summary),
                             onVisible = {
                                 if (!coordinator.isVerificationMode) {
@@ -2080,7 +2058,6 @@ fun AgentsSidebarDrawerContent(
                             summary = summary,
                             isSelected = summary.cascadeId == activeHighlightCascadeId,
                             indented = false,
-                            isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                             displayTitle = coordinator.displayTitleForSummary(summary),
                             onVisible = {
                                 if (!coordinator.isVerificationMode) {
@@ -2150,7 +2127,6 @@ private fun DrawerConversationRow(
     summary: CascadeSummary,
     isSelected: Boolean,
     indented: Boolean,
-    isTitleLoading: Boolean = false,
     displayTitle: String = summary.title,
     onVisible: () -> Unit = {},
     onClick: () -> Unit,
@@ -2186,43 +2162,17 @@ private fun DrawerConversationRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (isTitleLoading) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("conversation-loading-${summary.cascadeId}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CircularProgressIndicator(
-                    strokeWidth = 1.8.dp,
-                    color = colors.inkMuted,
-                    modifier = Modifier.size(13.dp),
-                )
-                Text(
-                    text = tr("Loading...", "加载中…"),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Normal,
-                    ),
-                    color = colors.inkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        } else {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 15.sp,
-                    fontWeight = if (isSelected || summary.isUnread) FontWeight.Medium else FontWeight.Normal,
-                ),
-                color = colors.inkReading,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        Text(
+            text = displayTitle,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 15.sp,
+                fontWeight = if (isSelected || summary.isUnread) FontWeight.Medium else FontWeight.Normal,
+            ),
+            color = colors.inkReading,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
 
         DrawerConversationTrailingIndicator(summary = summary)
     }

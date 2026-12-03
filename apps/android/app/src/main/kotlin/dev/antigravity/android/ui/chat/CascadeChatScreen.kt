@@ -206,7 +206,6 @@ fun CascadeChatScreen(
         coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
     }
 
-    val isHeaderTitleLoading = activeSummary != null && coordinator.isSummaryTitleLoading(activeSummary)
     val rawTitle = activeSummary?.let { coordinator.displayTitleForSummary(it) }
         ?: if (isLiveOrPaired) tr("Conversation", "对话") else "Add rate limiter"
     val headerTitle = if (rawTitle == "Add rate limiter to /transfers") "Add rate limiter" else rawTitle
@@ -455,40 +454,16 @@ fun CascadeChatScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
-                    if (isHeaderTitleLoading) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.testTag("chat-header-loading"),
-                        ) {
-                            CircularProgressIndicator(
-                                strokeWidth = 1.8.dp,
-                                color = colors.inkSecondary,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = tr("Loading...", "加载中…"),
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 17.5.sp,
-                                    fontWeight = FontWeight.Normal,
-                                ),
-                                color = colors.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = headerTitle,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 18.5.sp,
-                                fontWeight = FontWeight.Normal,
-                            ),
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = headerTitle,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 18.5.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     val isHeaderOfflineTappable = !coordinator.isVerificationMode &&
                         connectionState.hasPairedBackend &&
                         !isActiveSessionHostOnline
