@@ -537,22 +537,46 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
           || lower.indexOf('/%24rpc/') !== -1
           || lower.indexOf('devtools_jetski_boq_api_proto') !== -1
           || lower.indexOf('apiservice/listinstances') !== -1
-          || lower.indexOf('apiservice/proxycommand') !== -1;
+          || lower.indexOf('apiservice/proxycommand') !== -1
+          || lower.indexOf('jetskiremoteagentproxyservice') !== -1;
       }
       function extractQueryKey(rawUrl) {
         if (!rawUrl || typeof rawUrl !== 'string') { return ''; }
         var m = rawUrl.match(/[?&]key=([A-Za-z0-9_.-]{16,128})/i);
         return m && m[1] ? m[1] : '';
       }
-      function isUnrelatedTelemetryUrl(rawUrl) {
+      function isAllowedRelayFallbackUrl(rawUrl) {
         if (!rawUrl || typeof rawUrl !== 'string') { return false; }
         var lower = rawUrl.toLowerCase();
-        return lower.indexOf('play.google.com') !== -1
+        if (lower.indexOf('firebase') !== -1
+          || lower.indexOf('fcmregistrations') !== -1
+          || lower.indexOf('feedback-pa') !== -1
+          || lower.indexOf('play.google.com') !== -1
           || lower.indexOf('ogs.google.com') !== -1
           || lower.indexOf('ogads-pa') !== -1
           || lower.indexOf('waa-pa') !== -1
           || lower.indexOf('people-pa') !== -1
-          || lower.indexOf('accounts.google.com') !== -1;
+          || lower.indexOf('accounts.google.com') !== -1
+          || lower.indexOf('apis.google.com') !== -1
+          || lower.indexOf('csp.withgoogle.com') !== -1) {
+          return false;
+        }
+        try {
+          var parsed = new URL(rawUrl, window.location.href);
+          var host = (parsed.hostname || '').toLowerCase();
+          return host === 'antigravity.google.com'
+            || host === 'antigravity.google'
+            || host.endsWith('.antigravity.google.com')
+            || host.endsWith('.antigravity.google')
+            || host === 'aicode.clients6.google.com'
+            || host === 'aicode.googleapis.com'
+            || host === 'staging-aicode-googleapis.sandbox.google.com'
+            || host === 'autopush-aicode-googleapis.sandbox.google.com'
+            || host === '127.0.0.1'
+            || host === 'localhost';
+        } catch (_) {
+          return rawUrl.charAt(0) === '/';
+        }
       }
       function postSignal(kind, apiKey, authUser) {
         if (!isRelayHost()) { return; }
@@ -626,7 +650,7 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
                 var reqUrl = this.__agReqUrl || '';
                 if (isApiServiceUrl(reqUrl)) {
                   postSignal('apiServiceKey', String(value), this.__agReqHeaders['x-goog-authuser'] || '');
-                } else if (!isUnrelatedTelemetryUrl(reqUrl)) {
+                } else if (isAllowedRelayFallbackUrl(reqUrl)) {
                   postSignal('fallbackKey', String(value), this.__agReqHeaders['x-goog-authuser'] || '');
                 }
               }
@@ -680,7 +704,7 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
             if (apiKey) {
               if (isApiServiceUrl(reqUrl)) {
                 postSignal('apiServiceKey', apiKey, authUser);
-              } else if (!isUnrelatedTelemetryUrl(reqUrl)) {
+              } else if (isAllowedRelayFallbackUrl(reqUrl)) {
                 postSignal('fallbackKey', apiKey, authUser);
               }
             }
@@ -730,14 +754,25 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
         if (typeof window.__agCapturedRelayApiKey === 'string' && window.__agCapturedRelayApiKey.length >= 8) {
           return window.__agCapturedRelayApiKey;
         }
+        var configServicePattern = new RegExp("ConfigService\\.API_KEY\\s*=\\s*[\"'](AI" + "za[0-9A-Za-z_-]{35})[\"']", "i");
         var inlinePattern = new RegExp("(?:x-goog-api-key|WIu0Nc|QrtxK|P10xbc|apiKey)[\"']?\\s*[:=]\\s*[\"'](AI" + "za[0-9A-Za-z_-]{35})[\"']", "i");
         var scripts = document.scripts || [];
         for (var s = 0; s < scripts.length && s < 24; s++) {
           var text = scripts[s] && scripts[s].textContent ? scripts[s].textContent : '';
           if (text.length > 0 && text.length < 250000) {
+            var cm = text.match(configServicePattern);
+            if (cm && cm[1]) {
+              return cm[1];
+            }
             var m = text.match(inlinePattern);
             if (m && m[1]) {
-              return m[1];
+              var idx = m.index || 0;
+              var ctx = text.slice(Math.max(0, idx - 48), Math.min(text.length, idx + m[0].length + 140)).toLowerCase();
+              if (ctx.indexOf('feedback_oneplatform_api_key') === -1
+                && ctx.indexOf('authdomain') === -1
+                && ctx.indexOf('messagingsenderid') === -1) {
+                return m[1];
+              }
             }
           }
         }
@@ -1089,16 +1124,16 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
         }
 
         if webView.isLoading {
-            // While the relay page / Google `osid=1` redirect is actively loading over VPN, do NOT
-            // dismiss prematurely at 3.5s — keep a 10s safety ceiling in case an analytics subresource hangs.
+            // While the relay page / boq-jetski JS bundle is actively loading over VPN, do NOT
+            // dismiss prematurely — keep a 14s safety ceiling in case a subresource hangs.
             if pendingFallbackMode == .none {
-                scheduleFallbackTimer(mode: .loadingCeiling, delayNanoseconds: 10_000_000_000)
+                scheduleFallbackTimer(mode: .loadingCeiling, delayNanoseconds: 14_000_000_000)
             }
         } else {
-            // Page finished loading on the relay host: allow 4.5s for the SPA to fire ApiService/ListInstances
+            // Page finished loading on the relay host: allow 5.5s for the SPA to fire ApiService/ListInstances
             // (and run DOM WIZ_global_data extraction before falling back).
             if pendingFallbackMode != .postLoadGrace {
-                scheduleFallbackTimer(mode: .postLoadGrace, delayNanoseconds: 4_500_000_000)
+                scheduleFallbackTimer(mode: .postLoadGrace, delayNanoseconds: 5_500_000_000)
             }
         }
     }

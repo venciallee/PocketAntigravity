@@ -207,45 +207,89 @@ public enum SAPISIDHashGenerator: Sendable {
         return markers.contains { lower.contains($0) }
     }
 
+    private static func isNonRelayThirdPartyKeyContext(
+        in rawText: String,
+        matchRange: Range<String.Index>
+    ) -> Bool {
+        let prefixStart = rawText.index(matchRange.lowerBound, offsetBy: -48, limitedBy: rawText.startIndex) ?? rawText.startIndex
+        let prefix = rawText[prefixStart..<matchRange.lowerBound].lowercased()
+        if prefix.contains("configservice.api_key") {
+            return false
+        }
+        if prefix.contains("feedback_oneplatform_api_key")
+            || prefix.contains("feedback_api_key")
+            || prefix.contains("firebase") {
+            return true
+        }
+        let suffixEnd = rawText.index(matchRange.upperBound, offsetBy: 140, limitedBy: rawText.endIndex) ?? rawText.endIndex
+        let suffix = rawText[matchRange.upperBound..<suffixEnd].lowercased()
+        return suffix.contains("authdomain")
+            || suffix.contains("messagingsenderid")
+            || suffix.contains("firebaseapp.com")
+    }
+
     /// Extracts ALL unique candidate public frontend `X-Goog-Api-Key` values dynamically from `antigravity.google.com`
     /// HTML, `WIZ_global_data`, loaded JS bundles, or explicit relay metadata tags (in priority order).
     public static func extractAllWebApiKeys(from rawText: String) -> [String] {
         guard !rawText.isEmpty else { return [] }
         let fullRange = NSRange(rawText.startIndex..<rawText.endIndex, in: rawText)
         var seen = Set<String>()
+        var excludedNonRelayKeys = Set<String>()
         var ordered: [String] = []
 
-        func collect(pattern: String, options: NSRegularExpression.Options = []) {
+        func collect(
+            pattern: String,
+            options: NSRegularExpression.Options = [],
+            filterThirdParty: Bool
+        ) {
             guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return }
             for match in regex.matches(in: rawText, options: [], range: fullRange) {
                 let groupIndex = match.numberOfRanges > 1 ? 1 : 0
                 guard let range = Range(match.range(at: groupIndex), in: rawText) else { continue }
                 let extracted = String(rawText[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !extracted.isEmpty && seen.insert(extracted).inserted {
+                guard !extracted.isEmpty else { continue }
+                if filterThirdParty && isNonRelayThirdPartyKeyContext(in: rawText, matchRange: range) {
+                    excludedNonRelayKeys.insert(extracted)
+                    continue
+                }
+                if !excludedNonRelayKeys.contains(extracted) && seen.insert(extracted).inserted {
                     ordered.append(extracted)
                 }
             }
         }
 
+        // 0. Exact Antigravity Angular `ConfigService.API_KEY` (highest priority)
+        collect(
+            pattern: #"ConfigService\.API_KEY\s*=\s*["'](AIza[0-9A-Za-z_\-]{35})["']"#,
+            options: [.caseInsensitive],
+            filterThirdParty: false
+        )
         // 1. Contextual Google Boq/Wiz config keys paired with a 39-char Google browser API key
         collect(
             pattern: #"(?:x-goog-api-key|WIu0Nc|QrtxK|P10xbc|apiKey|api_key|webApiKey)["']?\s*[:=]\s*["'](AIza[0-9A-Za-z_\-]{35})["']"#,
-            options: [.caseInsensitive]
+            options: [.caseInsensitive],
+            filterThirdParty: true
         )
         // 2. Standalone Google browser API key tokens in HTML/JS bootstrap
-        collect(pattern: #"(?<![0-9A-Za-z_\-])(AIza[0-9A-Za-z_\-]{35})(?![0-9A-Za-z_\-])"#)
+        collect(
+            pattern: #"(?<![0-9A-Za-z_\-])(AIza[0-9A-Za-z_\-]{35})(?![0-9A-Za-z_\-])"#,
+            filterThirdParty: true
+        )
         // 3. Explicit relay metadata tags (used by custom/mock relays in verification & testing)
         collect(
             pattern: #"<meta\b[^>]*\bname\s*=\s*["']antigravity-relay-api-key["'][^>]*\bcontent\s*=\s*["']([A-Za-z0-9_\-\.]{8,128})["']"#,
-            options: [.caseInsensitive]
+            options: [.caseInsensitive],
+            filterThirdParty: false
         )
         collect(
             pattern: #"<meta\b[^>]*\bcontent\s*=\s*["']([A-Za-z0-9_\-\.]{8,128})["'][^>]*\bname\s*=\s*["']antigravity-relay-api-key["']"#,
-            options: [.caseInsensitive]
+            options: [.caseInsensitive],
+            filterThirdParty: false
         )
         collect(
             pattern: #"["']x-goog-api-key["']\s*[:=]\s*["']([A-Za-z0-9_\-\.]{8,128})["']"#,
-            options: [.caseInsensitive]
+            options: [.caseInsensitive],
+            filterThirdParty: false
         )
 
         return ordered
@@ -745,6 +789,7 @@ public enum SAPISIDHashGenerator: Sendable {
         }
         request.setValue(normalizedOrigin, forHTTPHeaderField: "Origin")
         request.setValue(normalizedOrigin, forHTTPHeaderField: "X-Origin")
+        request.setValue(normalizedOrigin, forHTTPHeaderField: "X-Referer")
         request.setValue("\(normalizedOrigin)/", forHTTPHeaderField: "Referer")
         request.setValue("true", forHTTPHeaderField: antigravityTestHeaderName)
         if let isStreaming {

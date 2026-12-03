@@ -33,7 +33,11 @@ extension AntigravityRPCClient {
             )
             request.httpBody = CloudRelayJSPBCodec.encodeListInstancesRequest()
 
-            let (data, response) = try await urlSession.data(for: request)
+            let (data, response) = try await Self.fetchDataWithWallClockTimeout(
+                session: urlSession,
+                request: request,
+                timeoutSeconds: attemptTimeout + 0.5
+            )
             guard let http = response as? HTTPURLResponse else {
                 throw AntigravityRPCError.invalidEndpoint
             }
@@ -59,23 +63,38 @@ extension AntigravityRPCClient {
                 ?? String(data: data, encoding: .utf8)
                 ?? ""
             let isExplicitKeyError = SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: text)
+            let originStr = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
+            if isExplicitKeyError {
+                handshakeDiagBox.record("list(u=\(activeAuthUser)):keyErr")
+                if let rejected = activeApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !rejected.isEmpty {
+                    rejectedRelayApiKeys.insert(rejected)
+                    if relayApiKey == rejected {
+                        relayApiKey = nil
+                    }
+                    if !SAPISIDHashGenerator.isLoopbackOrigin(originStr) {
+                        await KeychainStore.shared.clearRelayWebApiKey(forOrigin: originStr)
+                    }
+                }
+            }
             let shouldRotate = (activeApiKey?.isEmpty != false) || isExplicitKeyError
             if shouldRotate {
-                let originStr = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
+                let hadPriorDiscovery = didRunOriginApiKeyDiscovery
                 var candidates = await discoverRelayWebApiKeysFromOrigin(originStr: originStr, forceRefresh: false)
-                let hasUntried = candidates.contains { !$0.isEmpty && !triedKeys.contains($0) }
-                if !hasUntried && isExplicitKeyError && !didForceRefreshInvalidApiKey {
+                let hasUntried = candidates.contains { !$0.isEmpty && !triedKeys.contains($0) && !rejectedRelayApiKeys.contains($0) }
+                if hadPriorDiscovery && !hasUntried && isExplicitKeyError && !didForceRefreshInvalidApiKey {
                     didForceRefreshInvalidApiKey = true
                     candidates = await discoverRelayWebApiKeysFromOrigin(originStr: originStr, forceRefresh: true)
                 }
                 var rotationAttempts = 0
                 for candidateKey in candidates {
                     if rotationAttempts >= 2 { break }
-                    if Date().timeIntervalSince(listStart) >= 11.0 { break }
-                    guard !candidateKey.isEmpty, triedKeys.insert(candidateKey).inserted else { continue }
+                    if rotationAttempts > 0 && Date().timeIntervalSince(listStart) >= 16.0 { break }
+                    guard !candidateKey.isEmpty,
+                          !rejectedRelayApiKeys.contains(candidateKey),
+                          triedKeys.insert(candidateKey).inserted else { continue }
                     rotationAttempts += 1
                     handshakeDiagBox.record("list(u=\(activeAuthUser)):rot\(rotationAttempts)")
-                    let retry = try await performRequest(apiKey: candidateKey, attemptTimeout: min(primaryTimeout, 3.5))
+                    let retry = try await performRequest(apiKey: candidateKey, attemptTimeout: min(primaryTimeout, 4.5))
                     data = retry.0
                     http = retry.1
                     activeApiKey = candidateKey
@@ -87,6 +106,18 @@ extension AntigravityRPCClient {
                             await KeychainStore.shared.saveRelayWebApiKey(candidateKey, forOrigin: originStr)
                         }
                         break
+                    }
+                    if http.statusCode == 400 || http.statusCode == 403 {
+                        let retryUnwrapped = CloudRelayJSPBCodec.unwrapGoogleRPCBody(data, responseHeaders: http.allHeaderFields)
+                        let retryText = String(data: retryUnwrapped, encoding: .utf8)
+                            ?? String(data: data, encoding: .utf8)
+                            ?? ""
+                        if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: retryText) {
+                            rejectedRelayApiKeys.insert(candidateKey)
+                            if relayApiKey == candidateKey {
+                                relayApiKey = nil
+                            }
+                        }
                     }
                     if http.statusCode != 400 && http.statusCode != 403 {
                         break
@@ -682,17 +713,23 @@ extension AntigravityRPCClient {
 
         if channel == .cloudRelay {
             let initialAuthUser = self.authUser
+            let initialRelayApiKey = self.relayApiKey
             let canPrewarmDirectCloud = (self.relayApiKey?.isEmpty == false)
                 && !(self.sessionCookie?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 && !self.directOnePlatformCloudUnsupported
             if canPrewarmDirectCloud {
                 prewarmedCloudTask = Task {
-                    async let p = self.fetchCloudProjects(candidateInstances: [], timeoutInterval: 8.0)
+                    async let p = self.fetchCloudProjects(
+                        candidateInstances: [],
+                        timeoutInterval: 8.0,
+                        allowApiKeyRefresh: false
+                    )
                     async let s = self.fetchCloudSummariesAcrossInstances(
                         candidates: [],
                         timeoutInterval: 10.0,
                         includeJetboxSnapshot: false,
-                        lightweightPoll: false
+                        lightweightPoll: false,
+                        allowApiKeyRefresh: false
                     )
                     return await (projects: p, summaries: s)
                 }
@@ -746,7 +783,7 @@ extension AntigravityRPCClient {
             }
             let normalizedInitialAuth = Self.nonEmptyString(initialAuthUser) ?? "0"
             let normalizedResolvedAuth = Self.nonEmptyString(self.authUser) ?? "0"
-            if normalizedResolvedAuth != normalizedInitialAuth {
+            if normalizedResolvedAuth != normalizedInitialAuth || self.relayApiKey != initialRelayApiKey {
                 prewarmedCloudTask?.cancel()
                 prewarmedCloudTask = nil
                 self.cachedCloudProjectsById.removeAll()
@@ -2023,7 +2060,8 @@ extension AntigravityRPCClient {
         candidates: [RelayInstanceInfo],
         timeoutInterval: TimeInterval?,
         includeJetboxSnapshot: Bool = true,
-        lightweightPoll: Bool = false
+        lightweightPoll: Bool = false,
+        allowApiKeyRefresh: Bool = true
     ) async -> (summaries: [CascadeSummary], succeeded: Bool) {
         let cloudProjectsSnapshot = self.cachedCloudProjectsById
 
@@ -2047,7 +2085,8 @@ extension AntigravityRPCClient {
                 let res = try await callDirectOnePlatformUnary(
                     rpcMethod: "ListConversations",
                     requestBody: reqBody,
-                    timeoutInterval: callTimeout
+                    timeoutInterval: callTimeout,
+                    allowApiKeyRefresh: allowApiKeyRefresh
                 )
                 switch res {
                 case .ok(let payload):
@@ -2477,7 +2516,8 @@ extension AntigravityRPCClient {
     /// `ListProjects` (`aicode.clients6.google.com`) with fallback to Relay `ListProjects` + `ReadProject`.
     public func fetchCloudProjects(
         candidateInstances: [RelayInstanceInfo] = [],
-        timeoutInterval: TimeInterval? = nil
+        timeoutInterval: TimeInterval? = nil,
+        allowApiKeyRefresh: Bool = true
     ) async -> (projects: [ProjectWorkspace], warmingUp: Bool) {
         if channel == .cloudRelay && !directOnePlatformCloudUnsupported {
             let startTs = Date()
@@ -2486,7 +2526,8 @@ extension AntigravityRPCClient {
                 let res = try await callDirectOnePlatformUnary(
                     rpcMethod: "ListProjects",
                     requestBody: Data(),
-                    timeoutInterval: callTimeout
+                    timeoutInterval: callTimeout,
+                    allowApiKeyRefresh: allowApiKeyRefresh
                 )
                 switch res {
                 case .ok(let payload):

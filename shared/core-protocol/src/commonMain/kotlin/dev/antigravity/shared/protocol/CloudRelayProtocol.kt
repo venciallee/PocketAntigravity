@@ -126,6 +126,10 @@ public object SapisidHashGenerator {
         return null
     }
 
+    private val configServiceApiKeyRegex = Regex(
+        """ConfigService\.API_KEY\s*=\s*["'](AIza[0-9A-Za-z_-]{35})["']""",
+        RegexOption.IGNORE_CASE,
+    )
     private val contextualApiKeyRegex = Regex(
         """(?:x-goog-api-key|WIu0Nc|QrtxK|P10xbc|apiKey|api_key|webApiKey)["']?\s*[:=]\s*["'](AIza[0-9A-Za-z_-]{35})["']""",
         RegexOption.IGNORE_CASE,
@@ -171,20 +175,54 @@ public object SapisidHashGenerator {
         return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
     }
 
+    private fun isNonRelayThirdPartyKeyContext(sourceText: String, matchStart: Int, matchEnd: Int): Boolean {
+        val prefixStart = (matchStart - 48).coerceAtLeast(0)
+        val prefix = sourceText.substring(prefixStart, matchStart).lowercase()
+        if (prefix.contains("configservice.api_key")) return false
+        if (prefix.contains("feedback_oneplatform_api_key") ||
+            prefix.contains("feedback_api_key") ||
+            prefix.contains("firebase")
+        ) {
+            return true
+        }
+        val suffixEnd = (matchEnd + 140).coerceAtMost(sourceText.length)
+        val suffix = sourceText.substring(matchEnd, suffixEnd).lowercase()
+        return suffix.contains("authdomain") ||
+            suffix.contains("messagingsenderid") ||
+            suffix.contains("firebaseapp.com")
+    }
+
     public fun extractAllWebApiKeys(sourceText: String): List<String> {
         if (sourceText.isBlank()) return emptyList()
         val ordered = linkedSetOf<String>()
-        fun collect(regex: Regex) {
+        val excludedNonRelayKeys = mutableSetOf<String>()
+
+        fun collect(regex: Regex, filterThirdParty: Boolean) {
             for (match in regex.findAll(sourceText)) {
-                match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { ordered.add(it) }
+                val group = match.groups[1] ?: continue
+                val value = group.value.trim()
+                if (value.isEmpty()) continue
+                if (filterThirdParty && isNonRelayThirdPartyKeyContext(sourceText, group.range.first, group.range.last + 1)) {
+                    excludedNonRelayKeys.add(value)
+                    continue
+                }
+                if (value !in excludedNonRelayKeys) {
+                    ordered.add(value)
+                }
             }
         }
-        collect(contextualApiKeyRegex)
-        collect(googleWebApiKeyRegex)
-        collect(metaNameFirstRegex)
-        collect(metaContentFirstRegex)
-        collect(explicitHeaderJsonRegex)
-        collect(explicitConfigKeyRegex)
+
+        // 0. Exact Antigravity Angular `ConfigService.API_KEY` (highest priority)
+        collect(configServiceApiKeyRegex, filterThirdParty = false)
+        // 1. Contextual Google Boq/Wiz config keys (excluding Feedback & Firebase SDK keys)
+        collect(contextualApiKeyRegex, filterThirdParty = true)
+        // 2. Standalone 39-char Google web API keys (excluding Feedback & Firebase SDK keys)
+        collect(googleWebApiKeyRegex, filterThirdParty = true)
+        // 3. Explicit relay metadata tags & test/mock config keys
+        collect(metaNameFirstRegex, filterThirdParty = false)
+        collect(metaContentFirstRegex, filterThirdParty = false)
+        collect(explicitHeaderJsonRegex, filterThirdParty = false)
+        collect(explicitConfigKeyRegex, filterThirdParty = true)
         return ordered.toList()
     }
 
@@ -494,6 +532,7 @@ public object SapisidHashGenerator {
             "X-Goog-AuthUser" to authUser.ifEmpty { "0" },
             "Origin" to normalizedOrigin,
             "X-Origin" to normalizedOrigin,
+            "X-Referer" to normalizedOrigin,
             "Referer" to "$normalizedOrigin/",
             ANTIGRAVITY_TEST_HEADER_NAME to "true",
         )
