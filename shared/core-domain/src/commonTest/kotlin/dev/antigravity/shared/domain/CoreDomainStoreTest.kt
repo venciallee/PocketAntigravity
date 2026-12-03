@@ -5507,7 +5507,6 @@ class CoreDomainStoreTest {
             }
 
             val coordinator = AntigravityCoreCoordinator(
-                scope = this,
                 autoPreloadConversations = true,
                 enableForegroundHeartbeatLoop = false,
                 clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
