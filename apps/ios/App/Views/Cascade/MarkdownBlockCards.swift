@@ -736,87 +736,195 @@ internal struct MarkdownBlockquoteCardView: View {
     }
 }
 
-// MARK: - GFM Pipe & HTML Table Card (Horizontal Scroll + Column Alignment + `<br>` Support)
+// MARK: - GFM Pipe & HTML Table Card (Adaptive Column Widths + Multi-Line Safe Rows + Horizontal Scroll)
 
 internal struct MarkdownTableCardView: View {
     let headers: [[MarkdownInline]]
     let alignments: [MarkdownTableAlignment]
     let rows: [[[MarkdownInline]]]
 
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var cardWidth: CGFloat = 0
+
+    private static let cellHorizontalPadding: CGFloat = 12
+    private static let minColumnContentWidth: CGFloat = 36
+    private static let maxColumnContentWidth: CGFloat = 260
+
     private var columnCount: Int {
-        headers.count
+        max(headers.count, rows.map(\.count).max() ?? 0)
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(0..<columnCount, id: \.self) { colIdx in
-                        RichMarkdownInlineBlockView(
-                            inlines: headers[colIdx],
-                            baseSize: 13.0,
-                            baseWeight: .semibold,
-                            defaultColor: AntigravityTheme.inkReading,
-                            lineSpacing: 2.0,
-                            textAlignment: textAlignment(for: colIdx),
-                            expandsToProposedWidth: false
-                        )
-                        .frame(maxWidth: 260, alignment: frameAlignment(for: colIdx))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .gridColumnAlignment(horizontalAlignment(for: colIdx))
-                    }
-                }
-                .background(AntigravityTheme.surfaceSubtleBox)
+        let cols = columnCount
+        if cols > 0 {
+            let contentWidths = resolvedColumnContentWidths(columnCount: cols, availableCardWidth: cardWidth)
+            let horizontalPadPerCol = Self.cellHorizontalPadding * 2
+            let totalTableWidth = contentWidths.reduce(0) { $0 + $1 + horizontalPadPerCol }
+            let isScrollable = cardWidth > 1 && totalTableWidth > cardWidth + 1
 
-                Rectangle()
-                    .fill(AntigravityTheme.subtleDivider)
-                    .frame(height: 1)
+            ScrollView(.horizontal, showsIndicators: isScrollable) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !headers.isEmpty {
+                        HStack(alignment: .top, spacing: 0) {
+                            ForEach(0..<cols, id: \.self) { colIdx in
+                                let headerInlines: [MarkdownInline] = colIdx < headers.count ? headers[colIdx] : []
+                                let colContentWidth = contentWidths[colIdx]
+                                RichMarkdownInlineBlockView(
+                                    inlines: headerInlines,
+                                    baseSize: 13.0,
+                                    baseWeight: .semibold,
+                                    defaultColor: AntigravityTheme.inkReading,
+                                    lineSpacing: 3.0,
+                                    textAlignment: textAlignment(for: colIdx),
+                                    expandsToProposedWidth: true,
+                                    maxLayoutWidth: colContentWidth
+                                )
+                                .frame(width: colContentWidth, alignment: frameAlignment(for: colIdx))
+                                .frame(minHeight: 18, alignment: .top)
+                                .padding(.horizontal, Self.cellHorizontalPadding)
+                                .padding(.vertical, 9)
+                            }
+                        }
+                        .frame(width: totalTableWidth, alignment: .leading)
+                        .background(AntigravityTheme.surfaceSubtleBox)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("markdown-table-header")
 
-                ForEach(0..<rows.count, id: \.self) { rowIdx in
-                    GridRow {
-                        ForEach(0..<columnCount, id: \.self) { colIdx in
-                            let cellInlines: [MarkdownInline] = colIdx < rows[rowIdx].count ? rows[rowIdx][colIdx] : []
-                            RichMarkdownInlineBlockView(
-                                inlines: cellInlines,
-                                baseSize: 13.0,
-                                baseWeight: .regular,
-                                defaultColor: AntigravityTheme.inkLabel,
-                                lineSpacing: 2.0,
-                                textAlignment: textAlignment(for: colIdx),
-                                expandsToProposedWidth: false
-                            )
-                            .frame(maxWidth: 260, alignment: frameAlignment(for: colIdx))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
+                        if !rows.isEmpty {
+                            Rectangle()
+                                .fill(AntigravityTheme.subtleDivider)
+                                .frame(width: totalTableWidth, height: 1)
                         }
                     }
-                    .background(rowIdx.isMultiple(of: 2) ? Color.clear : AntigravityTheme.surfaceSubtleBox.opacity(0.5))
 
-                    if rowIdx + 1 < rows.count {
-                        Rectangle()
-                            .fill(AntigravityTheme.subtleDivider)
-                            .frame(height: 1)
+                    ForEach(0..<rows.count, id: \.self) { rowIdx in
+                        HStack(alignment: .top, spacing: 0) {
+                            ForEach(0..<cols, id: \.self) { colIdx in
+                                let cellInlines: [MarkdownInline] = colIdx < rows[rowIdx].count ? rows[rowIdx][colIdx] : []
+                                let colContentWidth = contentWidths[colIdx]
+                                RichMarkdownInlineBlockView(
+                                    inlines: cellInlines,
+                                    baseSize: 13.0,
+                                    baseWeight: .regular,
+                                    defaultColor: AntigravityTheme.inkLabel,
+                                    lineSpacing: 3.5,
+                                    textAlignment: textAlignment(for: colIdx),
+                                    expandsToProposedWidth: true,
+                                    maxLayoutWidth: colContentWidth
+                                )
+                                .frame(width: colContentWidth, alignment: frameAlignment(for: colIdx))
+                                .frame(minHeight: 18, alignment: .top)
+                                .padding(.horizontal, Self.cellHorizontalPadding)
+                                .padding(.vertical, 8)
+                            }
+                        }
+                        .frame(width: totalTableWidth, alignment: .leading)
+                        .background(rowIdx.isMultiple(of: 2) ? Color.clear : AntigravityTheme.surfaceSubtleBox.opacity(0.5))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("markdown-table-row-\(rowIdx)")
+
+                        if rowIdx + 1 < rows.count {
+                            Rectangle()
+                                .fill(AntigravityTheme.subtleDivider)
+                                .frame(width: totalTableWidth, height: 1)
+                        }
                     }
                 }
+                .frame(width: totalTableWidth, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                floor(proxy.size.width)
+            } action: { newWidth in
+                if newWidth > 0 && abs(cardWidth - newWidth) > 0.5 {
+                    cardWidth = newWidth
+                }
+            }
+            .background(AntigravityTheme.surfaceCard)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("markdown-table-card")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AntigravityTheme.surfaceCard)
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func horizontalAlignment(for colIdx: Int) -> HorizontalAlignment {
-        guard colIdx < alignments.count else { return .leading }
-        switch alignments[colIdx] {
-        case .leading: return .leading
-        case .center: return .center
-        case .trailing: return .trailing
+    private func resolvedColumnContentWidths(columnCount cols: Int, availableCardWidth: CGFloat) -> [CGFloat] {
+        guard cols > 0 else { return [] }
+        let sampleRows = rows.prefix(40)
+        var widths: [CGFloat] = []
+        widths.reserveCapacity(cols)
+
+        for colIdx in 0..<cols {
+            var naturalWidth = Self.minColumnContentWidth
+            if colIdx < headers.count {
+                naturalWidth = max(
+                    naturalWidth,
+                    measureCellNaturalWidth(
+                        inlines: headers[colIdx],
+                        isHeader: true,
+                        alignment: textAlignment(for: colIdx)
+                    )
+                )
+            }
+            for row in sampleRows where colIdx < row.count {
+                naturalWidth = max(
+                    naturalWidth,
+                    measureCellNaturalWidth(
+                        inlines: row[colIdx],
+                        isHeader: false,
+                        alignment: textAlignment(for: colIdx)
+                    )
+                )
+            }
+            widths.append(min(Self.maxColumnContentWidth, max(Self.minColumnContentWidth, ceil(naturalWidth))))
         }
+
+        // Expand narrow tables proportionally to fill the card cleanly without trailing dead space.
+        let totalHorizontalPadding = CGFloat(cols) * (Self.cellHorizontalPadding * 2)
+        let contentSum = widths.reduce(0, +)
+        let naturalTotal = contentSum + totalHorizontalPadding
+        if availableCardWidth > 40, naturalTotal < availableCardWidth, contentSum > 0 {
+            let extra = availableCardWidth - naturalTotal
+            var distributed: CGFloat = 0
+            for idx in 0..<cols {
+                let share: CGFloat
+                if idx + 1 == cols {
+                    share = max(0, extra - distributed)
+                } else {
+                    share = floor(extra * (widths[idx] / contentSum))
+                    distributed += share
+                }
+                widths[idx] += share
+            }
+        }
+        return widths
+    }
+
+    private func measureCellNaturalWidth(
+        inlines: [MarkdownInline],
+        isHeader: Bool,
+        alignment: TextAlignment
+    ) -> CGFloat {
+        guard !inlines.isEmpty else { return 0 }
+        #if canImport(UIKit)
+        let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+        return UIKitInlineAttributedBuilder.measureSingleLineWidth(
+            inlines,
+            baseSize: 13.0,
+            baseWeight: isHeader ? .semibold : .regular,
+            defaultColor: isHeader ? AntigravityTheme.inkReading : AntigravityTheme.inkLabel,
+            lineSpacing: isHeader ? 3.0 : 3.5,
+            textAlignment: alignment,
+            traitCollection: traits
+        )
+        #else
+        let text = inlines.map(\.plainText).joined()
+        let longestLine = text.split(separator: "\n").map(\.count).max() ?? text.count
+        return CGFloat(longestLine) * 8.5 + 8.0
+        #endif
     }
 
     private func textAlignment(for colIdx: Int) -> TextAlignment {
@@ -829,11 +937,11 @@ internal struct MarkdownTableCardView: View {
     }
 
     private func frameAlignment(for colIdx: Int) -> Alignment {
-        guard colIdx < alignments.count else { return .leading }
+        guard colIdx < alignments.count else { return .topLeading }
         switch alignments[colIdx] {
-        case .leading: return .leading
-        case .center: return .center
-        case .trailing: return .trailing
+        case .leading: return .topLeading
+        case .center: return .top
+        case .trailing: return .topTrailing
         }
     }
 }

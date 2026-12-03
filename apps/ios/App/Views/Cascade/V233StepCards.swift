@@ -283,6 +283,8 @@ internal struct GitHubPRStatusPillsRow: View {
                     }
                 }
             }
+            .padding(.vertical, 1)
+            .padding(.horizontal, 1)
         }
         .task(id: pullRequests.map(\.canonicalKey).joined(separator: ",")) {
             onAppearPRs()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -66,6 +67,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -76,16 +79,20 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import kotlin.math.ceil
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.AntigravityExtendedColors
@@ -634,7 +641,8 @@ private fun MarkdownBlockItem(
                 3 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             }
-            val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick)
+            val codeSize = scaledInlineCodeFontSize(style)
+            val annotated = buildInlineAnnotatedString(block.inlines, colors, onLinkClick, codeFontSize = codeSize)
             MarkdownRichText(
                 text = annotated,
                 style = style,
@@ -1050,7 +1058,7 @@ private fun MarkdownBlockItem(
                             color = colors.accentPeriwinkle,
                         )
                         MarkdownRichText(
-                            text = buildInlineAnnotatedString(item.inlines, colors, onLinkClick),
+                            text = buildInlineAnnotatedString(item.inlines, colors, onLinkClick, codeFontSize = 11.5.sp),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                             modifier = Modifier.weight(1f),
@@ -1170,76 +1178,222 @@ private fun MarkdownTableCard(
     onLinkClick: (String) -> Unit,
 ) {
     val colors = LocalAntigravityColors.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val columnCount = maxOf(
         table.headers.size,
         table.rows.maxOfOrNull { it.size } ?: 0,
     ).coerceAtLeast(1)
 
+    val headerStyle = MaterialTheme.typography.titleSmall.copy(
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
+    val cellStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 13.5.sp,
+        lineHeight = 20.sp,
+    )
+    val tableCodeFontSize = 11.8.sp
+    val cellHorizontalPadding = 12.dp
+    val minColContentWidth = 36.dp
+    val maxColContentWidth = 260.dp
+
+    val headerTexts = remember(table.headers, colors, onLinkClick) {
+        List(columnCount) { col ->
+            buildInlineAnnotatedString(
+                table.headers.getOrNull(col).orEmpty(),
+                colors,
+                onLinkClick,
+                codeFontSize = tableCodeFontSize,
+            )
+        }
+    }
+    val rowTexts = remember(table.rows, colors, onLinkClick) {
+        table.rows.map { rowCells ->
+            List(columnCount) { col ->
+                buildInlineAnnotatedString(
+                    rowCells.getOrNull(col).orEmpty(),
+                    colors,
+                    onLinkClick,
+                    codeFontSize = tableCodeFontSize,
+                )
+            }
+        }
+    }
+
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("markdown-table-card"),
         shape = RoundedCornerShape(12.dp),
         color = colors.surfaceCard,
         border = BorderStroke(1.dp, colors.cardBorder),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            if (table.headers.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .background(colors.surfaceElevated)
-                        .padding(vertical = 8.dp),
-                ) {
-                    for (col in 0 until columnCount) {
-                        val cellInlines = table.headers.getOrNull(col).orEmpty()
-                        val align = table.alignments.getOrNull(col).toTextAlign()
-                        MarkdownRichText(
-                            text = buildInlineAnnotatedString(cellInlines, colors, onLinkClick),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.inkReading,
-                            textAlign = align,
-                            modifier = Modifier
-                                .width(136.dp)
-                                .padding(horizontal = 10.dp),
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val availableCardWidth = maxWidth
+            val horizontalPadPerCol = cellHorizontalPadding * 2
+
+            val naturalContentWidths = remember(
+                headerTexts,
+                rowTexts,
+                headerStyle,
+                cellStyle,
+                density,
+            ) {
+                val sampleRows = rowTexts.take(40)
+                val pillOutsetMarginDp = 8.dp
+                List(columnCount) { col ->
+                    var maxW = minColContentWidth
+                    if (table.headers.isNotEmpty() && headerTexts[col].isNotEmpty()) {
+                        val measuredPx = measureTableCellNaturalWidthPx(
+                            textMeasurer = textMeasurer,
+                            text = headerTexts[col],
+                            style = headerStyle,
                         )
+                        val measuredDp = with(density) { ceil(measuredPx).toDp() } + pillOutsetMarginDp
+                        if (measuredDp > maxW) maxW = measuredDp
                     }
+                    for (row in sampleRows) {
+                        val cellText = row[col]
+                        if (cellText.isNotEmpty()) {
+                            val measuredPx = measureTableCellNaturalWidthPx(
+                                textMeasurer = textMeasurer,
+                                text = cellText,
+                                style = cellStyle,
+                            )
+                            val measuredDp = with(density) { ceil(measuredPx).toDp() } + pillOutsetMarginDp
+                            if (measuredDp > maxW) maxW = measuredDp
+                        }
+                    }
+                    maxW.coerceIn(minColContentWidth, maxColContentWidth)
                 }
-                HorizontalDivider(color = colors.subtleDivider)
             }
 
-            table.rows.forEachIndexed { rowIndex, rowCells ->
-                val rowBg = if (rowIndex % 2 == 1) {
-                    colors.surfaceSubtleBox.copy(alpha = 0.55f)
-                } else {
-                    Color.Transparent
-                }
-                Row(
-                    modifier = Modifier
-                        .background(rowBg)
-                        .padding(vertical = 7.dp),
-                ) {
-                    for (col in 0 until columnCount) {
-                        val cellInlines = rowCells.getOrNull(col).orEmpty()
-                        val align = table.alignments.getOrNull(col).toTextAlign()
-                        MarkdownRichText(
-                            text = buildInlineAnnotatedString(cellInlines, colors, onLinkClick),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkLabel,
-                            textAlign = align,
-                            modifier = Modifier
-                                .width(136.dp)
-                                .padding(horizontal = 10.dp),
-                        )
+            val columnWidths = remember(naturalContentWidths, availableCardWidth) {
+                val contentSum = naturalContentWidths.fold(0.dp) { acc, w -> acc + w }
+                val totalPadding = horizontalPadPerCol * columnCount
+                val naturalTotal = contentSum + totalPadding
+                if (availableCardWidth > 40.dp && naturalTotal < availableCardWidth && contentSum > 0.dp) {
+                    val extra = availableCardWidth - naturalTotal
+                    var distributed = 0.dp
+                    naturalContentWidths.mapIndexed { idx, w ->
+                        val share = if (idx == naturalContentWidths.lastIndex) {
+                            (extra - distributed).coerceAtLeast(0.dp)
+                        } else {
+                            val proportional = (extra.value * (w.value / contentSum.value)).toInt().dp
+                            distributed += proportional
+                            proportional
+                        }
+                        w + share + horizontalPadPerCol
                     }
+                } else {
+                    naturalContentWidths.map { it + horizontalPadPerCol }
                 }
-                if (rowIndex < table.rows.lastIndex) {
-                    HorizontalDivider(color = colors.subtleDivider.copy(alpha = 0.65f))
+            }
+
+            val totalTableWidth = columnWidths.fold(0.dp) { acc, w -> acc + w }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                Column(modifier = Modifier.width(totalTableWidth)) {
+                    if (table.headers.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .width(totalTableWidth)
+                                .background(colors.surfaceElevated)
+                                .padding(vertical = 9.dp)
+                                .testTag("markdown-table-header"),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            for (col in 0 until columnCount) {
+                                val align = table.alignments.getOrNull(col).toTextAlign()
+                                MarkdownRichText(
+                                    text = headerTexts[col],
+                                    style = headerStyle,
+                                    color = colors.inkReading,
+                                    textAlign = align,
+                                    modifier = Modifier
+                                        .width(columnWidths[col])
+                                        .padding(horizontal = cellHorizontalPadding)
+                                        .testTag("markdown-table-header-cell-$col"),
+                                )
+                            }
+                        }
+                        if (rowTexts.isNotEmpty()) {
+                            HorizontalDivider(
+                                modifier = Modifier.width(totalTableWidth),
+                                color = colors.subtleDivider,
+                            )
+                        }
+                    }
+
+                    rowTexts.forEachIndexed { rowIndex, rowCells ->
+                        val rowBg = if (rowIndex % 2 == 1) {
+                            colors.surfaceSubtleBox.copy(alpha = 0.55f)
+                        } else {
+                            Color.Transparent
+                        }
+                        Row(
+                            modifier = Modifier
+                                .width(totalTableWidth)
+                                .background(rowBg)
+                                .padding(vertical = 8.dp)
+                                .testTag("markdown-table-row-$rowIndex"),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            for (col in 0 until columnCount) {
+                                val align = table.alignments.getOrNull(col).toTextAlign()
+                                MarkdownRichText(
+                                    text = rowCells[col],
+                                    style = cellStyle,
+                                    color = colors.inkLabel,
+                                    textAlign = align,
+                                    modifier = Modifier
+                                        .width(columnWidths[col])
+                                        .padding(horizontal = cellHorizontalPadding)
+                                        .testTag("markdown-table-cell-$rowIndex-$col"),
+                                )
+                            }
+                        }
+                        if (rowIndex < rowTexts.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.width(totalTableWidth),
+                                color = colors.subtleDivider.copy(alpha = 0.65f),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun measureTableCellNaturalWidthPx(
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
+    text: AnnotatedString,
+    style: TextStyle,
+): Float {
+    val result = textMeasurer.measure(
+        text = text,
+        style = style,
+        softWrap = false,
+        constraints = Constraints(maxWidth = 10_000),
+    )
+    var widest = 0f
+    for (line in 0 until result.lineCount) {
+        val w = result.getLineRight(line) - result.getLineLeft(line)
+        if (w > widest) widest = w
+    }
+    return widest.coerceAtLeast(result.size.width.toFloat())
+}
+
+private fun scaledInlineCodeFontSize(style: TextStyle): TextUnit {
+    val baseSp = if (style.fontSize.isSpecified) style.fontSize.value else 15.5f
+    return (baseSp - 1.7f).coerceAtLeast(11.5f).sp
 }
 
 private fun MarkdownTableAlignment?.toTextAlign(): TextAlign = when (this) {
@@ -1422,7 +1576,7 @@ private fun MarkdownRichText(
 
                     val lastCharIdx = segEnd - 1
                     val trailingKernPx = trailingKernByIndex[lastCharIdx] ?: 0f
-                    if (segEnd < lineVisibleEnd && trailingKernPx > 0f && (maxRight - minLeft) > trailingKernPx + 1.5f) {
+                    if (segEnd == spanEnd && trailingKernPx > 0f && (maxRight - minLeft) > trailingKernPx + 1.5f) {
                         maxRight -= trailingKernPx
                     }
 
@@ -1463,9 +1617,10 @@ private fun buildInlineAnnotatedString(
     inlines: List<MarkdownInline>,
     colors: AntigravityExtendedColors,
     onLinkClick: (String) -> Unit,
+    codeFontSize: TextUnit = 13.8.sp,
 ): AnnotatedString {
     val raw = buildAnnotatedString {
-        appendMarkdownInlines(inlines, colors, onLinkClick, inLink = false)
+        appendMarkdownInlines(inlines, colors, onLinkClick, inLink = false, codeFontSize = codeFontSize)
     }
     return applyTightPillSpacing(raw)
 }
@@ -1527,6 +1682,7 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
     colors: AntigravityExtendedColors,
     onLinkClick: (String) -> Unit,
     inLink: Boolean = false,
+    codeFontSize: TextUnit = 13.8.sp,
 ) {
     for (inline in inlines) {
         when (inline) {
@@ -1541,7 +1697,7 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
                     withStyle(
                         SpanStyle(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 13.8.sp,
+                            fontSize = codeFontSize,
                             color = if (inLink) colors.accentPeriwinkle else colors.inkInlineCode,
                             textDecoration = TextDecoration.None,
                         ),
@@ -1559,13 +1715,13 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
 
             is MarkdownInline.Strong -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink, codeFontSize = codeFontSize)
                 }
             }
 
             is MarkdownInline.Emphasis -> {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink, codeFontSize = codeFontSize)
                 }
             }
 
@@ -1576,13 +1732,13 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
                         color = colors.inkSecondary,
                     ),
                 ) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink, codeFontSize = codeFontSize)
                 }
             }
 
             is MarkdownInline.Underline -> {
                 withStyle(SpanStyle(textDecoration = TextDecoration.Underline)) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink, codeFontSize = codeFontSize)
                 }
             }
 
@@ -1593,7 +1749,7 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
                         color = colors.inkMarkHighlight,
                     ),
                 ) {
-                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink)
+                    appendMarkdownInlines(inline.children, colors, onLinkClick, inLink = inLink, codeFontSize = codeFontSize)
                 }
                 if (length > start) {
                     addStringAnnotation(
@@ -1665,7 +1821,7 @@ private fun AnnotatedString.Builder.appendMarkdownInlines(
                         },
                     ),
                 ) {
-                    appendMarkdownInlines(inline.label, colors, onLinkClick, inLink = true)
+                    appendMarkdownInlines(inline.label, colors, onLinkClick, inLink = true, codeFontSize = codeFontSize)
                 }
             }
 
