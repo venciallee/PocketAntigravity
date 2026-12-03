@@ -4677,21 +4677,23 @@ public class AntigravityCoreCoordinator(
                     }
                 }
             }
-            scope.launch {
-                try {
-                    val liveConn = connectionStore.state.value
-                    if (liveConn.isConnected || liveConn.isCloudOnline) {
-                        val settings = settingsStore.state.value
-                        replayPendingOutbox(
-                            modelId = settings.selectedModelId,
-                            effort = settings.selectedEffort,
-                            mode = settings.selectedMode,
-                        )
+            if (projectionStorage.loadPendingOutbox().isNotEmpty()) {
+                scope.launch {
+                    try {
+                        val liveConn = connectionStore.state.value
+                        if (liveConn.isConnected || liveConn.isCloudOnline) {
+                            val settings = settingsStore.state.value
+                            replayPendingOutbox(
+                                modelId = settings.selectedModelId,
+                                effort = settings.selectedEffort,
+                                mode = settings.selectedMode,
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort outbox replay after reconnect; never crash process.
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // Best-effort outbox replay after reconnect; never crash process.
                 }
             }
         }
