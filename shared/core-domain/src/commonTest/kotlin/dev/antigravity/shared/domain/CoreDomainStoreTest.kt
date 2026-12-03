@@ -5554,10 +5554,10 @@ class CoreDomainStoreTest {
             assertFalse(coordinator.isSummaryTitleLoading(settledSummary))
             assertEquals("Untitled conversation", coordinator.displayTitleForSummary(settledSummary))
 
-            // Also verify reconcileSummaryFromSteps settles non-empty no-title steps directly
+            // Also verify reconcileLiveRunStatus settles non-empty no-title steps directly
             coordinator.conversationSyncStore.resetSettledEmptyTitles()
             assertFalse(untitledSmallCid in coordinator.syncState.value.settledEmptyTitleCascadeIds)
-            coordinator.conversationSyncStore.reconcileSummaryFromSteps(
+            coordinator.conversationSyncStore.reconcileLiveRunStatus(
                 cascadeId = untitledSmallCid,
                 steps = listOf(
                     CascadeStep(
@@ -5570,7 +5570,7 @@ class CoreDomainStoreTest {
             )
             assertTrue(
                 untitledSmallCid in coordinator.syncState.value.settledEmptyTitleCascadeIds,
-                "Foreground reconcileSummaryFromSteps must settle non-empty no-title idle steps",
+                "Foreground reconcileLiveRunStatus must settle non-empty no-title idle steps",
             )
 
             coordinator.close()
