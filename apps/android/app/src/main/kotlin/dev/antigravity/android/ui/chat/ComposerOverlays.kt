@@ -637,15 +637,15 @@ private fun SlashCommandAutocompleteRow(
 }
 
 private fun localizedScopeLabel(scope: String, lang: AppLanguage): String = when (scope.lowercase()) {
-    "workspace", "project" -> if (lang == AppLanguage.CHINESE) "项目" else "Project"
-    "global" -> if (lang == AppLanguage.CHINESE) "全局" else "Global"
-    "plugin" -> if (lang == AppLanguage.CHINESE) "插件" else "Plugin"
-    "built-in" -> if (lang == AppLanguage.CHINESE) "内置" else "Built-in"
+    "workspace", "project" -> if (lang.isChinese) "项目" else "Project"
+    "global" -> if (lang.isChinese) "全局" else "Global"
+    "plugin" -> if (lang.isChinese) "插件" else "Plugin"
+    "built-in" -> if (lang.isChinese) "内置" else "Built-in"
     else -> scope
 }
 
 private fun localizedSlashSummary(cmd: SlashCommandItem, lang: AppLanguage): String {
-    if (lang != AppLanguage.CHINESE) return cmd.summary
+    if (!lang.isChinese) return cmd.summary
     return when (cmd.command.lowercase()) {
         "/plan" -> "先探索代码库，再起草可审查的分步实施计划"
         "/grill-me" -> "逐题访谈对齐需求与设计决策，再开始执行"

@@ -1365,6 +1365,7 @@ fun AgentsHomeScreen(
                         }
                     }
                     }
+                    }
 
                     // Floating `/` Slash Command & Skill Autocomplete directly above home-composer-card
                     if (homeSlashMatches.isNotEmpty()) {

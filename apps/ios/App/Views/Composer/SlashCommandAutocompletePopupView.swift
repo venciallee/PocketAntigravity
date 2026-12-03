@@ -244,7 +244,7 @@ public struct SlashCommandAutocompletePopupView: View {
     }
 
     private func localizedSummary(for cmd: SlashCommandItem) -> String {
-        guard language == .chinese else { return cmd.summary }
+        guard language == .zhHans else { return cmd.summary }
         switch cmd.command.lowercased() {
         case "/plan": return "先探索代码库，再起草可审查的分步实施计划"
         case "/grill-me": return "逐题访谈对齐需求与设计决策，再开始执行"
