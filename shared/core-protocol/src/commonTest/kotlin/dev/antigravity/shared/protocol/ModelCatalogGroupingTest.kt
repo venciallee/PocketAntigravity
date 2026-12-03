@@ -1,7 +1,16 @@
 package dev.antigravity.shared.protocol
 
 import dev.antigravity.shared.model.CascadeModelConfig
+import dev.antigravity.shared.model.RemoteConnectionChannel
+import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.ThinkingEffortLevel
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -296,7 +305,7 @@ class ModelCatalogGroupingTest {
         assertFalse(tierInfo.isTierAllowed(listOf("TEAMS_TIER_PRO", "TEAMS_TIER_ULTRA")))
 
         val slice = V233RpcPayloadCodec.parseClientModelConfigsResponse(
-            resp = userStatusPayload,
+            obj = userStatusPayload,
             accountTier = tierInfo,
         )
         assertNotNull(slice)
@@ -344,25 +353,25 @@ class ModelCatalogGroupingTest {
         assertTrue(extra.isEmpty())
 
         // Synthesized quota reflects Starter plan name and per-model remaining fraction
-        val quota = assertNotNull(slice.usageQuota)
+        val quota = assertNotNull(slice.quota)
         assertEquals("Antigravity Starter", quota.planTierLabel)
         assertEquals(85, quota.geminiFiveHourPercent)
     }
 
     @Test
-    fun fetchModelCatalogQueriesGetUserStatusAndMarksOfflineFallbackAsNonLive() = kotlinx.coroutines.test.runTest {
+    fun fetchModelCatalogQueriesGetUserStatusAndMarksOfflineFallbackAsNonLive() = runTest {
         val requestedMethods = mutableListOf<String>()
         var failAll = false
-        val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+        val mockEngine = MockEngine { request ->
             val method = request.url.encodedPath.substringAfterLast('/')
             requestedMethods.add(method)
             if (failAll) {
-                io.ktor.client.engine.mock.respond(
+                respond(
                     content = "host offline",
-                    status = io.ktor.http.HttpStatusCode.ServiceUnavailable,
+                    status = HttpStatusCode.ServiceUnavailable,
                 )
             } else if (method == "GetUserStatus") {
-                io.ktor.client.engine.mock.respond(
+                respond(
                     content = """
                     {
                       "userStatus": {
@@ -389,27 +398,27 @@ class ModelCatalogGroupingTest {
                       }
                     }
                     """.trimIndent(),
-                    status = io.ktor.http.HttpStatusCode.OK,
-                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
                 )
             } else {
-                io.ktor.client.engine.mock.respond(
+                respond(
                     content = "{}",
-                    status = io.ktor.http.HttpStatusCode.OK,
-                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
                 )
             }
         }
         val client = AntigravityKmpRpcClient(
-            host = dev.antigravity.shared.model.RemoteHostInstance(
+            host = RemoteHostInstance(
                 instanceId = "devstation-mac-mini",
                 hostname = "Mac Mini",
-                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_LAN,
+                channel = RemoteConnectionChannel.DIRECT_HOST,
                 endpointUrl = "http://127.0.0.1:42100",
                 isOnline = true,
             ),
             csrfToken = "csrf-test",
-            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+            httpClientOverride = HttpClient(mockEngine),
         )
 
         val liveResult = client.fetchModelCatalog(forceRefresh = true)

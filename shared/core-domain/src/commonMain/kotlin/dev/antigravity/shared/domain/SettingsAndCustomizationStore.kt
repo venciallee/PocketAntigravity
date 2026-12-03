@@ -512,7 +512,7 @@ public class SettingsAndCustomizationStore(
                         ?: prev.selectedEffort.takeIf { it in matched.supportedEfforts }
                         ?: matched.clampedEffort(matched.thinkingEffort)
                 }
-                matchedByDefault != null && defaultId != null -> {
+                matchedByDefault != null -> {
                     matched.effortForVariantModelId(defaultId)
                         ?: matched.clampedEffort(matched.thinkingEffort)
                 }

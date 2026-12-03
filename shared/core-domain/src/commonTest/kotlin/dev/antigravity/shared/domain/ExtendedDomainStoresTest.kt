@@ -957,7 +957,7 @@ class ExtendedDomainStoresTest {
         assertEquals("Antigravity Starter", store1.state.value.accountPlanDisplayName)
         assertTrue(store1.state.value.isStarterOrFreeTier)
         assertEquals("MODEL_HYDROGEN_HIGH", store1.state.value.selectedModelId)
-        assertEquals(2, dev.antigravity.shared.model.CascadeModelConfig.disabledModels(store1.state.value.availableModels).size)
+        assertEquals(2, dev.antigravity.shared.model.CascadeModelConfig.disabledModels(store1.state.value.models).size)
 
         // Selecting a disabled Paid Pro model must be rejected without mutating selection
         store1.selectModel("MODEL_CARBON_PRO")
@@ -973,7 +973,7 @@ class ExtendedDomainStoresTest {
         assertTrue(store1.state.value.hasLiveModelCatalog)
         assertEquals(
             listOf("Gemini 4 Hydrogen", "Gemini 4 Carbon", "Gemini 4 Neon"),
-            store1.state.value.availableModels.map { it.displayName },
+            store1.state.value.models.map { it.displayName },
         )
 
         // Cold-start instance immediately hydrates persisted live Starter catalog
@@ -981,7 +981,7 @@ class ExtendedDomainStoresTest {
         assertTrue(store2.state.value.hasLiveModelCatalog)
         assertEquals("Antigravity Starter", store2.state.value.accountPlanDisplayName)
         assertEquals("MODEL_HYDROGEN_HIGH", store2.state.value.selectedModelId)
-        assertEquals(2, dev.antigravity.shared.model.CascadeModelConfig.disabledModels(store2.state.value.availableModels).size)
+        assertEquals(2, dev.antigravity.shared.model.CascadeModelConfig.disabledModels(store2.state.value.models).size)
 
         // Sign-out clears persisted catalog and resets live flag
         store2.resetModelCatalogForSignOut()
