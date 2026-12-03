@@ -1235,7 +1235,7 @@ extension AntigravitySessionStore {
             guard self.hostSwitchGeneration == generation else { return false }
             Self.logCloudRelayDiagnostic("Handshake HTTP error engine=\(engineLabel) status=\(code) detail=\(body)")
             let errMsg = "Cloud Relay error (\(code)): \(body)"
-            if (isRestoringSavedSession || (hasPairedBackend && !wasOptimisticInitial)) && (code == 502 || code == 503 || code == 504) {
+            if isRestoringSavedSession || (hasPairedBackend && !wasOptimisticInitial) {
                 await applyOfflinePairedSession(
                     host: hostInstance,
                     client: candidateClient,
@@ -1477,7 +1477,7 @@ extension AntigravitySessionStore {
         guard hasPairedBackend else { return }
         guard !isConnectingToBackend else { return }
 
-        if rpcClient == nil {
+        if rpcClient == nil || (kmpEngine?.hasActiveBackendClient == false) {
             _ = await restoreSavedBackendSession()
             if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
                 syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
@@ -1542,7 +1542,7 @@ extension AntigravitySessionStore {
         summaryPollingTask = nil
         connectionLifecyclePhase = .connecting
 
-        if rpcClient == nil || isCloudReauthRequired {
+        if rpcClient == nil || isCloudReauthRequired || (kmpEngine?.hasActiveBackendClient == false) {
             let ok = await restoreSavedBackendSession()
             if !ok && userInitiated && isCloudReauthRequired && !isVerificationMode {
                 isPresentingCloudReauthSheet = true

@@ -5234,6 +5234,199 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testProbeHostReachabilityAutoRestoresNilClientAndMigratesSameHostFamilyRotation() = runTest {
+        withContext(Dispatchers.Default) {
+            val oldUuid = "uuid-rot-old-v2"
+            val newUuid = "uuid-rot-new-v2"
+            var serverReady = false
+            var rotatedToNewSuffix = false
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        if (!serverReady) {
+                            respond("Gateway Timeout", HttpStatusCode.GatewayTimeout)
+                        } else if (!rotatedToNewSuffix) {
+                            respond(
+                                content = """[[["$oldUuid",["devmac01a2-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = """[[["$oldUuid",["devmac01a2-dark-ray","2.36.0",true],2,[1740000000,0]],["$newUuid",["devmac01a2-bright-sky","2.36.0",true],1,[1740000100,0]]],5]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val payload = """{"workspaceInfos":[]}"""
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val secretStore = InMemorySecretStore()
+            secretStore.saveCredentials(
+                SavedBackendCredentials(
+                    endpointUrlString = "https://antigravity.google.com/r/$oldUuid",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    hostname = "devmac01a2-dark-ray",
+                    sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                    authUser = "0",
+                    resolvedInstanceUuid = oldUuid,
+                    relayApiKey = "AI" + "zaSyROTATETEST00000000000000000000000",
+                )
+            )
+            val coordinator = AntigravityCoreCoordinator(
+                secretStore = secretStore,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            // 1. Before any client exists (activeClient() == null), probeHostReachability must auto-restore instead of throwing 503
+            assertFalse(coordinator.hasActiveBackendClient())
+            serverReady = true
+            val restoredProbe = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = true,
+            )
+            assertTrue(restoredProbe.isSelectedHostOnline, "probeHostReachability must auto-restore when activeClient is null")
+            assertTrue(coordinator.hasActiveBackendClient(), "activeClient must be populated after auto-restore")
+            assertEquals(oldUuid, coordinator.connectionState.value.activeHost?.instanceId)
+
+            // 2. Pin LocalHost scope to oldUuid, then simulate Desktop restart rotating UUID+suffix (dark-ray -> bright-sky)
+            coordinator.connectionStore.selectHostScope(
+                AgentsHostFilterScope.LocalHost(oldUuid, "devmac01a2-dark-ray")
+            )
+            rotatedToNewSuffix = true
+            val rotatedProbe = coordinator.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = true,
+            )
+            assertTrue(rotatedProbe.isSelectedHostOnline, "Same-host-family rotation must heal LocalHost scope online")
+            assertEquals(newUuid, coordinator.connectionState.value.activeHost?.instanceId)
+            assertEquals("devmac01a2-bright-sky", coordinator.connectionState.value.activeHost?.hostname)
+            assertEquals(
+                AgentsHostFilterScope.LocalHost(newUuid, "devmac01a2-bright-sky"),
+                coordinator.connectionState.value.selectedHostScope,
+                "LocalHost scope must migrate to rotated UUID+hostname",
+            )
+            assertEquals(
+                newUuid,
+                secretStore.loadCredentials()?.resolvedInstanceUuid,
+                "Saved credentials must persist the rotated UUID",
+            )
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testRestoreSavedSessionStartsForegroundBackoffLoopAfterColdStartFailure() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "uuid-coldfail-v2"
+            var listCalls = 0
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        listCalls += 1
+                        if (listCalls == 1) {
+                            respond("[]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                        } else {
+                            respond(
+                                content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        val payload = """{"workspaceInfos":[]}"""
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val secretStore = InMemorySecretStore()
+            secretStore.saveCredentials(
+                SavedBackendCredentials(
+                    endpointUrlString = "https://antigravity.google.com/r/$hostUuid",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    hostname = "devmac01a2-dark-ray",
+                    sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                    authUser = "0",
+                    resolvedInstanceUuid = hostUuid,
+                    relayApiKey = "AI" + "zaSyCOLDSTART000000000000000000000000",
+                )
+            )
+            val coordinator = AntigravityCoreCoordinator(
+                secretStore = secretStore,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = true,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            // Cold start fails (ListInstances returned empty -> 404)
+            var thrown: Throwable? = null
+            try {
+                coordinator.restoreSavedSession(startSummaryStream = true)
+            } catch (e: Throwable) {
+                thrown = e
+            }
+            assertNotNull(thrown, "Cold-start failure must propagate")
+            val stateAfterFail = coordinator.connectionState.value
+            assertTrue(stateAfterFail.hasPairedBackend, "Paired state must be preserved")
+            assertTrue(
+                stateAfterFail.lifecyclePhase is ConnectionLifecyclePhase.OfflineBackoff,
+                "Cold-start failure must enter OfflineBackoff; actual=${stateAfterFail.lifecyclePhase}",
+            )
+            assertNotNull(
+                stateAfterFail.nextReconnectAtEpochMs,
+                "OfflineBackoff must publish nextReconnectAtEpochMs for UI countdown",
+            )
+            coordinator.close()
+        }
+    }
 }
 
 

@@ -3299,6 +3299,75 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
     }
+
+    @Test
+    fun atc58_offlineHostMenuAndSettingsDisplayConciseReasonAndBackoffCountdown() {
+        val offlineMacUuid = "uuid-offline-backoff-ux-1"
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        coordinator.isVerificationMode = false
+        val offlineHost = RemoteHostInstance(
+            instanceId = offlineMacUuid,
+            hostname = "devmac01a2-dark-ray",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$offlineMacUuid",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = offlineHost,
+            knownHosts = listOf(offlineHost),
+            statusText = "Offline · devmac01a2-dark-ray",
+            isCloudOnline = false,
+        )
+        coordinator.connectionStore.markAllChannelHostsOffline(
+            error = dev.antigravity.shared.protocol.AntigravityRpcError.HttpError(
+                400,
+                "[9,\"instance not registered\"]",
+            ),
+            preserveCloudOnline = false,
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open Home host switcher pill -> displays concise offline reason + Auto-retrying countdown
+        composeRule.onNodeWithTag("host-switcher-pill").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("host-menu-offline-reason", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Desktop offline or tunnel disconnected",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Auto-retrying in",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // Close menu and navigate to Settings -> offline hero card also displays concise reason + backoff countdown
+        composeRule.onNodeWithTag("host-option-all").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.onNodeWithTag("drawer-settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Host Offline: devmac01a2-dark-ray", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Desktop offline or tunnel disconnected",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
 }
 
 

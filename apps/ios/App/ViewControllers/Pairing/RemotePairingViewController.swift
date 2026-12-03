@@ -199,41 +199,80 @@ public struct RemotePairingViewController: View {
                                     ? lang.t("Direct LAN", "局域网直连")
                                     : lang.t("Cloud Relay", "云端中继")
                                 let latencyMs = store.isVerificationMode ? 42 : (store.lastPingLatencyMs ?? store.activeHost.latencyMs)
-                                Text(
-                                    isOnlineConnected
-                                        ? lang.t(
-                                            "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
-                                            "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
+                                if !store.isVerificationMode && isOfflinePaired && !isGoogleAuthExpired {
+                                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                        let isZh = (lang == .zhHans)
+                                        let reason = ConnectionPowerPolicy.formatConciseOfflineReason(
+                                            isDeviceNetworkReachable: store.isDeviceNetworkReachable,
+                                            requiresCloudSignIn: store.isCloudReauthRequired,
+                                            errorText: store.connectionErrorText,
+                                            isChinese: isZh
                                         )
-                                        : (isCloudOnlyOnline
-                                            ? lang.t(
-                                                "Antigravity Cloud · Local hosts offline · \(visibleSessionCount) sessions",
-                                                "Antigravity Cloud · 本地主机离线 · \(visibleSessionCount) 个会话"
-                                            )
-                                            : (isNoInternet
-                                                ? lang.t(
-                                                    "Paused while iPhone is offline · Auto-resumes when network returns",
-                                                    "iPhone 离线时已暂停 · 网络恢复后自动继续"
+                                        let remainingSec: Int? = {
+                                            if let nextAt = store.nextReconnectAt {
+                                                return max(0, Int(ceil(nextAt.timeIntervalSince(context.date))))
+                                            }
+                                            if case .offlineBackoff(_, let nextRetrySeconds) = store.connectionLifecyclePhase {
+                                                return max(0, Int(ceil(nextRetrySeconds)))
+                                            }
+                                            return nil
+                                        }()
+                                        let subtitleText: String = {
+                                            if let remainingSec {
+                                                let retryLabel = ConnectionPowerPolicy.formatRetryCountdownLabel(
+                                                    remainingSeconds: remainingSec,
+                                                    isChinese: isZh
                                                 )
-                                                : (isOfflinePaired
-                                                    ? (isGoogleAuthExpired
-                                                        ? lang.t(
-                                                            "Sign in with Google again to restore Cloud Relay sync",
-                                                            "请重新登录 Google 以恢复云端中继同步"
-                                                        )
+                                                return "\(reason) · \(retryLabel)"
+                                            }
+                                            return lang.t(
+                                                "\(reason) · Tap below to retry or scan QR",
+                                                "\(reason) · 点击下方重试或重新扫码"
+                                            )
+                                        }()
+                                        Text(subtitleText)
+                                            .font(.system(size: 13.5, weight: .regular))
+                                            .foregroundStyle(AntigravityTheme.textSecondary)
+                                            .multilineTextAlignment(.center)
+                                            .lineLimit(2)
+                                    }
+                                } else {
+                                    Text(
+                                        isOnlineConnected
+                                            ? lang.t(
+                                                "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
+                                                "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
+                                            )
+                                            : (isCloudOnlyOnline
+                                                ? lang.t(
+                                                    "Antigravity Cloud · Local hosts offline · \(visibleSessionCount) sessions",
+                                                    "Antigravity Cloud · 本地主机离线 · \(visibleSessionCount) 个会话"
+                                                )
+                                                : (isNoInternet
+                                                    ? lang.t(
+                                                        "Paused while iPhone is offline · Auto-resumes when network returns",
+                                                        "iPhone 离线时已暂停 · 网络恢复后自动继续"
+                                                    )
+                                                    : (isOfflinePaired
+                                                        ? (isGoogleAuthExpired
+                                                            ? lang.t(
+                                                                "Sign in with Google again to restore Cloud Relay sync",
+                                                                "请重新登录 Google 以恢复云端中继同步"
+                                                            )
+                                                            : lang.t(
+                                                                "Power-saving backoff reconnect · Tap below to retry or scan QR",
+                                                                "节能退避重连中 · 点击下方重试或重新扫码"
+                                                            ))
                                                         : lang.t(
-                                                            "Power-saving backoff reconnect · Tap below to retry or scan QR",
-                                                            "节能退避重连中 · 点击下方重试或重新扫码"
-                                                        ))
-                                                    : lang.t(
-                                                        "Open Antigravity on Mac/PC → Remote Control",
-                                                        "在 Mac/PC 上打开 Antigravity → 远程控制"
-                                                    ))))
-                                )
-                                .font(.system(size: 13.5, weight: .regular))
-                                .foregroundStyle(AntigravityTheme.textSecondary)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
+                                                            "Open Antigravity on Mac/PC → Remote Control",
+                                                            "在 Mac/PC 上打开 Antigravity → 远程控制"
+                                                        ))))
+                                    )
+                                    .font(.system(size: 13.5, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                                }
 
                                 if isOfflinePaired || isCloudOnlyOnline {
                                     HStack(spacing: 10) {

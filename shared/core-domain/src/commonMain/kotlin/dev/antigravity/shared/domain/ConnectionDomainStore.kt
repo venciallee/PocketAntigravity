@@ -55,6 +55,7 @@ public data class ConnectionState(
     public val isRefreshingRelayHosts: Boolean = false,
     public val requiresCloudSignIn: Boolean = false,
     public val isCloudOnline: Boolean = false,
+    public val nextReconnectAtEpochMs: Long? = null,
 ) {
     /**
      * `true` when at least one paired local Desktop host (Mac/PC) is currently reachable.
@@ -248,6 +249,8 @@ public class ConnectionDomainStore(
 ) {
     private val clientMutex = Mutex()
     private var currentClient: AntigravityKmpRpcClient? = null
+    @kotlin.concurrent.Volatile
+    private var hasActiveClientFlag: Boolean = false
     private var reconnectAttempt: Int = 0
     private var isMonitoringNetwork: Boolean = false
     private var previousNetworkStatus: NetworkReachabilityStatus? = null
@@ -277,6 +280,8 @@ public class ConnectionDomainStore(
 
     public suspend fun activeClient(): AntigravityKmpRpcClient? = clientMutex.withLock { currentClient }
 
+    public fun hasActiveBackendClient(): Boolean = hasActiveClientFlag
+
     internal fun currentReconnectAttempt(): Int = reconnectAttempt
 
     internal fun resetReconnectAttempt() {
@@ -286,6 +291,25 @@ public class ConnectionDomainStore(
     internal fun incrementReconnectAttempt(): Int {
         reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(ConnectionPowerPolicy.offlineBackoffScheduleSeconds.size)
         return reconnectAttempt
+    }
+
+    internal fun recordScheduledOfflineRetry(attempt: Int, delaySeconds: Double) {
+        val nextAtMs = currentTimeMillis() + (delaySeconds * 1_000.0).toLong().coerceAtLeast(1_000L)
+        _state.update { prev ->
+            if (prev.isNetworkingSuspended || !prev.isDeviceNetworkReachable || !prev.hasPairedBackend) {
+                prev
+            } else if (prev.isConnected && prev.activeHost?.isOnline == true) {
+                prev
+            } else {
+                prev.copy(
+                    lifecyclePhase = ConnectionLifecyclePhase.OfflineBackoff(
+                        attempt = attempt,
+                        nextRetrySeconds = delaySeconds,
+                    ),
+                    nextReconnectAtEpochMs = nextAtMs,
+                )
+            }
+        }
     }
 
     internal fun setRefreshingRelayHosts(refreshing: Boolean) {
@@ -330,6 +354,7 @@ public class ConnectionDomainStore(
                     },
                     statusText = if (prev.hasPairedBackend) "No Internet Connection" else prev.statusText,
                     lifecyclePhase = nextPhase,
+                    nextReconnectAtEpochMs = null,
                 )
             } else {
                 val recoveredFromNoNetwork = (prevStatus != null && !prevStatus.isSatisfied) ||
@@ -370,6 +395,7 @@ public class ConnectionDomainStore(
                 } else {
                     prev.lifecyclePhase
                 },
+                nextReconnectAtEpochMs = null,
             )
         }
     }
@@ -470,6 +496,7 @@ public class ConnectionDomainStore(
                     isConnecting = false,
                     requiresCloudSignIn = false,
                     lifecyclePhase = ConnectionLifecyclePhase.OnlineIdle,
+                    nextReconnectAtEpochMs = null,
                     statusText = "Connected · ${verifiedHost.hostname} · ${handshake.latencyMs}ms",
                     errorText = null,
                     activeHost = verifiedHost,
@@ -633,12 +660,17 @@ public class ConnectionDomainStore(
             )
 
             val cloudOnline = handshake.isCloudReachable || handshake.isSelectedHostOnline
+            val offlineDelaySec = if (handshake.isSelectedHostOnline) {
+                null
+            } else {
+                ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(0, powerStateProvider.isLowPowerModeEnabled)
+            }
             val phase = if (handshake.isSelectedHostOnline) {
                 ConnectionLifecyclePhase.OnlineIdle
             } else {
-                val delay = ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(0, powerStateProvider.isLowPowerModeEnabled)
-                ConnectionLifecyclePhase.OfflineBackoff(attempt = 0, nextRetrySeconds = delay)
+                ConnectionLifecyclePhase.OfflineBackoff(attempt = 0, nextRetrySeconds = offlineDelaySec!!)
             }
+            val nextRetryAt = offlineDelaySec?.let { currentTimeMillis() + (it * 1_000.0).toLong() }
             _state.update {
                 it.copy(
                     hasPairedBackend = true,
@@ -647,6 +679,7 @@ public class ConnectionDomainStore(
                     isConnecting = false,
                     requiresCloudSignIn = false,
                     lifecyclePhase = phase,
+                    nextReconnectAtEpochMs = nextRetryAt,
                     statusText = when {
                         handshake.isSelectedHostOnline -> "Connected · $finalHostName · ${handshake.latencyMs}ms"
                         cloudOnline -> "Cloud Online · Local hosts offline"
@@ -746,7 +779,12 @@ public class ConnectionDomainStore(
     }
 
     @Throws(Throwable::class)
-    public suspend fun restoreSavedSession(): BackendHandshakeResult? {
+    public suspend fun restoreSavedSession(): BackendHandshakeResult? =
+        restoreSavedSessionInternal(strictTargetMatchOverride = null)
+
+    internal suspend fun restoreSavedSessionInternal(
+        strictTargetMatchOverride: Boolean? = null,
+    ): BackendHandshakeResult? {
         val saved = secretStore.loadCredentials() ?: return null
         // Always hydrate cached knownHosts as offline until the live handshake confirms reachability,
         // preventing stale disk cache from falsely showing a sleeping/powered-off host as online.
@@ -791,6 +829,7 @@ public class ConnectionDomainStore(
                     relayApiKey = sanitizedSaved.relayApiKey,
                     hostName = sanitizedSaved.hostname,
                     isRestoringSavedSession = true,
+                    strictTargetMatch = strictTargetMatchOverride ?: false,
                 )
             }
         }
@@ -801,8 +840,28 @@ public class ConnectionDomainStore(
         allowCrossHostFallback: Boolean = true,
         verifyEndToEnd: Boolean = false,
     ): HostReachabilityProbeResult {
-        val client = activeClient()
-            ?: throw AntigravityRpcError.HttpError(503, "No active backend client")
+        val existingClient = activeClient()
+        if (existingClient == null) {
+            // Self-heal when an earlier cold-start handshake timed out or was cancelled before a KMP
+            // client could be retained: restore from persisted credentials instead of failing forever
+            // with `503 No active backend client` inside offline backoff probes.
+            val restored = restoreSavedSessionInternal(
+                strictTargetMatchOverride = !allowCrossHostFallback,
+            ) ?: throw AntigravityRpcError.HttpError(503, "No active backend client")
+            val matchedActive = restored.availableRelayInstances.firstOrNull {
+                it.uuid == restored.resolvedInstanceUuid
+            }
+            return HostReachabilityProbeResult(
+                latencyMs = restored.latencyMs,
+                availableRelayInstances = restored.availableRelayInstances,
+                activeRelayInstance = matchedActive,
+                relayTopologyChanged = true,
+                relayMetadataChanged = true,
+                isSelectedHostOnline = restored.isSelectedHostOnline,
+                isCloudReachable = restored.isCloudReachable,
+            )
+        }
+        val client = existingClient
         val stateAtStart = _state.value
         val probeStartedHostId = stateAtStart.activeHost?.instanceId
         val result = try {
@@ -833,6 +892,8 @@ public class ConnectionDomainStore(
             reconnectAttempt = 0
         }
         var hostsToPersist: List<RemoteHostInstance>? = null
+        var rotatedHostToPersist: Pair<RelayInstanceInfo, String>? = null
+        var rotatedScopeToPersist: AgentsHostFilterScope.LocalHost? = null
         _state.update { prev ->
             val hasFreshRelaySnapshot = result.availableRelayInstances.isNotEmpty()
             val nextRelayInstances = if (hasFreshRelaySnapshot) {
@@ -849,15 +910,40 @@ public class ConnectionDomainStore(
             val allowActiveReplacement = !activeHostSwitched &&
                 (allowCrossHostFallback && prev.selectedHostScope !is AgentsHostFilterScope.LocalHost)
 
-            val candidateInst = result.activeRelayInstance?.takeIf { inst ->
+            val prevHost = prev.activeHost
+            val localScope = prev.selectedHostScope as? AgentsHostFilterScope.LocalHost
+            val incomingActive = result.activeRelayInstance
+            val isSameHostRotation = !activeHostSwitched &&
+                prevHost != null &&
+                incomingActive != null &&
+                incomingActive.status.isReachable &&
+                incomingActive.uuid != prevHost.instanceId &&
+                nextRelayInstances.none { it.uuid == prevHost.instanceId && it.status.isReachable } &&
+                (
+                    (prevHost.hostname.isNotBlank() &&
+                        !incomingActive.name.trim().equals(prevHost.hostname.trim(), ignoreCase = true) &&
+                        incomingActive.sameHostFamily(prevHost.hostname)) ||
+                    (localScope != null && localScope.name.isNotBlank() &&
+                        !incomingActive.name.trim().equals(localScope.name.trim(), ignoreCase = true) &&
+                        incomingActive.sameHostFamily(localScope.name))
+                )
+
+            val candidateInst = incomingActive?.takeIf { inst ->
                 !activeHostSwitched && (
                     allowActiveReplacement ||
-                        prev.activeHost == null ||
-                        inst.uuid == prev.activeHost.instanceId
+                        isSameHostRotation ||
+                        prevHost == null ||
+                        inst.uuid == prevHost.instanceId
                     )
             }
+            if (isSameHostRotation && candidateInst != null) {
+                rotatedHostToPersist = candidateInst to originPrefix
+                if (localScope != null) {
+                    rotatedScopeToPersist = AgentsHostFilterScope.LocalHost(candidateInst.uuid, candidateInst.name)
+                }
+            }
             val nextActiveHost = candidateInst?.let { inst ->
-                val base = prev.activeHost
+                val base = prevHost
                 if (base != null) {
                     base.copy(
                         instanceId = inst.uuid,
@@ -878,7 +964,7 @@ public class ConnectionDomainStore(
                         latencyMs = result.latencyMs,
                     )
                 }
-            } ?: prev.activeHost?.let { active ->
+            } ?: prevHost?.let { active ->
                 if (activeHostSwitched) {
                     if (hasFreshRelaySnapshot && active.channel == RemoteConnectionChannel.CLOUD_RELAY) {
                         val matched = nextRelayInstances.firstOrNull { it.uuid == active.instanceId }
@@ -943,6 +1029,18 @@ public class ConnectionDomainStore(
                 isOnlineNow
             }
             val displayHostName = nextActiveHost?.hostname?.takeIf { it.isNotBlank() } ?: "Desktop"
+            val nextScope = rotatedScopeToPersist ?: prev.selectedHostScope
+            val nextPhase = if (isOnlineNow) {
+                ConnectionLifecyclePhase.OnlineIdle
+            } else if (!prev.isDeviceNetworkReachable) {
+                ConnectionLifecyclePhase.NoNetwork
+            } else {
+                val delay = ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(
+                    reconnectAttempt,
+                    powerStateProvider.isLowPowerModeEnabled,
+                )
+                ConnectionLifecyclePhase.OfflineBackoff(reconnectAttempt, delay)
+            }
             prev.copy(
                 isConnected = isOnlineNow,
                 isCloudOnline = cloudOnlineNow,
@@ -955,24 +1053,39 @@ public class ConnectionDomainStore(
                 activeHost = nextActiveHost,
                 knownHosts = nextKnownHosts,
                 availableRelayInstances = nextRelayInstances,
+                selectedHostScope = nextScope,
                 errorText = if (isOnlineNow || cloudOnlineNow) null else prev.errorText,
                 statusText = when {
                     isOnlineNow -> if (activeHostSwitched) "Connected · $displayHostName" else "Connected · $displayHostName · ${result.latencyMs}ms"
                     cloudOnlineNow -> "Cloud Online · Local hosts offline"
                     else -> "Offline · $displayHostName"
                 },
-                lifecyclePhase = if (isOnlineNow) {
-                    ConnectionLifecyclePhase.OnlineIdle
-                } else if (!prev.isDeviceNetworkReachable) {
-                    ConnectionLifecyclePhase.NoNetwork
-                } else {
-                    val delay = ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(
-                        reconnectAttempt,
-                        powerStateProvider.isLowPowerModeEnabled,
-                    )
-                    ConnectionLifecyclePhase.OfflineBackoff(reconnectAttempt, delay)
-                },
+                lifecyclePhase = nextPhase,
+                nextReconnectAtEpochMs = if (isOnlineNow || !prev.isDeviceNetworkReachable) null else prev.nextReconnectAtEpochMs,
             )
+        }
+        rotatedScopeToPersist?.let { scope ->
+            preferencesStore.putString(KEY_SELECTED_HOST_SCOPE, "local:${scope.id}|${scope.name}")
+        }
+        rotatedHostToPersist?.let { (inst, originPrefix) ->
+            try {
+                client.setTargetRelayInstance(inst.uuid, inst.name)
+                val saved = secretStore.loadCredentials()
+                if (saved != null && saved.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                    val nextUrl = "${originPrefix.trimEnd('/')}/r/${inst.uuid}"
+                    secretStore.saveCredentials(
+                        saved.copy(
+                            endpointUrlString = nextUrl,
+                            hostname = inst.name.ifBlank { saved.hostname },
+                            resolvedInstanceUuid = inst.uuid,
+                        ).sanitizedForCloudRelayStorage(stripSessionCookie = false),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best-effort rotated host persistence.
+            }
         }
         hostsToPersist?.let { updated ->
             try {
@@ -1093,11 +1206,32 @@ public class ConnectionDomainStore(
                         )
                     }
                 }
-                else -> currentActive.copy(
-                    hostname = matchedActive?.name?.takeIf { it.isNotBlank() } ?: currentActive.hostname,
-                    version = matchedActive?.version?.takeIf { it.isNotBlank() } ?: currentActive.version,
-                    isOnline = false,
-                )
+                else -> {
+                    val sameFamilyOnline = instances.firstOrNull { inst ->
+                        inst.uuid != currentActive.instanceId &&
+                            inst.status.isReachable &&
+                            currentActive.hostname.isNotBlank() &&
+                            !inst.name.trim().equals(currentActive.hostname.trim(), ignoreCase = true) &&
+                            inst.sameHostFamily(currentActive.hostname)
+                    }
+                    if (sameFamilyOnline != null) {
+                        promotedRelayInstance = sameFamilyOnline
+                        currentActive.copy(
+                            instanceId = sameFamilyOnline.uuid,
+                            hostname = sameFamilyOnline.name.ifBlank { currentActive.hostname },
+                            version = sameFamilyOnline.version.ifBlank { currentActive.version },
+                            endpointUrl = "${originPrefix.trimEnd('/')}/r/${sameFamilyOnline.uuid}",
+                            isOnline = true,
+                            latencyMs = effectiveLatency,
+                        )
+                    } else {
+                        currentActive.copy(
+                            hostname = matchedActive?.name?.takeIf { it.isNotBlank() } ?: currentActive.hostname,
+                            version = matchedActive?.version?.takeIf { it.isNotBlank() } ?: currentActive.version,
+                            isOnline = false,
+                        )
+                    }
+                }
             }
 
             val activeIsOnline = nextActive?.isOnline == true
@@ -1128,6 +1262,12 @@ public class ConnectionDomainStore(
                     ConnectionLifecyclePhase.OfflineBackoff(reconnectAttempt, delay)
                 }
             }
+            val nextScope = if (promotedRelayInstance != null && prev.selectedHostScope is AgentsHostFilterScope.LocalHost) {
+                val promoted = promotedRelayInstance!!
+                AgentsHostFilterScope.LocalHost(promoted.uuid, promoted.name)
+            } else {
+                prev.selectedHostScope
+            }
             prev.copy(
                 isConnected = activeIsOnline,
                 isCloudOnline = nextCloudOnline,
@@ -1136,13 +1276,18 @@ public class ConnectionDomainStore(
                 activeHost = nextActive,
                 knownHosts = nextKnownHosts,
                 availableRelayInstances = if (hasInstanceList) instances else prev.availableRelayInstances,
+                selectedHostScope = nextScope,
                 errorText = if (activeIsOnline || nextCloudOnline) null else prev.errorText,
                 statusText = nextStatusText,
                 lifecyclePhase = nextPhase,
+                nextReconnectAtEpochMs = if (activeIsOnline) null else prev.nextReconnectAtEpochMs,
             )
         }
         promotedRelayInstance?.let { inst ->
             activeClient()?.setTargetRelayInstance(inst.uuid, inst.name)
+            if (_state.value.selectedHostScope is AgentsHostFilterScope.LocalHost) {
+                preferencesStore.putString(KEY_SELECTED_HOST_SCOPE, "local:${inst.uuid}|${inst.name}")
+            }
         }
         hostsToPersist?.let { updated ->
             try {
@@ -1179,6 +1324,7 @@ public class ConnectionDomainStore(
                 errorText = null,
                 statusText = if (effectiveLatency > 0) "Connected · $displayName · ${effectiveLatency}ms" else "Connected · $displayName",
                 lifecyclePhase = if (prev.isNetworkingSuspended) prev.lifecyclePhase else ConnectionLifecyclePhase.OnlineIdle,
+                nextReconnectAtEpochMs = null,
             )
         }
     }
@@ -1243,6 +1389,14 @@ public class ConnectionDomainStore(
                 statusText = statusText,
                 errorText = if (nextCloudOnline) null else (resolvedMsg ?: prev.errorText),
                 lifecyclePhase = phase,
+                nextReconnectAtEpochMs = when (phase) {
+                    is ConnectionLifecyclePhase.OfflineBackoff -> {
+                        val now = currentTimeMillis()
+                        prev.nextReconnectAtEpochMs?.takeIf { it > now }
+                            ?: (now + (phase.nextRetrySeconds * 1_000.0).toLong())
+                    }
+                    else -> null
+                },
             )
         }
     }
@@ -1291,6 +1445,13 @@ public class ConnectionDomainStore(
                         ConnectionLifecyclePhase.OfflineBackoff(reconnectAttempt, delay)
                     } else {
                         prev.lifecyclePhase
+                    },
+                    nextReconnectAtEpochMs = if (prev.hasPairedBackend && prev.isDeviceNetworkReachable) {
+                        val now = currentTimeMillis()
+                        prev.nextReconnectAtEpochMs?.takeIf { it > now }
+                            ?: (now + (delay * 1_000.0).toLong())
+                    } else {
+                        null
                     },
                 )
             } else {
@@ -1484,6 +1645,7 @@ public class ConnectionDomainStore(
         val previous = clientMutex.withLock {
             val prev = currentClient
             currentClient = next
+            hasActiveClientFlag = (next != null)
             prev
         }
         previous?.close()
@@ -1557,6 +1719,11 @@ public class ConnectionDomainStore(
                     ConnectionLifecyclePhase.OfflineBackoff(reconnectAttempt, nextDelay)
                 } else {
                     ConnectionLifecyclePhase.Disconnected
+                },
+                nextReconnectAtEpochMs = if (prev.isDeviceNetworkReachable && keepPaired) {
+                    currentTimeMillis() + (nextDelay * 1_000.0).toLong()
+                } else {
+                    null
                 },
             )
         }

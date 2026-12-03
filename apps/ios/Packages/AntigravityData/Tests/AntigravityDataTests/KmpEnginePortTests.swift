@@ -2167,6 +2167,290 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertTrue(store.canReplayQueuedMessageNow(for: cloudSummary))
         XCTAssertFalse(store.canReplayQueuedMessageNow(for: localSummary))
     }
+
+    /// Regression: when KMP's underlying `activeClient()` is nil after an earlier cold-start timeout,
+    /// `performOfflineRecoveryProbe()` and `reconnectNow()` must re-establish via `restoreSavedBackendSession()`
+    /// instead of spinning forever on `503 No active backend client`, while preserving exponential backoff on failure.
+    @MainActor
+    func testOfflineRecoveryAndManualReconnectSelfHealWhenKmpClientIsNil() async throws {
+        let secretStore = InMemorySecretStore()
+        let hostUuid = "uuid-ios-nilclient-v2"
+        await secretStore.saveCredentials(
+            SavedBackendCredentials(
+                endpointURLString: "https://antigravity.google.com/r/\(hostUuid)",
+                channel: .cloudRelay,
+                hostname: "mbp01a2b3c-dark-ray",
+                sessionCookie: "SAPISID=sap_live; SID=sid_live",
+                authUser: "0",
+                resolvedInstanceUuid: hostUuid,
+                relayApiKey: "AI" + "zaSyIOSNILCLIENT000000000000000000000"
+            )
+        )
+        let kmpDouble = NilClientRecoveryKmpEngineDouble(hostUuid: hostUuid, hostName: "mbp01a2b3c-dark-ray")
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-nilclient-test-\(UUID().uuidString)", isDirectory: true)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: secretStore,
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: kmpDouble
+        )
+        store.isDeviceNetworkReachable = true
+
+        // 1. Cold-start restore hits HTTP 404 (not just 502/503/504) -> must still enter OfflineBackoff, NOT .disconnected!
+        await kmpDouble.setNextConnectOutcome(.fail404)
+        let initialOk = await store.restoreSavedBackendSession()
+        XCTAssertFalse(initialOk)
+        XCTAssertTrue(store.hasPairedBackend, "HTTP 404 on cold-start restore must keep hasPairedBackend = true")
+        XCTAssertTrue(store.connectionLifecyclePhase.isOfflineBackoff, "HTTP 404 on restore must enter OfflineBackoff")
+        XCTAssertNotNil(store.rpcClient, "Offline paired session must retain fallback client and start backoff scheduler")
+
+        // 2. Backoff probe runs while KMP activeClient is nil & restore still fails -> preserves backoff increment
+        store.reconnectAttemptCount = 1
+        let recoveredWhileDown = await store.performOfflineRecoveryProbe()
+        XCTAssertFalse(recoveredWhileDown)
+        XCTAssertGreaterThanOrEqual(store.reconnectAttemptCount, 2, "Failed restore probe must advance exponential backoff")
+
+        // 3. Host comes back online -> next backoff probe self-heals via restoreSavedBackendSession()!
+        await kmpDouble.setNextConnectOutcome(.succeedOnline)
+        let recovered = await store.performOfflineRecoveryProbe()
+        XCTAssertTrue(recovered, "performOfflineRecoveryProbe must self-heal when KMP client was nil")
+        XCTAssertTrue(store.isLiveBackendConnected)
+        XCTAssertTrue(store.activeHost.isOnline)
+        XCTAssertEqual(store.reconnectAttemptCount, 0)
+        store.suspendNetworkingForBackground()
+    }
+
+    /// Regression: `reconcileSelectedHostScopeWithHosts` migrates an offline old UUID in `hosts` to a
+    /// rotated online same-host-family Relay instance, and `switchActiveHost` preserves Keychain sessionCookie.
+    @MainActor
+    func testSameHostFamilyRotationMigrationAndSwitchHostPreservesKeychainCookie() async throws {
+        let secretStore = InMemorySecretStore()
+        let oldUuid = "uuid-ios-rot-old"
+        let newUuid = "uuid-ios-rot-new"
+        let cookieHeader = "SAPISID=sap_saved; SID=sid_saved"
+        await secretStore.saveCredentials(
+            SavedBackendCredentials(
+                endpointURLString: "https://antigravity.google.com/r/\(oldUuid)",
+                channel: .cloudRelay,
+                hostname: "mbp01a2b3c-dark-ray",
+                sessionCookie: cookieHeader,
+                authUser: "0",
+                resolvedInstanceUuid: oldUuid
+            )
+        )
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-rot-test-\(UUID().uuidString)", isDirectory: true)
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: tempDir),
+            secretStore: secretStore,
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        store.liveCookieReader = { _ in cookieHeader }
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        let oldHost = RemoteHostInstance(
+            instanceId: oldUuid,
+            hostname: "mbp01a2b3c-dark-ray",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(oldUuid)")!,
+            isOnline: false
+        )
+        store.activeHost = oldHost
+        store.hosts = [oldHost]
+        store.selectedHostScope = .localHost(id: oldUuid, name: "mbp01a2b3c-dark-ray")
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: oldUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0", status: .disconnected),
+            RelayInstanceInfo(uuid: newUuid, name: "mbp01a2b3c-bright-sky", version: "2.36.0", status: .connected)
+        ]
+
+        store.reconcileSelectedHostScopeWithHosts()
+        XCTAssertEqual(
+            store.selectedHostScope,
+            .localHost(id: newUuid, name: "mbp01a2b3c-bright-sky"),
+            "Offline old UUID in hosts must migrate LocalHost scope to reachable same-host-family replacement"
+        )
+
+        // Verify switchActiveHost does NOT strip sessionCookie from Keychain even when liveCookieReader != nil
+        store.rpcClient = AntigravityRPCClient(
+            host: oldHost,
+            sessionCookie: cookieHeader
+        )
+        store.hostRefreshExecutorOverrideForTesting = { _ in
+            ScopedWorkspaceSyncResult(
+                workspaces: [],
+                summaries: [],
+                cloudProjects: [],
+                cloudWarmingUp: false,
+                relayInstances: store.availableRelayInstances,
+                refreshedLocalHostUuids: [newUuid],
+                refreshedLocalHostNames: ["mbp01a2b3c-bright-sky"],
+                refreshedCloud: false,
+                targetReachable: true,
+                latencyMs: 25
+            )
+        }
+        let targetHost = RemoteHostInstance(
+            instanceId: newUuid,
+            hostname: "mbp01a2b3c-bright-sky",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(newUuid)")!,
+            isOnline: true
+        )
+        _ = await store.switchActiveHost(targetHost)
+        let savedAfterSwitch = await secretStore.loadCredentials()
+        XCTAssertEqual(
+            savedAfterSwitch?.sessionCookie,
+            cookieHeader,
+            "switchActiveHost must preserve Keychain fallback sessionCookie (stripSessionCookie: false)"
+        )
+        store.suspendNetworkingForBackground()
+
+        // Concise offline reason & countdown formatting parity
+        XCTAssertEqual(
+            ConnectionPowerPolicy.formatConciseOfflineReason(
+                isDeviceNetworkReachable: true,
+                requiresCloudSignIn: false,
+                errorText: "HTTP 400: instance not registered",
+                isChinese: false
+            ),
+            "Desktop offline or tunnel disconnected"
+        )
+        XCTAssertEqual(
+            ConnectionPowerPolicy.formatRetryCountdownLabel(remainingSeconds: 12, isChinese: true),
+            "12 秒后自动重连"
+        )
+    }
+}
+
+private actor NilClientRecoveryKmpEngineDouble: AntigravityKmpEnginePort {
+    enum ConnectOutcome: Sendable {
+        case fail404
+        case succeedOnline
+    }
+
+    private let hostUuid: String
+    private let hostName: String
+    private var nextOutcome: ConnectOutcome = .fail404
+    private let activeClientBox = LockedBoolBox(false)
+
+    init(hostUuid: String, hostName: String) {
+        self.hostUuid = hostUuid
+        self.hostName = hostName
+    }
+
+    func setNextConnectOutcome(_ outcome: ConnectOutcome) {
+        nextOutcome = outcome
+    }
+
+    nonisolated var engineName: String { "NilClientRecoveryKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=NilClientRecoveryKmpEngineDouble" }
+    nonisolated var hasActiveBackendClient: Bool { activeClientBox.get() }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        throw AntigravityRPCError.httpError(statusCode: 503, body: "offline")
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        switch nextOutcome {
+        case .fail404:
+            activeClientBox.set(false)
+            throw AntigravityRPCError.httpError(
+                statusCode: 404,
+                body: "Signed in to Google, but no online Antigravity Desktop instances were found"
+            )
+        case .succeedOnline:
+            activeClientBox.set(true)
+            let inst = RelayInstanceInfo(uuid: hostUuid, name: self.hostName, version: "2.36.0", status: .connected)
+            return BackendHandshakeResult(
+                latencyMs: 28,
+                workspaces: [],
+                summaries: [],
+                serverVersion: "2.36.0",
+                resolvedHostname: self.hostName,
+                resolvedInstanceUuid: hostUuid,
+                resolvedAuthUser: "0",
+                availableRelayInstances: [inst],
+                isSelectedHostOnline: true,
+                isCloudReachable: true,
+                succeededInstanceUuids: [hostUuid],
+                initialSyncCompleted: true
+            )
+        }
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        try await probeHostReachability(allowCrossHostFallback: allowCrossHostFallback, verifyEndToEnd: false)
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool, verifyEndToEnd: Bool) async throws -> HostReachabilityProbeResult {
+        guard activeClientBox.get() else {
+            throw AntigravityRPCError.httpError(statusCode: 503, body: "No active backend client")
+        }
+        let inst = RelayInstanceInfo(uuid: hostUuid, name: hostName, version: "2.36.0", status: .connected)
+        return HostReachabilityProbeResult(
+            latencyMs: 22,
+            availableRelayInstances: [inst],
+            activeRelayInstance: inst,
+            isSelectedHostOnline: true,
+            isCloudReachable: true
+        )
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        let inst = RelayInstanceInfo(uuid: hostUuid, name: hostName, version: "2.36.0", status: .connected)
+        return KmpFederatedSyncResult(
+            workspaces: [],
+            summaries: [],
+            availableRelayInstances: [inst],
+            succeededInstanceUuids: [hostUuid],
+            cloudSucceeded: true,
+            latencyMs: 22
+        )
+    }
+
+    func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    func forceSyncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "cas-1" }
+    func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+        KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+    func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
+}
+
+private final class LockedBoolBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+    init(_ initial: Bool) { self.value = initial }
+    func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+    func set(_ next: Bool) { lock.lock(); defer { lock.unlock() }; value = next }
 }
 
 private actor RelayStatusSyncKmpEngineDouble: AntigravityKmpEnginePort {

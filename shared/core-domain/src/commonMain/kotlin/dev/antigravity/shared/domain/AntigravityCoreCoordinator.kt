@@ -146,6 +146,7 @@ public class AntigravityCoreCoordinator(
     private var lastFullSyncAtMs: Long = 0L
     private var consecutiveSyncFailures: Int = 0
     private var lastStreamErrorProbeAtMs: Long = 0L
+    internal var streamErrorDebounceMs: Long = 1_500L
     private val relayOfflineEpoch = MutableStateFlow(0L)
 
     private val _liveChatUpdates = MutableSharedFlow<AgentStateLiveUpdate>(
@@ -236,6 +237,9 @@ public class AntigravityCoreCoordinator(
 
     public fun isSummaryStreamHealthy(): Boolean =
         conversationSyncStore.state.value.isStreamHealthy
+
+    public fun hasActiveBackendClient(): Boolean =
+        connectionStore.hasActiveBackendClient()
 
     public val chatState: StateFlow<CascadeChatState>
         get() = chatStore.state
@@ -349,7 +353,17 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun restoreSavedSession(startSummaryStream: Boolean = true): BackendHandshakeResult? {
         conversationSyncStore.hydrateFromCache()
-        val handshake = connectionStore.restoreSavedSession() ?: return null
+        val handshake = try {
+            connectionStore.restoreSavedSession() ?: return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (startSummaryStream && connectionStore.state.value.hasPairedBackend) {
+                summaryStreamEnabled = true
+                startForegroundConnectivityLoopIfNeeded()
+            }
+            throw e
+        }
         onHandshakeSucceeded(handshake, startSummaryStream)
         return handshake
     }
@@ -551,6 +565,7 @@ public class AntigravityCoreCoordinator(
         allowCrossHostFallback: Boolean = true,
         verifyEndToEnd: Boolean = false,
     ): HostReachabilityProbeResult {
+        val hadClientBefore = connectionStore.hasActiveBackendClient()
         relayTopologyEpoch.update { it + 1L }
         val result = connectionStore.probeHostReachability(
             allowCrossHostFallback = allowCrossHostFallback,
@@ -564,6 +579,13 @@ public class AntigravityCoreCoordinator(
         if (result.isSelectedHostOnline) {
             consecutiveSyncFailures = 0
             lastBackendActivityAtMs = nowMs
+            if (!hadClientBefore && summaryStreamEnabled) {
+                val client = connectionStore.activeClient()
+                val host = connectionStore.state.value.activeHost
+                if (client != null && host != null && host.isOnline) {
+                    startManagedSummaryStream(client, host)
+                }
+            }
         }
         return result
     }
@@ -4192,6 +4214,18 @@ public class AntigravityCoreCoordinator(
                     startForegroundConnectivityLoopIfNeeded()
                     return@launch
                 }
+                val isAuthError = error is AntigravityRpcError.Unauthorized
+                if (!isAuthError && streamErrorDebounceMs > 0L) {
+                    delay(streamErrorDebounceMs)
+                    if (!isActive || hostSwitchGeneration != generation) return@launch
+                    val refreshedConn = connectionStore.state.value
+                    if (refreshedConn.isNetworkingSuspended || !refreshedConn.isDeviceNetworkReachable) return@launch
+                    // If the push stream already reconnected or live backend traffic arrived during the
+                    // short settle window, skip the redundant probe to prevent false-offline flapping.
+                    if (lastBackendActivityAtMs > nowMs || conversationSyncStore.state.value.isStreamHealthy) {
+                        return@launch
+                    }
+                }
                 val allowCrossHost = connectionStore.state.value.selectedHostScope !is AgentsHostFilterScope.LocalHost
                 val probe = probeHostReachability(
                     allowCrossHostFallback = allowCrossHost,
@@ -4349,6 +4383,7 @@ public class AntigravityCoreCoordinator(
                             isLowPowerMode = isLowPower,
                             applyJitter = true,
                         )
+                        connectionStore.recordScheduledOfflineRetry(attempt = attempt, delaySeconds = delaySec)
                         delay((delaySec * 1_000.0).toLong())
                         if (!isActive) break
 

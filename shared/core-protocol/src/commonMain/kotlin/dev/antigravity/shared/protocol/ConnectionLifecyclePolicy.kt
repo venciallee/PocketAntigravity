@@ -134,4 +134,55 @@ public object ConnectionPowerPolicy {
         }
         return if (channel == RemoteConnectionChannel.CLOUD_RELAY) 2 else 1
     }
+
+    /**
+     * Classifies a raw connection/RPC error string into a concise, human-readable offline reason
+     * suitable for compact host-switcher menus and offline status cards (EN / ZH).
+     */
+    public fun formatConciseOfflineReason(
+        isDeviceNetworkReachable: Boolean,
+        requiresCloudSignIn: Boolean,
+        errorText: String?,
+        isChinese: Boolean = false,
+    ): String {
+        if (!isDeviceNetworkReachable) {
+            return if (isChinese) "手机未连接网络" else "No internet connection"
+        }
+        if (requiresCloudSignIn) {
+            return if (isChinese) "Google 登录已过期，需重新登录" else "Google Sign-In expired"
+        }
+        val lower = errorText?.trim()?.lowercase().orEmpty()
+        if (lower.isEmpty()) {
+            return if (isChinese) "桌面端远程隧道未在线" else "Desktop tunnel offline"
+        }
+        return when {
+            lower.contains("401") || lower.contains("403") || lower.contains("unauthorized") || lower.contains("sign in") || lower.contains("sign-in") ->
+                if (isChinese) "登录态已失效，请重新登录" else "Session expired · Sign in again"
+            lower.contains("not registered") || lower.contains("tunnel") || lower.contains("unregistered") || lower.contains("no online antigravity desktop") || lower.contains("no reachable") ->
+                if (isChinese) "桌面端未在线或远程隧道已断开" else "Desktop offline or tunnel disconnected"
+            lower.contains("timed out") || lower.contains("timeout") || lower.contains("504") ->
+                if (isChinese) "连接超时，正在等待网络恢复" else "Connection timed out"
+            lower.contains("502") || lower.contains("503") ->
+                if (isChinese) "中继服务暂时不可用" else "Relay temporarily unavailable"
+            lower.contains("offline") ->
+                if (isChinese) "桌面端当前离线" else "Desktop host is offline"
+            else ->
+                if (isChinese) "连接已断开，正在自动重试" else "Connection interrupted"
+        }
+    }
+
+    /**
+     * Formats remaining backoff seconds into a compact retry countdown label (EN / ZH).
+     */
+    public fun formatRetryCountdownLabel(
+        remainingSeconds: Int,
+        isChinese: Boolean = false,
+    ): String {
+        val clamped = remainingSeconds.coerceAtLeast(0)
+        return if (clamped <= 0) {
+            if (isChinese) "即将自动重连…" else "Retrying now…"
+        } else {
+            if (isChinese) "${clamped} 秒后自动重连" else "Auto-retrying in ${clamped}s"
+        }
+    }
 }

@@ -50,14 +50,18 @@ public actor AntigravityRPCClient {
     internal static let livenessProbeTimeoutSeconds: TimeInterval = 10.0
     internal static let transientProbeOfflineThreshold: Int = 2
     internal static let explicitVerifyRetryDelayNanoseconds: UInt64 = 1_000_000_000
-    internal static let deadInstanceCooldownSeconds: TimeInterval = 90.0
-    internal static let timedOutInstanceCooldownSeconds: TimeInterval = 45.0
+    internal static let deadInstanceCooldownScheduleSeconds: [TimeInterval] = [8.0, 20.0, 45.0]
+    internal static let deadInstanceCooldownSeconds: TimeInterval = 8.0
+    internal static let timedOutInstanceCooldownSeconds: TimeInterval = 20.0
     internal var cachedRelayInstances: [RelayInstanceInfo] = []
     internal var lastEndToEndVerifiedAtByUuid: [String: Date] = [:]
     internal var lastDirectCloudVerifiedAt: Date? = nil
     internal var consecutiveTransientProbeFailuresByUuid: [String: Int] = [:]
     internal var deadInstanceUntilByUuid: [String: Date] = [:]
+    internal var deadInstanceStrikesByUuid: [String: Int] = [:]
+    internal var deadInstanceObservedUpdatedAtByUuid: [String: Date] = [:]
     internal var timedOutInstanceUntilByUuid: [String: Date] = [:]
+    internal var targetHostName: String = ""
     internal var cachedCloudProjectsById: [String: ProjectWorkspace] = [:]
     internal var cachedLocalProjectNameById: [String: String] = [:]
     internal var cachedLocalProjectIdByName: [String: String] = [:]
@@ -111,6 +115,11 @@ public actor AntigravityRPCClient {
         await onSetCookieReceived?(originURL.absoluteString, setCookies)
     }
 
+    internal func deadCooldownDurationSeconds(forStrike strikeCount: Int) -> TimeInterval {
+        let idx = max(0, min(strikeCount - 1, Self.deadInstanceCooldownScheduleSeconds.count - 1))
+        return Self.deadInstanceCooldownScheduleSeconds[idx]
+    }
+
     internal func markRelayInstanceDead(_ uuid: String, reasonIsUnregistered: Bool) {
         let clean = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
@@ -118,7 +127,12 @@ public actor AntigravityRPCClient {
         lastEndToEndVerifiedAtByUuid.removeValue(forKey: clean)
         if reasonIsUnregistered {
             consecutiveTransientProbeFailuresByUuid.removeValue(forKey: clean)
-            deadInstanceUntilByUuid[clean] = now.addingTimeInterval(Self.deadInstanceCooldownSeconds)
+            let nextStrike = (deadInstanceStrikesByUuid[clean] ?? 0) + 1
+            deadInstanceStrikesByUuid[clean] = nextStrike
+            deadInstanceUntilByUuid[clean] = now.addingTimeInterval(deadCooldownDurationSeconds(forStrike: nextStrike))
+            if let ts = cachedRelayInstances.first(where: { $0.uuid == clean })?.updatedAt {
+                deadInstanceObservedUpdatedAtByUuid[clean] = ts
+            }
             timedOutInstanceUntilByUuid.removeValue(forKey: clean)
             cachedRelayInstances = cachedRelayInstances.map { inst in
                 inst.uuid == clean ? inst.withStatus(.disconnected) : inst
@@ -137,6 +151,8 @@ public actor AntigravityRPCClient {
         let clean = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         deadInstanceUntilByUuid.removeValue(forKey: clean)
+        deadInstanceStrikesByUuid.removeValue(forKey: clean)
+        deadInstanceObservedUpdatedAtByUuid.removeValue(forKey: clean)
         timedOutInstanceUntilByUuid.removeValue(forKey: clean)
         consecutiveTransientProbeFailuresByUuid.removeValue(forKey: clean)
         lastEndToEndVerifiedAtByUuid[clean] = Date()
@@ -164,6 +180,15 @@ public actor AntigravityRPCClient {
         let now = Date()
         return instances.map { inst in
             if isRelayInstanceInDeadCooldown(inst.uuid, now: now) {
+                if inst.status.isReachable,
+                   let observed = deadInstanceObservedUpdatedAtByUuid[inst.uuid],
+                   let incoming = inst.updatedAt,
+                   incoming > observed {
+                    deadInstanceUntilByUuid.removeValue(forKey: inst.uuid)
+                    deadInstanceStrikesByUuid.removeValue(forKey: inst.uuid)
+                    deadInstanceObservedUpdatedAtByUuid.removeValue(forKey: inst.uuid)
+                    return inst
+                }
                 return inst.withStatus(.disconnected)
             }
             return inst
