@@ -186,6 +186,39 @@ public struct AgentsHomeViewController: View {
         }
     }
 
+    private var offlineMenuSummaryText: String? {
+        guard !store.isVerificationMode, store.hasPairedBackend, !isSelectedHostOnline, !isConnectingToHost else {
+            return nil
+        }
+        let isZh = (lang == .zhHans)
+        let reason = ConnectionPowerPolicy.formatConciseOfflineReason(
+            isDeviceNetworkReachable: store.isDeviceNetworkReachable,
+            requiresCloudSignIn: store.isCloudReauthRequired,
+            errorText: store.connectionErrorText,
+            isChinese: isZh
+        )
+        if !store.isDeviceNetworkReachable || store.isCloudReauthRequired {
+            return reason
+        }
+        let remainingSec: Int? = {
+            if let nextAt = store.nextReconnectAt {
+                return max(0, Int(ceil(nextAt.timeIntervalSinceNow)))
+            }
+            if case .offlineBackoff(_, let nextRetrySeconds) = store.connectionLifecyclePhase {
+                return max(0, Int(ceil(nextRetrySeconds)))
+            }
+            return nil
+        }()
+        if let remainingSec {
+            let retryLabel = ConnectionPowerPolicy.formatRetryCountdownLabel(
+                remainingSeconds: remainingSec,
+                isChinese: isZh
+            )
+            return "\(reason) · \(retryLabel)"
+        }
+        return reason
+    }
+
     private func localizedBranchOptionLabel(_ raw: String) -> String {
         switch raw {
         case "Repo default": return lang.t("Repo default", "仓库默认")
@@ -519,6 +552,16 @@ public struct AgentsHomeViewController: View {
             Menu {
                 Section {
                     if store.hasPairedBackend {
+                        if !isSelectedHostOnline && store.isCloudReauthRequired {
+                            Button {
+                                activeHomeSheet = .googleSignIn
+                            } label: {
+                                Label(
+                                    lang.t("Sign in with Google", "重新登录 Google"),
+                                    systemImage: "person.crop.circle.badge.exclamationmark"
+                                )
+                            }
+                        }
                         Button {
                             Task {
                                 if isSelectedHostOnline {
@@ -547,6 +590,10 @@ public struct AgentsHomeViewController: View {
                         } label: {
                             Label(lang.t("Pair Mac / Cloud Host...", "配对 Mac / 云端主机..."), systemImage: "qrcode.viewfinder")
                         }
+                    }
+                } header: {
+                    if let offlineHint = offlineMenuSummaryText {
+                        Text(offlineHint)
                     }
                 }
 

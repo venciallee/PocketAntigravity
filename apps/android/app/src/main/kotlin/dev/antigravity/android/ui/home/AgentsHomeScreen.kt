@@ -99,6 +99,7 @@ import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AntigravityCloudDetector
+import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.AppLocalizationFormatter
 import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.ConversationSortField
@@ -108,7 +109,11 @@ import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.UserGreetingFormatter
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.protocol.ConnectionLifecyclePhase
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
+import dev.antigravity.shared.protocol.currentTimeMillis
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -470,11 +475,61 @@ fun AgentsHomeScreen(
                             containerColor = colors.surfacePopover,
                         ) {
                             if (!coordinator.isVerificationMode && connectionState.hasPairedBackend) {
+                                if (!isHostOnline && !isConnectingToHost) {
+                                    var menuRemainingSec by remember(hostMenuExpanded, connectionState.nextReconnectAtEpochMs) {
+                                        mutableStateOf(
+                                            connectionState.nextReconnectAtEpochMs?.let { nextAt ->
+                                                ceil((nextAt - currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+                                            },
+                                        )
+                                    }
+                                    LaunchedEffect(hostMenuExpanded, connectionState.nextReconnectAtEpochMs) {
+                                        val targetAt = connectionState.nextReconnectAtEpochMs ?: return@LaunchedEffect
+                                        var rem = ceil((targetAt - currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+                                        menuRemainingSec = rem
+                                        while (hostMenuExpanded && rem > 0) {
+                                            delay(1_000L)
+                                            val wallRem = ceil((targetAt - currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+                                            rem = minOf(rem - 1, wallRem).coerceAtLeast(0)
+                                            menuRemainingSec = rem
+                                        }
+                                    }
+                                    val isZh = (lang == AppLanguage.ZH_HANS)
+                                    val offlineReason = ConnectionPowerPolicy.formatConciseOfflineReason(
+                                        isDeviceNetworkReachable = connectionState.isDeviceNetworkReachable,
+                                        requiresCloudSignIn = connectionState.requiresCloudSignIn,
+                                        errorText = connectionState.errorText,
+                                        isChinese = isZh,
+                                    )
+                                    val retrySuffix = if (connectionState.isDeviceNetworkReachable && !connectionState.requiresCloudSignIn) {
+                                        val remSec = menuRemainingSec
+                                            ?: (connectionState.lifecyclePhase as? ConnectionLifecyclePhase.OfflineBackoff)?.let { phase ->
+                                                ceil(phase.nextRetrySeconds).toInt()
+                                            }
+                                        remSec?.let {
+                                            " · " + ConnectionPowerPolicy.formatRetryCountdownLabel(it, isChinese = isZh)
+                                        }.orEmpty()
+                                    } else {
+                                        ""
+                                    }
+                                    Text(
+                                        text = "$offlineReason$retrySuffix",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .testTag("host-menu-offline-reason"),
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = {
                                         Text(
                                             text = if (isHostOnline) {
                                                 tr("Sync Now", "立即同步")
+                                            } else if (connectionState.requiresCloudSignIn) {
+                                                tr("Sign in with Google", "重新登录 Google")
                                             } else {
                                                 tr("Reconnect Now", "立即重连")
                                             },
@@ -491,6 +546,10 @@ fun AgentsHomeScreen(
                                     },
                                     onClick = {
                                         hostMenuExpanded = false
+                                        if (!isHostOnline && connectionState.requiresCloudSignIn) {
+                                            onOpenReSignIn()
+                                            return@DropdownMenuItem
+                                        }
                                         scope.launch {
                                             try {
                                                 if (isHostOnline) {

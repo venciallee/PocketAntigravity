@@ -185,6 +185,54 @@ public enum ConnectionPowerPolicy: Sendable {
         }
         return (channel == .cloudRelay) ? 2 : 1
     }
+
+    /// Classifies a raw connection/RPC error string into a concise, human-readable offline reason
+    /// matching KMP `ConnectionPowerPolicy.formatConciseOfflineReason` (EN / ZH).
+    public static func formatConciseOfflineReason(
+        isDeviceNetworkReachable: Bool,
+        requiresCloudSignIn: Bool,
+        errorText: String?,
+        isChinese: Bool = false
+    ) -> String {
+        if !isDeviceNetworkReachable {
+            return isChinese ? "手机未连接网络" : "No internet connection"
+        }
+        if requiresCloudSignIn {
+            return isChinese ? "Google 登录已过期，需重新登录" : "Google Sign-In expired"
+        }
+        let lower = errorText?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if lower.isEmpty {
+            return isChinese ? "桌面端远程隧道未在线" : "Desktop tunnel offline"
+        }
+        if lower.contains("401") || lower.contains("403") || lower.contains("unauthorized") || lower.contains("sign in") || lower.contains("sign-in") {
+            return isChinese ? "登录态已失效，请重新登录" : "Session expired · Sign in again"
+        }
+        if lower.contains("not registered") || lower.contains("tunnel") || lower.contains("unregistered") || lower.contains("no online antigravity desktop") || lower.contains("no reachable") {
+            return isChinese ? "桌面端未在线或远程隧道已断开" : "Desktop offline or tunnel disconnected"
+        }
+        if lower.contains("timed out") || lower.contains("timeout") || lower.contains("504") {
+            return isChinese ? "连接超时，正在等待网络恢复" : "Connection timed out"
+        }
+        if lower.contains("502") || lower.contains("503") {
+            return isChinese ? "中继服务暂时不可用" : "Relay temporarily unavailable"
+        }
+        if lower.contains("offline") {
+            return isChinese ? "桌面端当前离线" : "Desktop host is offline"
+        }
+        return isChinese ? "连接已断开，正在自动重试" : "Connection interrupted"
+    }
+
+    /// Formats remaining backoff seconds into a compact retry countdown label (EN / ZH).
+    public static func formatRetryCountdownLabel(
+        remainingSeconds: Int,
+        isChinese: Bool = false
+    ) -> String {
+        let clamped = max(0, remainingSeconds)
+        if clamped <= 0 {
+            return isChinese ? "即将自动重连…" : "Retrying now…"
+        }
+        return isChinese ? "\(clamped) 秒后自动重连" : "Auto-retrying in \(clamped)s"
+    }
 }
 
 /// Pure Swift 6 `NWPathMonitor` wrapper (zero `UIKit` dependency) for detecting iPhone network loss

@@ -106,6 +106,25 @@ extension AntigravitySessionStore {
                            !self.isNetworkingSuspended,
                            self.isDeviceNetworkReachable,
                            self.isLiveBackendConnected {
+                            let isDefinite = {
+                                if case AntigravityRPCError.unauthorized = error { return true }
+                                return ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
+                            }()
+                            let droppedAt = Date()
+                            if !isDefinite {
+                                // Short settle debounce prevents a single transient Wi-Fi/VPN hiccup
+                                // from immediately flapping an online host to Offline.
+                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                guard !Task.isCancelled,
+                                      self.summaryStreamGeneration == generation,
+                                      self.hostSwitchGeneration == boundHostGen,
+                                      !self.isNetworkingSuspended,
+                                      self.isDeviceNetworkReachable,
+                                      self.isLiveBackendConnected else { return }
+                                if self.lastBackendActivityAt > droppedAt || self.hasReceivedLocalStreamEvent {
+                                    return
+                                }
+                            }
                             await self.performLightweightHeartbeatTick(allowFullReconciliation: false)
                         }
                     }
@@ -656,6 +675,18 @@ extension AntigravitySessionStore {
                 || activeInst.sameHostFamily(as: activeHost.hostname)
             return (allowCrossHostFallback || matchesCurrentOrFamily) ? activeInst : nil
         }()
+        let rotatedLocalScopeTarget: RelayInstanceInfo? = {
+            guard case .localHost(let scopeId, let scopeName) = selectedHostScope,
+                  let activeInst = approvedActiveInst,
+                  activeInst.status.isReachable,
+                  activeInst.uuid != scopeId,
+                  !probe.availableRelayInstances.contains(where: { $0.uuid == scopeId && $0.status.isReachable }),
+                  activeInst.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != scopeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  activeInst.sameHostFamily(as: scopeName) else {
+                return nil
+            }
+            return activeInst
+        }()
 
         if !probe.availableRelayInstances.isEmpty {
             syncRelayInstancesToHosts(
@@ -663,6 +694,10 @@ extension AntigravitySessionStore {
                 latencyMs: probe.latencyMs,
                 preferredActiveInstance: approvedActiveInst
             )
+            if let rotated = rotatedLocalScopeTarget {
+                selectedHostScope = .localHost(id: rotated.uuid, name: rotated.name)
+                persistSelectedHostScope()
+            }
         } else if let activeInst = approvedActiveInst {
             if probe.isSelectedHostOnline {
                 syncRelayInstancesToHosts(
@@ -904,6 +939,34 @@ extension AntigravitySessionStore {
             return true
         } catch {
             guard self.hostSwitchGeneration == generation else { return false }
+            let needsKmpClientRestore: Bool = {
+                guard let kmpEngine else { return false }
+                if !kmpEngine.hasActiveBackendClient { return true }
+                if case let AntigravityRPCError.httpError(code, body) = error,
+                   code == 503 && body.localizedCaseInsensitiveContains("no active backend client") {
+                    return true
+                }
+                return false
+            }()
+            if needsKmpClientRestore {
+                let priorAttempt = reconnectAttemptCount
+                _ = await restoreSavedBackendSession()
+                if isLiveBackendConnected && activeHost.isOnline {
+                    return true
+                }
+                // Preserve exponential backoff progression across restore retries instead of resetting to 3s.
+                let nextAttempt = min(priorAttempt + 1, ConnectionPowerPolicy.offlineBackoffScheduleSeconds.count)
+                reconnectAttemptCount = nextAttempt
+                if !isNetworkingSuspended && isDeviceNetworkReachable && hasPairedBackend {
+                    let delaySec = ConnectionPowerPolicy.offlineBackoffBaseDelay(
+                        attempt: nextAttempt,
+                        isLowPowerMode: isLowPowerModeEnabled
+                    )
+                    nextReconnectAt = Date().addingTimeInterval(delaySec)
+                    connectionLifecyclePhase = .offlineBackoff(attempt: nextAttempt, nextRetrySeconds: delaySec)
+                }
+                return false
+            }
             if Self.isBackendOfflineError(error) {
                 connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                 if case AntigravityRPCError.unauthorized = error {
