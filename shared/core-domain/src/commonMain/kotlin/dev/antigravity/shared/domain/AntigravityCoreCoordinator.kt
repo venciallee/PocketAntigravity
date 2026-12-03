@@ -283,7 +283,7 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun refreshCustomizations(): CustomizationsCatalog {
         val client = connectionStore.activeClient() ?: return settingsStore.state.value.customizations
-        if (!client.capabilityProfile().isCapabilitySupported(HostCapability.CUSTOMIZATIONS_CATALOG)) {
+        if (client.capabilityProfile().isMethodKnownUnsupported("GetCustomizationsCatalog")) {
             return settingsStore.state.value.customizations
         }
         return settingsStore.refreshCustomizations(client)
