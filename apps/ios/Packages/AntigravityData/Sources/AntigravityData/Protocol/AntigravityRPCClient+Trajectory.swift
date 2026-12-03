@@ -869,7 +869,8 @@ extension AntigravityRPCClient {
         requestBody: Data,
         timeoutInterval: TimeInterval = 8.0,
         allowNotFoundOn400: Bool = false,
-        maxRetries: Int = 3
+        maxRetries: Int = 3,
+        allowApiKeyRefresh: Bool = true
     ) async throws -> DirectOnePlatformUnaryResult {
         guard channel == .cloudRelay,
               !directOnePlatformCloudUnsupported,
@@ -967,16 +968,20 @@ extension AntigravityRPCClient {
                     return data
                 }()
                 let errText = String(decoding: initialErrData.prefix(2048), as: UTF8.self)
-                if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText),
-                   let refreshedKey = await resolveRelayApiKey(forceRefresh: true),
-                   refreshedKey != activeApiKey {
-                    activeApiKey = refreshedKey
-                    if let retryPair = try? await urlSession.data(
-                        for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
-                    ), let retryHttp = retryPair.1 as? HTTPURLResponse {
-                        data = retryPair.0
-                        http = retryHttp
-                        await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
+                if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText) {
+                    if !allowApiKeyRefresh {
+                        return .unavailable("auth-403:invalid-api-key")
+                    }
+                    if let refreshedKey = await resolveRelayApiKey(forceRefresh: true, rejectedKey: activeApiKey),
+                       refreshedKey != activeApiKey {
+                        activeApiKey = refreshedKey
+                        if let retryPair = try? await urlSession.data(
+                            for: makeRequest(apiKey: activeApiKey, cookieHeader: sessionCookie ?? capturedCookie)
+                        ), let retryHttp = retryPair.1 as? HTTPURLResponse {
+                            data = retryPair.0
+                            http = retryHttp
+                            await recordResponseSetCookies(from: http, originURL: aicodeOriginURL)
+                        }
                     }
                 }
             }
@@ -1924,7 +1929,7 @@ extension AntigravityRPCClient {
                     let isBase64 = Self.hasBase64TransferHeader(http.allHeaderFields)
 
                     if statusCode == 401 || statusCode == 403 {
-                        if streamAttempt == 0, statusCode == 403, let refreshed = await resolveRelayApiKey(forceRefresh: true), refreshed != activeApiKey {
+                        if streamAttempt == 0, statusCode == 403, let refreshed = await resolveRelayApiKey(forceRefresh: true, rejectedKey: activeApiKey), refreshed != activeApiKey {
                             activeApiKey = refreshed
                             retryableFailure = true
                         } else {

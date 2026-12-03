@@ -1000,8 +1000,8 @@ private class CloudRelayWebCaptureState(
     }
 
     companion object {
-        private const val LOADING_SAFETY_CAPTURE_DELAY_MS = 10_000L
-        private const val POST_LOAD_FALLBACK_CAPTURE_DELAY_MS = 4_500L
+        private const val LOADING_SAFETY_CAPTURE_DELAY_MS = 14_000L
+        private const val POST_LOAD_FALLBACK_CAPTURE_DELAY_MS = 5_500L
         private const val API_KEY_VERIFY_GRACE_DELAY_MS = 1_200L
         private const val COOKIE_FLUSH_DELAY_MS = 150L
         private const val DOM_INSPECT_TIMEOUT_MS = 600L
@@ -1042,14 +1042,25 @@ internal const val ANDROID_API_KEY_INSPECT_JS = """
     if (typeof window.__agCapturedRelayApiKey === 'string' && window.__agCapturedRelayApiKey.length >= 16) {
       return window.__agCapturedRelayApiKey;
     }
+    var configServicePattern = new RegExp("ConfigService\\.API_KEY\\s*=\\s*[\"'](AI" + "za[0-9A-Za-z_-]{35})[\"']", "i");
     var inlinePattern = new RegExp("(?:x-goog-api-key|WIu0Nc|QrtxK|P10xbc|apiKey)[\"']?\\s*[:=]\\s*[\"'](AI" + "za[0-9A-Za-z_-]{35})[\"']", "i");
     var scripts = document.scripts || [];
     for (var s = 0; s < scripts.length && s < 24; s++) {
       var text = scripts[s] && scripts[s].textContent ? scripts[s].textContent : '';
       if (text.length > 0 && text.length < 250000) {
+        var cm = text.match(configServicePattern);
+        if (cm && cm[1]) {
+          return cm[1];
+        }
         var m = text.match(inlinePattern);
         if (m && m[1]) {
-          return m[1];
+          var idx = m.index || 0;
+          var ctx = text.slice(Math.max(0, idx - 48), Math.min(text.length, idx + m[0].length + 140)).toLowerCase();
+          if (ctx.indexOf('feedback_oneplatform_api_key') === -1
+            && ctx.indexOf('authdomain') === -1
+            && ctx.indexOf('messagingsenderid') === -1) {
+            return m[1];
+          }
         }
       }
     }
@@ -1086,22 +1097,46 @@ internal const val ANDROID_API_KEY_CAPTURE_JS = """
       || lower.indexOf('/%24rpc/') !== -1
       || lower.indexOf('devtools_jetski_boq_api_proto') !== -1
       || lower.indexOf('apiservice/listinstances') !== -1
-      || lower.indexOf('apiservice/proxycommand') !== -1;
+      || lower.indexOf('apiservice/proxycommand') !== -1
+      || lower.indexOf('jetskiremoteagentproxyservice') !== -1;
   }
   function extractQueryKey(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') { return ''; }
     var m = rawUrl.match(/[?&]key=([A-Za-z0-9_.-]{16,128})/i);
     return m && m[1] ? m[1] : '';
   }
-  function isUnrelatedTelemetryUrl(rawUrl) {
+  function isAllowedRelayFallbackUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') { return false; }
     var lower = rawUrl.toLowerCase();
-    return lower.indexOf('play.google.com') !== -1
+    if (lower.indexOf('firebase') !== -1
+      || lower.indexOf('fcmregistrations') !== -1
+      || lower.indexOf('feedback-pa') !== -1
+      || lower.indexOf('play.google.com') !== -1
       || lower.indexOf('ogs.google.com') !== -1
       || lower.indexOf('ogads-pa') !== -1
       || lower.indexOf('waa-pa') !== -1
       || lower.indexOf('people-pa') !== -1
-      || lower.indexOf('accounts.google.com') !== -1;
+      || lower.indexOf('accounts.google.com') !== -1
+      || lower.indexOf('apis.google.com') !== -1
+      || lower.indexOf('csp.withgoogle.com') !== -1) {
+      return false;
+    }
+    try {
+      var parsed = new URL(rawUrl, window.location.href);
+      var host = (parsed.hostname || '').toLowerCase();
+      return host === 'antigravity.google.com'
+        || host === 'antigravity.google'
+        || host.endsWith('.antigravity.google.com')
+        || host.endsWith('.antigravity.google')
+        || host === 'aicode.clients6.google.com'
+        || host === 'aicode.googleapis.com'
+        || host === 'staging-aicode-googleapis.sandbox.google.com'
+        || host === 'autopush-aicode-googleapis.sandbox.google.com'
+        || host === '127.0.0.1'
+        || host === 'localhost';
+    } catch (_) {
+      return rawUrl.charAt(0) === '/';
+    }
   }
   function postSignal(kind, apiKey, authUser) {
     if (!isRelayHost()) { return; }
@@ -1165,7 +1200,7 @@ internal const val ANDROID_API_KEY_CAPTURE_JS = """
           var reqUrl = this.__agReqUrl || '';
           if (lower === 'x-goog-api-key' && isApiServiceUrl(reqUrl)) {
             postSignal('apiServiceKey', value, this.__agReqHeaders['x-goog-authuser'] || '');
-          } else if (lower === 'x-goog-api-key' && !isUnrelatedTelemetryUrl(reqUrl)) {
+          } else if (lower === 'x-goog-api-key' && isAllowedRelayFallbackUrl(reqUrl)) {
             postSignal('candidateKey', value, this.__agReqHeaders['x-goog-authuser'] || '');
           }
         }
@@ -1217,7 +1252,7 @@ internal const val ANDROID_API_KEY_CAPTURE_JS = """
         }
         if (apiKey && isApiServiceUrl(reqUrl)) {
           postSignal('apiServiceKey', apiKey, authUser);
-        } else if (apiKey && !isUnrelatedTelemetryUrl(reqUrl)) {
+        } else if (apiKey && isAllowedRelayFallbackUrl(reqUrl)) {
           postSignal('candidateKey', apiKey, authUser);
         }
       } catch (_) {}

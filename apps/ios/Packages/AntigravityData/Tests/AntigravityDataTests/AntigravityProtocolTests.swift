@@ -5828,6 +5828,164 @@ final class AntigravityProtocolTests: XCTestCase {
             }
         }
     }
+
+    func testSwiftExtractAllWebApiKeysPrioritizesConfigServiceAndExcludesFeedbackAndFirebase() {
+        let feedbackKey = "AI" + "zaSyFEEDBACKKEY0000000000000000000000"
+        let firebaseKey = "AI" + "zaSyFIREBASEKEY1111111111111111111111"
+        let configKey = "AI" + "zaSyREALCONFIGKEY22222222222222222222"
+        let bundleJs = """
+            Kh.FEEDBACK_ONEPLATFORM_API_KEY="\(feedbackKey)";
+            uSb={apiKey:"\(firebaseKey)",authDomain:"antigravity-2.firebaseapp.com",messagingSenderId:"12345"};
+            _.Zg.ConfigService.API_KEY="\(configKey)";
+            """
+
+        let extracted = SAPISIDHashGenerator.extractAllWebApiKeys(from: bundleJs)
+        XCTAssertEqual(extracted, [configKey], "Must pick ConfigService.API_KEY and exclude Feedback/Firebase keys")
+
+        var req = URLRequest(url: URL(string: "https://antigravity.google.com/$rpc/devtools_jetski_boq_api_proto.ApiService/ListInstances")!)
+        SAPISIDHashGenerator.applyApiServiceHeaders(
+            to: &req,
+            cookieHeader: "SAPISID=sap_hdr; SID=sid_hdr",
+            origin: "https://antigravity.google.com",
+            authUser: "0",
+            apiKey: configKey,
+            timestamp: 1_740_000_000
+        )
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-Origin"), "https://antigravity.google.com")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-Referer"), "https://antigravity.google.com")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "Referer"), "https://antigravity.google.com/")
+    }
+
+    func testSwiftVerifyConnectionWithBlockedFirebaseKeyCoalescesSingleDiscoveryRotatesAndInvalidatesPrewarm() async throws {
+        let firebaseKey = "AI" + "zaSyFIREBASEKEY1111111111111111111111"
+        let feedbackKey = "AI" + "zaSyFEEDBACKKEY0000000000000000000000"
+        let realKey = "AI" + "zaSyREALCONFIGKEY22222222222222222222"
+        let hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        let htmlFetchCount = AtomicTestInt(0)
+        let jsFetchCount = AtomicTestInt(0)
+        let cloudProjectsSuccessCount = AtomicTestInt(0)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HostIsolationMockRelayURLProtocol.self]
+        HostIsolationMockRelayURLProtocol.storage.setHandler { req in
+            let url = req.url ?? URL(string: "https://antigravity.google.com")!
+            let path = url.path
+            let sentKey = req.value(forHTTPHeaderField: "X-Goog-Api-Key")
+            if path == "/r/\(hostUuid)" {
+                htmlFetchCount.increment()
+                let html = """
+                    <html><head>
+                    <script src="https://www.gstatic.com/_/mss/boq-jetski/_/js/k=boq-jetski.GoogleAntigravity/m=_b"></script>
+                    </head></html>
+                    """
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+                return (resp, Data(html.utf8))
+            }
+            if url.absoluteString.contains("boq-jetski") {
+                jsFetchCount.increment()
+                let js = """
+                    Kh.FEEDBACK_ONEPLATFORM_API_KEY="\(feedbackKey)";
+                    uSb={apiKey:"\(firebaseKey)",authDomain:"antigravity.firebaseapp.com"};
+                    _.Zg.ConfigService.API_KEY="\(realKey)";
+                    """
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/javascript"])!
+                return (resp, Data(js.utf8))
+            }
+            if path.hasSuffix("/ListInstances") {
+                if sentKey == realKey {
+                    let body = """
+                        [[["\(hostUuid)",["Studio Mac","2.33.0",true],2,[1740000000,0]]],5]
+                        """
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json+protobuf"])!
+                    return (resp, Data(body.utf8))
+                }
+                let errBody = """
+                    [7,"Requests to this API cloudcode-pa.googleapis.com method devtools_jetski_boq_api_proto.ApiService.ListInstances are blocked."]
+                    """
+                let resp = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: ["Content-Type": "application/json+protobuf"])!
+                return (resp, Data(errBody.utf8))
+            }
+            if path.hasSuffix("/ListProjects") {
+                if sentKey == realKey {
+                    cloudProjectsSuccessCount.increment()
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, Data())
+                }
+                let resp = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: ["Content-Type": "text/plain"])!
+                return (resp, Data("Requests to this API aicode.googleapis.com method ListProjects are blocked.".utf8))
+            }
+            if path.hasSuffix("/ListConversations") {
+                if sentKey == realKey {
+                    let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/x-protobuf"])!
+                    return (resp, Data())
+                }
+                let resp = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: ["Content-Type": "text/plain"])!
+                return (resp, Data("Requests to this API aicode.googleapis.com method ListConversations are blocked.".utf8))
+            }
+            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (resp, Data())
+        }
+        defer { HostIsolationMockRelayURLProtocol.storage.setHandler(nil) }
+
+        let mockSession = URLSession(configuration: config)
+        let host = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: "Studio Mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_live; SID=sid_live",
+            relayApiKey: firebaseKey,
+            urlSession: mockSession
+        )
+        let handshake = try await client.verifyConnection(allowCrossHostFallback: true)
+        XCTAssertEqual(htmlFetchCount.get(), 1, "HTML must be fetched exactly once (no duplicate prewarm discovery)")
+        XCTAssertEqual(jsFetchCount.get(), 1, "boq-jetski JS bundle must be fetched exactly once")
+        let activeKey = await client.currentRelayApiKey()
+        XCTAssertEqual(activeKey, realKey)
+        XCTAssertEqual(handshake.resolvedRelayApiKey, realKey)
+        XCTAssertTrue(handshake.isCloudReachable, "Fresh Cloud sync after key rotation must succeed")
+        XCTAssertGreaterThanOrEqual(cloudProjectsSuccessCount.get(), 1, "Failed prewarm with bad key must be cancelled and re-run with rotated key")
+    }
+
+    func testSwiftDiscoveryWallClockTimeoutAbortsHungBundleAndPropagates403() async {
+        let badKey = "AI" + "zaSySTALEBADKEY0000000000000000000000"
+        let hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        StalledBundleMockURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StalledBundleMockURLProtocol.self]
+
+        let mockSession = URLSession(configuration: config)
+        let host = RemoteHostInstance(
+            instanceId: hostUuid,
+            hostname: "Mac",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(hostUuid)")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_live; SID=sid_live",
+            relayApiKey: badKey,
+            urlSession: mockSession
+        )
+        await client.setApiKeyDiscoveryTimeoutSeconds(0.35)
+        let startedAt = Date()
+        do {
+            _ = try await client.listRelayInstances(authUserOverride: "0")
+            XCTFail("Expected .unauthorized HTTP 403 when stalled JS bundle times out")
+        } catch let AntigravityRPCError.unauthorized(detail) {
+            let elapsed = Date().timeIntervalSince(startedAt)
+            XCTAssertLessThan(elapsed, 2.0, "Wall-clock timeout must abort stalled JS bundle instead of hanging")
+            XCTAssertTrue(detail.contains("HTTP 403"), "Must surface real HTTP 403 error: \(detail)")
+            XCTAssertGreaterThanOrEqual(StalledBundleMockURLProtocol.cancelledBundleCount.get(), 1, "Wall-clock timeout must actively cancel URLSessionDataTask")
+        } catch {
+            XCTFail("Expected .unauthorized HTTP 403, got \(error)")
+        }
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {
@@ -6117,6 +6275,63 @@ private final class RelayDiscoveryMockURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+private final class StalledBundleMockURLProtocol: URLProtocol {
+    static let cancelledBundleCount = AtomicTestInt(0)
+    private var pendingWorkItem: DispatchWorkItem?
+
+    static func reset() {
+        cancelledBundleCount.set(0)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url ?? URL(string: "https://antigravity.google.com")!
+        let path = url.path
+        if url.absoluteString.contains("boq-jetski") {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/javascript"])!
+                self.client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: Data("/* stalled bundle */".utf8))
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+            pendingWorkItem = item
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4.0, execute: item)
+            return
+        }
+        if path.hasPrefix("/r/") {
+            let html = #"<html><head><script src="https://www.gstatic.com/_/mss/boq-jetski/_/js/m=_b"></script></head></html>"#
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        if path.hasSuffix("/ListInstances") {
+            let errBody = #"[7,"Requests to this API devtools_jetski_boq_api_proto.ApiService method ListInstances are blocked."]"#
+            let resp = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: ["Content-Type": "application/json+protobuf"])!
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(errBody.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {
+        if let item = pendingWorkItem {
+            item.cancel()
+            pendingWorkItem = nil
+            Self.cancelledBundleCount.increment()
+        }
+    }
 }
 
 private actor HostRefreshTestCoordinator {

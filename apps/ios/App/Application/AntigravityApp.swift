@@ -44,10 +44,13 @@ public struct AntigravityApp: App {
             return await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: host)
         }
         targetStore.liveCookieSetter = { originURLString, setCookieHeaders in
-            await CloudRelayCookieExtractor.applySetCookieHeaders(
-                originURLString: originURLString,
-                setCookieHeaders: setCookieHeaders
-            )
+            CloudRelayLiveCookieCache.shared.applySetCookies(setCookieHeaders)
+            Task { @MainActor in
+                await CloudRelayCookieExtractor.applySetCookieHeaders(
+                    originURLString: originURLString,
+                    setCookieHeaders: setCookieHeaders
+                )
+            }
         }
         targetStore.liveCookieSeeder = { originURLString, cookieHeader in
             await CloudRelayCookieExtractor.seedCookieHeader(

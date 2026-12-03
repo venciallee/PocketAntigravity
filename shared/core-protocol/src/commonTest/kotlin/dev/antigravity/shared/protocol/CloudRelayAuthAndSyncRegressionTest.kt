@@ -10,6 +10,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
@@ -1531,6 +1532,201 @@ class CloudRelayAuthAndSyncRegressionTest {
             }
             client.close()
             emptyClient.close()
+        }
+    }
+
+    @Test
+    fun testExtractAllWebApiKeysPrioritizesConfigServiceAndExcludesFeedbackAndFirebase() {
+        val feedbackKey = "AI" + "zaSyFEEDBACKKEY0000000000000000000000"
+        val firebaseKey = "AI" + "zaSyFIREBASEKEY1111111111111111111111"
+        val configKey = "AI" + "zaSyREALCONFIGKEY22222222222222222222"
+        // Place Feedback & Firebase BEFORE ConfigService.API_KEY to verify strict prioritization & exclusion.
+        val bundleJs = """
+            Kh.FEEDBACK_ONEPLATFORM_API_KEY="$feedbackKey";
+            uSb={apiKey:"$firebaseKey",authDomain:"antigravity-2.firebaseapp.com",messagingSenderId:"12345"};
+            _.Zg.ConfigService.API_KEY="$configKey";
+        """.trimIndent()
+
+        val extracted = SapisidHashGenerator.extractAllWebApiKeys(bundleJs)
+        assertEquals(listOf(configKey), extracted, "Must pick ConfigService.API_KEY and exclude Feedback/Firebase keys")
+
+        val headers = SapisidHashGenerator.buildApiServiceHeaders(
+            cookieHeader = "SAPISID=sap_hdr; SID=sid_hdr",
+            origin = "https://antigravity.google.com",
+            authUser = "0",
+            apiKey = configKey,
+            timestampSeconds = 1_740_000_000L,
+        )
+        assertEquals("https://antigravity.google.com", headers["X-Origin"])
+        assertEquals("https://antigravity.google.com", headers["X-Referer"])
+        assertEquals("https://antigravity.google.com/", headers["Referer"])
+    }
+
+    @Test
+    fun testVerifyConnectionWithBlockedFirebaseKeyCoalescesSingleDiscoveryRotatesAndInvalidatesPrewarm() = runTest {
+        withContext(Dispatchers.Default) {
+            val firebaseKey = "AI" + "zaSyFIREBASEKEY1111111111111111111111"
+            val feedbackKey = "AI" + "zaSyFEEDBACKKEY0000000000000000000000"
+            val realKey = "AI" + "zaSyREALCONFIGKEY22222222222222222222"
+            val hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            var htmlFetchCount = 0
+            var jsFetchCount = 0
+            var cloudProjectsSuccessCount = 0
+
+            val engine = MockEngine { request ->
+                val urlStr = request.url.toString()
+                val path = request.url.encodedPath
+                val sentKey = request.headers["X-Goog-Api-Key"]
+                when {
+                    path == "/r/$hostUuid" -> {
+                        htmlFetchCount += 1
+                        respond(
+                            content = """
+                                <html><head>
+                                <script src="https://www.gstatic.com/_/mss/boq-jetski/_/js/k=boq-jetski.GoogleAntigravity/m=_b"></script>
+                                </head></html>
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "text/html"),
+                        )
+                    }
+                    urlStr.contains("boq-jetski") -> {
+                        jsFetchCount += 1
+                        delay(40)
+                        respond(
+                            content = """
+                                Kh.FEEDBACK_ONEPLATFORM_API_KEY="$feedbackKey";
+                                uSb={apiKey:"$firebaseKey",authDomain:"antigravity.firebaseapp.com"};
+                                _.Zg.ConfigService.API_KEY="$realKey";
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/javascript"),
+                        )
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        if (sentKey == realKey) {
+                            respond(
+                                content = """[[["$hostUuid",["Studio Mac","2.33.0",true],2,[1740000000,0]]],5]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = """[7,"Requests to this API cloudcode-pa.googleapis.com method devtools_jetski_boq_api_proto.ApiService.ListInstances are blocked."]""",
+                                status = HttpStatusCode.Forbidden,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    path.endsWith("/ListProjects") -> {
+                        if (sentKey == realKey) {
+                            cloudProjectsSuccessCount += 1
+                            respond(
+                                content = ByteArray(0),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = "Requests to this API aicode.googleapis.com method ListProjects are blocked.",
+                                status = HttpStatusCode.Forbidden,
+                                headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                            )
+                        }
+                    }
+                    path.endsWith("/ListConversations") -> {
+                        if (sentKey == realKey) {
+                            respond(
+                                content = ByteArray(0),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = "Requests to this API aicode.googleapis.com method ListConversations are blocked.",
+                                status = HttpStatusCode.Forbidden,
+                                headers = headersOf(HttpHeaders.ContentType, "text/plain"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "Studio Mac",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = firebaseKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            val handshake = client.verifyConnection(allowCrossHostFallback = true)
+            assertEquals(1, htmlFetchCount, "HTML must be fetched exactly once (no prewarm/concurrent discovery storm)")
+            assertEquals(1, jsFetchCount, "boq-jetski JS bundle must be fetched exactly once")
+            assertEquals(realKey, handshake.resolvedRelayApiKey)
+            assertEquals(realKey, client.currentRelayApiKey())
+            assertTrue(handshake.isCloudReachable, "Fresh Cloud sync after key rotation must succeed")
+            assertTrue(cloudProjectsSuccessCount >= 1, "Prewarm failed with bad key must be cancelled and re-run with rotated key")
+            client.close()
+        }
+    }
+
+    @Test
+    fun testDiscoveryWallClockTimeoutBoundsSlowJsBundleAndFailsFastWith403() = runTest {
+        withContext(Dispatchers.Default) {
+            val badKey = "AI" + "zaSySTALEBADKEY0000000000000000000000"
+            val hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path == "/r/$hostUuid" -> {
+                        respond(
+                            content = """<html><head><script src="https://www.gstatic.com/_/mss/boq-jetski/_/js/m=_b"></script></head></html>""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "text/html"),
+                        )
+                    }
+                    request.url.toString().contains("boq-jetski") -> {
+                        delay(5_000L)
+                        respond("/* too slow */", HttpStatusCode.OK)
+                    }
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[7,"Requests to this API devtools_jetski_boq_api_proto.ApiService method ListInstances are blocked."]""",
+                            status = HttpStatusCode.Forbidden,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "Mac",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = badKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.apiKeyDiscoveryTimeoutMs = 350L
+            val startedMs = currentTimeMillis()
+            val err = assertFailsWith<AntigravityRpcError.Unauthorized> {
+                client.listRelayInstances(authUserOverride = "0")
+            }
+            val elapsedMs = currentTimeMillis() - startedMs
+            assertTrue(elapsedMs < 2_500L, "Wall-clock timeout must abort stalled JS bundle quickly, took ${elapsedMs}ms")
+            assertTrue(err.detail.contains("HTTP 403"), "Must surface real HTTP 403 instead of hanging into 504: ${err.detail}")
+            client.close()
         }
     }
 }
