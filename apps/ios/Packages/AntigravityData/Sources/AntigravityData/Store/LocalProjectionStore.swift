@@ -118,10 +118,19 @@ public struct HostProjectionSnapshot: Codable, Sendable, Equatable {
 /// paired host roster (`hosts_projection.json`), per-cascade step caches (`steps_<id>.json`),
 /// `AgentDisplayOptions`, `AutomationItem` records, and the Durable Outbox queue.
 public actor LocalProjectionStore {
+    public static let defaultMaxInMemoryStepCascades = 48
+    public static let defaultMaxPersistedStepFiles = 80
+    public static let defaultMaxPersistedStepsBytes = 40 * 1024 * 1024
+
     private let storageDirectory: URL
     private let hostsDirectory: URL
+    private let legacyMigrationSourceDirectory: URL?
+    private let maxInMemoryStepCascades: Int
+    private let maxPersistedStepFiles: Int
+    private let maxPersistedStepsBytes: Int
     private var cachedSummaries: [CascadeSummary] = []
     private var cachedStepsByCascade: [String: [CascadeStep]] = [:]
+    private var cachedStepsAccessOrder: [String] = []
     private var cachedProjects: [ProjectWorkspace] = []
     private var cachedHostProjections: [String: HostProjectionSnapshot] = [:]
     private var hasLoadedHostProjectionsFromDisk: Bool = false
@@ -136,20 +145,108 @@ public actor LocalProjectionStore {
     private var hasLoadedOutboxFromDisk: Bool = false
 
     private var didEnsureStorageDirectories: Bool = false
+    private var didAttemptLegacyMigration: Bool = false
 
-    public init(storageDirectory: URL? = nil) {
-        let base = storageDirectory
-            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        self.storageDirectory = base.appendingPathComponent("AntigravityProjections", isDirectory: true)
+    public init(
+        storageDirectory: URL? = nil,
+        legacyMigrationSourceDirectory: URL? = nil,
+        maxInMemoryStepCascades: Int = LocalProjectionStore.defaultMaxInMemoryStepCascades,
+        maxPersistedStepFiles: Int = LocalProjectionStore.defaultMaxPersistedStepFiles,
+        maxPersistedStepsBytes: Int = LocalProjectionStore.defaultMaxPersistedStepsBytes
+    ) {
+        let fm = FileManager.default
+        if let storageDirectory {
+            self.storageDirectory = storageDirectory.appendingPathComponent("AntigravityProjections", isDirectory: true)
+            self.legacyMigrationSourceDirectory = legacyMigrationSourceDirectory?.appendingPathComponent("AntigravityProjections", isDirectory: true)
+        } else {
+            let appSupportBase = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            self.storageDirectory = appSupportBase.appendingPathComponent("AntigravityProjections", isDirectory: true)
+            if let explicitLegacy = legacyMigrationSourceDirectory {
+                self.legacyMigrationSourceDirectory = explicitLegacy.appendingPathComponent("AntigravityProjections", isDirectory: true)
+            } else if let cachesBase = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                let legacyDir = cachesBase.appendingPathComponent("AntigravityProjections", isDirectory: true)
+                self.legacyMigrationSourceDirectory = (legacyDir.standardizedFileURL != self.storageDirectory.standardizedFileURL)
+                    ? legacyDir
+                    : nil
+            } else {
+                self.legacyMigrationSourceDirectory = nil
+            }
+        }
         self.hostsDirectory = self.storageDirectory.appendingPathComponent("hosts", isDirectory: true)
+        self.maxInMemoryStepCascades = max(4, maxInMemoryStepCascades)
+        self.maxPersistedStepFiles = max(4, maxPersistedStepFiles)
+        self.maxPersistedStepsBytes = max(64 * 1024, maxPersistedStepsBytes)
+    }
+
+    private func migrateFromLegacyCachesIfNeeded() {
+        guard !didAttemptLegacyMigration else { return }
+        didAttemptLegacyMigration = true
+        guard let legacyDir = legacyMigrationSourceDirectory else { return }
+        let fm = FileManager.default
+        let markerFile = storageDirectory.appendingPathComponent(".migrated_from_caches")
+        if fm.fileExists(atPath: markerFile.path) {
+            return
+        }
+        var isLegacyDir: ObjCBool = false
+        guard fm.fileExists(atPath: legacyDir.path, isDirectory: &isLegacyDir), isLegacyDir.boolValue else {
+            return
+        }
+        var isNewDir: ObjCBool = false
+        let newDirExists = fm.fileExists(atPath: storageDirectory.path, isDirectory: &isNewDir) && isNewDir.boolValue
+        let existingItems = (try? fm.contentsOfDirectory(atPath: storageDirectory.path)) ?? []
+        let meaningfulExisting = existingItems.filter { $0 != ".DS_Store" && $0 != "hosts" && $0 != ".migrated_from_caches" }
+        let existingHostItems = (try? fm.contentsOfDirectory(atPath: hostsDirectory.path)) ?? []
+        guard !newDirExists || (meaningfulExisting.isEmpty && existingHostItems.isEmpty) else {
+            try? Data().write(to: markerFile, options: .atomic)
+            return
+        }
+        do {
+            try fm.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+            try fm.createDirectory(at: hostsDirectory, withIntermediateDirectories: true)
+        } catch {
+            return
+        }
+        excludeFromBackup(storageDirectory)
+
+        if let topEntries = try? fm.contentsOfDirectory(at: legacyDir, includingPropertiesForKeys: nil) {
+            for src in topEntries {
+                let name = src.lastPathComponent
+                if name == "hosts" {
+                    if let hostFiles = try? fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil) {
+                        for hostSrc in hostFiles {
+                            let hostDst = hostsDirectory.appendingPathComponent(hostSrc.lastPathComponent)
+                            if !fm.fileExists(atPath: hostDst.path) {
+                                try? fm.copyItem(at: hostSrc, to: hostDst)
+                            }
+                        }
+                    }
+                } else {
+                    let dst = storageDirectory.appendingPathComponent(name)
+                    if !fm.fileExists(atPath: dst.path) {
+                        try? fm.copyItem(at: src, to: dst)
+                    }
+                }
+            }
+        }
+        try? Data().write(to: markerFile, options: .atomic)
+    }
+
+    private func excludeFromBackup(_ url: URL) {
+        var mutableUrl = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableUrl.setResourceValues(values)
     }
 
     private func ensureStorageDirectories() {
+        migrateFromLegacyCachesIfNeeded()
         guard !didEnsureStorageDirectories else { return }
         didEnsureStorageDirectories = true
         try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: hostsDirectory, withIntermediateDirectories: true)
+        excludeFromBackup(storageDirectory)
     }
 
     private func writeAtomically(_ data: Data, to file: URL) {
@@ -168,6 +265,7 @@ public actor LocalProjectionStore {
     }
 
     private func ensureHostProjectionsLoaded() {
+        migrateFromLegacyCachesIfNeeded()
         guard !hasLoadedHostProjectionsFromDisk else { return }
         hasLoadedHostProjectionsFromDisk = true
 
@@ -291,6 +389,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadKnownHosts() -> [RemoteHostInstance] {
+        migrateFromLegacyCachesIfNeeded()
         if hasLoadedKnownHostsFromDisk {
             return cachedKnownHosts
         }
@@ -314,6 +413,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadProjectedSummaries() -> [CascadeSummary] {
+        migrateFromLegacyCachesIfNeeded()
         if !cachedSummaries.isEmpty { return cachedSummaries }
         let file = storageDirectory.appendingPathComponent("summaries_projection.json")
         guard let data = try? Data(contentsOf: file),
@@ -338,8 +438,74 @@ public actor LocalProjectionStore {
             .replacingOccurrences(of: ":", with: "_")
     }
 
+    private func recordInMemoryStepCache(_ steps: [CascadeStep], for cascadeId: String) {
+        cachedStepsByCascade[cascadeId] = steps
+        cachedStepsAccessOrder.removeAll { $0 == cascadeId }
+        cachedStepsAccessOrder.append(cascadeId)
+        while cachedStepsAccessOrder.count > maxInMemoryStepCascades {
+            let evicted = cachedStepsAccessOrder.removeFirst()
+            cachedStepsByCascade.removeValue(forKey: evicted)
+        }
+    }
+
+    private func prunePersistedStepFilesIfNeeded(protectingFileName: String) {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
+        guard let urls = try? fm.contentsOfDirectory(
+            at: storageDirectory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        struct StepFileEntry {
+            let url: URL
+            let name: String
+            let modifiedAt: Date
+            let byteSize: Int
+        }
+        var entries: [StepFileEntry] = []
+        var totalBytes = 0
+        for url in urls {
+            let name = url.lastPathComponent
+            guard name.hasPrefix("steps_") && url.pathExtension == "json" else { continue }
+            let vals = try? url.resourceValues(forKeys: keys)
+            let size = vals?.fileSize ?? 0
+            let mod = vals?.contentModificationDate ?? .distantPast
+            totalBytes += size
+            entries.append(StepFileEntry(url: url, name: name, modifiedAt: mod, byteSize: size))
+        }
+        guard entries.count > maxPersistedStepFiles || totalBytes > maxPersistedStepsBytes else {
+            return
+        }
+        entries.sort { lhs, rhs in
+            if lhs.modifiedAt != rhs.modifiedAt {
+                return lhs.modifiedAt < rhs.modifiedAt
+            }
+            return lhs.name < rhs.name
+        }
+        var remainingCount = entries.count
+        var remainingBytes = totalBytes
+        for entry in entries {
+            if remainingCount <= maxPersistedStepFiles && remainingBytes <= maxPersistedStepsBytes {
+                break
+            }
+            if entry.name == protectingFileName {
+                continue
+            }
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                remainingCount -= 1
+                remainingBytes = max(0, remainingBytes - entry.byteSize)
+            }
+        }
+    }
+
     public func loadProjectedSteps(cascadeId: String) -> [CascadeStep] {
-        if let cached = cachedStepsByCascade[cascadeId] { return cached }
+        migrateFromLegacyCachesIfNeeded()
+        if let cached = cachedStepsByCascade[cascadeId] {
+            recordInMemoryStepCache(cached, for: cascadeId)
+            return cached
+        }
         let safeKey = Self.sanitizedFileKey(for: cascadeId)
         let file = storageDirectory.appendingPathComponent("steps_\(safeKey).json")
         guard let data = try? Data(contentsOf: file),
@@ -347,16 +513,19 @@ public actor LocalProjectionStore {
             return []
         }
         let sanitized = decoded.map { $0.sanitizingLegacyCorruptedMcpStep() }
-        cachedStepsByCascade[cascadeId] = sanitized
+        recordInMemoryStepCache(sanitized, for: cascadeId)
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         return sanitized
     }
 
     public func saveProjectedSteps(_ steps: [CascadeStep], for cascadeId: String) {
-        cachedStepsByCascade[cascadeId] = steps
+        recordInMemoryStepCache(steps, for: cascadeId)
         let safeKey = Self.sanitizedFileKey(for: cascadeId)
-        let file = storageDirectory.appendingPathComponent("steps_\(safeKey).json")
+        let fileName = "steps_\(safeKey).json"
+        let file = storageDirectory.appendingPathComponent(fileName)
         if let data = try? JSONEncoder().encode(steps) {
             writeAtomically(data, to: file)
+            prunePersistedStepFilesIfNeeded(protectingFileName: fileName)
         }
     }
 
@@ -372,6 +541,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadDisplayOptions() -> AgentDisplayOptions? {
+        migrateFromLegacyCachesIfNeeded()
         if let cachedDisplayOptions { return cachedDisplayOptions }
         let file = storageDirectory.appendingPathComponent("display_options.json")
         guard let data = try? Data(contentsOf: file),
@@ -391,6 +561,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadAppearancePreferences() -> AppAppearancePreferences? {
+        migrateFromLegacyCachesIfNeeded()
         if let cachedAppearancePreferences { return cachedAppearancePreferences }
         let file = storageDirectory.appendingPathComponent("appearance_prefs.json")
         guard let data = try? Data(contentsOf: file),
@@ -410,6 +581,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadUsageQuota() -> ModelUsageQuota? {
+        migrateFromLegacyCachesIfNeeded()
         if let cachedUsageQuota { return cachedUsageQuota }
         let file = storageDirectory.appendingPathComponent("usage_quota.json")
         guard let data = try? Data(contentsOf: file),
@@ -429,6 +601,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadCustomizations() -> CustomizationsCatalog? {
+        migrateFromLegacyCachesIfNeeded()
         if let cachedCustomizations { return cachedCustomizations }
         let file = storageDirectory.appendingPathComponent("customizations_catalog.json")
         guard let data = try? Data(contentsOf: file),
@@ -448,6 +621,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadProjects() -> [ProjectWorkspace] {
+        migrateFromLegacyCachesIfNeeded()
         if !cachedProjects.isEmpty { return cachedProjects }
         let file = storageDirectory.appendingPathComponent("projects_projection.json")
         guard let data = try? Data(contentsOf: file),
@@ -467,6 +641,7 @@ public actor LocalProjectionStore {
     }
 
     public func loadAutomations() -> [AutomationItem] {
+        migrateFromLegacyCachesIfNeeded()
         if !cachedAutomations.isEmpty { return cachedAutomations }
         let file = storageDirectory.appendingPathComponent("automations_projection.json")
         guard let data = try? Data(contentsOf: file),
@@ -486,6 +661,7 @@ public actor LocalProjectionStore {
     }
 
     private func ensureOutboxLoaded() {
+        migrateFromLegacyCachesIfNeeded()
         guard !hasLoadedOutboxFromDisk else { return }
         hasLoadedOutboxFromDisk = true
         let file = storageDirectory.appendingPathComponent("outbox_queue.json")
@@ -546,6 +722,7 @@ public actor LocalProjectionStore {
         hasLoadedKnownHostsFromDisk = false
         cachedAutomations.removeAll()
         cachedStepsByCascade.removeAll()
+        cachedStepsAccessOrder.removeAll()
 
         let fm = FileManager.default
         let fixedFiles = [

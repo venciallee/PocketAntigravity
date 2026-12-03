@@ -1876,6 +1876,217 @@ final class KmpEnginePortTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalProjectionStoreLegacyMigrationAndBoundedStepLruEviction() async throws {
+        let fm = FileManager.default
+        let legacyBase = fm.temporaryDirectory.appendingPathComponent("AgLegacyCaches-\(UUID().uuidString)", isDirectory: true)
+        let durableBase = fm.temporaryDirectory.appendingPathComponent("AgAppSupport-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? fm.removeItem(at: legacyBase)
+            try? fm.removeItem(at: durableBase)
+        }
+
+        // 1. Seed steps + host shard in legacy directory, then initialize durable store pointing at legacy migration source
+        let legacyStore = LocalProjectionStore(storageDirectory: legacyBase)
+        let migratedStep = CascadeStep(
+            cascadeId: "cid-migrated",
+            stepIndex: 0,
+            type: .userInput,
+            status: .done,
+            userInput: "Persisted before upgrade"
+        )
+        await legacyStore.saveProjectedSteps([migratedStep], for: "cid-migrated")
+        await legacyStore.saveHostProjection(
+            HostProjectionSnapshot(
+                hostKey: "host:dark-ray",
+                instanceId: "dark-ray",
+                hostname: "fvtj1w3x2h-dark-ray",
+                isCloud: false,
+                summaries: [],
+                projects: []
+            )
+        )
+
+        let durableStore = LocalProjectionStore(
+            storageDirectory: durableBase,
+            legacyMigrationSourceDirectory: legacyBase,
+            maxInMemoryStepCascades: 4,
+            maxPersistedStepFiles: 4,
+            maxPersistedStepsBytes: 1024 * 1024
+        )
+        let migratedLoaded = await durableStore.loadProjectedSteps(cascadeId: "cid-migrated")
+        XCTAssertEqual(migratedLoaded.count, 1, "Legacy Caches step file must migrate seamlessly to durable storage")
+        XCTAssertEqual(migratedLoaded.first?.userInput, "Persisted before upgrade")
+        let migratedHosts = await durableStore.loadAllHostProjections()
+        XCTAssertEqual(migratedHosts.map(\.hostKey), ["host:dark-ray"])
+
+        // 2. Write 5 more step files (exceeding maxPersistedStepFiles = 4) with distinct modification times
+        //    and confirm oldest unaccessed file is evicted while the most recently saved files survive.
+        for idx in 1...5 {
+            let cid = "cid-lru-\(idx)"
+            let step = CascadeStep(
+                cascadeId: cid,
+                stepIndex: 0,
+                type: .userInput,
+                status: .done,
+                userInput: "Turn \(idx)"
+            )
+            try await Task.sleep(nanoseconds: 25_000_000)
+            await durableStore.saveProjectedSteps([step], for: cid)
+        }
+
+        let freshReader = LocalProjectionStore(
+            storageDirectory: durableBase,
+            maxInMemoryStepCascades: 4,
+            maxPersistedStepFiles: 4,
+            maxPersistedStepsBytes: 1024 * 1024
+        )
+        let projDir = durableBase.appendingPathComponent("AntigravityProjections", isDirectory: true)
+        let remainingStepFiles = (try? fm.contentsOfDirectory(atPath: projDir.path))?
+            .filter { $0.hasPrefix("steps_") && $0.hasSuffix(".json") } ?? []
+        XCTAssertLessThanOrEqual(remainingStepFiles.count, 4, "Bounded disk LRU must keep persisted step files within cap")
+        let latestLoaded = await freshReader.loadProjectedSteps(cascadeId: "cid-lru-5")
+        XCTAssertEqual(latestLoaded.count, 1, "Most recently cached conversation must be retained on disk")
+    }
+
+    @MainActor
+    func testCloudRelayBackgroundPreloadWarmsLocalMacStepsAndSkipsCloudAndConstrainedNetworks() async throws {
+        let darkRayUuid = "dark-ray-preload-ios"
+        let localCid = "local-ios-preload-1"
+        let cloudCid = "v1/default/jetski_remote_agents_3p_devbox/cloud-ios-no-preload"
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AgRelayPreload-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let projectionStore = LocalProjectionStore(storageDirectory: tempDir)
+        let double = RelayStatusSyncKmpEngineDouble(
+            initialInstances: [
+                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected)
+            ],
+            probeInstances: [
+                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .disconnected)
+            ],
+            cascadeId: localCid
+        )
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projectionStore,
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(isLowPowerModeEnabled: false),
+            kmpEngine: double
+        )
+        // 1. Start on cellular/constrained network: handshake + preload must NOT speculatively fetch titled local steps
+        store.isNetworkExpensiveOrConstrained = true
+        let ok = await store.connectCloudRelay(
+            relayURLString: "https://antigravity.google.com/r/\(darkRayUuid)",
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            resolvedInstanceUuid: darkRayUuid,
+            hostName: "fvtj1w3x2h-dark-ray"
+        )
+        XCTAssertTrue(ok)
+
+        // Add a Cloud conversation alongside the local Mac conversation
+        store.summaries.append(
+            CascadeSummary(
+                cascadeId: cloudCid,
+                title: "Cloud Task",
+                projectSlug: "cloud-repo",
+                workspaceUri: "cloud://cloud-repo",
+                status: .done,
+                stepCount: 3,
+                isCloud: true,
+                originHostName: "Antigravity",
+                hasResolvedTitle: true
+            )
+        )
+
+        store.scheduleConversationPreload()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        let preloadsOnCellular = await double.preloadCalls
+        XCTAssertTrue(preloadsOnCellular.isEmpty, "Constrained/cellular network must skip speculative Cloud Relay step preload")
+
+        // 2. On Wi-Fi + normal power, Cloud Relay preloads recent local Mac steps to disk and skips Cloud conversations
+        store.isNetworkExpensiveOrConstrained = false
+        store.scheduleConversationPreload()
+        for _ in 0..<60 {
+            let calls = await double.preloadCalls
+            if calls.contains(localCid) && !(store.stepsByCascadeId[localCid] ?? []).isEmpty {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let preloadsOnWifi = await double.preloadCalls
+        XCTAssertTrue(preloadsOnWifi.contains(localCid), "Wi-Fi Cloud Relay preload must warm recent local Mac conversation")
+        XCTAssertFalse(preloadsOnWifi.contains(cloudCid), "Cloud Relay preload must never speculatively fetch Cloud conversations")
+
+        // Wait briefly for disk write, then take Mac offline and verify offline opening serves cached steps with zero error
+        let diskCached = await projectionStore.loadProjectedSteps(cascadeId: localCid)
+        XCTAssertEqual(diskCached.count, 2)
+        await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray"))
+        store.stepsByCascadeId.removeValue(forKey: localCid)
+        store.selectCascade(localCid)
+        for _ in 0..<60 where (store.stepsByCascadeId[localCid] ?? []).isEmpty {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(store.stepsByCascadeId[localCid]?.count, 2)
+        XCTAssertNil(store.stepLoadErrorText)
+    }
+
+    @MainActor
+    func testOfflinePeerReconnectDuringRelayProbeAutoSyncsActiveConversation() async throws {
+        let onlineMacUuid = "online-mac-peer-ios"
+        let darkRayUuid = "dark-ray-peer-ios"
+        let darkRayCid = "dark-ray-uncached-ios-1"
+
+        let double = RelayStatusSyncKmpEngineDouble(
+            initialInstances: [
+                RelayInstanceInfo(uuid: onlineMacUuid, name: "mac-online", version: "2.36.0", status: .connected),
+                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .disconnected)
+            ],
+            probeInstances: [
+                RelayInstanceInfo(uuid: onlineMacUuid, name: "mac-online", version: "2.36.0", status: .connected),
+                RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0", status: .connected)
+            ],
+            cascadeId: "other-chat"
+        )
+        let store = AntigravitySessionStore.makeLiveStore(kmpEngine: double)
+        let ok = await store.connectCloudRelay(
+            relayURLString: "https://antigravity.google.com/r/\(onlineMacUuid)",
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            resolvedInstanceUuid: onlineMacUuid,
+            hostName: "mac-online"
+        )
+        XCTAssertTrue(ok)
+
+        store.summaries.append(
+            CascadeSummary(
+                cascadeId: darkRayCid,
+                title: "Resolving Git Merge Conflicts",
+                projectSlug: "slardar_app_ai",
+                workspaceUri: "file:///Users/dev/slardar_app_ai",
+                status: .done,
+                stepCount: 2,
+                isCloud: false,
+                originInstanceUuid: darkRayUuid,
+                originHostName: "fvtj1w3x2h-dark-ray",
+                hasResolvedTitle: true
+            )
+        )
+        store.activeRoute = .cascadeChat(darkRayCid)
+        store.activeCascadeId = darkRayCid
+        store.stepLoadErrorText = "fvtj1w3x2h-dark-ray is currently offline and this conversation has not been cached on this device yet."
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray"))
+
+        // Peer Mac comes back online during ListInstances probe -> active chat auto-syncs & clears offline error!
+        await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+        for _ in 0..<60 where (store.stepsByCascadeId[darkRayCid] ?? []).isEmpty {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: darkRayUuid, hostname: "fvtj1w3x2h-dark-ray"))
+        XCTAssertEqual(store.stepsByCascadeId[darkRayCid]?.count, 2, "Peer reconnect probe must auto-load viewed uncached conversation")
+        XCTAssertNil(store.stepLoadErrorText, "Auto-load on peer reconnect must clear offline error text")
+    }
+
+    @MainActor
     func testKmpConnectionStateSnapshotBridgesDecoupledCloudOnlyOnlineState() async throws {
         let macUuid = "uuid-cloud-only-mac-1"
         let offlineInst = RelayInstanceInfo(uuid: macUuid, name: "Mac Mini", version: "2.36.0", status: .disconnected)
@@ -1968,6 +2179,7 @@ private actor RelayStatusSyncKmpEngineDouble: AntigravityKmpEnginePort {
     private let cascadeId: String
     private let hub = ConnectionRecoveryStreamHub()
     var probeCount: Int = 0
+    var preloadCalls: [String] = []
 
     init(
         initialInstances: [RelayInstanceInfo],
@@ -2089,6 +2301,22 @@ private actor RelayStatusSyncKmpEngineDouble: AntigravityKmpEnginePort {
                 plannerResponse: PlannerResponsePayload(response: "Hosts synced")
             )
         ]
+    }
+
+    func preloadSteps(
+        cascadeId: String,
+        knownStepCount: Int,
+        isCloud: Bool,
+        instanceUuidOverride: String?,
+        requireRemoteRefresh: Bool
+    ) async throws -> [CascadeStep] {
+        preloadCalls.append(cascadeId)
+        return try await syncSteps(
+            cascadeId: cascadeId,
+            knownStepCount: knownStepCount,
+            isCloud: isCloud,
+            instanceUuidOverride: instanceUuidOverride
+        )
     }
 
     func startConversation(

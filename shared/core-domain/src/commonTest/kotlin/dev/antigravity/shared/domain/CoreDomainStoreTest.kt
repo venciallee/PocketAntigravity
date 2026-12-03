@@ -4893,5 +4893,275 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testCloudRelayBackgroundPreloadWarmsLocalRecentHistoryAndSurvivesOffline() = runTest {
+        withContext(Dispatchers.Default) {
+            val darkRayUuid = "dark-ray-preload-1"
+            val localCid = "local-recent-chat-1"
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/cloud-chat-no-preload"
+            var localFetchCount = 0
+            var cloudFetchCount = 0
+            var darkRayStatusCode = 1 // 1 = CONNECTED, 2 = DISCONNECTED
+
+            val engine = MockEngine { request ->
+                val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
+                when {
+                    url.contains("aicode.clients6.google.com") -> {
+                        if (url.contains("GetConversation")) {
+                            cloudFetchCount += 1
+                        }
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/ListInstances") -> respond(
+                        content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    url.contains("ApiService/ProxyCommand") -> {
+                        val payload = when {
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/slardar_app_ai","gitRootUri":"file:///Users/dev/slardar_app_ai"}]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{"$localCid":{"summary":"Resolving Git Merge Conflicts","stepCount":2,"lastModifiedTime":"2026-12-01T10:00:00Z","status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/slardar_app_ai","branchName":"feat/support_slardar_pc"}]}}}"""
+                            body.contains("GetCascadeTrajectorySteps") -> {
+                                localFetchCount += 1
+                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix the git merge conflicts"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Resolved both merge conflicts cleanly."}}]}"""
+                            }
+                            else -> "{}"
+                        }
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = true,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = darkRayUuid,
+                relayApiKey = "AI" + "zaSyPRELOADRELAY00000000000000000000",
+                hostName = "fvtj1w3x2h-dark-ray",
+                startSummaryStream = false,
+            )
+
+            // Seed a Cloud conversation alongside the local Mac conversation and trigger preload on Wi-Fi/normal power.
+            coordinator.conversationSyncStore.updateSummaries { current ->
+                current + CascadeSummary(
+                    cascadeId = cloudCid,
+                    title = "Cloud Session",
+                    projectSlug = "cloud-repo",
+                    workspaceUri = "cloud://cloud-repo",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 4,
+                    isCloud = true,
+                    originHostName = "Antigravity",
+                    hasResolvedTitle = true,
+                )
+            }
+            coordinator.scheduleConversationPreload()
+
+            // Wait for background preloader to warm the recent local Mac conversation onto disk.
+            for (i in 0 until 80) {
+                if (storage.loadSteps(localCid).size >= 2) break
+                delay(25L)
+            }
+            assertEquals(2, storage.loadSteps(localCid).size, "Cloud Relay Wi-Fi preload must cache recent local Mac steps to disk")
+            assertEquals(0, cloudFetchCount, "Cloud Relay background preload must never speculatively fetch Cloud conversations")
+            assertTrue(localFetchCount >= 1)
+
+            // Now the Mac goes offline -> opening the previously unopened conversation reads disk cache with zero errors!
+            darkRayStatusCode = 2
+            coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
+            assertFalse(coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
+
+            val fetchCountBeforeOfflineOpen = localFetchCount
+            val loadedOffline = coordinator.syncSteps(
+                cascadeId = localCid,
+                knownStepCount = 2,
+                isCloud = false,
+                instanceUuidOverride = darkRayUuid,
+            )
+            assertEquals(2, loadedOffline.size, "Preloaded local history must open offline cleanly")
+            assertEquals(fetchCountBeforeOfflineOpen, localFetchCount, "Offline open of cached history must issue 0 dead ProxyCommand calls")
+            assertNull(coordinator.chatState.value.stepLoadErrorText)
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testOfflinePeerSyncStepsProbesListInstancesAndHealsWhenHostReconnects() = runTest {
+        withContext(Dispatchers.Default) {
+            val onlineMacUuid = "mac-online-peer-1"
+            val darkRayUuid = "dark-ray-peer-offline-1"
+            val darkRayCid = "dark-ray-uncached-chat-1"
+            var darkRayStatusCode = 2 // starts DISCONNECTED
+            var listInstancesCalls = 0
+            var darkRayProxyStepCalls = 0
+            var onlineMacProxyStepCalls = 0
+
+            val engine = MockEngine { request ->
+                val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
+                when {
+                    url.contains("aicode.clients6.google.com") -> respond(
+                        content = ByteArray(0),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    url.contains("ApiService/ListInstances") -> {
+                        listInstancesCalls += 1
+                        respond(
+                            content = """[[["$onlineMacUuid",["mac-online","2.36.0",true],1,[1740000000,0]],["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/ProxyCommand") -> {
+                        val payload = when {
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/repo","gitRootUri":"file:///Users/dev/repo"}]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            body.contains("GetCascadeTrajectorySteps") -> {
+                                if (body.contains(darkRayUuid)) darkRayProxyStepCalls += 1
+                                if (body.contains(onlineMacUuid)) onlineMacProxyStepCalls += 1
+                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Recovered after reconnect"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Loaded live steps after ListInstances heal."}}]}"""
+                            }
+                            else -> "{}"
+                        }
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$onlineMacUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = onlineMacUuid,
+                relayApiKey = "AI" + "zaSyPEERHEAL000000000000000000000000",
+                hostName = "mac-online",
+                startSummaryStream = false,
+            )
+
+            // Seed a cached summary for offline peer dark-ray (uncached steps)
+            coordinator.conversationSyncStore.updateSummaries {
+                listOf(
+                    CascadeSummary(
+                        cascadeId = darkRayCid,
+                        title = "Resolving Git Merge Conflicts",
+                        projectSlug = "slardar_app_ai",
+                        workspaceUri = "file:///Users/dev/slardar_app_ai",
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        isCloud = false,
+                        originInstanceUuid = darkRayUuid,
+                        originHostName = "fvtj1w3x2h-dark-ray",
+                        hasResolvedTitle = true,
+                    )
+                )
+            }
+            assertFalse(
+                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                "dark-ray must initially be reported offline; instances=${coordinator.connectionState.value.availableRelayInstances}",
+            )
+
+            // 1. While dark-ray is still offline, syncSteps short-circuits without sending dead ProxyCommand to dark-ray
+            var offlineErr: Throwable? = null
+            try {
+                coordinator.syncSteps(
+                    cascadeId = darkRayCid,
+                    knownStepCount = 2,
+                    isCloud = false,
+                    instanceUuidOverride = darkRayUuid,
+                )
+            } catch (e: Throwable) {
+                offlineErr = e
+            }
+            assertNotNull(offlineErr, "Uncached offline peer must surface 503 offline status without cross-host failover")
+            assertEquals(0, darkRayProxyStepCalls, "Confirmed-offline peer must not receive dead ProxyCommand step calls")
+            assertTrue(
+                coordinator.chatState.value.stepLoadErrorText.orEmpty().contains("fvtj1w3x2h-dark-ray"),
+                "Offline guidance should name the offline host; actual=${coordinator.chatState.value.stepLoadErrorText}",
+            )
+
+            // 2. dark-ray comes back online -> forceSyncSteps runs live ListInstances probe, heals status, and loads steps!
+            darkRayStatusCode = 1
+            val listCountBeforeHeal = listInstancesCalls
+            val healedSteps = coordinator.forceSyncSteps(
+                cascadeId = darkRayCid,
+                knownStepCount = 2,
+                isCloud = false,
+                instanceUuidOverride = darkRayUuid,
+            )
+            assertTrue(
+                listInstancesCalls > listCountBeforeHeal,
+                "forceSyncSteps on offline peer must probe live ListInstances (before=$listCountBeforeHeal after=$listInstancesCalls)",
+            )
+            assertTrue(
+                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                "dark-ray must flip online after live ListInstances heal; instances=${coordinator.connectionState.value.availableRelayInstances}",
+            )
+            assertEquals(2, healedSteps.size, "Once ListInstances reports peer online, steps must load seamlessly")
+            assertTrue(
+                darkRayProxyStepCalls >= 1,
+                "Expected ProxyCommand step fetch against reconnected dark-ray (protobuf + JSON fallback), got $darkRayProxyStepCalls",
+            )
+            assertEquals(0, onlineMacProxyStepCalls, "Peer Mac steps must never fail over to unrelated online Mac")
+            assertNull(
+                coordinator.chatState.value.stepLoadErrorText,
+                "stepLoadErrorText must clear after healed steps load",
+            )
+            coordinator.close()
+        }
+    }
 }
 

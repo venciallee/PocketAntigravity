@@ -719,6 +719,7 @@ extension AntigravitySessionStore {
         let generation = hostSwitchGeneration
         let allowCrossHostFallback = (selectedHostScope == .allHosts || selectedHostScope == .antigravityCloud)
         let wasOfflineBeforeProbe = !isLiveBackendConnected || !activeHost.isOnline
+        let wasActiveChatHostOnline = isSummaryHostOnline(activeSummary)
         do {
             let probe: HostReachabilityProbeResult
             if let kmpEngine {
@@ -747,10 +748,19 @@ extension AntigravitySessionStore {
             }
             let currentAllowCrossHost = (selectedHostScope == .allHosts || selectedHostScope == .antigravityCloud)
             applyRelayProbeMetadata(probe, allowCrossHostFallback: currentAllowCrossHost)
+            let isActiveChatHostOnlineNow = isSummaryHostOnline(activeSummary)
             if probe.isSelectedHostOnline && activeHost.isOnline {
                 consecutiveSyncFailures = 0
                 if wasOfflineBeforeProbe {
                     markBackendReconnected(forceReconnectedActions: true)
+                } else if !wasActiveChatHostOnline && isActiveChatHostOnlineNow {
+                    if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                        if lastFailedSendByCascadeId[cid] == nil {
+                            stepLoadErrorText = nil
+                        }
+                        syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                    }
+                    flushNextQueuedMessageIfIdle()
                 }
             } else {
                 let hasReachablePeers = probe.availableRelayInstances.contains(where: \.status.isReachable)
@@ -762,6 +772,15 @@ extension AntigravitySessionStore {
                     preservePeerOnlineStates: hasReachablePeers,
                     preserveCloudOnline: probe.isCloudReachable
                 )
+                if !wasActiveChatHostOnline && isActiveChatHostOnlineNow {
+                    if case .cascadeChat(let cid) = activeRoute, !cid.isEmpty {
+                        if lastFailedSendByCascadeId[cid] == nil {
+                            stepLoadErrorText = nil
+                        }
+                        syncStepsForCascade(cid, pollUntilIdle: true, forceRefresh: true)
+                    }
+                    flushNextQueuedMessageIfIdle()
+                }
             }
             let localHostsSnapshot = pairedLocalHosts
             if !localHostsSnapshot.isEmpty {
