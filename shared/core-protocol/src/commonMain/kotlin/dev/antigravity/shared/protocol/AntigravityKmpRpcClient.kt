@@ -158,7 +158,7 @@ public class AntigravityKmpRpcClient(
     authUser: String? = null,
     resolvedInstanceUuid: String? = null,
     relayApiKey: String? = null,
-    tlsConfig: TlsEngineConfig = TlsEngineConfig(
+    private val tlsConfig: TlsEngineConfig = TlsEngineConfig(
         pinnedFingerprintSha256 = host.certificateFingerprintSha256
             .takeIf { it.isNotBlank() && it != "TOFU-LOCAL-TLS" && !it.startsWith("SHA256:9F:86:D0") },
         allowLocalSelfSignedTofu = host.channel == RemoteConnectionChannel.DIRECT_HOST,
