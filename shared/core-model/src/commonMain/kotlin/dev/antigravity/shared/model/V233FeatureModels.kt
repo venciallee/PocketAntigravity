@@ -118,9 +118,9 @@ public data class ModelUsageQuota(
             if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..60) {
                 return null
             }
-            val tzSign = match.groupValues[8]
-            val tzHour = match.groupValues[9].toIntOrNull() ?: 0
-            val tzMin = match.groupValues[10].toIntOrNull() ?: 0
+            val tzSign = match.groupValues.getOrNull(7).orEmpty()
+            val tzHour = match.groupValues.getOrNull(8)?.toIntOrNull() ?: 0
+            val tzMin = match.groupValues.getOrNull(9)?.toIntOrNull() ?: 0
             val offsetSec = when (tzSign) {
                 "+" -> (tzHour * 3600L + tzMin * 60L)
                 "-" -> -(tzHour * 3600L + tzMin * 60L)
