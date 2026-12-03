@@ -642,7 +642,7 @@ def run_connect_rpc_e2e_tests(port: int) -> dict:
         assert e.code == 401
 
     auth_val = f"SAPISIDHASH {ts}_{sapisid_digest}"
-    # 6b. Probe authuser 0 -> empty, authuser 2 -> resolves `lt74xt6l0m-golden-star` -> `0f5819ac-...-v2`
+    # 6b. Probe authuser 0 -> empty, authuser 2 -> resolves `mac09x8y7z-golden-star` -> `a1b2c3d4-...-v2`
     resolved_uuid = None
     for candidate_user in ("0", "1", "2"):
         li_req = urllib.request.Request(
@@ -656,12 +656,12 @@ def run_connect_rpc_e2e_tests(port: int) -> dict:
             assert li_raw.startswith(")]}'\n")
             li_arr = json.loads(li_raw[5:])
             for row in li_arr[0]:
-                if row[1][0] == "lt74xt6l0m-golden-star" and row[2] == 1:
+                if row[1][0] == "mac09x8y7z-golden-star" and row[2] == 1:
                     resolved_uuid = row[0]
                     break
         if resolved_uuid:
             break
-    assert resolved_uuid == "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+    assert resolved_uuid == "a1b2c3d4-0001-4000-8000-000000000001-v2"
 
     # 6c. ProxyCommand unary JSON (`GetAllCascadeTrajectories` & strict `StartCascade`) + >600-step binary Protobuf
     pc_traj_body = json.dumps(

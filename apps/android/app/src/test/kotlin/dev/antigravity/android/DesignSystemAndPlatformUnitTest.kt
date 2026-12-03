@@ -276,15 +276,15 @@ class DesignSystemAndPlatformUnitTest {
 
         // Effective relay target resolves WebView finalUrl and canonicalizes vanity host
         val resolved = dev.antigravity.shared.model.RemoteHostInstance.resolveEffectiveRelayTarget(
-            scannedInput = "https://antigravity.google/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
-            webViewFinalUrl = "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2?authuser=1",
+            scannedInput = "https://antigravity.google/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
+            webViewFinalUrl = "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2?authuser=1",
         )
-        assertEquals("https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2?authuser=1", resolved)
+        assertEquals("https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2?authuser=1", resolved)
         val resolvedNoFinal = dev.antigravity.shared.model.RemoteHostInstance.resolveEffectiveRelayTarget(
-            scannedInput = "https://antigravity.google/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+            scannedInput = "https://antigravity.google/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
             webViewFinalUrl = null,
         )
-        assertEquals("https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2", resolvedNoFinal)
+        assertEquals("https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2", resolvedNoFinal)
     }
 
     @Test
@@ -475,13 +475,13 @@ class DesignSystemAndPlatformUnitTest {
         val relayKey = "AI" + "zaSyANDROIDSECRET0000000000000000000"
         secretStore.saveCredentials(
             dev.antigravity.shared.platform.SavedBackendCredentials(
-                endpointUrlString = "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                endpointUrlString = "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
                 channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
                 hostname = "MacBook Pro",
                 csrfToken = "should-be-stripped",
                 sessionCookie = "SAPISID=raw_secret_cookie; SID=raw_sid; _ga=drop_analytics; NID=drop_ad",
                 authUser = "0",
-                resolvedInstanceUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                resolvedInstanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2",
                 relayApiKey = relayKey,
             ),
         )

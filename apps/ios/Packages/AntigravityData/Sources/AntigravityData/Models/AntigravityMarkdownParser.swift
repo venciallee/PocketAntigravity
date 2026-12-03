@@ -411,7 +411,7 @@ public enum AntigravityMarkdownParser: Sendable {
     }
 
     /// Derives a clean human-readable display title from an embed/artifact path or filename
-    /// (e.g. `file:///.../fig4-verification-pyramid.html` -> `Fig 4 · Verification Pyramid`).
+    /// (e.g. `file:///.../fig4-architecture-overview.html` -> `Fig 4 · Architecture Overview`).
     public static func humanReadableEmbedTitle(src: String, explicitTitle: String? = nil) -> String {
         if let explicit = explicitTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return explicit

@@ -67,7 +67,7 @@ def rpc_cloud_relay(base_url: str, inner_method: str, payload: dict) -> tuple[in
 
     encoded_req = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
     jspb_body = [
-        "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+        "a1b2c3d4-0001-4000-8000-000000000001-v2",
         f"{SERVICE_PREFIX}{inner_method}",
         encoded_req,
         [["content-type", "application/json"]],

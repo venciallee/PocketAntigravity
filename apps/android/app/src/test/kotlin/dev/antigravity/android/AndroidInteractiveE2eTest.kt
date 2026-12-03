@@ -770,31 +770,31 @@ class AndroidInteractiveE2eTest {
     fun atc25b_offlineUncachedDesktopHistoryRendersCalmOfflineWaitingCardInsteadOfErrorCard() {
         val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
         val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
-            instanceId = "fvtj1w3x2h-dark-ray",
-            hostname = "fvtj1w3x2h-dark-ray",
+            instanceId = "mbp01a2b3c-dark-ray",
+            hostname = "mbp01a2b3c-dark-ray",
             version = "2.36.0",
             channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
-            endpointUrl = "https://antigravity.google.com/r/fvtj1w3x2h-dark-ray",
+            endpointUrl = "https://antigravity.google.com/r/mbp01a2b3c-dark-ray",
             isOnline = false,
         )
         val cid = "offline-local-history-1"
         coordinator.connectionStore.seedVerificationConnection(
             activeHost = offlineHost,
             knownHosts = listOf(offlineHost),
-            statusText = "Offline · fvtj1w3x2h-dark-ray",
+            statusText = "Offline · mbp01a2b3c-dark-ray",
         )
         coordinator.connectionStore.markInstanceOffline(
             instanceUuid = offlineHost.instanceId,
-            errorMessage = "fvtj1w3x2h-dark-ray is offline",
+            errorMessage = "mbp01a2b3c-dark-ray is offline",
         )
         coordinator.conversationSyncStore.updateSummaries {
             listOf(
                 dev.antigravity.shared.model.CascadeSummary(
                     cascadeId = cid,
                     title = "Resolving Git Merge Conflicts",
-                    projectSlug = "slardar_app_ai",
-                    workspaceUri = "file:///Users/dev/slardar_app_ai",
-                    branchName = "feat/support_slardar_pc",
+                    projectSlug = "sample_app_ai",
+                    workspaceUri = "file:///Users/dev/sample_app_ai",
+                    branchName = "feat/support_desktop_sync",
                     status = dev.antigravity.shared.model.CortexStepStatus.DONE,
                     stepCount = 6,
                     isCloud = false,
@@ -806,7 +806,7 @@ class AndroidInteractiveE2eTest {
         }
         coordinator.chatStore.setActiveCascade(cid)
         coordinator.chatStore.setStepLoadError(
-            "fvtj1w3x2h-dark-ray is currently offline and this conversation has not been cached on this device yet.",
+            "mbp01a2b3c-dark-ray is currently offline and this conversation has not been cached on this device yet.",
         )
         var checkAgainTapped = 0
 
@@ -831,7 +831,7 @@ class AndroidInteractiveE2eTest {
 
         // Must render calm offline waiting card, NOT the red "Could not load trajectory steps" error card
         composeRule.onNodeWithTag("chat-empty-history-card").assertIsDisplayed()
-        composeRule.onNodeWithText("fvtj1w3x2h-dark-ray is offline").assertIsDisplayed()
+        composeRule.onNodeWithText("mbp01a2b3c-dark-ray is offline").assertIsDisplayed()
         composeRule.onNodeWithText("Check Again").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("chat-step-load-error-card").fetchSemanticsNodes().size)
 
@@ -910,10 +910,10 @@ class AndroidInteractiveE2eTest {
         coordinator.workspaceStore.seedFixture(
             projects = listOf(
                 dev.antigravity.shared.model.ProjectWorkspace(
-                    id = "slardar_app_ai",
-                    name = "slardar_app_ai",
-                    pathDisplay = "~/code/slardar_app_ai",
-                    workspaceUri = "file:///Users/dev/code/slardar_app_ai",
+                    id = "sample_app_ai",
+                    name = "sample_app_ai",
+                    pathDisplay = "~/code/sample_app_ai",
+                    workspaceUri = "file:///Users/dev/code/sample_app_ai",
                     runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
                     hostName = "MacBook Pro",
                 ),
@@ -929,8 +929,8 @@ class AndroidInteractiveE2eTest {
                         cascadeId = unhydratedId,
                         title = "New Conversation",
                         hasResolvedTitle = false,
-                        projectSlug = "slardar_app_ai",
-                        workspaceUri = "file:///Users/dev/code/slardar_app_ai",
+                        projectSlug = "sample_app_ai",
+                        workspaceUri = "file:///Users/dev/code/sample_app_ai",
                         status = CortexStepStatus.DONE,
                         stepCount = 4,
                         relativeTimeLabel = "1w",
@@ -975,7 +975,7 @@ class AndroidInteractiveE2eTest {
                         stepIndex = 0,
                         type = CortexStepType.USER_INPUT,
                         status = CortexStepStatus.DONE,
-                        userInput = "Fix Slardar startup cold cache",
+                        userInput = "Fix SampleApp startup cold cache",
                     ),
                 ),
                 persist = false,
@@ -987,7 +987,7 @@ class AndroidInteractiveE2eTest {
             0,
             composeRule.onAllNodesWithTag("conversation-loading-$unhydratedId", useUnmergedTree = true).fetchSemanticsNodes().size,
         )
-        composeRule.onNodeWithText("Fix Slardar startup cold cache").assertIsDisplayed()
+        composeRule.onNodeWithText("Fix SampleApp startup cold cache").assertIsDisplayed()
     }
 
     @Test
@@ -1160,7 +1160,7 @@ class AndroidInteractiveE2eTest {
 
     @Test
     fun atc32_emptyChatStaysCleanWhenOnlineAndShowsCompactPillWhenOffline() {
-        val hostUuid = "huangjiafandemac-mini-local-swift-vapor"
+        val hostUuid = "devstation-mac-mini-local-swift-vapor"
         val storage = dev.antigravity.shared.domain.InMemoryProjectionStorage()
         val coordinator = AntigravityCoreCoordinator(
             preferencesStore = dev.antigravity.shared.platform.InMemoryPreferencesStore(),
@@ -1397,8 +1397,8 @@ class AndroidInteractiveE2eTest {
             dev.antigravity.shared.model.CascadeSummary(
                 cascadeId = cid,
                 title = "介绍下这个仓库",
-                projectSlug = "slardar_app_ai",
-                workspaceUri = "cloud://slardar_app_ai",
+                projectSlug = "sample_app_ai",
+                workspaceUri = "cloud://sample_app_ai",
                 status = CortexStepStatus.DONE,
                 stepCount = 1,
                 isCloud = true,
@@ -2210,8 +2210,8 @@ class AndroidInteractiveE2eTest {
             autoPreloadConversations = false,
             enableForegroundHeartbeatLoop = false,
         )
-        val hostUuid = "uuid-fvtj1w3x2h-v2"
-        val hostName = "fvtj1w3x2h-dark-ray"
+        val hostUuid = "uuid-mbp01a2b3c-v2"
+        val hostName = "mbp01a2b3c-dark-ray"
         val cid = "cid-android-offline-queue"
         val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
             instanceId = hostUuid,
@@ -2432,7 +2432,7 @@ class AndroidInteractiveE2eTest {
     @Test
     fun atc43_queuedUserBubbleHidesSendNowWhenSessionHostOfflineBehindOnlineRelay() {
         val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
-        val offlineHostUuid = "fvtj1w3x2h-offline-host"
+        val offlineHostUuid = "mbp01a2b3c-offline-host"
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
             enableForegroundHeartbeatLoop = false,

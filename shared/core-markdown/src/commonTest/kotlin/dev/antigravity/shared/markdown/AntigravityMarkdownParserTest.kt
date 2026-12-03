@@ -94,14 +94,14 @@ class AntigravityMarkdownParserTest {
 
     @Test
     fun testAgentEmbedRichHtmlMermaidCarouselAndGenericsParity() {
-        // 1. User screenshot with immediate <agent-embed>
+        // 1. Markdown message with inline code tokens & immediate <agent-embed>
         val screenshotMd = """
-        ### 2.2 6 层全栈对齐验收矩阵
+        ### 2.2 全栈测试验收清单
 
-        - 关键接口（`UserError`、`DomainEvent` 顺序、`Assessor` 判定逻辑）与老服务逐项对齐。
-        - 逐表 `SELECT` + `core` 验证，禁止写死 `0`/`409`/`403` 同源头校验。
+        - 关键接口（`RateLimiter`、`TransferEvent` 顺序、`Validator` 判定逻辑）与基线用例逐项对齐。
+        - 逐项 `SELECT` + `core` 验证，覆盖 `200`/`409`/`429` 边界响应校验。
         - 全量 `go test -race ./...` 通过。
-        <agent-embed src="file:///Users/bytedance/.gemini/antigravity/brain/71d80260-b9b2-4f5f-b568-5374f6aebbdd/fig4-verification-pyramid.html"></agent-embed>
+        <agent-embed src="file:///Users/dev/.gemini/antigravity/brain/a1b2c3d4-0003-4000-8000-000000000003/fig4-architecture-overview.html"></agent-embed>
         """.trimIndent()
 
         val screenshotBlocks = AntigravityMarkdownParser.parse(screenshotMd)
@@ -111,7 +111,7 @@ class AntigravityMarkdownParserTest {
         assertEquals(MarkdownEmbedKind.HTML_WIDGET, embed.kind)
         assertFalse(embed.isStreamingIncomplete)
         assertEquals(
-            "Fig 4 · Verification Pyramid",
+            "Fig 4 · Architecture Overview",
             AntigravityMarkdownParser.humanReadableEmbedTitle(embed.src, embed.title),
         )
 

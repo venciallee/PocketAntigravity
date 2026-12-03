@@ -372,7 +372,7 @@ final class AntigravityProtocolTests: XCTestCase {
             "stepCount": .int(0),
             "status": .string("CASCADE_RUN_STATUS_IDLE"),
             "workspaces": .array([
-                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/slardar_app_ai")])
+                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/sample_app_ai")])
             ])
         ])
         XCTAssertNil(
@@ -385,7 +385,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 3. Completed turn with `CASCADE_RUN_STATUS_DONE` & nanosecond RFC3339 timestamp -> Unread = true
         let unreadDoneEntry: JSONValue = .object([
-            "summary": .string("Slardar Tag Code Review"),
+            "summary": .string("Sample Tag Code Review"),
             "stepCount": .int(18),
             "status": .string("CASCADE_RUN_STATUS_DONE"),
             "lastModifiedTime": .string("2026-11-11T08:47:30.839201442Z"),
@@ -393,18 +393,18 @@ final class AntigravityProtocolTests: XCTestCase {
                 "lastUserViewTime": .string("2026-11-11T08:30:00.100000Z")
             ]),
             "workspaces": .array([
-                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/slardar_app_ai")])
+                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/sample_app_ai")])
             ])
         ])
         let decodedUnread = try XCTUnwrap(
             AntigravityRPCClient.decodeTrajectorySummaryEntry(
-                cascadeId: "cid-slardar-code-review",
+                cascadeId: "cid-sample-code-review",
                 value: unreadDoneEntry,
                 now: refNow
             )
         )
-        XCTAssertEqual(decodedUnread.title, "Slardar Tag Code Review")
-        XCTAssertEqual(decodedUnread.projectSlug, "slardar_app_ai")
+        XCTAssertEqual(decodedUnread.title, "Sample Tag Code Review")
+        XCTAssertEqual(decodedUnread.projectSlug, "sample_app_ai")
         XCTAssertEqual(decodedUnread.status, .done)
         XCTAssertTrue(decodedUnread.isUnread)
         XCTAssertEqual(decodedUnread.relativeTimeLabel, "12m")
@@ -412,7 +412,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 4. Viewed idle session (`CASCADE_RUN_STATUS_IDLE`, `lastModifiedTime <= lastUserViewTime`) -> Unread = false
         let viewedIdleEntry: JSONValue = .object([
-            "summary": .string("Slardar App AI 埋点梳理"),
+            "summary": .string("Sample App AI 事件梳理"),
             "stepCount": .int(11),
             "status": .string("CASCADE_RUN_STATUS_IDLE"),
             "lastModifiedTime": .string("2026-11-11T06:55:00Z"),
@@ -420,12 +420,12 @@ final class AntigravityProtocolTests: XCTestCase {
                 "lastUserViewTime": .string("2026-11-11T07:05:00Z")
             ]),
             "workspaces": .array([
-                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/slardar_app_ai")])
+                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/sample_app_ai")])
             ])
         ])
         let decodedIdle = try XCTUnwrap(
             AntigravityRPCClient.decodeTrajectorySummaryEntry(
-                cascadeId: "cid-slardar-tracking",
+                cascadeId: "cid-sample-tracking",
                 value: viewedIdleEntry,
                 now: refNow
             )
@@ -483,11 +483,11 @@ final class AntigravityProtocolTests: XCTestCase {
             "userInput": .object([
                 "userResponse": .string(""),
                 "items": .array([
-                    .object(["text": .string("请帮我梳理 Slardar Tag 核心逻辑")]),
+                    .object(["text": .string("请帮我梳理 Sample Tag 核心逻辑")]),
                     .object([
                         "item": .object([
                             "file": .object([
-                                "absoluteUri": .string("file:///Users/dev/slardar_app_ai/internal/tag/manager.go")
+                                "absoluteUri": .string("file:///Users/dev/sample_app_ai/internal/tag/manager.go")
                             ])
                         ])
                     ])
@@ -498,7 +498,7 @@ final class AntigravityProtocolTests: XCTestCase {
             AntigravityRPCClient.decodeJSONStep(rawUserStep, cascadeId: "cid-1", fallbackIndex: 0)
         )
         XCTAssertEqual(userStep.type, .userInput)
-        XCTAssertEqual(userStep.userInput, "请帮我梳理 Slardar Tag 核心逻辑")
+        XCTAssertEqual(userStep.userInput, "请帮我梳理 Sample Tag 核心逻辑")
         XCTAssertEqual(userStep.attachedMentions, ["@manager.go"])
         XCTAssertTrue(userStep.hasRenderableChatContent)
 
@@ -520,7 +520,7 @@ final class AntigravityProtocolTests: XCTestCase {
             "status": .string("CORTEX_STEP_STATUS_DONE"),
             "plannerResponse": .object([
                 "modifiedResponse": .string(""),
-                "response": .string("已完成梳理：Tag 校验链路位于 RegisterTagValidator。"),
+                "response": .string("已完成梳理：Tag 校验链路位于 ValidateTagPayload。"),
                 "thinking": .string("Inspected manager.go and validator registry."),
                 "thinkingDuration": .string("6.4s")
             ])
@@ -529,7 +529,7 @@ final class AntigravityProtocolTests: XCTestCase {
             AntigravityRPCClient.decodeJSONStep(rawPlanner, cascadeId: "cid-1", fallbackIndex: 2)
         )
         XCTAssertEqual(plannerStep.type, .plannerResponse)
-        XCTAssertEqual(plannerStep.plannerResponse?.response, "已完成梳理：Tag 校验链路位于 RegisterTagValidator。")
+        XCTAssertEqual(plannerStep.plannerResponse?.response, "已完成梳理：Tag 校验链路位于 ValidateTagPayload。")
         XCTAssertEqual(plannerStep.plannerResponse?.thinkingDurationSeconds ?? 0, 6.4, accuracy: 0.01)
 
         // 4. `CORTEX_STEP_TYPE_NOTIFY_USER` renders as assistant message
@@ -597,20 +597,20 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 3. Reconcile projects when a 0-chat local workspace has the same repo name as an active Cloud session
         let localMacEntry: JSONValue = .object([
-            "summary": .string("Slardar Tag Code Review"),
+            "summary": .string("Sample Tag Code Review"),
             "stepCount": .int(5),
             "status": .string("CASCADE_RUN_STATUS_DONE"),
             "lastModifiedTime": .string("2026-11-11T08:50:00Z"),
             "workspaces": .array([
                 .object([
-                    "workspaceFolderAbsoluteUri": .string("file:///Users/dev/slardar_app_ai"),
+                    "workspaceFolderAbsoluteUri": .string("file:///Users/dev/sample_app_ai"),
                     "gitBranch": .string("main")
                 ])
             ])
         ])
         let localSummary = try XCTUnwrap(
             AntigravityRPCClient.decodeTrajectorySummaryEntry(
-                cascadeId: "cid-local-slardar",
+                cascadeId: "cid-local-sample",
                 value: localMacEntry,
                 now: refNow
             )
@@ -620,13 +620,13 @@ final class AntigravityProtocolTests: XCTestCase {
         var summaries = [cloudSummary, localSummary]
         let workspaces = [
             WorkspaceInfo(workspaceUri: "file:///Users/dev/iOSAntigravity", displayName: "iOSAntigravity", activeBranch: "main", isCloud: false),
-            WorkspaceInfo(workspaceUri: "file:///Users/dev/slardar_app_ai", displayName: "slardar_app_ai", activeBranch: "main", isCloud: false)
+            WorkspaceInfo(workspaceUri: "file:///Users/dev/sample_app_ai", displayName: "sample_app_ai", activeBranch: "main", isCloud: false)
         ]
         let reconciled = AntigravitySessionStore.reconcileLiveProjects(
             workspaces: workspaces,
             summaries: &summaries,
             existingProjects: [],
-            hostName: "LT74XT6L0M"
+            hostName: "MAC09X8Y7Z"
         )
         XCTAssertEqual(reconciled.count, 2)
 
@@ -635,10 +635,10 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(iosProj.homeSubtitle(isHostOnline: true), "Cloud · venciallee/iOSAntigravity · main")
         XCTAssertEqual(iosProj.homeSubtitle(isHostOnline: false), "Cloud · venciallee/iOSAntigravity · main")
 
-        let slardarProj = try XCTUnwrap(reconciled.first(where: { $0.name == "slardar_app_ai" }))
-        XCTAssertEqual(slardarProj.runtime, .macBookPro)
-        XCTAssertEqual(slardarProj.homeSubtitle(isHostOnline: true), "Local · LT74XT6L0M · main")
-        XCTAssertEqual(slardarProj.homeSubtitle(isHostOnline: false), "Offline · LT74XT6L0M · main")
+        let sampleAppProj = try XCTUnwrap(reconciled.first(where: { $0.name == "sample_app_ai" }))
+        XCTAssertEqual(sampleAppProj.runtime, .macBookPro)
+        XCTAssertEqual(sampleAppProj.homeSubtitle(isHostOnline: true), "Local · MAC09X8Y7Z · main")
+        XCTAssertEqual(sampleAppProj.homeSubtitle(isHostOnline: false), "Offline · MAC09X8Y7Z · main")
     }
 
     @MainActor
@@ -657,7 +657,7 @@ final class AntigravityProtocolTests: XCTestCase {
         store.isLiveBackendConnected = true
         store.activeHost = RemoteHostInstance(
             instanceId: "direct-mac",
-            hostname: "LT74XT6L0M",
+            hostname: "MAC09X8Y7Z",
             channel: .directHost,
             endpointURL: URL(string: "http://192.168.1.20:8787")!,
             isOnline: true
@@ -680,7 +680,7 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertFalse(store.isLiveBackendConnected)
         XCTAssertFalse(store.activeHost.isOnline)
         XCTAssertEqual(store.hosts.first?.isOnline, false)
-        XCTAssertEqual(store.connectionStatusText, "Offline · LT74XT6L0M")
+        XCTAssertEqual(store.connectionStatusText, "Offline · MAC09X8Y7Z")
         XCTAssertEqual(store.projects.map(\.id), ["iOSAntigravity"])
     }
 
@@ -688,23 +688,23 @@ final class AntigravityProtocolTests: XCTestCase {
         // 1. Official QR URL parsing (`/r/<slug>`, `/u/<authuser>/r/<uuid>`, `?p=c%2F<cid>`, and bare slug)
         let parsedQR = try XCTUnwrap(
             RemoteHostInstance.parseRemoteControlTarget(
-                "https://antigravity.google.com/u/2/r/lt74xt6l0m-golden-star?p=c%2Fcas-rate-limiter"
+                "https://antigravity.google.com/u/2/r/mac09x8y7z-golden-star?p=c%2Fcas-rate-limiter"
             )
         )
-        XCTAssertEqual(parsedQR.instanceId, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(parsedQR.instanceId, "mac09x8y7z-golden-star")
         XCTAssertEqual(parsedQR.authUser, "2")
         XCTAssertEqual(parsedQR.conversationId, "cas-rate-limiter")
-        XCTAssertEqual(parsedQR.canonicalRelayURLString, "https://antigravity.google.com/r/lt74xt6l0m-golden-star")
+        XCTAssertEqual(parsedQR.canonicalRelayURLString, "https://antigravity.google.com/r/mac09x8y7z-golden-star")
         XCTAssertFalse(parsedQR.requiresRedirectResolution)
 
-        let bareTarget = try XCTUnwrap(RemoteHostInstance.parseRemoteControlTarget("0f5819ac-9308-40d8-a308-98b55122c533-v2"))
-        XCTAssertEqual(bareTarget.instanceId, "0f5819ac-9308-40d8-a308-98b55122c533-v2")
+        let bareTarget = try XCTUnwrap(RemoteHostInstance.parseRemoteControlTarget("a1b2c3d4-0001-4000-8000-000000000001-v2"))
+        XCTAssertEqual(bareTarget.instanceId, "a1b2c3d4-0001-4000-8000-000000000001-v2")
 
         // 1b. Google AccountChooser / ServiceLogin wrapped QR URLs
         let accountChooserWrapped =
-            "https://accounts.google.com/AccountChooser?Email=dev%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fu%2F1%2Fr%2Flt74xt6l0m-golden-star%3Fp%3Dc%252Fcas-wrapped"
+            "https://accounts.google.com/AccountChooser?Email=dev%40gmail.com&continue=https%3A%2F%2Fantigravity.google.com%2Fu%2F1%2Fr%2Fmac09x8y7z-golden-star%3Fp%3Dc%252Fcas-wrapped"
         let parsedWrapped = try XCTUnwrap(RemoteHostInstance.parseRemoteControlTarget(accountChooserWrapped))
-        XCTAssertEqual(parsedWrapped.instanceId, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(parsedWrapped.instanceId, "mac09x8y7z-golden-star")
         XCTAssertEqual(parsedWrapped.authUser, "1")
         XCTAssertEqual(parsedWrapped.conversationId, "cas-wrapped")
         XCTAssertEqual(parsedWrapped.relayOrigin, "https://antigravity.google.com")
@@ -712,36 +712,36 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 1c. Alternate Antigravity domains, query-param / hash-route formats, scheme-less links, custom schemes, JSON & CLI prose
         let corpTarget = try XCTUnwrap(
-            RemoteHostInstance.parseRemoteControlTarget("https://antigravity.corp.google.com/remote?instance=lt74xt6l0m-golden-star")
+            RemoteHostInstance.parseRemoteControlTarget("https://antigravity.corp.google.com/remote?instance=mac09x8y7z-golden-star")
         )
-        XCTAssertEqual(corpTarget.instanceId, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(corpTarget.instanceId, "mac09x8y7z-golden-star")
         XCTAssertEqual(corpTarget.relayOrigin, "https://antigravity.corp.google.com")
 
         let schemelessTarget = try XCTUnwrap(
-            RemoteHostInstance.parseRemoteControlTarget("antigravity.google.com/r/lt74xt6l0m-golden-star")
+            RemoteHostInstance.parseRemoteControlTarget("antigravity.google.com/r/mac09x8y7z-golden-star")
         )
-        XCTAssertEqual(schemelessTarget.instanceId, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(schemelessTarget.instanceId, "mac09x8y7z-golden-star")
         XCTAssertEqual(schemelessTarget.relayOrigin, "https://antigravity.google.com")
 
         let customSchemeTarget = try XCTUnwrap(
-            RemoteHostInstance.parseRemoteControlTarget("agy://r/lt74xt6l0m-golden-star?p=c%2Fcas-mobile")
+            RemoteHostInstance.parseRemoteControlTarget("agy://r/mac09x8y7z-golden-star?p=c%2Fcas-mobile")
         )
-        XCTAssertEqual(customSchemeTarget.instanceId, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(customSchemeTarget.instanceId, "mac09x8y7z-golden-star")
         XCTAssertEqual(customSchemeTarget.conversationId, "cas-mobile")
         XCTAssertEqual(customSchemeTarget.relayOrigin, "https://antigravity.google.com")
 
         let jsonTarget = try XCTUnwrap(
-            RemoteHostInstance.parseRemoteControlTarget(#"{"instanceId":"lt74xt6l0m-golden-star","authUser":"0"}"#)
+            RemoteHostInstance.parseRemoteControlTarget(#"{"instanceId":"mac09x8y7z-golden-star","authUser":"0"}"#)
         )
-        XCTAssertEqual(jsonTarget.instanceId, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(jsonTarget.instanceId, "mac09x8y7z-golden-star")
         XCTAssertEqual(jsonTarget.authUser, "0")
 
         let proseTarget = try XCTUnwrap(
             RemoteHostInstance.parseRemoteControlTarget(
-                "Open https://antigravity.google.com/r/lt74xt6l0m-golden-star on another device."
+                "Open https://antigravity.google.com/r/mac09x8y7z-golden-star on another device."
             )
         )
-        XCTAssertEqual(proseTarget.instanceId, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(proseTarget.instanceId, "mac09x8y7z-golden-star")
 
         // 1d. Official Google shortlinks pin `relayOrigin` to `https://antigravity.google.com` & mark redirect resolution
         let shortlinkTarget = try XCTUnwrap(RemoteHostInstance.parseRemoteControlTarget("https://g.co/r/abc123xyz"))
@@ -751,9 +751,9 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(
             RemoteHostInstance.resolveEffectiveRelayTarget(
                 scannedInput: "https://g.co/r/abc123xyz",
-                webViewFinalURL: "https://antigravity.google.com/u/1/r/lt74xt6l0m-golden-star"
+                webViewFinalURL: "https://antigravity.google.com/u/1/r/mac09x8y7z-golden-star"
             ),
-            "https://antigravity.google.com/u/1/r/lt74xt6l0m-golden-star"
+            "https://antigravity.google.com/u/1/r/mac09x8y7z-golden-star"
         )
 
         // 1e. Local mock loopback `/r/<id>` vs plain LAN endpoint vs arbitrary third-party `/r/` URLs
@@ -792,25 +792,25 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 3. ListInstances JSPB decoding (with XSSI `)]}'\n` prefix)
         let rawListInstances = Data(
-            ")]}'\n[[[\"0f5819ac-9308-40d8-a308-98b55122c533-v2\",[\"lt74xt6l0m-golden-star\",\"2.32.0\",1],1,[1794406100,0]]],5]".utf8
+            ")]}'\n[[[\"a1b2c3d4-0001-4000-8000-000000000001-v2\",[\"mac09x8y7z-golden-star\",\"2.32.0\",1],1,[1794406100,0]]],5]".utf8
         )
         let instances = try CloudRelayJSPBCodec.decodeListInstancesResponse(rawListInstances)
         XCTAssertEqual(instances.count, 1)
-        XCTAssertEqual(instances[0].uuid, "0f5819ac-9308-40d8-a308-98b55122c533-v2")
-        XCTAssertEqual(instances[0].name, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(instances[0].uuid, "a1b2c3d4-0001-4000-8000-000000000001-v2")
+        XCTAssertEqual(instances[0].name, "mac09x8y7z-golden-star")
         XCTAssertEqual(instances[0].status, .connected)
-        XCTAssertTrue(instances[0].matches(identifier: "lt74xt6l0m-golden-star"))
-        XCTAssertTrue(instances[0].matches(identifier: "0f5819ac-9308-40d8-a308-98b55122c533-v2"))
+        XCTAssertTrue(instances[0].matches(identifier: "mac09x8y7z-golden-star"))
+        XCTAssertTrue(instances[0].matches(identifier: "a1b2c3d4-0001-4000-8000-000000000001-v2"))
 
         // 4. ProxyCommand request & response JSPB round-trip (including outer Base64 safety wrapper)
         let encodedProxyReq = try CloudRelayJSPBCodec.encodeProxyCommandRequest(
-            targetInstanceUuid: "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+            targetInstanceUuid: "a1b2c3d4-0001-4000-8000-000000000001-v2",
             rpcPath: "/exa.language_server_pb.LanguageServerService/GetWorkspaceInfos",
             payload: Data("{}".utf8),
             contentType: "application/json"
         )
         let reqArray = try XCTUnwrap(try JSONDecoder().decode(JSONValue.self, from: encodedProxyReq).arrayValue)
-        XCTAssertEqual(reqArray[0].stringValue, "0f5819ac-9308-40d8-a308-98b55122c533-v2")
+        XCTAssertEqual(reqArray[0].stringValue, "a1b2c3d4-0001-4000-8000-000000000001-v2")
         XCTAssertEqual(reqArray[2].stringValue, "e30=")
 
         let sampleProxyResp = Data("[\"e30=\",[[\"accept-encoding\",\"gzip\"],[\"content-type\",\"application/json\"]]]".utf8)
@@ -917,7 +917,7 @@ final class AntigravityProtocolTests: XCTestCase {
                     let resp = HTTPURLResponse(url: url, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
                     return (resp, Data("{\"error\":{\"status\":\"INVALID_ARGUMENT\",\"message\":\"API key not valid. Please pass a valid API key. (API_KEY_INVALID)\"}}".utf8))
                 }
-                let okBody = ")]}'\n[[[\"0f5819ac-9308-40d8-a308-98b55122c533-v2\",[\"lt74xt6l0m-golden-star\",\"2.33.0\",1],1,[1794406100,0]]],5]"
+                let okBody = ")]}'\n[[[\"a1b2c3d4-0001-4000-8000-000000000001-v2\",[\"mac09x8y7z-golden-star\",\"2.33.0\",1],1,[1794406100,0]]],5]"
                 let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json+protobuf"])!
                 return (resp, Data(okBody.utf8))
             }
@@ -931,10 +931,10 @@ final class AntigravityProtocolTests: XCTestCase {
         let mockSession = URLSession(configuration: sessionConfig)
 
         let host = RemoteHostInstance(
-            instanceId: "lt74xt6l0m-golden-star",
+            instanceId: "mac09x8y7z-golden-star",
             hostname: "Mock Relay",
             channel: .cloudRelay,
-            endpointURL: URL(string: "http://127.0.0.1:19876/r/lt74xt6l0m-golden-star")!,
+            endpointURL: URL(string: "http://127.0.0.1:19876/r/mac09x8y7z-golden-star")!,
             isOnline: true
         )
         let client = AntigravityRPCClient(
@@ -945,7 +945,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let discoveredInstances = try await client.listRelayInstances()
         XCTAssertEqual(discoveredInstances.count, 1)
-        XCTAssertEqual(discoveredInstances[0].uuid, "0f5819ac-9308-40d8-a308-98b55122c533-v2")
+        XCTAssertEqual(discoveredInstances[0].uuid, "a1b2c3d4-0001-4000-8000-000000000001-v2")
         XCTAssertEqual(stateBox.sentApiKeys(), [keyA, keyB])
         let activeKey = await client.currentRelayApiKey()
         XCTAssertEqual(activeKey, keyB)
@@ -1614,17 +1614,17 @@ final class AntigravityProtocolTests: XCTestCase {
         // 1. Same-Mac window family matching (`swift-vapor` closed, `game-loop` open on same Mac mini)
         let openGameLoopWindow = RelayInstanceInfo(
             uuid: "inst-game-loop-v2",
-            name: "huangjiafandemac-mini-local-game-loop",
+            name: "devstation-mac-mini-local-game-loop",
             status: .connected
         )
-        XCTAssertTrue(openGameLoopWindow.sameHostFamily(as: "huangjiafandemac-mini-local-swift-vapor"))
+        XCTAssertTrue(openGameLoopWindow.sameHostFamily(as: "devstation-mac-mini-local-swift-vapor"))
 
         let openDesktopSlug = RelayInstanceInfo(
             uuid: "inst-silver-moon-v2",
-            name: "lt74xt6l0m-silver-moon",
+            name: "mac09x8y7z-silver-moon",
             status: .idle
         )
-        XCTAssertTrue(openDesktopSlug.sameHostFamily(as: "lt74xt6l0m-golden-star"))
+        XCTAssertTrue(openDesktopSlug.sameHostFamily(as: "mac09x8y7z-golden-star"))
         XCTAssertFalse(openDesktopSlug.sameHostFamily(as: "99aa88bb77-golden-star"))
 
         // 2. Nested Boq JSPB wrapper `[[ "<base64>", [["content-type", "application/json"]] ], null]`
@@ -1668,10 +1668,10 @@ final class AntigravityProtocolTests: XCTestCase {
         store.hasPairedBackend = true
         store.isLiveBackendConnected = false
         store.activeHost = RemoteHostInstance(
-            instanceId: "huangjiafandemac-mini-local-swift-vapor",
-            hostname: "huangjiafandemac-mini-local-swift-vapor",
+            instanceId: "devstation-mac-mini-local-swift-vapor",
+            hostname: "devstation-mac-mini-local-swift-vapor",
             channel: .cloudRelay,
-            endpointURL: URL(string: "https://antigravity.google.com/r/huangjiafandemac-mini-local-swift-vapor")!,
+            endpointURL: URL(string: "https://antigravity.google.com/r/devstation-mac-mini-local-swift-vapor")!,
             isOnline: false
         )
         let dormantHistoricalId = "b8c12204-77a1-4f90-9c31-5566778899aa"
@@ -2388,7 +2388,7 @@ final class AntigravityProtocolTests: XCTestCase {
         // 3. `mergeSummaryEntry` must NEVER let stale IDLE or stripped annotations clobber RUNNING / WAITING / isUnread
         let refNow = try XCTUnwrap(AntigravityRPCClient.parseProtoTimestamp(.string("2026-11-20T10:00:00Z")))
         let dshUnreadJSON: JSONValue = .object([
-            "summary": .string("Go Version Of DSH Superagent"),
+            "summary": .string("Go Version Of Demo Agent"),
             "stepCount": .int(69),
             "status": .string("CASCADE_RUN_STATUS_IDLE"),
             "lastModifiedTime": .string("2026-11-20T09:00:00Z"),
@@ -2396,12 +2396,12 @@ final class AntigravityProtocolTests: XCTestCase {
                 "lastUserViewTime": .string("2026-11-20T08:45:00Z")
             ]),
             "workspaces": .array([
-                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/dsh-superagent-prototype")])
+                .object(["workspaceFolderAbsoluteUri": .string("file:///Users/dev/demo-agent-prototype")])
             ])
         ])
         let dshUnread = try XCTUnwrap(
             AntigravityRPCClient.decodeTrajectorySummaryEntry(
-                cascadeId: "cid-dsh-go",
+                cascadeId: "cid-demo-go",
                 value: dshUnreadJSON,
                 now: refNow
             )
@@ -2412,10 +2412,10 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // Annotation-stripped Jetbox frame with same stepCount must NOT clear unread or lastUserViewTime
         let dshStripped = CascadeSummary(
-            cascadeId: "cid-dsh-go",
-            title: "Go Version Of DSH Superagent",
-            projectSlug: "dsh-superagent-prototype",
-            workspaceUri: "file:///Users/dev/dsh-superagent-prototype",
+            cascadeId: "cid-demo-go",
+            title: "Go Version Of Demo Agent",
+            projectSlug: "demo-agent-prototype",
+            workspaceUri: "file:///Users/dev/demo-agent-prototype",
             status: .unspecified,
             stepCount: 69,
             updatedAt: refNow.addingTimeInterval(-3600),
@@ -2425,10 +2425,10 @@ final class AntigravityProtocolTests: XCTestCase {
         var mergedMap: [String: CascadeSummary] = [:]
         AntigravityRPCClient.mergeSummaryEntry(dshUnread, into: &mergedMap, cloudProjectsById: [:])
         AntigravityRPCClient.mergeSummaryEntry(dshStripped, into: &mergedMap, cloudProjectsById: [:])
-        let mergedDsh = try XCTUnwrap(mergedMap["cid-dsh-go"])
-        XCTAssertTrue(mergedDsh.isUnread)
-        XCTAssertNotNil(mergedDsh.lastUserViewTime)
-        XCTAssertEqual(mergedDsh.statusSubtitle, "New reply · 69 steps")
+        let mergedDemo = try XCTUnwrap(mergedMap["cid-demo-go"])
+        XCTAssertTrue(mergedDemo.isUnread)
+        XCTAssertNotNil(mergedDemo.lastUserViewTime)
+        XCTAssertEqual(mergedDemo.statusSubtitle, "New reply · 69 steps")
 
         // Active RUNNING session must NOT be clobbered by stale IDLE entry at equal stepCount
         let runningSummary = CascadeSummary(
@@ -2459,8 +2459,8 @@ final class AntigravityProtocolTests: XCTestCase {
         let viewedSibling = CascadeSummary(
             cascadeId: "cid-viewed-sib",
             title: "Viewed Chat",
-            projectSlug: "dsh-superagent-prototype",
-            workspaceUri: "file:///Users/dev/dsh-superagent-prototype",
+            projectSlug: "demo-agent-prototype",
+            workspaceUri: "file:///Users/dev/demo-agent-prototype",
             status: .unspecified,
             stepCount: 10,
             updatedAt: refNow.addingTimeInterval(-7200),
@@ -2471,8 +2471,8 @@ final class AntigravityProtocolTests: XCTestCase {
         let unviewedRecent = CascadeSummary(
             cascadeId: "cid-unviewed-recent",
             title: "Unopened Reply",
-            projectSlug: "dsh-superagent-prototype",
-            workspaceUri: "file:///Users/dev/dsh-superagent-prototype",
+            projectSlug: "demo-agent-prototype",
+            workspaceUri: "file:///Users/dev/demo-agent-prototype",
             status: .unspecified,
             stepCount: 22,
             updatedAt: refNow.addingTimeInterval(-1800),
@@ -2513,7 +2513,7 @@ final class AntigravityProtocolTests: XCTestCase {
             workspaces: [],
             summaries: &cloudSummaries,
             existingProjects: [],
-            hostName: "lt74xt6l0m-golden-star",
+            hostName: "mac09x8y7z-golden-star",
             cloudProjects: [cloudProject]
         )
         XCTAssertEqual(reconciledProjects.count, 1, "Must NOT duplicate Cloud project into both venciallee/iOSAntigravity and iOSAntigravity")
@@ -2531,24 +2531,24 @@ final class AntigravityProtocolTests: XCTestCase {
             "type": .string("CORTEX_STEP_TYPE_LIST_DIRECTORY"),
             "status": .string("CORTEX_STEP_STATUS_WAITING"),
             "listDirectory": .object([
-                "directoryPathUri": .string("file:///Users/bytedance/Documents/workspace/dsh-superagent")
+                "directoryPathUri": .string("file:///Users/dev/workspace/demo-agent")
             ]),
             "requestedInteraction": .object([
                 "permission": .object([
                     "action": .string("list_dir"),
-                    "target": .string("/Users/bytedance/Documents/workspace/dsh-superagent"),
-                    "suggestedPersistPattern": .string("/Users/bytedance/Documents/workspace/*"),
+                    "target": .string("/Users/dev/workspace/demo-agent"),
+                    "suggestedPersistPattern": .string("/Users/dev/workspace/*"),
                     "reason": .string("Directory is outside current workspace")
                 ])
             ])
         ])
-        let permStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(permStepJSON, cascadeId: "cid-dsh", fallbackIndex: 77))
+        let permStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(permStepJSON, cascadeId: "cid-demo", fallbackIndex: 77))
         XCTAssertEqual(permStep.type, .listDirectory)
         XCTAssertEqual(permStep.status, .waiting)
         XCTAssertTrue(permStep.isWaitingForUser)
         XCTAssertEqual(permStep.requestedInteraction?.kind, .permission)
         XCTAssertEqual(permStep.requestedInteraction?.permission?.action, "list_dir")
-        XCTAssertEqual(permStep.requestedInteraction?.permission?.target, "/Users/bytedance/Documents/workspace/dsh-superagent")
+        XCTAssertEqual(permStep.requestedInteraction?.permission?.target, "/Users/dev/workspace/demo-agent")
         XCTAssertEqual(permStep.requestedInteraction?.rawMemberKey, "permission")
         XCTAssertTrue(permStep.hasRenderableChatContent)
 
@@ -2573,11 +2573,11 @@ final class AntigravityProtocolTests: XCTestCase {
             "requestedInteraction": .object([
                 "runCommand": .object([
                     "proposedCommandLine": .string("go test ./..."),
-                    "cwd": .string("/Users/bytedance/Documents/workspace/dsh-superagent-prototype")
+                    "cwd": .string("/Users/dev/workspace/demo-agent-prototype")
                 ])
             ])
         ])
-        let cmdStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(cmdStepJSON, cascadeId: "cid-dsh", fallbackIndex: 78))
+        let cmdStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(cmdStepJSON, cascadeId: "cid-demo", fallbackIndex: 78))
         let waitingCmdItems = CascadeDisplayItem.buildDisplayItems(from: [cmdStep])
         XCTAssertEqual(waitingCmdItems.count, 1)
         if case .single(let single) = waitingCmdItems[0] {
@@ -2587,8 +2587,8 @@ final class AntigravityProtocolTests: XCTestCase {
         }
 
         // Completed runCommands group into evidenceGroup with worked duration (Antigravity web parity)
-        let completedCmd1 = CascadeStep(cascadeId: "cid-dsh", stepIndex: 81, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c1", commandLine: "gh run view", cwd: "~", exitCode: 0, durationMs: 41000))
-        let completedCmd2 = CascadeStep(cascadeId: "cid-dsh", stepIndex: 82, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c2", commandLine: "gh run watch", cwd: "~", exitCode: 0, durationMs: 20000))
+        let completedCmd1 = CascadeStep(cascadeId: "cid-demo", stepIndex: 81, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c1", commandLine: "gh run view", cwd: "~", exitCode: 0, durationMs: 41000))
+        let completedCmd2 = CascadeStep(cascadeId: "cid-demo", stepIndex: 82, type: .runCommand, status: .done, runCommand: RunCommandPayload(commandId: "c2", commandLine: "gh run watch", cwd: "~", exitCode: 0, durationMs: 20000))
         let groupedCmdItems = CascadeDisplayItem.buildDisplayItems(from: [completedCmd1, completedCmd2])
         XCTAssertEqual(groupedCmdItems.count, 1)
         if case .evidenceGroup(_, let steps) = groupedCmdItems[0] {
@@ -2611,7 +2611,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 ])
             ])
         ])
-        let futureStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(futureStepJSON, cascadeId: "cid-dsh", fallbackIndex: 79))
+        let futureStep = try XCTUnwrap(AntigravityRPCClient.decodeJSONStep(futureStepJSON, cascadeId: "cid-demo", fallbackIndex: 79))
         XCTAssertEqual(futureStep.requestedInteraction?.kind, .approvalInteraction)
         XCTAssertEqual(futureStep.requestedInteraction?.rawMemberKey, "customFutureGate")
         XCTAssertEqual(futureStep.requestedInteraction?.rawSummary, "Confirm external deployment trigger")
@@ -2621,7 +2621,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 4. Waiting step with NO requestedInteraction still synthesizes effectiveRequestedInteraction & payload
         let bareWaitingNotify = CascadeStep(
-            cascadeId: "cid-dsh",
+            cascadeId: "cid-demo",
             stepIndex: 80,
             type: .notifyUser,
             status: .waiting,
@@ -2634,8 +2634,8 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 5. Store pendingWaitingStep picks latest waiting step and waitingStep(at:) matches explicit index
         let store = AntigravitySessionStore.makeESDDVerificationStore()
-        store.activeCascadeId = "cid-dsh"
-        store.stepsByCascadeId["cid-dsh"] = [permStep, bareWaitingNotify]
+        store.activeCascadeId = "cid-demo"
+        store.stepsByCascadeId["cid-demo"] = [permStep, bareWaitingNotify]
         XCTAssertEqual(store.pendingWaitingStep?.stepIndex, 80)
         XCTAssertEqual(store.waitingStep(at: 77)?.stepIndex, 77)
     }
@@ -2646,10 +2646,10 @@ final class AntigravityProtocolTests: XCTestCase {
         store.hasPairedBackend = true
         store.isLiveBackendConnected = true
         let initialSlugHost = RemoteHostInstance(
-            instanceId: "lt74xt6l0m-golden-star",
-            hostname: "lt74xt6l0m-golden-star",
+            instanceId: "mac09x8y7z-golden-star",
+            hostname: "mac09x8y7z-golden-star",
             channel: .cloudRelay,
-            endpointURL: URL(string: "https://antigravity.google.com/r/lt74xt6l0m-golden-star")!,
+            endpointURL: URL(string: "https://antigravity.google.com/r/mac09x8y7z-golden-star")!,
             isOnline: true
         )
         store.activeHost = initialSlugHost
@@ -2657,13 +2657,13 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let onlineHost = RelayInstanceInfo(
             uuid: "uuid-golden-star-v2",
-            name: "lt74xt6l0m-golden-star",
+            name: "mac09x8y7z-golden-star",
             version: "v2.32.0",
             status: .connected
         )
         let offlineHost = RelayInstanceInfo(
             uuid: "uuid-mac-mini-v2",
-            name: "huangjiafandemac-mini-local-swift-vapor",
+            name: "devstation-mac-mini-local-swift-vapor",
             version: "v2.32.0",
             status: .disconnected
         )
@@ -2683,7 +2683,7 @@ final class AntigravityProtocolTests: XCTestCase {
         // 2. If a previously online host disappears from ListInstances, it must be marked offline
         let onlineMacMini = RelayInstanceInfo(
             uuid: "uuid-mac-mini-v2",
-            name: "huangjiafandemac-mini-local-swift-vapor",
+            name: "devstation-mac-mini-local-swift-vapor",
             version: "v2.32.0",
             status: .idle
         )
@@ -2703,14 +2703,14 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     func testUniversalMarkdownAgentEmbedRichHTMLMermaidCarouselAndUserScreenshotParity() throws {
-        // 1. Reproduce the exact user screenshot message with inline code tokens & immediate `<agent-embed>`
+        // 1. Reproduce a markdown message with inline code tokens & immediate `<agent-embed>`
         let screenshotMarkdown = """
-        ### 2.2 6 层全栈对齐验收矩阵
+        ### 2.2 全栈测试验收清单
 
-        - 关键接口（`UserError`、`DomainEvent` 顺序、`Assessor` 判定逻辑）与老服务逐项对齐。
-        - 逐表 `SELECT` + `core` 验证，禁止写死 `0`/`409`/`403` 同源头校验。
+        - 关键接口（`RateLimiter`、`TransferEvent` 顺序、`Validator` 判定逻辑）与基线用例逐项对齐。
+        - 逐项 `SELECT` + `core` 验证，覆盖 `200`/`409`/`429` 边界响应校验。
         - 全量 `go test -race ./...` 通过。
-        <agent-embed src="file:///Users/bytedance/.gemini/antigravity/brain/71d80260-b9b2-4f5f-b568-5374f6aebbdd/fig4-verification-pyramid.html"></agent-embed>
+        <agent-embed src="file:///Users/dev/.gemini/antigravity/brain/a1b2c3d4-0003-4000-8000-000000000003/fig4-architecture-overview.html"></agent-embed>
         """
 
         let screenshotBlocks = AntigravityMarkdownParser.parse(screenshotMarkdown)
@@ -2723,14 +2723,14 @@ final class AntigravityProtocolTests: XCTestCase {
         if case .agentEmbed(_, let src, let title, let kind, _, let isIncomplete) = screenshotBlocks[4] {
             XCTAssertEqual(
                 src,
-                "file:///Users/bytedance/.gemini/antigravity/brain/71d80260-b9b2-4f5f-b568-5374f6aebbdd/fig4-verification-pyramid.html"
+                "file:///Users/dev/.gemini/antigravity/brain/a1b2c3d4-0003-4000-8000-000000000003/fig4-architecture-overview.html"
             )
             XCTAssertNil(title)
             XCTAssertEqual(kind, .htmlWidget)
             XCTAssertFalse(isIncomplete)
             XCTAssertEqual(
                 AntigravityMarkdownParser.humanReadableEmbedTitle(src: src, explicitTitle: title),
-                "Fig 4 · Verification Pyramid"
+                "Fig 4 · Architecture Overview"
             )
         } else {
             XCTFail("Expected .agentEmbed at index 4, got \(screenshotBlocks[4])")
@@ -2843,21 +2843,21 @@ final class AntigravityProtocolTests: XCTestCase {
     @MainActor
     func testEmbedArtifactHarvestingAndFourTierResourceResolution() async throws {
         // 1. JSON `decodeJSONStep` harvests newly created HTML artifact from `actionResult.edit.diff.unifiedDiff.lines`
-        let htmlArtifactURI = "file:///Users/bytedance/.gemini/antigravity/brain/71d80260-b9b2-4f5f-b568-5374f6aebbdd/fig4-verification-pyramid.html"
+        let htmlArtifactURI = "file:///Users/dev/.gemini/antigravity/brain/a1b2c3d4-0003-4000-8000-000000000003/fig4-architecture-overview.html"
         let createArtifactStepJSON: JSONValue = .object([
             "stepIndex": .int(5),
             "type": .string("CORTEX_STEP_TYPE_CODE_ACTION"),
             "status": .string("CORTEX_STEP_STATUS_DONE"),
             "codeAction": .object([
                 "targetFileUri": .string(htmlArtifactURI),
-                "description": .string("Create verification pyramid interactive diagram"),
+                "description": .string("Create architecture overview interactive diagram"),
                 "actionResult": .object([
                     "edit": .object([
                         "diff": .object([
                             "unifiedDiff": .object([
                                 "lines": .array([
                                     .object(["text": .string("<!doctype html>"), "type": .string("DIFF_LINE_TYPE_INSERT")]),
-                                    .object(["text": .string("<html><body><h1>Verification Pyramid</h1></body></html>"), "type": .string("DIFF_LINE_TYPE_INSERT")])
+                                    .object(["text": .string("<html><body><h1>Architecture Overview</h1></body></html>"), "type": .string("DIFF_LINE_TYPE_INSERT")])
                                 ])
                             ])
                         ])
@@ -2866,10 +2866,10 @@ final class AntigravityProtocolTests: XCTestCase {
             ])
         ])
         let decodedArtifactStep = try XCTUnwrap(
-            AntigravityRPCClient.decodeJSONStep(createArtifactStepJSON, cascadeId: "cid-pyramid", fallbackIndex: 5)
+            AntigravityRPCClient.decodeJSONStep(createArtifactStepJSON, cascadeId: "cid-overview-embed", fallbackIndex: 5)
         )
         XCTAssertEqual(decodedArtifactStep.codeAction?.isArtifactFile, true)
-        XCTAssertTrue(decodedArtifactStep.codeAction?.fileContent?.contains("Verification Pyramid") == true)
+        XCTAssertTrue(decodedArtifactStep.codeAction?.fileContent?.contains("Architecture Overview") == true)
 
         // 2. Live `taskBoundary` JSON & Protobuf decoding does NOT inject fake `1/4` or `4/7` fixture counts
         let liveTaskJSON: JSONValue = .object([
@@ -2877,13 +2877,13 @@ final class AntigravityProtocolTests: XCTestCase {
             "type": .string("CORTEX_STEP_TYPE_TASK_BOUNDARY"),
             "status": .string("CORTEX_STEP_STATUS_IN_PROGRESS"),
             "taskBoundary": .object([
-                "taskName": .string("Running 6-layer verification"),
+                "taskName": .string("Running integration test suite"),
                 "taskStatus": .string("Executing go test -race"),
-                "taskSummary": .string("Checking SQL parity across 12 tables")
+                "taskSummary": .string("Checking API responses across test cases")
             ])
         ])
         let decodedTask = try XCTUnwrap(
-            AntigravityRPCClient.decodeJSONStep(liveTaskJSON, cascadeId: "cid-pyramid", fallbackIndex: 6)
+            AntigravityRPCClient.decodeJSONStep(liveTaskJSON, cascadeId: "cid-overview-embed", fallbackIndex: 6)
         )
         XCTAssertEqual(decodedTask.taskBoundary?.completedCount, 0)
         XCTAssertEqual(decodedTask.taskBoundary?.totalCount, 0)
@@ -2897,11 +2897,11 @@ final class AntigravityProtocolTests: XCTestCase {
         let resolvedExact = await store.resolveEmbedResource(uri: htmlArtifactURI)
         XCTAssertEqual(resolvedExact?.source, .trajectoryStep)
         XCTAssertEqual(resolvedExact?.isHTML, true)
-        XCTAssertTrue(resolvedExact?.textContent?.contains("Verification Pyramid") == true)
+        XCTAssertTrue(resolvedExact?.textContent?.contains("Architecture Overview") == true)
 
         // Tier 1b: cross-host home prefix match (`/brain/.../<filename>`)
         let resolvedCrossHost = await store.resolveEmbedResource(
-            uri: "file:///home/antigravity/.gemini/antigravity/brain/other-id/fig4-verification-pyramid.html"
+            uri: "file:///home/antigravity/.gemini/antigravity/brain/other-id/fig4-architecture-overview.html"
         )
         XCTAssertEqual(resolvedCrossHost?.source, .trajectoryStep)
 
@@ -2921,7 +2921,7 @@ final class AntigravityProtocolTests: XCTestCase {
     func testRelayDeviceRenamePropagationAndFastSync() async throws {
         // 1. Decode renamed JSPB ListInstances payload and protojson object fallback with explicit deviceName
         let renamedJSPB = Data(
-            ")]}'\n[[[\"uuid-macbook\",[\"Venciallee\",\"2.34.0\",1],1,[1794406200,0]],[\"uuid-macmini\",[\"huangjiafandemac-mini-local-swift-vapor\",\"2.34.0\",1],2,[1794406100,0]]],5]".utf8
+            ")]}'\n[[[\"uuid-macbook\",[\"Venciallee\",\"2.34.0\",1],1,[1794406200,0]],[\"uuid-macmini\",[\"devstation-mac-mini-local-swift-vapor\",\"2.34.0\",1],2,[1794406100,0]]],5]".utf8
         )
         let decodedJSPB = try CloudRelayJSPBCodec.decodeListInstancesResponse(renamedJSPB)
         XCTAssertEqual(decodedJSPB.count, 2)
@@ -2936,7 +2936,7 @@ final class AntigravityProtocolTests: XCTestCase {
             {
               "instanceId": "uuid-macbook",
               "metadata": {
-                "hostname": "lt74xt6l0m-golden-star",
+                "hostname": "mac09x8y7z-golden-star",
                 "deviceName": "Venciallee",
                 "version": "2.34.0",
                 "supportsChunking": true
@@ -2952,11 +2952,11 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(decodedObj[0].status, .connected)
 
         // 2. End-to-end RPC client: ListInstances rename triggers relayMetadataChanged & propagates to workspaces
-        let currentDeviceName = AtomicTestString("lt74xt6l0m-golden-star")
+        let currentDeviceName = AtomicTestString("mac09x8y7z-golden-star")
         MockRelayURLProtocol.state.setResponder { urlString, _, body in
             if urlString.contains("/ListInstances") {
                 let deviceName = currentDeviceName.get()
-                let payload = ")]}'\n[[[\"uuid-macbook\",[\"\(deviceName)\",\"2.34.0\",1],1,[1794406200,0]],[\"uuid-macmini\",[\"huangjiafandemac-mini-local-swift-vapor\",\"2.34.0\",1],2,[1794406100,0]]],5]"
+                let payload = ")]}'\n[[[\"uuid-macbook\",[\"\(deviceName)\",\"2.34.0\",1],1,[1794406200,0]],[\"uuid-macmini\",[\"devstation-mac-mini-local-swift-vapor\",\"2.34.0\",1],2,[1794406100,0]]],5]"
                 return (200, ["Content-Type": "application/json+protobuf"], Data(payload.utf8))
             }
             if urlString.contains("/ProxyCommand") {
@@ -2985,7 +2985,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let initialHost = RemoteHostInstance(
             instanceId: "uuid-macbook",
-            hostname: "lt74xt6l0m-golden-star",
+            hostname: "mac09x8y7z-golden-star",
             version: "2.34.0",
             channel: .cloudRelay,
             endpointURL: URL(string: "https://antigravity.google.com/r/uuid-macbook")!,
@@ -3000,7 +3000,7 @@ final class AntigravityProtocolTests: XCTestCase {
         )
 
         let firstProbe = try await rpcClient.probeHostReachability(timeoutInterval: 5.0)
-        XCTAssertEqual(firstProbe.activeRelayInstance?.name, "lt74xt6l0m-golden-star")
+        XCTAssertEqual(firstProbe.activeRelayInstance?.name, "mac09x8y7z-golden-star")
 
         currentDeviceName.set("Venciallee")
         let renamedProbe = try await rpcClient.probeHostReachability(timeoutInterval: 5.0)
@@ -3025,7 +3025,7 @@ final class AntigravityProtocolTests: XCTestCase {
         store.activeHost = initialHost
         let peerMiniHost = RemoteHostInstance(
             instanceId: "uuid-macmini",
-            hostname: "huangjiafandemac-mini-local-swift-vapor",
+            hostname: "devstation-mac-mini-local-swift-vapor",
             version: "2.34.0",
             channel: .cloudRelay,
             endpointURL: URL(string: "https://antigravity.google.com/r/uuid-macmini")!,
@@ -3039,7 +3039,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 activeBranch: "main",
                 isCloud: false,
                 originInstanceUuid: "uuid-macbook",
-                originHostName: "lt74xt6l0m-golden-star"
+                originHostName: "mac09x8y7z-golden-star"
             )
         ]
         store.projects = [
@@ -3049,7 +3049,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 pathDisplay: "/Users/dev/code/iOSAntigravity",
                 workspaceUri: "file:///Users/dev/code/iOSAntigravity",
                 runtime: .macBookPro,
-                hostName: "lt74xt6l0m-golden-star",
+                hostName: "mac09x8y7z-golden-star",
                 originInstanceUuid: "uuid-macbook"
             ),
             ProjectWorkspace(
@@ -3058,7 +3058,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 pathDisplay: "/Users/mini/code/mini-project",
                 workspaceUri: "file:///Users/mini/code/mini-project",
                 runtime: .macBookPro,
-                hostName: "huangjiafandemac-mini-local-swift-vapor",
+                hostName: "devstation-mac-mini-local-swift-vapor",
                 originInstanceUuid: "uuid-macmini"
             )
         ]
@@ -3072,7 +3072,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 stepCount: 4,
                 isCloud: false,
                 originInstanceUuid: "uuid-macbook",
-                originHostName: "lt74xt6l0m-golden-star"
+                originHostName: "mac09x8y7z-golden-star"
             ),
             CascadeSummary(
                 cascadeId: "cas-macmini-1",
@@ -3083,7 +3083,7 @@ final class AntigravityProtocolTests: XCTestCase {
                 stepCount: 2,
                 isCloud: false,
                 originInstanceUuid: "uuid-macmini",
-                originHostName: "huangjiafandemac-mini-local-swift-vapor"
+                originHostName: "devstation-mac-mini-local-swift-vapor"
             )
         ]
 
@@ -3099,15 +3099,15 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertTrue(store.isHostOnline(forInstanceUuid: "uuid-macbook"))
         XCTAssertFalse(store.isHostOnline(forInstanceUuid: "uuid-macmini"))
         XCTAssertEqual(store.projects[0].hostName, "Venciallee")
-        XCTAssertEqual(store.projects[1].hostName, "huangjiafandemac-mini-local-swift-vapor")
+        XCTAssertEqual(store.projects[1].hostName, "devstation-mac-mini-local-swift-vapor")
         XCTAssertEqual(store.summaries[0].originHostName, "Venciallee")
-        XCTAssertEqual(store.summaries[1].originHostName, "huangjiafandemac-mini-local-swift-vapor")
+        XCTAssertEqual(store.summaries[1].originHostName, "devstation-mac-mini-local-swift-vapor")
         XCTAssertEqual(store.workspaces[0].originHostName, "Venciallee")
 
         // 4. UUID-rotated rename remaps active local models cleanly without clobbering peer Mac
         let rotatedInstances = [
             RelayInstanceInfo(uuid: "uuid-venciallee-v2", name: "Venciallee-Pro", version: "2.34.0", status: .connected),
-            RelayInstanceInfo(uuid: "uuid-macmini", name: "huangjiafandemac-mini-local-swift-vapor", version: "2.34.0", status: .disconnected)
+            RelayInstanceInfo(uuid: "uuid-macmini", name: "devstation-mac-mini-local-swift-vapor", version: "2.34.0", status: .disconnected)
         ]
         store.syncRelayInstancesToHosts(
             rotatedInstances,
@@ -3124,7 +3124,7 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(store.summaries[0].originInstanceUuid, "uuid-venciallee-v2")
         XCTAssertEqual(store.summaries[0].originHostName, "Venciallee-Pro")
         XCTAssertEqual(store.projects[1].originInstanceUuid, "uuid-macmini")
-        XCTAssertEqual(store.projects[1].hostName, "huangjiafandemac-mini-local-swift-vapor")
+        XCTAssertEqual(store.projects[1].hostName, "devstation-mac-mini-local-swift-vapor")
     }
 
     @MainActor
@@ -3145,9 +3145,9 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let now = Date()
         let miniUuid = "uuid-mac-mini-v2"
-        let miniName = "huangjiafandemac-mini-local-swift-vapor"
+        let miniName = "devstation-mac-mini-local-swift-vapor"
         let goldenUuid = "uuid-golden-star-v2"
-        let goldenName = "lt74xt6l0m-golden-star"
+        let goldenName = "mac09x8y7z-golden-star"
 
         let workspaces: [WorkspaceInfo] = [
             WorkspaceInfo(
@@ -3322,9 +3322,9 @@ final class AntigravityProtocolTests: XCTestCase {
 
     func testCloudRelayStrictHostIsolationNoCrossHostFailover() async throws {
         let miniUuid = "uuid-mac-mini-v2"
-        let miniName = "huangjiafandemac-mini-local-swift-vapor"
+        let miniName = "devstation-mac-mini-local-swift-vapor"
         let goldenUuid = "uuid-golden-star-v2"
-        let goldenName = "lt74xt6l0m-golden-star"
+        let goldenName = "mac09x8y7z-golden-star"
 
         let goldenOnlineFlag = AtomicTestFlag(initialValue: false)
         defer { HostIsolationMockRelayURLProtocol.storage.setHandler(nil) }
@@ -3460,7 +3460,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
     func testRelayOmittedStatusAndEndToEndProbeDowngradesOfflineHost() async throws {
         // 1. Omitted status column in JSPB ListInstances (row.count == 2) MUST decode as `.unknown` (not reachable)
-        let omittedStatusJSPB = #"[[["uuid-omitted-v2","huangjiafandemac"]]]"#
+        let omittedStatusJSPB = #"[[["uuid-omitted-v2","devstation-mac"]]]"#
         let decoded = try CloudRelayJSPBCodec.decodeListInstancesResponse(Data(omittedStatusJSPB.utf8))
         XCTAssertEqual(decoded.count, 1)
         XCTAssertEqual(decoded[0].uuid, "uuid-omitted-v2")
@@ -3470,8 +3470,8 @@ final class AntigravityProtocolTests: XCTestCase {
         // 2. End-to-end probe (`verifyEndToEnd: true`) downgrades zombie/stale CONNECTED Mac returning HTTP 503
         let onlineUuid = "11111111-online-mini-v2"
         let zombieUuid = "22222222-zombie-mac-v2"
-        let onlineName = "huangjiafandemac-mini"
-        let zombieName = "huangjiafandemac"
+        let onlineName = "devstation-mac-mini"
+        let zombieName = "devstation-mac"
 
         defer { HostIsolationMockRelayURLProtocol.storage.setHandler(nil) }
         HostIsolationMockRelayURLProtocol.storage.setHandler { request in
@@ -3549,7 +3549,7 @@ final class AntigravityProtocolTests: XCTestCase {
         let hostAUuid = "aaaa1111-workstation-v2"
         let hostBUuid = "bbbb2222-macmini-v2"
         let hostAName = "workstation-mac"
-        let hostBName = "huangjiafandemac-mini"
+        let hostBName = "devstation-mac-mini"
 
         let hostA = RemoteHostInstance(
             instanceId: hostAUuid,
@@ -3584,8 +3584,8 @@ final class AntigravityProtocolTests: XCTestCase {
             CascadeSummary(
                 cascadeId: "cid-a-old",
                 title: "Old Host A Chat",
-                projectSlug: "dsh-superagent-prototype",
-                workspaceUri: "file:///Users/work/dsh-superagent-prototype",
+                projectSlug: "demo-agent-prototype",
+                workspaceUri: "file:///Users/dev/demo-agent-prototype",
                 status: .done,
                 stepCount: 3,
                 isCloud: false,
@@ -3623,8 +3623,8 @@ final class AntigravityProtocolTests: XCTestCase {
                 return ScopedWorkspaceSyncResult(
                     workspaces: [
                         WorkspaceInfo(
-                            workspaceUri: "file:///Users/work/dsh-superagent-prototype",
-                            displayName: "dsh-superagent-prototype",
+                            workspaceUri: "file:///Users/dev/demo-agent-prototype",
+                            displayName: "demo-agent-prototype",
                             activeBranch: "main",
                             isCloud: false,
                             originInstanceUuid: hostAUuid,
@@ -3635,8 +3635,8 @@ final class AntigravityProtocolTests: XCTestCase {
                         CascadeSummary(
                             cascadeId: "cid-a-fresh",
                             title: "Fresh Host A Chat",
-                            projectSlug: "dsh-superagent-prototype",
-                            workspaceUri: "file:///Users/work/dsh-superagent-prototype",
+                            projectSlug: "demo-agent-prototype",
+                            workspaceUri: "file:///Users/dev/demo-agent-prototype",
                             status: .inProgress,
                             stepCount: 9,
                             isCloud: false,
@@ -3727,7 +3727,7 @@ final class AntigravityProtocolTests: XCTestCase {
         let hostAUuid = "11111111-aaaa-4444-8888-workstation-v2"
         let hostBUuid = "22222222-bbbb-4444-8888-macmini-v2"
         let hostAName = "workstation-mac"
-        let hostBName = "huangjiafandemac-mini"
+        let hostBName = "devstation-mac-mini"
 
         let hostA = RemoteHostInstance(
             instanceId: hostAUuid,
@@ -3765,8 +3765,8 @@ final class AntigravityProtocolTests: XCTestCase {
             CascadeSummary(
                 cascadeId: "cid-a-1",
                 title: "Workstation Initial Chat",
-                projectSlug: "dsh-superagent-prototype",
-                workspaceUri: "file:///Users/work/dsh-superagent-prototype",
+                projectSlug: "demo-agent-prototype",
+                workspaceUri: "file:///Users/dev/demo-agent-prototype",
                 status: .done,
                 stepCount: 4,
                 isCloud: false,
@@ -3845,8 +3845,8 @@ final class AntigravityProtocolTests: XCTestCase {
             let updatedA = CascadeSummary(
                 cascadeId: "cid-a-2",
                 title: "Workstation Fresh Chat",
-                projectSlug: "dsh-superagent-prototype",
-                workspaceUri: "file:///Users/work/dsh-superagent-prototype",
+                projectSlug: "demo-agent-prototype",
+                workspaceUri: "file:///Users/dev/demo-agent-prototype",
                 status: .inProgress,
                 stepCount: 11,
                 isCloud: false,
@@ -3856,8 +3856,8 @@ final class AntigravityProtocolTests: XCTestCase {
             return ScopedWorkspaceSyncResult(
                 workspaces: [
                     WorkspaceInfo(
-                        workspaceUri: "file:///Users/work/dsh-superagent-prototype",
-                        displayName: "dsh-superagent-prototype",
+                        workspaceUri: "file:///Users/dev/demo-agent-prototype",
+                        displayName: "demo-agent-prototype",
                         activeBranch: "main",
                         isCloud: false,
                         originInstanceUuid: hostAUuid,
@@ -3931,7 +3931,7 @@ final class AntigravityProtocolTests: XCTestCase {
             ["cid-a-2", "cid-b-cached", "cid-b-uncached", "v1/default/jetski_remote_agents_3p/cid-cloud-1"]
         )
         XCTAssertTrue(coldStore.projects.contains(where: { $0.name == "game_loop" }))
-        XCTAssertTrue(coldStore.projects.contains(where: { $0.name == "dsh-superagent-prototype" }))
+        XCTAssertTrue(coldStore.projects.contains(where: { $0.name == "demo-agent-prototype" }))
 
         // 4. Online Mac A connects while Mac B stays offline -> opening Mac B's cached conversation reads disk steps cleanly!
         coldStore.isLiveBackendConnected = true
@@ -4230,7 +4230,7 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     func testSwiftResolveCloudRelayInstanceThrowsUnauthorizedInsteadOfFabricatingUuidHost() async {
-        let rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        let rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
         HostIsolationMockRelayURLProtocol.storage.setHandler { request in
             let url = request.url ?? URL(string: "https://antigravity.google.com")!
             let resp = HTTPURLResponse(
@@ -4325,8 +4325,8 @@ final class AntigravityProtocolTests: XCTestCase {
         store.beginOptimisticConnectingSession(
             hostName: "Studio Mac",
             channel: .cloudRelay,
-            endpointURLString: "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
-            instanceId: "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            endpointURLString: "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
+            instanceId: "a1b2c3d4-0001-4000-8000-000000000001-v2"
         )
         XCTAssertTrue(store.isConnectingToBackend)
         XCTAssertEqual(store.connectionLifecyclePhase, .connecting)
@@ -4355,10 +4355,10 @@ final class AntigravityProtocolTests: XCTestCase {
         // 1. Vanity `antigravity.google` host canonicalizes to `antigravity.google.com`
         XCTAssertEqual(RemoteHostInstance.canonicalRelayHost("antigravity.google"), "antigravity.google.com")
         XCTAssertEqual(RemoteHostInstance.canonicalRelayHost("staging.antigravity.google"), "staging.antigravity.google.com")
-        let target = RemoteHostInstance.parseRemoteControlTarget("https://antigravity.google/r/0f5819ac-9308-40d8-a308-98b55122c533-v2")
-        XCTAssertEqual(target?.canonicalRelayURLString, "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2")
+        let target = RemoteHostInstance.parseRemoteControlTarget("https://antigravity.google/r/a1b2c3d4-0001-4000-8000-000000000001-v2")
+        XCTAssertEqual(target?.canonicalRelayURLString, "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2")
         XCTAssertEqual(
-            SAPISIDHashGenerator.normalizeOrigin("https://antigravity.google/r/0f5819ac-9308-40d8-a308-98b55122c533-v2"),
+            SAPISIDHashGenerator.normalizeOrigin("https://antigravity.google/r/a1b2c3d4-0001-4000-8000-000000000001-v2"),
             "https://antigravity.google.com"
         )
 
@@ -4368,7 +4368,7 @@ final class AntigravityProtocolTests: XCTestCase {
         SAPISIDHashGenerator.applyApiServiceHeaders(
             to: &req,
             cookieHeader: "SAPISID=secret_sapisid_val; SID=secret_sid_val",
-            origin: "https://antigravity.google/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+            origin: "https://antigravity.google/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
             authUser: "0",
             apiKey: testKey
         )
@@ -4382,10 +4382,10 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertFalse(cookieSummary.contains("secret_sapisid_val"))
 
         let host = RemoteHostInstance(
-            instanceId: "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+            instanceId: "a1b2c3d4-0001-4000-8000-000000000001-v2",
             hostname: "MacBook Pro",
             channel: .cloudRelay,
-            endpointURL: URL(string: "https://antigravity.google/r/0f5819ac-9308-40d8-a308-98b55122c533-v2")!,
+            endpointURL: URL(string: "https://antigravity.google/r/a1b2c3d4-0001-4000-8000-000000000001-v2")!,
             isOnline: true
         )
         let client = AntigravityRPCClient(
@@ -4421,10 +4421,10 @@ final class AntigravityProtocolTests: XCTestCase {
         let mockSession = URLSession(configuration: config)
 
         let host = RemoteHostInstance(
-            instanceId: "lt74xt6l0m-golden-star",
+            instanceId: "mac09x8y7z-golden-star",
             hostname: "Antigravity Desktop",
             channel: .cloudRelay,
-            endpointURL: URL(string: "https://antigravity.google.com/r/lt74xt6l0m-golden-star")!,
+            endpointURL: URL(string: "https://antigravity.google.com/r/mac09x8y7z-golden-star")!,
             isOnline: true
         )
         let client = AntigravityRPCClient(
@@ -4456,7 +4456,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
     func testSwiftResolveCloudRelayEmptyHttp200Throws404AndVerifyConnectionSurvivesSlowProxyCommand() async throws {
         let validKey = "AI" + "zaSySWIFTEMPTY20000000000000000000000"
-        let rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        let rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
 
         // 1. Empty HTTP 200 ListInstances on a short slug must throw actionable HTTP 404 (not Unauthorized)
         MockRelayURLProtocol.state.setResponder { urlString, _, _ in
@@ -4890,7 +4890,7 @@ final class AntigravityProtocolTests: XCTestCase {
         MockRelayURLProtocol.state.setResponder { urlString, _, body in
             if urlString.contains("/ListInstances") {
                 let miniCode = miniZombieInList.get() == 1 ? 1 : 2
-                let payload = ")]}'\n[[[\"\(staleMiniUuid)\",[\"huangjiafandemac-mini-local-swift-vapor\",\"2.36.0-2\",1],\(miniCode),[1740000000,0]],[\"\(darkRayUuid)\",[\"fvtj1w3x2h-dark-ray\",\"2.36.0-2\",1],1,[1740000000,0]]],5]"
+                let payload = ")]}'\n[[[\"\(staleMiniUuid)\",[\"devstation-mac-mini-local-swift-vapor\",\"2.36.0-2\",1],\(miniCode),[1740000000,0]],[\"\(darkRayUuid)\",[\"mbp01a2b3c-dark-ray\",\"2.36.0-2\",1],1,[1740000000,0]]],5]"
                 return (200, ["Content-Type": "application/json+protobuf"], Data(payload.utf8))
             }
             if urlString.contains("/ProxyCommand") {
@@ -4921,7 +4921,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         let darkRayHost = RemoteHostInstance(
             instanceId: darkRayUuid,
-            hostname: "fvtj1w3x2h-dark-ray",
+            hostname: "mbp01a2b3c-dark-ray",
             version: "2.36.0-2",
             channel: .cloudRelay,
             endpointURL: URL(string: "https://antigravity.google.com/r/\(darkRayUuid)")!,
@@ -4986,7 +4986,7 @@ final class AntigravityProtocolTests: XCTestCase {
         store.rpcClient = coldClient
         store.hosts = [darkRayHost]
         store.availableRelayInstances = [
-            RelayInstanceInfo(uuid: darkRayUuid, name: "fvtj1w3x2h-dark-ray", version: "2.36.0-2", status: .connected)
+            RelayInstanceInfo(uuid: darkRayUuid, name: "mbp01a2b3c-dark-ray", version: "2.36.0-2", status: .connected)
         ]
 
         await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
@@ -5148,7 +5148,7 @@ final class AntigravityProtocolTests: XCTestCase {
         )
         let offlineHost = RemoteHostInstance(
             instanceId: "offline-pc-2",
-            hostname: "fvtj1w3x2h-pc",
+            hostname: "mbp01a2b3c-pc",
             channel: .cloudRelay,
             endpointURL: URL(string: "https://antigravity.google.com/r/offline-pc-2")!,
             isOnline: false
@@ -5160,7 +5160,7 @@ final class AntigravityProtocolTests: XCTestCase {
         store.hosts = [onlineHost, offlineHost]
         store.availableRelayInstances = [
             RelayInstanceInfo(uuid: "online-mac-1", name: "MacBook Pro", version: "2.36.0", status: .connected),
-            RelayInstanceInfo(uuid: "offline-pc-2", name: "fvtj1w3x2h-pc", version: "2.36.0", status: .disconnected)
+            RelayInstanceInfo(uuid: "offline-pc-2", name: "mbp01a2b3c-pc", version: "2.36.0", status: .disconnected)
         ]
 
         let offlineLocalSummary = CascadeSummary(
@@ -5172,7 +5172,7 @@ final class AntigravityProtocolTests: XCTestCase {
             stepCount: 1,
             isCloud: false,
             originInstanceUuid: "offline-pc-2",
-            originHostName: "fvtj1w3x2h-pc"
+            originHostName: "mbp01a2b3c-pc"
         )
         let onlineLocalSummary = CascadeSummary(
             cascadeId: "cas-online-mac",
@@ -5244,7 +5244,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
         // 3. Offline ListInstances makes ZERO authUser=1..4 brute-force calls AND rotates live Cookie on Set-Cookie
         let validKey = "AI" + "zaSySWIFTANTIBAN00000000000000000000"
-        let offlineUuid = "fvtj1w3x2h-dark-ray"
+        let offlineUuid = "mbp01a2b3c-dark-ray"
         let probedAuthUsers = AtomicTestString("")
         let callIndex = AtomicTestInt(0)
 
@@ -5860,7 +5860,7 @@ final class AntigravityProtocolTests: XCTestCase {
         let firebaseKey = "AI" + "zaSyFIREBASEKEY1111111111111111111111"
         let feedbackKey = "AI" + "zaSyFEEDBACKKEY0000000000000000000000"
         let realKey = "AI" + "zaSyREALCONFIGKEY22222222222222222222"
-        let hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        let hostUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
         let htmlFetchCount = AtomicTestInt(0)
         let jsFetchCount = AtomicTestInt(0)
         let cloudProjectsSuccessCount = AtomicTestInt(0)
@@ -5953,7 +5953,7 @@ final class AntigravityProtocolTests: XCTestCase {
 
     func testSwiftDiscoveryWallClockTimeoutAbortsHungBundleAndPropagates403() async {
         let badKey = "AI" + "zaSySTALEBADKEY0000000000000000000000"
-        let hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+        let hostUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
         StalledBundleMockURLProtocol.reset()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StalledBundleMockURLProtocol.self]

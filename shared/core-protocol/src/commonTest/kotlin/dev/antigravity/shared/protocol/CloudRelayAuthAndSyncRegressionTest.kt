@@ -33,7 +33,7 @@ class CloudRelayAuthAndSyncRegressionTest {
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
-                    path == "/r/0f5819ac-9308-40d8-a308-98b55122c533-v2" -> {
+                    path == "/r/a1b2c3d4-0001-4000-8000-000000000001-v2" -> {
                         respond(
                             content = """<html><head><script src="/_/boq/antigravity_main.js"></script></head></html>""",
                             status = HttpStatusCode.OK,
@@ -58,7 +58,7 @@ class CloudRelayAuthAndSyncRegressionTest {
                             )
                         } else {
                             respond(
-                                content = """[[["0f5819ac-9308-40d8-a308-98b55122c533-v2",["MacBook Pro","2.33.0",true],1,[1740000000,0]]],5]""",
+                                content = """[[["a1b2c3d4-0001-4000-8000-000000000001-v2",["MacBook Pro","2.33.0",true],1,[1740000000,0]]],5]""",
                                 status = HttpStatusCode.OK,
                                 headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                             )
@@ -69,10 +69,10 @@ class CloudRelayAuthAndSyncRegressionTest {
             }
 
             val host = RemoteHostInstance(
-                instanceId = "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                instanceId = "a1b2c3d4-0001-4000-8000-000000000001-v2",
                 hostname = "Antigravity Desktop",
                 channel = RemoteConnectionChannel.CLOUD_RELAY,
-                endpointUrl = "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                endpointUrl = "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
             )
             // Seed a stale key to verify 403 API_KEY_INVALID triggers bootstrap JS rediscovery + automatic retry.
             val client = AntigravityKmpRpcClient(
@@ -93,7 +93,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     @Test
     fun testResolveCloudRelayInstanceThrowsUnauthorizedInsteadOfFabricatingUuidHost() = runTest {
         withContext(Dispatchers.Default) {
-            val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val engine = MockEngine { request ->
                 if (request.url.encodedPath.endsWith("/ListInstances")) {
                     respond(
@@ -128,7 +128,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     @Test
     fun testFetchFederatedPropagatesUnauthorizedInsteadOfReturningEmpty() = runTest {
         withContext(Dispatchers.Default) {
-            val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
@@ -206,7 +206,7 @@ class CloudRelayAuthAndSyncRegressionTest {
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
-                    path == "/r/0f5819ac-9308-40d8-a308-98b55122c533-v2" -> {
+                    path == "/r/a1b2c3d4-0001-4000-8000-000000000001-v2" -> {
                         respond(
                             content = """
                                 <html><head>
@@ -230,7 +230,7 @@ class CloudRelayAuthAndSyncRegressionTest {
                         attemptedKeys.add(sentKey)
                         if (sentKey == validApiServiceKey) {
                             respond(
-                                content = """[[["0f5819ac-9308-40d8-a308-98b55122c533-v2",["Studio Mac","2.33.0",true],1,[1740000000,0]]],5]""",
+                                content = """[[["a1b2c3d4-0001-4000-8000-000000000001-v2",["Studio Mac","2.33.0",true],1,[1740000000,0]]],5]""",
                                 status = HttpStatusCode.OK,
                                 headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                             )
@@ -247,10 +247,10 @@ class CloudRelayAuthAndSyncRegressionTest {
             }
 
             val host = RemoteHostInstance(
-                instanceId = "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                instanceId = "a1b2c3d4-0001-4000-8000-000000000001-v2",
                 hostname = "Antigravity Desktop",
                 channel = RemoteConnectionChannel.CLOUD_RELAY,
-                endpointUrl = "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                endpointUrl = "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
             )
             // Start with no explicit key: HTML returns blockedOgsKey first, then modulepreload JS provides validApiServiceKey.
             val client = AntigravityKmpRpcClient(
@@ -286,10 +286,10 @@ class CloudRelayAuthAndSyncRegressionTest {
             }
 
             val host = RemoteHostInstance(
-                instanceId = "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                instanceId = "a1b2c3d4-0001-4000-8000-000000000001-v2",
                 hostname = "Mac",
                 channel = RemoteConnectionChannel.CLOUD_RELAY,
-                endpointUrl = "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                endpointUrl = "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
             )
             val client = AntigravityKmpRpcClient(
                 host = host,
@@ -319,7 +319,7 @@ class CloudRelayAuthAndSyncRegressionTest {
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
-                    path == "/r/0f5819ac-9308-40d8-a308-98b55122c533-v2" || path == "/" -> {
+                    path == "/r/a1b2c3d4-0001-4000-8000-000000000001-v2" || path == "/" -> {
                         htmlFetchCount += 1
                         respond(
                             content = """<html><script>window.__k="$badKey1";</script><script src="/_/boq/app.js"></script></html>""",
@@ -347,10 +347,10 @@ class CloudRelayAuthAndSyncRegressionTest {
             }
 
             val host = RemoteHostInstance(
-                instanceId = "0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                instanceId = "a1b2c3d4-0001-4000-8000-000000000001-v2",
                 hostname = "Mac",
                 channel = RemoteConnectionChannel.CLOUD_RELAY,
-                endpointUrl = "https://antigravity.google.com/r/0f5819ac-9308-40d8-a308-98b55122c533-v2",
+                endpointUrl = "https://antigravity.google.com/r/a1b2c3d4-0001-4000-8000-000000000001-v2",
             )
             val client = AntigravityKmpRpcClient(
                 host = host,
@@ -371,7 +371,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testVerifyConnectionSkipsJetboxStreamAndUsesUnencodedRpcPath() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyHANDSHAKEKEY000000000000000000000"
-            val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val recordLock = Mutex()
             var streamCalls = 0
             val observedUrls = mutableListOf<String>()
@@ -464,7 +464,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testVerifyConnectionDefersSlowInitialTrajectorySyncInsteadOfTimingOut504() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyFASTHANDSHAKE00000000000000000000"
-            val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val secretCookie = "SUPER_SECRET_SAPISID_VALUE_999"
             var observedUserAgent: String? = null
 
@@ -543,10 +543,10 @@ class CloudRelayAuthAndSyncRegressionTest {
             }
 
             val host = RemoteHostInstance(
-                instanceId = "lt74xt6l0m-golden-star",
+                instanceId = "mac09x8y7z-golden-star",
                 hostname = "Antigravity Desktop",
                 channel = RemoteConnectionChannel.CLOUD_RELAY,
-                endpointUrl = "https://antigravity.google.com/r/lt74xt6l0m-golden-star",
+                endpointUrl = "https://antigravity.google.com/r/mac09x8y7z-golden-star",
             )
             val client = AntigravityKmpRpcClient(
                 host = host,
@@ -616,7 +616,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testVerifyConnectionCompletesEvenWhenInitialProxyCommandFailsWith504() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyPROXY504OK00000000000000000000000"
-            val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
 
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
@@ -681,8 +681,8 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testCloudRelayFailoverOnHttp400InstanceNotRegisteredToSameMacSiblingWindow() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyFAILOVER4000000000000000000000000"
-            val deadUuid = "huangjiafandemac-mini-local-swift-vapor"
-            val liveUuid = "huangjiafandemac-mini-local-game-loop"
+            val deadUuid = "devstation-mac-mini-local-swift-vapor"
+            val liveUuid = "devstation-mac-mini-local-game-loop"
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
 
             val engine = MockEngine { request ->
@@ -744,7 +744,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testVerifyConnectionDirectUuidFallbackProbesLivenessAndMarksUnregisteredOffline() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyDIRECTUUID00000000000000000000000"
-            val deadUuid = "huangjiafandemac-mini-local-swift-vapor"
+            val deadUuid = "devstation-mac-mini-local-swift-vapor"
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
 
             val engine = MockEngine { request ->
@@ -794,7 +794,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testProbeHostReachabilityVerifyEndToEndDowngradesZombieConnectedInstance() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyZOMBIEPROBE0000000000000000000000"
-            val zombieUuid = "huangjiafandemac-mini-local-swift-vapor"
+            val zombieUuid = "devstation-mac-mini-local-swift-vapor"
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
 
             val engine = MockEngine { request ->
@@ -1158,7 +1158,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testTransientExplicitProbeNeverPoisonsCacheOrSnapsBackToStaleOfflineHost() = runTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSySETTINGS503FIX0000000000000000000"
-            val staleMiniUuid = "11111111-huangjiafan-mini-v2"
+            val staleMiniUuid = "11111111-devstation-mini-v2"
             val darkRayUuid = "22222222-fvtj-dark-ray-v2"
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
             var darkRayStatus = "ok"
@@ -1173,7 +1173,7 @@ class CloudRelayAuthAndSyncRegressionTest {
                         val miniCode = if (miniOnlineInList && !allDisconnectedInList) 1 else 2
                         val darkRayCode = if (allDisconnectedInList) 2 else 1
                         respond(
-                            content = """[[["$staleMiniUuid",["huangjiafandemac-mini-local-swift-vapor","2.36.0-2",true],$miniCode,[1740000000,0]],["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0-2",true],$darkRayCode,[1740000000,0]]],5]""",
+                            content = """[[["$staleMiniUuid",["devstation-mac-mini-local-swift-vapor","2.36.0-2",true],$miniCode,[1740000000,0]],["$darkRayUuid",["mbp01a2b3c-dark-ray","2.36.0-2",true],$darkRayCode,[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
@@ -1214,7 +1214,7 @@ class CloudRelayAuthAndSyncRegressionTest {
             // Client was originally saved pointing at the now-offline Mac mini, but cross-host handshake promotes dark-ray
             val savedMiniHost = RemoteHostInstance(
                 instanceId = staleMiniUuid,
-                hostname = "huangjiafandemac-mini-local-swift-vapor",
+                hostname = "devstation-mac-mini-local-swift-vapor",
                 channel = RemoteConnectionChannel.CLOUD_RELAY,
                 endpointUrl = "https://antigravity.google.com/r/$staleMiniUuid",
             )
@@ -1346,7 +1346,7 @@ class CloudRelayAuthAndSyncRegressionTest {
 
             // 4. Live Set-Cookie rotation in AntigravityKmpRpcClient + ZERO authUser=1..4 brute-force on offline Macs
             val validKey = "AI" + "zaSyANTIBANKEY00000000000000000000000"
-            val offlineUuid = "fvtj1w3x2h-dark-ray"
+            val offlineUuid = "mbp01a2b3c-dark-ray"
             val observedCookies = mutableListOf<String>()
             val observedAuthUsers = mutableListOf<String>()
             val forwardedSetCookies = mutableListOf<Pair<String, List<String>>>()
@@ -1448,7 +1448,7 @@ class CloudRelayAuthAndSyncRegressionTest {
                         val body = if (listInstancesMode == "empty") {
                             "[[]]"
                         } else {
-                            """[[["$offlineUuid",["huangjiafandemac-mini","2.36.0",true],2,[1740000000,0]]],5]"""
+                            """[[["$offlineUuid",["devstation-mac-mini","2.36.0",true],2,[1740000000,0]]],5]"""
                         }
                         respond(
                             content = body,
@@ -1485,7 +1485,7 @@ class CloudRelayAuthAndSyncRegressionTest {
             // 1. All local Macs DISCONNECTED + Direct OnePlatform Cloud 200 OK
             val host = RemoteHostInstance(
                 instanceId = offlineUuid,
-                hostname = "huangjiafandemac-mini",
+                hostname = "devstation-mac-mini",
                 channel = RemoteConnectionChannel.CLOUD_RELAY,
                 endpointUrl = "https://antigravity.google.com/r/$offlineUuid",
             )
@@ -1568,7 +1568,7 @@ class CloudRelayAuthAndSyncRegressionTest {
             val firebaseKey = "AI" + "zaSyFIREBASEKEY1111111111111111111111"
             val feedbackKey = "AI" + "zaSyFEEDBACKKEY0000000000000000000000"
             val realKey = "AI" + "zaSyREALCONFIGKEY22222222222222222222"
-            val hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val hostUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             var htmlFetchCount = 0
             var jsFetchCount = 0
             var cloudProjectsSuccessCount = 0
@@ -1680,7 +1680,7 @@ class CloudRelayAuthAndSyncRegressionTest {
     fun testDiscoveryWallClockTimeoutBoundsSlowJsBundleAndFailsFastWith403() = runTest {
         withContext(Dispatchers.Default) {
             val badKey = "AI" + "zaSySTALEBADKEY0000000000000000000000"
-            val hostUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val hostUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {

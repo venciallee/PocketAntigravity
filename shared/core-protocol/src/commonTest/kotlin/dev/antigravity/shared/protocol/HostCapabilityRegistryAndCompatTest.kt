@@ -385,7 +385,7 @@ class HostCapabilityRegistryAndCompatTest {
             stepIndex = 524,
             type = CortexStepType.USER_INPUT,
             status = CortexStepStatus.DONE,
-            userInput = "MQ 机制还需要优化吗，要怎么优化",
+            userInput = "消息队列机制还需要优化吗，要怎么优化",
         )
         val errStep = CascadeStep(
             cascadeId = "348ad168-272c-4af9-9691-f5b2e84832fb",
@@ -412,7 +412,7 @@ class HostCapabilityRegistryAndCompatTest {
             stepIndex = 524,
             type = CortexStepType.USER_INPUT,
             status = CortexStepStatus.DONE,
-            userInput = "MQ 机制还需要优化吗，要怎么优化",
+            userInput = "消息队列机制还需要优化吗，要怎么优化",
         )
         val sysStep = CascadeStep(
             cascadeId = cid,
@@ -444,7 +444,7 @@ class HostCapabilityRegistryAndCompatTest {
         assertTrue(CascadeStep.isTerminalErrorStep(stepsWithTrailingCheckpoint, 526))
         assertTrue(CascadeStep.canRetryErrorStep(stepsWithTrailingCheckpoint, 526))
         assertEquals(
-            "MQ 机制还需要优化吗，要怎么优化",
+            "消息队列机制还需要优化吗，要怎么优化",
             CascadeStep.resolveErrorTurnRetryPrompt(stepsWithTrailingCheckpoint, 526),
         )
 

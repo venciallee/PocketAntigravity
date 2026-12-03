@@ -218,7 +218,7 @@ extension AntigravityRPCClient {
         (cachedRelayInstances, currentActiveRelayInstance())
     }
 
-    /// Resolves a scanned Remote Control device slug (`lt74xt6l0m-golden-star`) or UUID (`0f5819ac-...-v2`)
+    /// Resolves a scanned Remote Control device slug (`mac09x8y7z-golden-star`) or UUID (`a1b2c3d4-...-v2`)
     /// to a `RelayInstanceInfo`. When `allowCrossHostFallback == false`, an offline explicit target returns
     /// its own offline `RelayInstanceInfo` instead of silently hijacking a different online Mac.
     public func resolveCloudRelayInstance(
