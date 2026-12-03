@@ -1,6 +1,15 @@
 package dev.antigravity.android
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -15,6 +24,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AgentPermissionPreset
@@ -757,6 +767,79 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc25b_offlineUncachedDesktopHistoryRendersCalmOfflineWaitingCardInsteadOfErrorCard() {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "fvtj1w3x2h-dark-ray",
+            hostname = "fvtj1w3x2h-dark-ray",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/fvtj1w3x2h-dark-ray",
+            isOnline = false,
+        )
+        val cid = "offline-local-history-1"
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = offlineHost,
+            knownHosts = listOf(offlineHost),
+            statusText = "Offline · fvtj1w3x2h-dark-ray",
+        )
+        coordinator.connectionStore.markInstanceOffline(
+            instanceUuid = offlineHost.instanceId,
+            errorMessage = "fvtj1w3x2h-dark-ray is offline",
+        )
+        coordinator.conversationSyncStore.updateSummaries {
+            listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cid,
+                    title = "Resolving Git Merge Conflicts",
+                    projectSlug = "slardar_app_ai",
+                    workspaceUri = "file:///Users/dev/slardar_app_ai",
+                    branchName = "feat/support_slardar_pc",
+                    status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                    stepCount = 6,
+                    isCloud = false,
+                    originInstanceUuid = offlineHost.instanceId,
+                    originHostName = offlineHost.hostname,
+                    hasResolvedTitle = true,
+                ),
+            )
+        }
+        coordinator.chatStore.setActiveCascade(cid)
+        coordinator.chatStore.setStepLoadError(
+            "fvtj1w3x2h-dark-ray is currently offline and this conversation has not been cached on this device yet.",
+        )
+        var checkAgainTapped = 0
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    onRetryLoadSteps = { checkAgainTapped += 1 },
+                )
+            }
+        }
+
+        // Must render calm offline waiting card, NOT the red "Could not load trajectory steps" error card
+        composeRule.onNodeWithTag("chat-empty-history-card").assertIsDisplayed()
+        composeRule.onNodeWithText("fvtj1w3x2h-dark-ray is offline").assertIsDisplayed()
+        composeRule.onNodeWithText("Check Again").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("chat-step-load-error-card").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("btn-chat-reload-empty").performClick()
+        assertEquals(1, checkAgainTapped)
+    }
+
+    @Test
     fun atc26_homeProjectPickerReflectsLocalAndCloudRuntimeWithoutRedundantToggle() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
@@ -1125,7 +1208,7 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("chat-offline-status-pill").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("Ready for Prompt", substring = true, useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("Conversations · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Recents · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. When host goes offline with 1 queued message, header shows Offline prefix and canvas shows only a compact pill
         coordinator.connectionStore.markInstanceOffline(
@@ -1151,7 +1234,7 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("chat-offline-status-pill").assertIsDisplayed()
         composeRule.onNodeWithText("Host offline · 1 queued", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Conversations · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Recents · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
 
@@ -1204,26 +1287,38 @@ class AndroidInteractiveE2eTest {
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-101"))
         }
+        // Non-terminal error step (101, followed by 102) collapses into a subtle single-line gray disclosure row
         composeRule.onNodeWithTag("step-error-101").assertIsDisplayed()
-        composeRule.onNodeWithText("Model quota reached for Gemini 4 Neon.", substring = true, useUnmergedTree = true)
+        composeRule.onNodeWithTag("row-step-error-collapsed-101", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("HTTP 429 · Model quota reached for Gemini 4 Neon.", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
-        composeRule.onNodeWithText("HTTP 429", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-101").fetchSemanticsNodes().size)
-        // Non-trailing historical error card exposes Copy debug info, NOT Retry
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-copy-101", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-101", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Tap collapsed gray row to expand full error message, Copy debug info (still no Retry), and Show details
+        composeRule.onNodeWithTag("row-step-error-collapsed-101", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
+        }
         composeRule.onNodeWithTag("btn-step-error-copy-101", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-101", useUnmergedTree = true).fetchSemanticsNodes().size)
 
-        // Expand technical details
+        // Expand technical details inside the expanded disclosure card
         composeRule.onNodeWithText("Show details", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
+        }
         composeRule.onNodeWithText("rpc error: code = ResourceExhausted", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
 
-        // Legacy cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_ERROR_MESSAGE renders ErrorMessageStepCard too
-        // and as the trailing error step it exposes both Copy debug info AND Retry!
+        // Legacy cached UNSPECIFIED + rawTypeName = CORTEX_STEP_TYPE_ERROR_MESSAGE renders full terminal red ErrorMessageStepCard
+        // and as the trailing terminal error step it exposes both Copy debug info AND Retry without collapsing!
         if (listExists) {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-102"))
         }
         composeRule.onNodeWithTag("step-error-102").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("row-step-error-collapsed-102", useUnmergedTree = true).fetchSemanticsNodes().size)
         composeRule.onNodeWithText(
             "Antigravity Desktop encountered an error while processing this turn.",
             substring = true,
@@ -1232,6 +1327,61 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-102").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("btn-step-error-copy-102", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-step-error-retry-102", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun testTransientRetriedErrorCollapsesAndStreamingThinkingDefaultsCollapsed() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 201,
+                    type = CortexStepType.ERROR_MESSAGE,
+                    status = CortexStepStatus.ERROR,
+                    errorMessage = dev.antigravity.shared.model.ErrorMessagePayload(
+                        message = "API error (attempt 1): stream reading error: read tcp 10.200.58.9->172.217.117.4:443: connection reset by peer",
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 202,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.IN_PROGRESS,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "",
+                        thinking = "Discrepancy identified between agent implementations regarding parameter conventions.",
+                        thinkingDurationSeconds = 168.0,
+                    ),
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-201"))
+        }
+        // Transient retried error collapses into a single-line gray disclosure row (no red card, no Copy/Retry visible until tapped)
+        composeRule.onNodeWithTag("row-step-error-collapsed-201", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-copy-201", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("btn-step-error-retry-201", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Streaming thinking row defaults to collapsed; tapping expands the reasoning preview
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("row-thought-202"))
+        }
+        composeRule.onNodeWithTag("row-thought-202", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("thought-body-202", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("row-thought-202", useUnmergedTree = true).performClick()
+        composeRule.onNodeWithTag("thought-body-202", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -2142,72 +2292,109 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
-    fun atc42_outsideOfProjectAndNoProjectUnifyUnderConversationsHeaderInSidebarDrawer() {
+    fun atc42_sidebarUnifiesOutsideOfProjectAndNoProjectUnderSingleRecentsSection() {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
             enableForegroundHeartbeatLoop = false,
         )
-        val cloudHost = dev.antigravity.shared.model.RemoteHostInstance(
-            instanceId = "mac-mini-1",
-            hostname = "Mac Mini",
-            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
-            endpointUrl = "https://antigravity.google.com/r/mac-mini-1",
-            isOnline = true,
+        val namedProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "PocketAntigravity",
+            name = "PocketAntigravity",
+            pathDisplay = "cloud://venciallee/PocketAntigravity",
+            workspaceUri = "cloud://venciallee/PocketAntigravity",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity",
+            cloudProjectId = "proj-pocket",
         )
-        coordinator.connectionStore.seedVerificationConnection(
-            activeHost = cloudHost,
-            knownHosts = listOf(cloudHost),
-            statusText = "Connected · Cloud",
+        val bogusOutsideProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "outside-of-project",
+            name = "outside-of-project",
+            pathDisplay = "cloud://outside-of-project",
+            workspaceUri = "cloud://outside-of-project",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity",
+            cloudProjectId = "outside-of-project",
         )
-        coordinator.connectionStore.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
-        kotlinx.coroutines.runBlocking {
-            coordinator.conversationSyncStore.applyHandshake(
-                host = cloudHost,
-                handshake = dev.antigravity.shared.protocol.BackendHandshakeResult(
-                    latencyMs = 30,
-                    workspaces = emptyList(),
-                    summaries = listOf(
-                        dev.antigravity.shared.model.CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-outside",
-                            title = "AI Providers Connection Issues",
-                            projectSlug = "outside-of-project",
-                            workspaceUri = "cloud://outside-of-project",
-                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
-                            stepCount = 4,
-                            isCloud = true,
-                            cloudProjectId = "outside-of-project",
-                            originHostName = "Antigravity",
-                        ),
-                        dev.antigravity.shared.model.CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-noproj",
-                            title = "Autojump Installation And Zsh Configuration",
-                            projectSlug = "No Project",
-                            workspaceUri = "",
-                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
-                            stepCount = 3,
-                            isCloud = true,
-                            originHostName = "Antigravity",
-                        ),
-                    ),
-                    cloudProjects = listOf(
-                        dev.antigravity.shared.model.ProjectWorkspace(
-                            id = "outside-of-project",
-                            name = "outside-of-project",
-                            pathDisplay = "cloud://outside-of-project",
-                            workspaceUri = "cloud://outside-of-project",
-                            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
-                            hostName = "Antigravity",
-                            cloudProjectId = "outside-of-project",
-                        ),
-                    ),
-                    resolvedHostname = "Mac Mini",
-                    resolvedInstanceUuid = "mac-mini-1",
-                    isSelectedHostOnline = true,
-                    succeededInstanceUuids = listOf("mac-mini-1"),
-                    initialSyncCompleted = true,
-                ),
-            )
-        }
+        val localNoProj = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "No Project",
+            name = "No Project",
+            pathDisplay = "Unassigned · MacBook Pro",
+            workspaceUri = "",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook Pro",
+        )
+        val cloudNoProj = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:Conversations",
+            name = "Conversations",
+            pathDisplay = "Antigravity Cloud",
+            workspaceUri = "",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = listOf(namedProject, bogusOutsideProject, localNoProj, cloudNoProj),
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "v1/default/jetski_remote_agents_3p/named-pocket",
+                title = "Named PocketAntigravity chat",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 4,
+                updatedAtEpochMs = 4000L,
+                isCloud = true,
+                cloudProjectId = "proj-pocket",
+                originHostName = "Antigravity",
+                hasResolvedTitle = true,
+            ),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "v1/default/jetski_remote_agents_3p/outside-chat",
+                title = "Cloud outside-of-project chat",
+                projectSlug = "outside-of-project",
+                workspaceUri = "cloud://outside-of-project",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 3,
+                updatedAtEpochMs = 3000L,
+                isCloud = true,
+                cloudProjectId = "outside-of-project",
+                originHostName = "Antigravity",
+                hasResolvedTitle = true,
+            ),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "v1/default/jetski_remote_agents_3p/cloud-noproj-chat",
+                title = "Cloud unassigned chat",
+                projectSlug = "cloud:No Project",
+                workspaceUri = "",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 2,
+                updatedAtEpochMs = 2000L,
+                isCloud = true,
+                originHostName = "Antigravity",
+                hasResolvedTitle = true,
+            ),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "local-noproj-chat",
+                title = "Local standalone chat",
+                projectSlug = "No Project",
+                workspaceUri = "",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 2,
+                updatedAtEpochMs = 1500L,
+                isCloud = false,
+                originHostName = "MacBook Pro",
+                hasResolvedTitle = true,
+            ),
+        )
 
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {
@@ -2221,17 +2408,25 @@ class AndroidInteractiveE2eTest {
                     onOpenConversation = {},
                     onLongPressConversation = {},
                     onOpenSettings = {},
+                    activeHighlightCascadeId = "",
                 )
             }
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("project-header-Conversations").assertIsDisplayed()
-        composeRule.onNodeWithText("Conversations", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("outside-of-project", useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("No Project", useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("AI Providers Connection Issues", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Autojump Installation And Zsh Configuration", useUnmergedTree = true).assertIsDisplayed()
+        // Named project renders cleanly; bogus outside-of-project, No Project & Conversations headers MUST NOT appear
+        composeRule.onNodeWithText("PocketAntigravity", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("outside-of-project", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("out-of-project", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("No Project", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Conversations", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Exactly ONE unified Recents header displays with ALL 3 standalone chats beneath it
+        assertEquals(1, composeRule.onAllNodesWithText("Recents", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("project-header-Recents").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud outside-of-project chat", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud unassigned chat", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Local standalone chat", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -2654,6 +2849,413 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText(sentPrompt, useUnmergedTree = true).assertIsDisplayed()
     }
+
+    @Test
+    fun atc55_openingLongRichMarkdownChatSettlesFlushAtBottomAndStaysPinnedOnHydration() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · MacBook Pro · 24ms",
+        )
+        coordinator.isVerificationMode = false
+        val cid = "hist-long-initial-scroll-e2e-1"
+        val initialSteps = (0 until 40).map { idx ->
+            if (idx % 2 == 0) {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Turn #$idx prompt checking `[Gate 1]` and `AntigravityShared.xcframework`.",
+                )
+            } else {
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = idx,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Turn #$idx summary: `[Gate 1]` Swift 6 XCTest and `[Gate 2.5]` KMP XCFramework passed; waiting for `[Gate 3-5]` Simulator verification.",
+                        thinking = "Checked pipeline status for turn #$idx.",
+                    ),
+                )
+            }
+        }
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(cid to initialSteps),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Entering a long rich-Markdown conversation must land flush at the bottom with no floating arrow
+        composeRule.onNodeWithText(
+            "Turn #39 summary:",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Scroll-to-bottom button must stay hidden immediately after entering a long conversation",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+
+        // 2. Fresh steps hydrated right after open must still auto-scroll (initial programmatic scroll must NOT unpin!)
+        val hydratedSteps = initialSteps + listOf(
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 40,
+                type = CortexStepType.USER_INPUT,
+                status = CortexStepStatus.DONE,
+                userInput = "Hydrated follow-up prompt after open",
+            ),
+            CascadeStep(
+                cascadeId = cid,
+                stepIndex = 41,
+                type = CortexStepType.PLANNER_RESPONSE,
+                status = CortexStepStatus.DONE,
+                plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                    response = "Hydrated final completion reply #41-END visible flush at bottom.",
+                ),
+            ),
+        )
+        coordinator.chatStore.applyLiveSteps(cid, hydratedSteps)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(
+            "Hydrated final completion reply #41-END visible flush at bottom.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Scroll-to-bottom button must remain hidden after post-open hydration auto-scrolls to bottom",
+            0,
+            composeRule.onAllNodesWithTag("btn-scroll-to-bottom").fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun liveFileTapOpensLightweightSingleFileDiffSheetAndLiveReviewNeverShowsMockData() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-diff-session-1"
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Refactor Auth Interceptor",
+                projectSlug = "pocket-agy",
+                workspaceUri = "file:///Users/dev/workspace/PocketAntigravity",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 3,
+                statusSubtitle = "Done",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Fix auth header refresh",
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 1,
+                    type = CortexStepType.VIEW_FILE,
+                    status = CortexStepStatus.DONE,
+                    viewFile = dev.antigravity.shared.model.ViewFilePayload(
+                        fileUri = "file:///Users/dev/workspace/PocketAntigravity/apps/android/AuthInterceptor.kt",
+                        startLine = 1,
+                        endLine = 40,
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 2,
+                    type = CortexStepType.CODE_ACTION,
+                    status = CortexStepStatus.DONE,
+                    codeAction = dev.antigravity.shared.model.CodeActionPayload(
+                        targetFileUri = "file:///Users/dev/workspace/PocketAntigravity/apps/android/AuthInterceptor.kt",
+                        description = "Refresh bearer token safely",
+                        additions = 1,
+                        deletions = 1,
+                        diffPreviewLines = listOf(
+                            "@@ -12,2 +12,2 @@ intercept",
+                            "-    val token = cachedToken",
+                            "+    val token = tokenProvider.freshToken()",
+                        ),
+                    ),
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 3,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Updated `AuthInterceptor.kt` to fetch a fresh token.",
+                    ),
+                ),
+            ),
+        )
+
+        var openedPath: String? = null
+        var openedStepIdx: Int? = null
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                var target by remember { mutableStateOf<Pair<String, Int?>?>(null) }
+                Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
+                    dev.antigravity.android.ui.chat.CascadeChatScreen(
+                        coordinator = coordinator,
+                        onBack = {},
+                        onOpenDiffReview = {},
+                        onOpenPlanReview = {},
+                        onOpenFileDiff = { path, stepIdx ->
+                            openedPath = path
+                            openedStepIdx = stepIdx
+                            target = path to stepIdx
+                        },
+                        onOpenAddContext = {},
+                        onOpenModelAndMode = {},
+                        onOpenOverview = {},
+                        onOpenSideQuestion = {},
+                        onOpenSwarmBoard = {},
+                        onOpenVoiceMode = {},
+                        onBiometricPrompt = { _, ok -> ok() },
+                    )
+                    target?.let { (path, idx) ->
+                        dev.antigravity.android.ui.review.SingleFileDiffSheet(
+                            coordinator = coordinator,
+                            filePath = path,
+                            stepIndex = idx,
+                            onDismiss = { target = null },
+                            onOpenFullReview = {},
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Expand "Worked for" evidence group and tap the edited file row -> opens lightweight sheet
+        composeRule.onNodeWithText("Worked for", substring = true, useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("evidence-code-action-2", useUnmergedTree = true).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("file:///Users/dev/workspace/PocketAntigravity/apps/android/AuthInterceptor.kt", openedPath)
+        assertEquals(2, openedStepIdx)
+        composeRule.onNodeWithTag("sheet-single-file-diff").assertIsDisplayed()
+        composeRule.onNodeWithTag("single-file-diff-title", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("    val token = tokenProvider.freshToken()", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Add rate limiter to /transfers", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("turn-pill-3-latest").assertDoesNotExist()
+    }
+
+    @Test
+    fun liveTurnDiffReviewHidesRedundantTurnStripCollapsesCommentsAndNeverShowsMockData() {
+        val coordinator = AntigravityCoreCoordinator()
+        coordinator.isVerificationMode = false
+        val cid = "live-review-empty"
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = cid,
+                title = "Investigate Memory Leak",
+                projectSlug = "pocket-agy",
+                workspaceUri = "file:///Users/dev/workspace/PocketAntigravity",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 1,
+                statusSubtitle = "Done",
+            ),
+        )
+        coordinator.chatStore.setActiveCascade(cid, markLoadingIfEmpty = false)
+        coordinator.reviewStore.resetForConversation()
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.review.TurnDiffReviewScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Investigate Memory Leak", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("diff-empty-state").assertIsDisplayed()
+        composeRule.onNodeWithText("Add rate limiter to /transfers", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("middleware/ratelimit.go", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("turn-pill-3-latest").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-accept-all-diffs").assertDoesNotExist()
+        composeRule.onNodeWithTag("line-comment-composer").assertDoesNotExist()
+    }
+
+    @Test
+    fun atc56_cloudOnlyOnlineShowsCloudHeroInSettingsAndCloudOnlyPillOnHomeWhileLocalMacsStayOffline() {
+        val offlineMacUuid = "offline-mac-android-e2e-1"
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = offlineMacUuid,
+            hostname = "Mac Mini",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$offlineMacUuid",
+            isOnline = true,
+            latencyMs = 34,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Connected · Mac Mini",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = offlineMacUuid,
+                        name = "Mac Mini",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    )
+                ),
+                latencyMs = 34,
+                succeededInstanceUuids = emptyList(),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+        assertTrue(coordinator.connectionState.value.isCloudOnlyOnline)
+        assertFalse(coordinator.connectionState.value.isConnected)
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Home host pill in AllHosts shows "Cloud Only" (NOT "Mac Mini · Offline").
+        composeRule.onNodeWithTag("host-switcher-pill").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud Only", useUnmergedTree = true).assertIsDisplayed()
+
+        // 2. Switching to local Mac scope truthfully shows "Mac Mini · Offline".
+        composeRule.runOnIdle {
+            coordinator.selectHostScope(
+                dev.antigravity.shared.model.AgentsHostFilterScope.LocalHost(offlineMacUuid, "Mac Mini")
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Mac Mini · Offline", useUnmergedTree = true).assertIsDisplayed()
+
+        // 3. Navigate into Settings via Sidebar -> Hero Card shows "Connected: Antigravity Cloud"
+        //    + "Reconnect Local" (NOT scary "Host Offline"), while Your Devices lists Mac Mini as Offline.
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.onNodeWithTag("drawer-settings").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Connected: Antigravity Cloud", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Reconnect Local", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-reconnect-host").assertIsDisplayed()
+        composeRule.onNodeWithText("Host Offline: Mac Mini", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Mac Mini", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Offline · 2.36.0", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc57_markdownTableRendersAdaptiveColumnsAndNonOverlappingMultiLineRows() {
+        val tableMarkdown = """
+        全部 6 个冲突 PR 已同步至最新提交 `8e4be30`（`./scripts/verify.py` 4/4 全绿，`0` 警告）。
+
+        | 顺序 | PR | `main` Commit | 核心冲突解决说明 |
+        | :--- | :--- | :--- | :--- |
+        | 1 | [#130](https://github.com/venciallee/PocketAntigravity/pull/130) | `85371b5` | 在 `CascadeChatViewController` 与 `AntigravityInteractiveUITests` 中保留主机在线态同步、长历史会话滚底收敛与多行富文本高度计算。 |
+        | 2 | [#135](https://github.com/venciallee/PocketAntigravity/pull/135) | `1eeedae` | 保留 `ConversationSyncStore` 远端取消置顶收敛逻辑与 `AgentsHomeViewController` 置顶排序一致性。 |
+        | 3 | [#136](https://github.com/venciallee/PocketAntigravity/pull/136) | `8e4be30` | 在 `CascadeChatScreen.kt` 与 `CascadeChatDomainStore` 中保留历史会话乐观发送气泡与发送后自动滚底。 |
+        """.trimIndent()
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .width(412.dp)
+                        .padding(horizontal = 14.dp),
+                ) {
+                    dev.antigravity.android.core.ui.components.MarkdownContentView(
+                        markdown = tableMarkdown,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val cardBounds = composeRule.onNodeWithTag("markdown-table-card").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val headerBounds = composeRule.onNodeWithTag("markdown-table-header").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row0Bounds = composeRule.onNodeWithTag("markdown-table-row-0").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row1Bounds = composeRule.onNodeWithTag("markdown-table-row-1").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row2Bounds = composeRule.onNodeWithTag("markdown-table-row-2").assertIsDisplayed().getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Markdown table card must stay within 412dp portrait viewport (right=${cardBounds.right})",
+            cardBounds.right.value <= 413f,
+        )
+        assertTrue(
+            "Header (${headerBounds.bottom}) must not overlap row 0 (${row0Bounds.top})",
+            headerBounds.bottom.value <= row0Bounds.top.value + 1f,
+        )
+        assertTrue(
+            "Row 0 (${row0Bounds.bottom}) must not overlap row 1 (${row1Bounds.top})",
+            row0Bounds.bottom.value <= row1Bounds.top.value + 1f,
+        )
+        assertTrue(
+            "Row 1 (${row1Bounds.bottom}) must not overlap row 2 (${row2Bounds.top})",
+            row1Bounds.bottom.value <= row2Bounds.top.value + 1f,
+        )
+
+        val headerHeight = headerBounds.bottom.value - headerBounds.top.value
+        val row0Height = row0Bounds.bottom.value - row0Bounds.top.value
+        assertTrue(
+            "Multi-line description row 0 ($row0Height dp) must expand well beyond single-line header ($headerHeight dp)",
+            row0Height > headerHeight * 1.6f,
+        )
+
+        val col0Bounds = composeRule.onNodeWithTag("markdown-table-header-cell-0").getUnclippedBoundsInRoot()
+        val col3Bounds = composeRule.onNodeWithTag("markdown-table-header-cell-3").getUnclippedBoundsInRoot()
+        val col0Width = col0Bounds.right.value - col0Bounds.left.value
+        val col3Width = col3Bounds.right.value - col3Bounds.left.value
+        assertTrue(
+            "Short index column ($col0Width dp) must stay significantly narrower than description column ($col3Width dp)",
+            col0Width < col3Width * 0.55f,
+        )
+    }
 }
+
 
 

@@ -95,6 +95,7 @@ public data class BackendHandshakeResult(
     public val resolvedRelayApiKey: String? = null,
     public val availableRelayInstances: List<RelayInstanceInfo> = emptyList(),
     public val isSelectedHostOnline: Boolean = true,
+    public val isCloudReachable: Boolean = false,
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val initialSyncCompleted: Boolean = true,
 )
@@ -107,6 +108,7 @@ public data class HostReachabilityProbeResult(
     public val relayTopologyChanged: Boolean = false,
     public val relayMetadataChanged: Boolean = false,
     public val isSelectedHostOnline: Boolean = true,
+    public val isCloudReachable: Boolean = false,
 )
 
 @Serializable
@@ -279,6 +281,7 @@ public class AntigravityKmpRpcClient(
                 trimmed == "r" ||
                 trimmed == "auto" ||
                 trimmed == "unpaired" ||
+                trimmed == "antigravity-cloud" ||
                 trimmed == "macbook-pro-local"
         }
 
@@ -507,6 +510,7 @@ public class AntigravityKmpRpcClient(
     internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
 
     private var directOnePlatformCloudUnsupported: Boolean = false
+    private var lastDirectCloudVerifiedAtMs: Long? = null
     private val unsupportedDirectOnePlatformMethods: MutableSet<String> = linkedSetOf()
     private var preferredCloudConversationPrefix: String? = null
     private val qualifiedCloudIdByBareId: LinkedHashMap<String, String> = linkedMapOf()
@@ -1462,7 +1466,8 @@ public class AntigravityKmpRpcClient(
         }
     }
 
-    private suspend fun markRelayInstancesDisconnected(uuids: Set<String>): List<RelayInstanceInfo> {
+    @Throws(Throwable::class)
+    public suspend fun markRelayInstancesDisconnected(uuids: Set<String>): List<RelayInstanceInfo> {
         if (uuids.isEmpty()) return currentCachedRelayInstances()
         val nowMs = currentTimeMillis()
         return stateMutex.withLock {
@@ -1502,6 +1507,67 @@ public class AntigravityKmpRpcClient(
             val verifiedAt = lastEndToEndVerifiedAtMsByUuid[uuid] ?: return@withLock false
             nowMs >= verifiedAt && (nowMs - verifiedAt) < END_TO_END_FRESHNESS_WINDOW_MS
         }
+
+    private suspend fun markDirectCloudVerified(nowMs: Long = currentTimeMillis()) {
+        stateMutex.withLock {
+            lastDirectCloudVerifiedAtMs = nowMs
+        }
+    }
+
+    private suspend fun invalidateDirectCloudVerification() {
+        stateMutex.withLock {
+            lastDirectCloudVerifiedAtMs = null
+        }
+    }
+
+    private suspend fun isDirectCloudRecentlyVerified(nowMs: Long = currentTimeMillis()): Boolean =
+        stateMutex.withLock {
+            if (directOnePlatformCloudUnsupported) return@withLock false
+            val verifiedAt = lastDirectCloudVerifiedAtMs ?: return@withLock false
+            nowMs >= verifiedAt && (nowMs - verifiedAt) < END_TO_END_FRESHNESS_WINDOW_MS
+        }
+
+    private suspend fun probeDirectOnePlatformCloudLiveness(
+        timeoutMs: Long = 6_000L,
+    ): Boolean {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
+        val unsupported = stateMutex.withLock { directOnePlatformCloudUnsupported }
+        if (unsupported) return false
+        return try {
+            when (
+                val res = callDirectOnePlatformUnary(
+                    rpcMethod = "ListProjects",
+                    requestBody = ByteArray(0),
+                    perCallTimeoutMs = timeoutMs,
+                    maxRetries = 0,
+                )
+            ) {
+                is DirectOnePlatformUnaryResult.Ok -> {
+                    val projects = runCatching { ProtobufStepCodec.decodeListProjectsResponse(res.payload) }
+                        .getOrDefault(emptyList())
+                    stateMutex.withLock {
+                        lastDirectCloudVerifiedAtMs = currentTimeMillis()
+                        for (proj in projects) cachedCloudProjectsById[proj.id] = proj
+                    }
+                    true
+                }
+                is DirectOnePlatformUnaryResult.Unavailable -> {
+                    if (res.reason.startsWith("auth-401")) {
+                        invalidateDirectCloudVerification()
+                        throw AntigravityRpcError.Unauthorized("Direct Cloud session expired (${res.reason})")
+                    }
+                    false
+                }
+                is DirectOnePlatformUnaryResult.NotFound -> false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AntigravityRpcError.Unauthorized) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     private fun extractLeadingBoqStatusCode(body: String): Int? {
         var cleaned = body.trim()
@@ -1621,10 +1687,38 @@ public class AntigravityKmpRpcClient(
 
                 try {
                     val preferred = selectedUuid?.takeIf { it.isNotEmpty() } ?: stateMutex.withLock { targetInstanceIdentifier }
-                    val resolution = resolveCloudRelayInstance(
-                        preferredIdentifier = preferred,
-                        allowCrossHostFallback = allowCrossHostFallback,
-                    )
+                    val resolution = try {
+                        resolveCloudRelayInstance(
+                            preferredIdentifier = preferred,
+                            allowCrossHostFallback = allowCrossHostFallback,
+                        )
+                    } catch (e: AntigravityRpcError.HttpError) {
+                        if (e.statusCode == 404 && e.body.contains("no online Antigravity Desktop instances", ignoreCase = true)) {
+                            val prewarmCloudOk = prewarmSummariesDeferred?.let { def ->
+                                runCatching { withSafeTimeoutOrNull(4_000L) { def.await() } }.getOrNull()?.second == true
+                            } == true || prewarmProjectsDeferred?.let { def ->
+                                runCatching { withSafeTimeoutOrNull(2_000L) { def.await() } }.getOrNull()?.isNotEmpty() == true
+                            } == true
+                            val directCloudLive = prewarmCloudOk || probeDirectOnePlatformCloudLiveness(timeoutMs = 6_000L)
+                            if (directCloudLive) {
+                                recordHandshakeTrace("resolve:cloudOnly")
+                                RelayResolutionResult(
+                                    selected = RelayInstanceInfo(
+                                        uuid = "antigravity-cloud",
+                                        name = "Antigravity Cloud",
+                                        version = serverVersion,
+                                        status = RelayInstanceStatus.DISCONNECTED,
+                                    ),
+                                    allInstances = emptyList(),
+                                    matchedAuthUser = currentAuthUser(),
+                                )
+                            } else {
+                                throw e
+                            }
+                        } else {
+                            throw e
+                        }
+                    }
                     val normalizedInitialAuth = initialAuthUser.trim().ifEmpty { "0" }
                     val normalizedMatchedAuth = resolution.matchedAuthUser.trim().ifEmpty { "0" }
                     if (normalizedMatchedAuth != normalizedInitialAuth) {
@@ -1766,8 +1860,22 @@ public class AntigravityKmpRpcClient(
                 isSelectedOnline = false
             }
         }
+        val cloudReachable = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            val anyLocalOnline = isSelectedOnline || latestInstances.any { it.status.isReachable }
+            val verifiedDirectCloud = federated.cloudSucceeded ||
+                federated.cloudProjects.isNotEmpty() ||
+                federated.summaries.any { it.isCloud } ||
+                isDirectCloudRecentlyVerified()
+            when {
+                verifiedDirectCloud -> true
+                anyLocalOnline -> true
+                else -> probeDirectOnePlatformCloudLiveness(timeoutMs = 5_000L)
+            }
+        } else {
+            isSelectedOnline
+        }
         val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
-        recordHandshakeTrace("verify:done")
+        recordHandshakeTrace("verify:done(local=$isSelectedOnline,cloud=$cloudReachable)")
         return BackendHandshakeResult(
             latencyMs = elapsedMs,
             workspaces = federated.workspaces,
@@ -1780,6 +1888,7 @@ public class AntigravityKmpRpcClient(
             resolvedRelayApiKey = if (channel == RemoteConnectionChannel.CLOUD_RELAY) currentRelayApiKey() else null,
             availableRelayInstances = latestInstances,
             isSelectedHostOnline = isSelectedOnline,
+            isCloudReachable = cloudReachable,
             succeededInstanceUuids = federated.succeededInstanceUuids,
             initialSyncCompleted = initialSyncCompleted,
         )
@@ -1796,10 +1905,30 @@ public class AntigravityKmpRpcClient(
             val prevDisconnectedUuids = prev.filter { !it.status.isReachable }.map { it.uuid }.toSet()
             val currentActiveUuid = currentResolvedInstanceUuid()
                 ?.takeIf { it.isNotBlank() && !isWildcardRelayIdentifier(it) }
-            val resolution = resolveCloudRelayInstance(
-                preferredIdentifier = currentActiveUuid,
-                allowCrossHostFallback = allowCrossHostFallback,
-            )
+            val resolution = try {
+                resolveCloudRelayInstance(
+                    preferredIdentifier = currentActiveUuid,
+                    allowCrossHostFallback = allowCrossHostFallback,
+                )
+            } catch (e: AntigravityRpcError.HttpError) {
+                if (e.statusCode == 404 && e.body.contains("no online Antigravity Desktop instances", ignoreCase = true)) {
+                    val cloudAlive = (!verifyEndToEnd && isDirectCloudRecentlyVerified(startMs)) ||
+                        probeDirectOnePlatformCloudLiveness(timeoutMs = 6_000L)
+                    if (cloudAlive) {
+                        val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
+                        return HostReachabilityProbeResult(
+                            latencyMs = elapsedMs,
+                            availableRelayInstances = emptyList(),
+                            activeRelayInstance = null,
+                            relayTopologyChanged = prev.isNotEmpty(),
+                            relayMetadataChanged = false,
+                            isSelectedHostOnline = false,
+                            isCloudReachable = true,
+                        )
+                    }
+                }
+                throw e
+            }
             var updatedInstances = resolution.allInstances
             var selectedInst = resolution.selected
 
@@ -1911,6 +2040,12 @@ public class AntigravityKmpRpcClient(
                 }
             }
 
+            val anyLocalOnline = selectedInst.status.isReachable || updatedInstances.any { it.status.isReachable }
+            val cloudReachable = when {
+                anyLocalOnline -> true
+                !verifyEndToEnd && isDirectCloudRecentlyVerified(startMs) -> true
+                else -> probeDirectOnePlatformCloudLiveness(timeoutMs = 6_000L)
+            }
             val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
             val prevUuids = prev.map { it.uuid to it.status }.toSet()
             val nextUuids = updatedInstances.map { it.uuid to it.status }.toSet()
@@ -1923,6 +2058,7 @@ public class AntigravityKmpRpcClient(
                 relayTopologyChanged = prevUuids != nextUuids,
                 relayMetadataChanged = prevNames != nextNames,
                 isSelectedHostOnline = selectedInst.status.isReachable,
+                isCloudReachable = cloudReachable,
             )
         }
         // Direct LAN lightweight reachability check
@@ -1931,6 +2067,7 @@ public class AntigravityKmpRpcClient(
         return HostReachabilityProbeResult(
             latencyMs = elapsedMs,
             isSelectedHostOnline = true,
+            isCloudReachable = true,
         )
     }
 
@@ -2745,7 +2882,7 @@ public class AntigravityKmpRpcClient(
                     } else null
                     when {
                         sameFamily != null -> listOf(sameFamily)
-                        relayInstances.isEmpty() && targetInstanceUuid.isNotBlank() && targetInstanceUuid != "unpaired" ->
+                        relayInstances.isEmpty() && targetInstanceUuid.isNotBlank() && !isWildcardRelayIdentifier(targetInstanceUuid) ->
                             listOf(
                                 RelayInstanceInfo(
                                     uuid = targetInstanceUuid,
@@ -3024,25 +3161,31 @@ public class AntigravityKmpRpcClient(
         summary: CascadeSummary,
         cloudProjectsById: Map<String, ProjectWorkspace>,
     ): CascadeSummary {
-        val namedProjects = cloudProjectsById.filterValues { !it.isNoProject }
-        if (!summary.isCloud || namedProjects.isEmpty()) return summary
-        val cid = summary.cloudProjectId?.takeIf { !AntigravityCloudDetector.isNoProjectSlug(it) }
+        val sanitizedCid = AntigravityCloudDetector.nonSentinelCloudProjectId(summary.cloudProjectId)
+        val cleanedSummary = if (summary.cloudProjectId != null && sanitizedCid == null) {
+            summary.copy(cloudProjectId = null)
+        } else {
+            summary
+        }
+        if (!cleanedSummary.isCloud || cloudProjectsById.isEmpty()) return cleanedSummary
+        val namedProjects = cloudProjectsById.values.filter { !it.isNoProject }
+        if (namedProjects.isEmpty()) return cleanedSummary
         val matched = when {
-            !cid.isNullOrEmpty() -> namedProjects[cid] ?: namedProjects.values.firstOrNull { cp ->
-                val normTarget = cid.removePrefix("projects/").lowercase()
+            !sanitizedCid.isNullOrEmpty() -> cloudProjectsById[sanitizedCid]?.takeIf { !it.isNoProject } ?: namedProjects.firstOrNull { cp ->
+                val normTarget = sanitizedCid.removePrefix("projects/").lowercase()
                 val cpId = (cp.cloudProjectId ?: cp.id).removePrefix("projects/").lowercase()
                 cpId == normTarget || cp.id.removePrefix("projects/").lowercase() == normTarget
             }
-            summary.workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(summary.workspaceUri) -> namedProjects.values.firstOrNull { cp ->
-                cp.workspaceUri.equals(summary.workspaceUri, ignoreCase = true) ||
-                    cp.name.equals(summary.projectSlug, ignoreCase = true)
+            cleanedSummary.workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(cleanedSummary.workspaceUri) -> namedProjects.firstOrNull { cp ->
+                cp.workspaceUri.equals(cleanedSummary.workspaceUri, ignoreCase = true) ||
+                    (!AntigravityCloudDetector.isNoProjectSlug(cleanedSummary.projectSlug) && cp.name.equals(cleanedSummary.projectSlug, ignoreCase = true))
             }
             else -> null
-        } ?: return summary
-        return summary.copy(
+        } ?: return cleanedSummary
+        return cleanedSummary.copy(
             projectSlug = matched.name,
             workspaceUri = matched.workspaceUri,
-            branchName = summary.branchName.ifBlank { matched.activeBranch },
+            branchName = cleanedSummary.branchName.ifBlank { matched.activeBranch },
             cloudProjectId = matched.cloudProjectId ?: matched.id,
         )
     }
@@ -3088,8 +3231,6 @@ public class AntigravityKmpRpcClient(
             else -> base.title
         }
         val resolvedHasTitle = existing.hasResolvedTitle || resolvedIncoming.hasResolvedTitle
-        val preferIncomingProj = resolvedIncoming.projectSlug.isNotBlank() &&
-            !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
         val resolvedPinned = when {
             resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.isPinned
             existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.isPinned
@@ -3102,19 +3243,33 @@ public class AntigravityKmpRpcClient(
             resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isArchived
             else -> existing.isArchived || resolvedIncoming.isArchived
         }
+        val incomingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
+        val existingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(existing.projectSlug)
+        val resolvedProjectSlug = when {
+            incomingHasNamedProj -> resolvedIncoming.projectSlug
+            existingHasNamedProj -> existing.projectSlug
+            else -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        }
+        val resolvedWorkspaceUri = when {
+            incomingHasNamedProj && resolvedIncoming.workspaceUri.isNotBlank() -> resolvedIncoming.workspaceUri
+            existingHasNamedProj && existing.workspaceUri.isNotBlank() -> existing.workspaceUri
+            else -> resolvedIncoming.workspaceUri.ifBlank { existing.workspaceUri }
+        }
+        val resolvedCloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(resolvedIncoming.cloudProjectId)
+            ?: AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
         map[existingKey] = base.copy(
             cascadeId = existingKey,
             title = resolvedTitle,
             hasResolvedTitle = resolvedHasTitle,
-            projectSlug = if (preferIncomingProj) resolvedIncoming.projectSlug else existing.projectSlug.ifBlank { resolvedIncoming.projectSlug },
-            workspaceUri = if (preferIncomingProj && resolvedIncoming.workspaceUri.isNotBlank()) resolvedIncoming.workspaceUri else existing.workspaceUri.ifBlank { resolvedIncoming.workspaceUri },
+            projectSlug = resolvedProjectSlug,
+            workspaceUri = resolvedWorkspaceUri,
             stepCount = maxOf(existing.stepCount, resolvedIncoming.stepCount),
             totalSteps = maxOf(existing.totalSteps, resolvedIncoming.totalSteps),
             updatedAtEpochMs = maxOf(existing.updatedAtEpochMs, resolvedIncoming.updatedAtEpochMs),
             isPinned = resolvedPinned,
             isArchived = resolvedArchived,
             isCloud = existing.isCloud || resolvedIncoming.isCloud,
-            cloudProjectId = resolvedIncoming.cloudProjectId ?: existing.cloudProjectId,
+            cloudProjectId = resolvedCloudProjectId,
             localProjectId = resolvedIncoming.localProjectId ?: existing.localProjectId,
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolvedIncoming.hasAuthoritativeAnnotations,
         )
@@ -4514,6 +4669,7 @@ public class AntigravityKmpRpcClient(
                     }
                 }
                 payload = CloudRelayJspbCodec.decompressPayloadIfNeeded(payload)
+                markDirectCloudVerified()
                 return DirectOnePlatformUnaryResult.Ok(payload)
             }
 
@@ -4530,6 +4686,7 @@ public class AntigravityKmpRpcClient(
                 return DirectOnePlatformUnaryResult.Unavailable("http-$statusCode$msgTag")
             }
             if (statusCode == 401) {
+                invalidateDirectCloudVerification()
                 return DirectOnePlatformUnaryResult.Unavailable("auth-401$msgTag")
             }
             if (statusCode == 403) {
@@ -9811,9 +9968,9 @@ public class AntigravityKmpRpcClient(
                         }.getOrNull() ?: return@async null
                         val projObj = readResp["project"] as? JsonObject ?: return@async null
                         V233RpcPayloadCodec.decodeCloudProjectObject(projObj, fallbackId = pid, originInstanceUuid = targetUuid)
-                            .takeIf { !it.isNoProject }
+                            ?.takeIf { !it.isNoProject }
                     }
-                }.awaitAll().filterNotNull()
+                }.awaitAll().filterNotNull().filter { !it.isNoProject }
             }
 
             if (loaded.isNotEmpty()) {

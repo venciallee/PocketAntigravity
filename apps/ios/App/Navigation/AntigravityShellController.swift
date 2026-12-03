@@ -492,6 +492,8 @@ public struct AntigravityRootContainerView: View {
                         VoiceModeSheetView(store: store)
                     case .richArtifactViewer(let artifactPath):
                         RichArtifactViewerSheet(store: store, artifactPath: artifactPath)
+                    case .fileDiffPreview(let filePath, let stepIndex):
+                        SingleFileDiffSheetView(store: store, filePath: filePath, stepIndex: stepIndex)
                     case .customizationsSettings:
                         CustomizationsSettingsView(store: store)
                     case .automationEdit(let automationId):

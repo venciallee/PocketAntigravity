@@ -701,13 +701,26 @@ extension AntigravitySessionStore {
             }
         }
         let isOnlineNow = probe.isSelectedHostOnline && activeHost.isOnline
+        let cloudOnlineNow = (activeHost.channel == .cloudRelay)
+            ? ((probe.isCloudReachable || isOnlineNow) && !isCloudReauthRequired)
+            : isOnlineNow
+        let isLocalHostScope: Bool = {
+            if case .localHost = selectedHostScope { return true }
+            return false
+        }()
         isLiveBackendConnected = isOnlineNow
+        isCloudOnline = cloudOnlineNow
         if isOnlineNow {
             connectionErrorText = nil
             connectionStatusText = "Connected · \(activeHost.hostname) · \(probe.latencyMs)ms"
             connectionLifecyclePhase = isCascadeStreaming ? .onlineStreaming : .onlineIdle
         } else {
-            connectionStatusText = "Offline · \(activeHost.hostname)"
+            if cloudOnlineNow && activeHost.channel == .cloudRelay && !isLocalHostScope {
+                connectionErrorText = nil
+                connectionStatusText = "Cloud Online · Local hosts offline"
+            } else {
+                connectionStatusText = "Offline · \(activeHost.hostname)"
+            }
             if !isNetworkingSuspended && isDeviceNetworkReachable && hasPairedBackend {
                 let nextDelay = ConnectionPowerPolicy.offlineBackoffBaseDelay(
                     attempt: reconnectAttemptCount,
@@ -751,7 +764,8 @@ extension AntigravitySessionStore {
                         statusCode: 503,
                         body: "\(activeHost.hostname) is offline"
                     ),
-                    preservePeerOnlineStates: hasReachablePeers
+                    preservePeerOnlineStates: hasReachablePeers,
+                    preserveCloudOnline: probe.isCloudReachable
                 )
                 return
             }
@@ -856,7 +870,29 @@ extension AntigravitySessionStore {
             applyRelayProbeMetadata(probe, allowCrossHostFallback: allowCrossHost)
             guard probe.isSelectedHostOnline else {
                 isLiveBackendConnected = false
-                connectionStatusText = "Offline · \(activeHost.hostname)"
+                if isRelay && probe.isCloudReachable && !isCloudReauthRequired {
+                    isCloudOnline = true
+                    if allowCrossHost {
+                        connectionErrorText = nil
+                        connectionStatusText = "Cloud Online · Local hosts offline"
+                    }
+                    let cloudSyncInterval = ConnectionPowerPolicy.onlineFullSyncInterval(
+                        channel: activeHost.channel,
+                        isLowPowerMode: isLowPowerModeEnabled
+                    )
+                    if Date().timeIntervalSince(lastFullSyncAt) >= cloudSyncInterval {
+                        await refreshWorkspacesAndSummaries(
+                            forceFullSync: false,
+                            includeAutomations: false,
+                            skipRelayMetadataProbe: true,
+                            targetScope: .antigravityCloud
+                        )
+                    }
+                    await replayPendingOutbox()
+                } else {
+                    isCloudOnline = false
+                    connectionStatusText = "Offline · \(activeHost.hostname)"
+                }
                 return false
             }
             markBackendReconnected(forceReconnectedActions: true)
@@ -872,9 +908,13 @@ extension AntigravitySessionStore {
                 connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                 if case AntigravityRPCError.unauthorized = error {
                     // Auth expired requires user re-sign-in; immediately cap backoff to avoid noisy 401 retries
+                    isCloudOnline = false
                     reconnectAttemptCount = ConnectionPowerPolicy.offlineBackoffScheduleSeconds.count
                     connectionStatusText = isRelay ? "Google Sign-In Expired" : "Offline · \(activeHost.hostname) (Auth Expired)"
                 } else {
+                    if !isRelay {
+                        isCloudOnline = false
+                    }
                     connectionStatusText = "Offline · \(activeHost.hostname)"
                 }
             }
@@ -1444,6 +1484,19 @@ extension AntigravitySessionStore {
                             self.stepLoadErrorText = "All paired Antigravity Desktop hosts are currently offline and this conversation has not been cached on this device yet."
                         } else {
                             self.stepLoadErrorText = "\(offlineHostLabel) is currently offline and this conversation has not been cached on this device yet."
+                            // When a peer Mac is marked offline behind an online Cloud Relay (or on explicit retry),
+                            // run a lightweight `ListInstances` check so a recently woken/reconnected Mac heals automatically.
+                            if (isConfirmedOfflinePeerHost || forceRefresh)
+                                && self.activeHost.channel == .cloudRelay
+                                && !self.isVerificationMode {
+                                let probeInterval: TimeInterval = forceRefresh ? 0.0 : 5.0
+                                Task { [weak self] in
+                                    await self?.refreshAvailableRelayHostsIfStale(
+                                        minIntervalSeconds: probeInterval,
+                                        verifyEndToEnd: false
+                                    )
+                                }
+                            }
                         }
                     } else {
                         let stillConnecting = !self.isLiveBackendConnected
@@ -2286,10 +2339,12 @@ extension AntigravitySessionStore {
         guard !(cascadeId.hasPrefix("cas-") && !Self.esddFixtureCascadeIds.contains(cascadeId)) else { return }
         guard let summary = summaries.first(where: { $0.cascadeId == cascadeId }) else { return }
         if activeHost.channel == .cloudRelay {
-            // On Cloud Relay, never speculatively preload already-titled chats, Cloud streams, or peer hosts.
-            let isActiveHostLocal = !isSummaryCloudRuntime(summary)
-                && (summary.originInstanceUuid == nil || summary.originInstanceUuid == activeHost.instanceId)
-            guard summary.needsTitleHydration && isActiveHostLocal else { return }
+            guard !isSummaryCloudRuntime(summary), isSummaryHostOnline(summary) else { return }
+            let canWarmRelayLocalSteps = !isLowPowerModeEnabled && !isNetworkExpensiveOrConstrained
+            let isActiveHostLocal = summary.originInstanceUuid == nil || summary.originInstanceUuid == activeHost.instanceId
+            if !canWarmRelayLocalSteps && (!summary.needsTitleHydration || !isActiveHostLocal) {
+                return
+            }
         }
         let hasCachedSteps = !(stepsByCascadeId[cascadeId] ?? []).isEmpty
         if !summary.needsTitleHydration && hasCachedSteps {
@@ -2299,7 +2354,7 @@ extension AntigravitySessionStore {
     }
 
     /// Schedules bounded-concurrency background preloading of top recent conversations' steps and
-    /// unhydrated conversation titles so opening recent chats is instant and sidebar rows resolve cleanly.
+    /// unhydrated conversation titles so opening recent chats is instant and local histories remain readable offline.
     public func scheduleConversationPreload(priorityCascadeIds: [String] = []) {
         guard !isVerificationMode, !isNetworkingSuspended, isDeviceNetworkReachable else { return }
         guard isLiveBackendConnected || (hasPairedBackend && activeHost.isOnline) else { return }
@@ -2307,17 +2362,23 @@ extension AntigravitySessionStore {
 
         let isCloudRelay = (activeHost.channel == .cloudRelay)
         let activeHostUuid = activeHost.instanceId
+        let canWarmRelayLocalSteps = !isLowPowerModeEnabled && !isNetworkExpensiveOrConstrained
         let maxBackgroundHydrateCount = isCloudRelay ? 4 : 32
-        let maxRecentStepPreloadCount = isCloudRelay ? 0 : 8
+        let maxRecentStepPreloadCount = isCloudRelay ? (canWarmRelayLocalSteps ? 12 : 0) : 8
         let collapsedIds = appearancePreferences.collapsedProjectIds
         var candidates: [String] = []
         var seen = Set<String>()
 
         func isRelayPreloadEligible(_ s: CascadeSummary) -> Bool {
             guard isCloudRelay else { return true }
-            // Match Chrome Remote Control on Cloud Relay: never open speculative background Cloud streams
-            // (`StreamAgentStateUpdates`) or hit secondary/peer Relay tunnels for unopened chats.
-            guard !isSummaryCloudRuntime(s), s.needsTitleHydration else { return false }
+            // Never open speculative background Cloud streams (`StreamAgentStateUpdates`): Cloud
+            // conversations hydrate directly via 1-hop `aicode.clients6.google.com/GetConversation`
+            // even when all paired Desktop Macs are offline.
+            guard !isSummaryCloudRuntime(s), isSummaryHostOnline(s) else { return false }
+            if canWarmRelayLocalSteps {
+                return true
+            }
+            guard s.needsTitleHydration else { return false }
             return s.originInstanceUuid == nil || s.originInstanceUuid == activeHostUuid
         }
 
@@ -2341,16 +2402,31 @@ extension AntigravitySessionStore {
             appendCandidate(cid)
         }
 
-        // 1. Preload steps for top recent conversations in expanded projects on Direct LAN ONLY
+        // 1. Preload recent local Desktop conversations on Direct LAN and on Cloud Relay (Wi-Fi + normal power)
+        //    so recent local histories remain readable offline if the paired Mac sleeps or disconnects later.
         if maxRecentStepPreloadCount > 0 {
-            let recentUncached = summaries.filter { s in
+            let recentExpanded = summaries.filter { s in
                 !s.isArchived
                     && !collapsedIds.contains(s.projectSlug)
                     && (stepsByCascadeId[s.cascadeId] ?? []).isEmpty
                     && isSummaryHostOnline(s)
-            }
-            for s in recentUncached.prefix(maxRecentStepPreloadCount) {
+                    && isRelayPreloadEligible(s)
+            }.sorted { $0.updatedAt > $1.updatedAt }
+            for s in recentExpanded.prefix(maxRecentStepPreloadCount) {
                 appendCandidate(s.cascadeId)
+            }
+            if isCloudRelay && recentExpanded.count < maxRecentStepPreloadCount {
+                let remaining = maxRecentStepPreloadCount - recentExpanded.count
+                let recentCollapsed = summaries.filter { s in
+                    !s.isArchived
+                        && collapsedIds.contains(s.projectSlug)
+                        && (stepsByCascadeId[s.cascadeId] ?? []).isEmpty
+                        && isSummaryHostOnline(s)
+                        && isRelayPreloadEligible(s)
+                }.sorted { $0.updatedAt > $1.updatedAt }
+                for s in recentCollapsed.prefix(remaining) {
+                    appendCandidate(s.cascadeId)
+                }
             }
         }
 

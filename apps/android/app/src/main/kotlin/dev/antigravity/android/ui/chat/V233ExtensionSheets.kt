@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeviceHub
@@ -95,6 +96,7 @@ fun ConversationOverviewSheet(
     onDismiss: () -> Unit,
     onOpenDiffReview: () -> Unit = {},
     onOpenPlanReview: () -> Unit = {},
+    onOpenFileDiff: (filePath: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -450,6 +452,14 @@ fun ConversationOverviewSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             overview.modifiedFiles.forEach { filePath ->
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onDismiss()
+                                            onOpenFileDiff(filePath)
+                                        }
+                                        .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
@@ -467,6 +477,13 @@ fun ConversationOverviewSheet(
                                         color = colors.inkLabel,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(15.dp),
                                     )
                                 }
                             }

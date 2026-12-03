@@ -306,26 +306,7 @@ extension AntigravityRPCClient {
     }
 
     internal static func parseUnifiedDiffText(_ unifiedDiff: String) -> [DiffLine] {
-        var result: [DiffLine] = []
-        var oldNum = 1
-        var newNum = 1
-        for (idx, rawLine) in unifiedDiff.components(separatedBy: "\n").enumerated() {
-            if rawLine.hasPrefix("@@") {
-                result.append(DiffLine(id: idx, kind: .hunkHeader, text: rawLine))
-            } else if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
-                result.append(DiffLine(id: idx, kind: .addition, oldLineNumber: nil, newLineNumber: newNum, text: String(rawLine.dropFirst())))
-                newNum += 1
-            } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
-                result.append(DiffLine(id: idx, kind: .deletion, oldLineNumber: oldNum, newLineNumber: nil, text: String(rawLine.dropFirst())))
-                oldNum += 1
-            } else if !rawLine.hasPrefix("---") && !rawLine.hasPrefix("+++") {
-                let content = rawLine.hasPrefix(" ") ? String(rawLine.dropFirst()) : rawLine
-                result.append(DiffLine(id: idx, kind: .context, oldLineNumber: oldNum, newLineNumber: newNum, text: content))
-                oldNum += 1
-                newNum += 1
-            }
-        }
-        return result
+        FilePatchDiff.parseUnifiedDiffText(unifiedDiff)
     }
 
     public func revertDiffHunk(cascadeId: String, filePath: String, hunkHeader: String? = nil) async throws {

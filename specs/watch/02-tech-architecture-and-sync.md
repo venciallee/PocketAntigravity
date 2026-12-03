@@ -34,7 +34,7 @@ iPhone `AGPocket` (`AntigravitySessionStore`)
   │               └── `selectDevice` / `denyCommand` / `openOnPhone` / `requestRefresh`
   ├── `NotificationCoordinator` (`UNNotificationCategory: AGPOCKET_APPROVAL_REQUEST`)
   │      └── `allowAction` 带 `.authenticationRequired`，携带审批上下文镜像至 Watch `W08`
-  └── `onContinueUserActivity(com.thousandtimes.agpocket.handoff)` & `agpocket://{cascade,artifact,changes}/<id>`
+  └── `onContinueUserActivity(com.thousandtimes.pocketagy.handoff)` & `pocketagy://{cascade,artifact,changes}/<id>`
         ▲
         │  (`WatchConnectivity` + `NSUserActivity` Handoff)
         ▼

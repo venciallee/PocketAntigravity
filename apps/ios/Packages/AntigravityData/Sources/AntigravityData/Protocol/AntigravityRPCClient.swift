@@ -14,7 +14,7 @@ public actor AntigravityRPCClient {
 
     #if canImport(os)
     private static let stepSyncLogger = Logger(
-        subsystem: "com.thousandtimes.agpocket",
+        subsystem: "com.thousandtimes.pocketagy",
         category: "CloudRelay"
     )
     #endif
@@ -51,6 +51,7 @@ public actor AntigravityRPCClient {
     internal static let timedOutInstanceCooldownSeconds: TimeInterval = 45.0
     internal var cachedRelayInstances: [RelayInstanceInfo] = []
     internal var lastEndToEndVerifiedAtByUuid: [String: Date] = [:]
+    internal var lastDirectCloudVerifiedAt: Date? = nil
     internal var consecutiveTransientProbeFailuresByUuid: [String: Int] = [:]
     internal var deadInstanceUntilByUuid: [String: Date] = [:]
     internal var timedOutInstanceUntilByUuid: [String: Date] = [:]
@@ -73,6 +74,20 @@ public actor AntigravityRPCClient {
     internal var learnedWireStepTypeByHost: [String: CortexStepType] = [:]
     internal var learnedHousekeepingWireKeys: Set<String> = []
     internal var stepOffsetIgnoredHosts: Set<String> = []
+
+    internal func markDirectCloudVerified(now: Date = Date()) {
+        lastDirectCloudVerifiedAt = now
+    }
+
+    internal func invalidateDirectCloudVerification() {
+        lastDirectCloudVerifiedAt = nil
+    }
+
+    internal func isDirectCloudRecentlyVerified(now: Date = Date()) -> Bool {
+        guard let last = lastDirectCloudVerifiedAt else { return false }
+        let age = now.timeIntervalSince(last)
+        return age >= 0 && age <= Self.endToEndFreshnessWindowSeconds
+    }
 
     public func currentSessionCookieHeader() -> String? {
         sessionCookie

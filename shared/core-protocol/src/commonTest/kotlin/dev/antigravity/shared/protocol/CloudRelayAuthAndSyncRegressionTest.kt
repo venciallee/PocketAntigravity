@@ -10,6 +10,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okio.ByteString
@@ -369,15 +371,16 @@ class CloudRelayAuthAndSyncRegressionTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyHANDSHAKEKEY000000000000000000000"
             val rawUuid = "0f5819ac-9308-40d8-a308-98b55122c533-v2"
+            val recordLock = Mutex()
             var streamCalls = 0
             val observedUrls = mutableListOf<String>()
             val engine = MockEngine { request ->
                 val fullUrl = request.url.toString()
-                observedUrls.add(fullUrl)
+                recordLock.withLock { observedUrls.add(fullUrl) }
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/StreamProxyCommand") -> {
-                        streamCalls += 1
+                        recordLock.withLock { streamCalls += 1 }
                         respond("", HttpStatusCode.OK)
                     }
                     path.endsWith("/ListInstances") -> {
@@ -417,16 +420,17 @@ class CloudRelayAuthAndSyncRegressionTest {
             )
 
             val handshake = client.verifyConnection(allowCrossHostFallback = true)
+            val (recordedStreams, recordedUrls) = recordLock.withLock { streamCalls to observedUrls.toList() }
             assertEquals("MacBook Pro", handshake.resolvedHostname)
             assertEquals(rawUuid, handshake.resolvedInstanceUuid)
-            assertEquals(0, streamCalls, "verifyConnection must not open/cancel StreamProxyCommand during handshake")
+            assertEquals(0, recordedStreams, "verifyConnection must not open/cancel StreamProxyCommand during handshake")
             assertTrue(
-                observedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ListInstances") },
-                "ListInstances must preserve unencoded /\$rpc/ path; saw $observedUrls",
+                recordedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ListInstances") },
+                "ListInstances must preserve unencoded /\$rpc/ path; saw $recordedUrls",
             )
             assertTrue(
-                observedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ProxyCommand?\$unique=") },
-                "ProxyCommand must preserve unencoded /\$rpc/ and ?\$unique= query; saw $observedUrls",
+                recordedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ProxyCommand?\$unique=") },
+                "ProxyCommand must preserve unencoded /\$rpc/ and ?\$unique= query; saw $recordedUrls",
             )
         }
     }
@@ -1425,6 +1429,108 @@ class CloudRelayAuthAndSyncRegressionTest {
                 htmlScrapeCount,
                 "Generic 403 PERMISSION_DENIED must never trigger HTML/JS scraping or API key rotation",
             )
+        }
+    }
+
+    @Test
+    fun testCloudOnlyDecoupledReachabilityWhenAllMacsOfflineOrEmptyAnd401Propagates() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyDECOUPLEDCLOUDKEY00000000000000000"
+            val offlineUuid = "offline-mac-decoupled-1"
+            var listInstancesMode = "all_offline" // "all_offline", "empty"
+            var cloudStatus = HttpStatusCode.OK
+
+            val engine = MockEngine { req ->
+                val url = req.url.toString()
+                when {
+                    url.contains("ApiService/ListInstances") -> {
+                        val body = if (listInstancesMode == "empty") {
+                            "[[]]"
+                        } else {
+                            """[[["$offlineUuid",["huangjiafandemac-mini","2.36.0",true],2,[1740000000,0]]],5]"""
+                        }
+                        respond(
+                            content = body,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/ListProjects") -> {
+                        if (cloudStatus == HttpStatusCode.Unauthorized) {
+                            respond(
+                                content = """{"error":{"code":401,"message":"UNAUTHENTICATED"}}""",
+                                status = HttpStatusCode.Unauthorized,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        } else {
+                            respond(
+                                content = ByteArray(0),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                            )
+                        }
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/ListConversations") -> {
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            // 1. All local Macs DISCONNECTED + Direct OnePlatform Cloud 200 OK
+            val host = RemoteHostInstance(
+                instanceId = offlineUuid,
+                hostname = "huangjiafandemac-mini",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$offlineUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            val handshake = client.verifyConnection(allowCrossHostFallback = true)
+            assertFalse(handshake.isSelectedHostOnline, "Offline local Mac must remain offline")
+            assertTrue(handshake.isCloudReachable, "Direct OnePlatform Cloud must report reachable independently of local Macs")
+
+            val probe = client.probeHostReachability(allowCrossHostFallback = true, verifyEndToEnd = true)
+            assertFalse(probe.isSelectedHostOnline)
+            assertTrue(probe.isCloudReachable)
+
+            // 2. Empty ListInstances ([[]]) + Direct OnePlatform Cloud 200 OK -> succeeds in Cloud-only mode
+            listInstancesMode = "empty"
+            val emptyHost = RemoteHostInstance(
+                instanceId = "auto",
+                hostname = "Antigravity Cloud",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/auto",
+            )
+            val emptyClient = AntigravityKmpRpcClient(
+                host = emptyHost,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            val emptyHandshake = emptyClient.verifyConnection(allowCrossHostFallback = true)
+            assertEquals("antigravity-cloud", emptyHandshake.resolvedInstanceUuid)
+            assertFalse(emptyHandshake.isSelectedHostOnline)
+            assertTrue(emptyHandshake.isCloudReachable)
+            val emptyProbe = emptyClient.probeHostReachability(allowCrossHostFallback = true, verifyEndToEnd = true)
+            assertFalse(emptyProbe.isSelectedHostOnline)
+            assertTrue(emptyProbe.isCloudReachable)
+
+            // 3. Direct OnePlatform HTTP 401 must propagate Unauthorized (never look online)
+            cloudStatus = HttpStatusCode.Unauthorized
+            assertFailsWith<AntigravityRpcError.Unauthorized> {
+                emptyClient.probeHostReachability(allowCrossHostFallback = true, verifyEndToEnd = true)
+            }
+            client.close()
+            emptyClient.close()
         }
     }
 }

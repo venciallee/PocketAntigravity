@@ -983,6 +983,7 @@ extension AntigravityRPCClient {
 
             let isBase64SafetyEncoded = Self.hasBase64TransferHeader(http.allHeaderFields)
             if (200..<300).contains(http.statusCode) {
+                markDirectCloudVerified()
                 var payload = data
                 if isBase64SafetyEncoded,
                    let decoded = CloudRelayJSPBCodec.decodeBase64Flexible(String(decoding: payload, as: UTF8.self)) {
@@ -1007,6 +1008,7 @@ extension AntigravityRPCClient {
                 return .unavailable("http-\(http.statusCode)\(msgTag)")
             }
             if http.statusCode == 401 {
+                invalidateDirectCloudVerification()
                 return .unavailable("auth-401\(msgTag)")
             }
             if http.statusCode == 403 {
@@ -5013,7 +5015,10 @@ extension AntigravityRPCClient {
             } else if isUnassigned {
                 slug = AntigravityCloudDetector.noProjectDisplayName
             } else {
-                slug = (rawUri as NSString).lastPathComponent
+                let comp = (rawUri as NSString).lastPathComponent
+                slug = (comp.isEmpty || AntigravityCloudDetector.isNoProjectSlug(comp))
+                    ? AntigravityCloudDetector.noProjectDisplayName
+                    : comp
             }
             let statusName = obj["status"]?.stringValue ?? "CORTEX_STEP_STATUS_DONE"
             let stepCount = obj["stepCount"]?.intValue ?? 0

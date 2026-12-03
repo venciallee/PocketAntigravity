@@ -374,11 +374,22 @@ public data class CascadeStep(
 
     /**
      * Self-heals legacy disk-cached steps that were mis-decoded before field 133 / binary string
-     * validation hardened `ProtobufStepCodec` (where an upstream nested protobuf submessage such as
-     * `execute_url` / `github.com` was dumped as raw UTF-8 wire bytes into `mcpToolCall.toolName`).
+     * validation hardened `ProtobufStepCodec` — covering both:
+     * 1. Empty synthetic placeholder cards (`mcp · call` / `mcp · tool` with empty `{}` args and no
+     *    result/plugin, generated when pre-hardening field 133 or empty JSON `mcp` objects fell back to defaults).
+     * 2. Raw UTF-8 wire bytes dumped into `mcpToolCall.toolName` / `serverName` (e.g. `execute_url` / `github.com`).
      */
     public fun sanitizingLegacyCorruptedMcpStep(): CascadeStep {
         val mcp = mcpToolCall ?: return this
+        if (status != CortexStepStatus.WAITING &&
+            requestedInteraction == null &&
+            isSyntheticPlaceholderMcp(mcp)
+        ) {
+            return copy(
+                type = if (type == CortexStepType.MCP_TOOL_CALL) CortexStepType.UNSPECIFIED else type,
+                mcpToolCall = null,
+            )
+        }
         val corrupted = hasBinaryWireControlChars(mcp.toolName) || hasBinaryWireControlChars(mcp.serverName)
         if (!corrupted) return this
         val tokens = extractCleanTokensFromCorruptedWireText(mcp.toolName, mcp.serverName)
@@ -405,6 +416,18 @@ public data class CascadeStep(
     }
 
     public companion object {
+        private fun isSyntheticPlaceholderMcp(mcp: McpToolCallPayload): Boolean {
+            val server = mcp.serverName.trim().lowercase()
+            val tool = mcp.toolName.trim().lowercase()
+            val args = mcp.argumentsPreview.trim()
+            val result = mcp.resultPreview?.trim().orEmpty()
+            val plugin = mcp.pluginName?.trim().orEmpty()
+            val placeholderServer = server.isEmpty() || server == "mcp"
+            val placeholderTool = tool.isEmpty() || tool == "call" || tool == "tool"
+            val emptyPayload = (args.isEmpty() || args == "{}") && result.isEmpty() && plugin.isEmpty()
+            return placeholderServer && placeholderTool && emptyPayload
+        }
+
         private fun hasBinaryWireControlChars(text: String): Boolean {
             for (ch in text) {
                 val code = ch.code
@@ -583,13 +606,23 @@ public data class CascadeStep(
 
         /**
          * Returns `true` only when [errorStepIndex] is the latest renderable non-housekeeping step
-         * in [steps] and represents an error step, so only the trailing error card displays a Retry CTA.
+         * in [steps] and represents an error step — i.e., this error actually terminated the active
+         * turn. Earlier, superseded, or auto-retried errors (such as `API error (attempt 1)` followed
+         * by a subsequent retry step or newer turn) return `false` so the UI can collapse them into
+         * a subtle single-line gray disclosure row instead of a prominent red error card.
          */
-        public fun canRetryErrorStep(steps: List<CascadeStep>, errorStepIndex: Int): Boolean {
+        public fun isTerminalErrorStep(steps: List<CascadeStep>, errorStepIndex: Int): Boolean {
             val lastRenderable = steps.lastOrNull { it.hasRenderableChatContent } ?: return false
             return lastRenderable.stepIndex == errorStepIndex &&
                 (lastRenderable.isErrorMessageStep || lastRenderable.status == CortexStepStatus.ERROR)
         }
+
+        /**
+         * Returns `true` only when [errorStepIndex] is the latest renderable non-housekeeping step
+         * in [steps] and represents an error step, so only the trailing error card displays a Retry CTA.
+         */
+        public fun canRetryErrorStep(steps: List<CascadeStep>, errorStepIndex: Int): Boolean =
+            isTerminalErrorStep(steps, errorStepIndex)
 
         /**
          * Resolves the retry prompt to send via `SendUserCascadeMessage` when retrying a terminated error turn:

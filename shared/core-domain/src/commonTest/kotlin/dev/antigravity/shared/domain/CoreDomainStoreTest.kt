@@ -2,6 +2,7 @@ package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AgentsQuickFilter
+import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CascadeSummary
@@ -41,6 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
@@ -3639,8 +3642,7 @@ class CoreDomainStoreTest {
             assertNotNull(retriedSend)
             assertTrue(retriedSend.dispatchedLive)
             assertEquals(cloudCid, retriedSend.resolvedCascadeId)
-            coordinator.stopLiveChatStream()
-            delay(50L)
+            coordinator.stopAndJoinLiveChatStream()
 
             // 3. Cloud pull messages (`forceSyncSteps`) fails 4 times (1 + 3 retries), surfaces `stepLoadErrorText`
             //    even though optimistic user bubble exists, makes 0 Desktop Relay calls, and manual re-pull succeeds!
@@ -4217,7 +4219,7 @@ class CoreDomainStoreTest {
     }
 
     @Test
-    fun testOutsideOfProjectAndNoProjectUnifyIntoConversationsInCacheAndLiveSync() = runTest {
+    fun testOutsideOfProjectAndLegacyNoProjectSelfHealToRecents() = runTest {
         val storage = InMemoryProjectionStorage()
         storage.saveHostShards(
             listOf(
@@ -4237,64 +4239,136 @@ class CoreDomainStoreTest {
                             cloudProjectId = "outside-of-project",
                         ),
                         ProjectWorkspace(
-                            id = "No Project",
-                            name = "No Project",
+                            id = "Conversations",
+                            name = "Conversations",
                             pathDisplay = "Antigravity Cloud",
                             workspaceUri = "",
                             runtime = ProjectRuntimeTarget.CLOUD,
                             hostName = "Antigravity",
                         ),
                         ProjectWorkspace(
-                            id = "proj-pocket",
-                            name = "venciallee/PocketAntigravity",
+                            id = "proj-real-cloud",
+                            name = "PocketAntigravity",
                             pathDisplay = "cloud://venciallee/PocketAntigravity",
                             workspaceUri = "cloud://venciallee/PocketAntigravity",
                             runtime = ProjectRuntimeTarget.CLOUD,
                             hostName = "Antigravity",
-                            cloudProjectId = "proj-pocket",
+                            cloudProjectId = "proj-real-cloud",
                         ),
                     ),
                     summaries = listOf(
                         CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-outside-1",
-                            title = "AI Providers Connection Issues",
+                            cascadeId = "v1/default/jetski_remote_agents_3p/out-1",
+                            title = "Cloud outside-of-project chat",
                             projectSlug = "outside-of-project",
                             workspaceUri = "cloud://outside-of-project",
+                            branchName = "main",
                             status = CortexStepStatus.DONE,
                             stepCount = 4,
+                            updatedAtEpochMs = 2000L,
                             isCloud = true,
                             cloudProjectId = "outside-of-project",
                             originHostName = "Antigravity",
                         ),
                         CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-noproj-1",
-                            title = "Autojump Installation And Zsh Configuration",
-                            projectSlug = "No Project",
-                            workspaceUri = "",
+                            cascadeId = "v1/default/jetski_remote_agents_3p/out-2",
+                            title = "Cloud legacy No Project chat",
+                            projectSlug = "cloud:No Project",
+                            workspaceUri = "file:///home/antigravity/out-of-project",
+                            branchName = "main",
                             status = CortexStepStatus.DONE,
                             stepCount = 3,
+                            updatedAtEpochMs = 1500L,
                             isCloud = true,
+                            cloudProjectId = "out-of-project",
                             originHostName = "Antigravity",
+                        ),
+                        CascadeSummary(
+                            cascadeId = "v1/default/jetski_remote_agents_3p/named-1",
+                            title = "Named Cloud repo chat",
+                            projectSlug = "PocketAntigravity",
+                            workspaceUri = "cloud://venciallee/PocketAntigravity",
+                            branchName = "main",
+                            status = CortexStepStatus.DONE,
+                            stepCount = 6,
+                            updatedAtEpochMs = 1000L,
+                            isCloud = true,
+                            cloudProjectId = "proj-real-cloud",
+                            originHostName = "Antigravity",
+                        ),
+                    ),
+                ),
+                HostProjectionShard(
+                    hostKey = "host:mac-1",
+                    instanceId = "mac-1",
+                    hostname = "MacBook Pro",
+                    isCloud = false,
+                    projects = listOf(
+                        ProjectWorkspace(
+                            id = "No Project",
+                            name = "No Project",
+                            pathDisplay = "Unassigned · MacBook Pro",
+                            workspaceUri = "",
+                            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                            hostName = "MacBook Pro",
+                            originInstanceUuid = "mac-1",
+                        ),
+                    ),
+                    summaries = listOf(
+                        CascadeSummary(
+                            cascadeId = "local-no-proj-1",
+                            title = "Local scratch chat",
+                            projectSlug = "No Project",
+                            workspaceUri = "file:///Users/dev/.gemini/antigravity/playground/silver-comet",
+                            branchName = "main",
+                            status = CortexStepStatus.DONE,
+                            stepCount = 2,
+                            updatedAtEpochMs = 1800L,
+                            isCloud = false,
+                            originInstanceUuid = "mac-1",
+                            originHostName = "MacBook Pro",
                         ),
                     ),
                 ),
             ),
         )
 
-        val syncStore = ConversationSyncStore(scope = this, projectionStorage = storage)
+        val syncStore = ConversationSyncStore(this, storage)
         syncStore.hydrateFromCache()
 
+        val state = syncStore.state.value
         assertEquals(
-            listOf("proj-pocket", "Conversations"),
-            syncStore.state.value.projects.map { it.id },
+            listOf("PocketAntigravity"),
+            state.projects.filter { !it.isNoProject }.map { it.name },
+            "Bogus outside-of-project must never survive cache hydration as a named project",
+        )
+        assertTrue(
+            state.projects.filter { it.isNoProject }.all { it.name == "Recents" },
+            "All unassigned projects must normalize to Recents: ${state.projects}",
         )
         assertEquals(
-            listOf("venciallee/PocketAntigravity", "Conversations"),
-            syncStore.state.value.projects.map { it.name },
+            "PocketAntigravity",
+            state.projects.first().name,
+            "Named projects must be ordered before Recents",
         )
-        assertTrue(syncStore.state.value.summaries.all { it.projectSlug == "Conversations" && it.cloudProjectId == null })
+        val out1 = state.summaries.first { it.cascadeId.endsWith("/out-1") }
+        val out2 = state.summaries.first { it.cascadeId.endsWith("/out-2") }
+        val local1 = state.summaries.first { it.cascadeId == "local-no-proj-1" }
+        assertNull(out1.cloudProjectId)
+        assertNull(out2.cloudProjectId)
+        assertEquals("", out1.workspaceUri)
+        assertEquals("", out2.workspaceUri)
+        assertEquals("", out1.branchName)
+        assertEquals("", out2.branchName)
+        assertEquals("", local1.branchName)
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(out1.projectSlug))
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(out2.projectSlug))
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(local1.projectSlug))
+        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(out1.projectSlug))
+        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(out2.projectSlug))
+        assertEquals("Recents", AntigravityCloudDetector.displayProjectLabel(local1.projectSlug))
 
-        // Verify live handshake also keeps named projects first and unifies standalone sessions under `Conversations`
+        // Verify live handshake also keeps named projects first and unifies standalone sessions under `Recents`
         val host = RemoteHostInstance(
             instanceId = "mac-mini-1",
             hostname = "Mac Mini",
@@ -4359,15 +4433,12 @@ class CoreDomainStoreTest {
             ),
         )
 
-        assertEquals(
-            listOf("PocketAntigravity", "Conversations", "cloud:Conversations"),
-            syncStore.state.value.projects.map { it.id },
-        )
-        assertTrue(syncStore.state.value.projects.none { it.name == "outside-of-project" || it.name == "No Project" })
+        assertTrue(syncStore.state.value.projects.none { it.name == "outside-of-project" || it.name == "No Project" || it.name == "Conversations" })
+        assertTrue(syncStore.state.value.projects.filter { it.isNoProject }.all { it.name == "Recents" })
         val localSummary = syncStore.state.value.summaries.first { it.cascadeId == "cas-local-standalone" }
         val cloudSummary = syncStore.state.value.summaries.first { it.cascadeId.endsWith("/cas-cloud-standalone") }
-        assertEquals("Conversations", localSummary.projectSlug)
-        assertEquals("cloud:Conversations", cloudSummary.projectSlug)
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(localSummary.projectSlug))
+        assertTrue(AntigravityCloudDetector.isNoProjectSlug(cloudSummary.projectSlug))
         assertEquals(null, cloudSummary.cloudProjectId)
     }
 
@@ -4508,101 +4579,103 @@ class CoreDomainStoreTest {
 
     @Test
     fun testCanReplayQueuedMessageNowRespectsPerConversationHostReachability() = runTest {
-        val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
-        val offlineHostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-        val validKey = "AI" + "zaSyQUEUEDHOST00000000000000000000000"
-        val engine = MockEngine { request ->
-            val path = request.url.encodedPath
-            when {
-                path.endsWith("/ListInstances") -> respond(
-                    content = """[[["$onlineHostUuid",["MacBook Pro","2.36.0",true],1,[1740000000,0]],["$offlineHostUuid",["fvtj1w3x2h-pc","2.36.0",true],2,[1740000000,0]]],5]""",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                )
-                else -> respond(
-                    content = """[["e30=",[["content-type","application/json"]]],null]""",
-                    status = HttpStatusCode.OK,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
-                )
+        withContext(Dispatchers.Default) {
+            val onlineHostUuid = "11111111-2222-3333-4444-555555555555"
+            val offlineHostUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            val validKey = "AI" + "zaSyQUEUEDHOST00000000000000000000000"
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$onlineHostUuid",["MacBook Pro","2.36.0",true],1,[1740000000,0]],["$offlineHostUuid",["fvtj1w3x2h-pc","2.36.0",true],2,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    else -> respond(
+                        content = """[["e30=",[["content-type","application/json"]]],null]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                }
             }
+            val coordinator = AntigravityCoreCoordinator(
+                preferencesStore = InMemoryPreferencesStore(),
+                projectionStorage = InMemoryProjectionStorage(),
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayKey,
+                        tlsConfig = tls,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$onlineHostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                relayApiKey = validKey,
+                startSummaryStream = false,
+            )
+            assertTrue(coordinator.connectionState.value.isConnected)
+            assertTrue(coordinator.connectionState.value.activeHost?.isOnline == true)
+
+            val offlineSummary = CascadeSummary(
+                cascadeId = "cas-offline-pc",
+                title = "Offline PC Task",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+                status = CortexStepStatus.PENDING,
+                stepCount = 1,
+                isCloud = false,
+                originInstanceUuid = offlineHostUuid,
+                originHostName = "fvtj1w3x2h-pc",
+            )
+            val onlineSummary = CascadeSummary(
+                cascadeId = "cas-online-mac",
+                title = "Online Mac Task",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+                status = CortexStepStatus.PENDING,
+                stepCount = 1,
+                isCloud = false,
+                originInstanceUuid = onlineHostUuid,
+                originHostName = "MacBook Pro",
+            )
+            val cloudSummary = CascadeSummary(
+                cascadeId = "cas-cloud-task",
+                title = "Cloud Task",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                status = CortexStepStatus.PENDING,
+                stepCount = 1,
+                isCloud = true,
+                originInstanceUuid = "cloud:aicode",
+                originHostName = "Antigravity",
+            )
+            coordinator.conversationSyncStore.upsertSummary(offlineSummary)
+            coordinator.conversationSyncStore.upsertSummary(onlineSummary)
+            coordinator.conversationSyncStore.upsertSummary(cloudSummary)
+
+            assertFalse(
+                coordinator.canReplayQueuedMessageNow(cascadeId = offlineSummary.cascadeId, summary = offlineSummary),
+                "Offline local host behind online Cloud Relay must NOT show Retrying / Send now",
+            )
+            assertTrue(
+                coordinator.canReplayQueuedMessageNow(cascadeId = onlineSummary.cascadeId, summary = onlineSummary),
+                "Online local host may show Retrying / Send now for queued turns",
+            )
+            assertTrue(
+                coordinator.canReplayQueuedMessageNow(cascadeId = cloudSummary.cascadeId, summary = cloudSummary),
+                "Cloud conversation on online Cloud Relay may show Retrying / Send now",
+            )
+            coordinator.close()
         }
-        val coordinator = AntigravityCoreCoordinator(
-            preferencesStore = InMemoryPreferencesStore(),
-            projectionStorage = InMemoryProjectionStorage(),
-            autoPreloadConversations = false,
-            enableForegroundHeartbeatLoop = false,
-            clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayKey, tls ->
-                AntigravityKmpRpcClient(
-                    host = host,
-                    csrfToken = csrf,
-                    sessionCookie = cookie,
-                    authUser = authUser,
-                    resolvedInstanceUuid = resolvedUuid,
-                    relayApiKey = relayKey,
-                    tlsConfig = tls,
-                    httpClientOverride = HttpClient(engine),
-                )
-            },
-        )
-        coordinator.connectCloudRelay(
-            relayUrlString = "https://antigravity.google.com/r/$onlineHostUuid",
-            sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
-            relayApiKey = validKey,
-            startSummaryStream = false,
-        )
-        assertTrue(coordinator.connectionState.value.isConnected)
-        assertTrue(coordinator.connectionState.value.activeHost?.isOnline == true)
-
-        val offlineSummary = CascadeSummary(
-            cascadeId = "cas-offline-pc",
-            title = "Offline PC Task",
-            projectSlug = "PocketAntigravity",
-            workspaceUri = "file:///Users/dev/PocketAntigravity",
-            status = CortexStepStatus.PENDING,
-            stepCount = 1,
-            isCloud = false,
-            originInstanceUuid = offlineHostUuid,
-            originHostName = "fvtj1w3x2h-pc",
-        )
-        val onlineSummary = CascadeSummary(
-            cascadeId = "cas-online-mac",
-            title = "Online Mac Task",
-            projectSlug = "PocketAntigravity",
-            workspaceUri = "file:///Users/dev/PocketAntigravity",
-            status = CortexStepStatus.PENDING,
-            stepCount = 1,
-            isCloud = false,
-            originInstanceUuid = onlineHostUuid,
-            originHostName = "MacBook Pro",
-        )
-        val cloudSummary = CascadeSummary(
-            cascadeId = "cas-cloud-task",
-            title = "Cloud Task",
-            projectSlug = "PocketAntigravity",
-            workspaceUri = "cloud://venciallee/PocketAntigravity",
-            status = CortexStepStatus.PENDING,
-            stepCount = 1,
-            isCloud = true,
-            originInstanceUuid = "cloud:aicode",
-            originHostName = "Antigravity",
-        )
-        coordinator.conversationSyncStore.upsertSummary(offlineSummary)
-        coordinator.conversationSyncStore.upsertSummary(onlineSummary)
-        coordinator.conversationSyncStore.upsertSummary(cloudSummary)
-
-        assertFalse(
-            coordinator.canReplayQueuedMessageNow(cascadeId = offlineSummary.cascadeId, summary = offlineSummary),
-            "Offline local host behind online Cloud Relay must NOT show Retrying / Send now",
-        )
-        assertTrue(
-            coordinator.canReplayQueuedMessageNow(cascadeId = onlineSummary.cascadeId, summary = onlineSummary),
-            "Online local host may show Retrying / Send now for queued turns",
-        )
-        assertTrue(
-            coordinator.canReplayQueuedMessageNow(cascadeId = cloudSummary.cascadeId, summary = cloudSummary),
-            "Cloud conversation on online Cloud Relay may show Retrying / Send now",
-        )
-        coordinator.close()
     }
 
     @Test
@@ -4618,25 +4691,25 @@ class CoreDomainStoreTest {
             val darkRayUuid = "dark-ray-uuid-v2"
             val macMiniUuid = "mac-mini-uuid-v2"
             val vencialUuid = "venciallee-uuid-v2"
-            var macMiniCode = 1
-            var vencialCode = 2
-            var listInstancesCount = 0
-            var streamShouldFailUnregistered = false
+            val macMiniCode = MutableStateFlow(1)
+            val vencialCode = MutableStateFlow(2)
+            val listInstancesCount = MutableStateFlow(0)
+            val streamShouldFailUnregistered = MutableStateFlow(false)
             val boqUnregistered = """[9,"instance not registered",[["type.googleapis.com/google.rpc.ErrorInfo","INSTANCE_NOT_REGISTERED","antigravity.googleapis.com"]]]"""
 
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/ListInstances") -> {
-                        listInstancesCount += 1
+                        listInstancesCount.update { it + 1 }
                         respond(
-                            content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["huangjiafandemac-mini","2.36.0",true],$macMiniCode,[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],$vencialCode,[1740000000,0]]],5]""",
+                            content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],1,[1740000000,0]],["$macMiniUuid",["huangjiafandemac-mini","2.36.0",true],${macMiniCode.value},[1740000000,0]],["$vencialUuid",["Venciallee","2.36.0",true],${vencialCode.value},[1740000000,0]]],5]""",
                             status = HttpStatusCode.OK,
                             headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
                         )
                     }
                     path.endsWith("/StreamProxyCommand") -> {
-                        if (streamShouldFailUnregistered) {
+                        if (streamShouldFailUnregistered.value) {
                             respond(
                                 content = boqUnregistered,
                                 status = HttpStatusCode.BadRequest,
@@ -4689,18 +4762,18 @@ class CoreDomainStoreTest {
                 hostName = "fvtj1w3x2h-dark-ray",
                 startSummaryStream = false,
             )
-            val listCountAfterHandshake = listInstancesCount
+            val listCountAfterHandshake = listInstancesCount.value
             assertTrue(coordinator.isLocalHostOnline(macMiniUuid, "huangjiafandemac-mini"))
             assertFalse(coordinator.isLocalHostOnline(vencialUuid, "Venciallee"))
 
             // 2. Throttled refreshAvailableRelayHostsIfStale skips redundant probe within minIntervalMs
             val skipped = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 60_000L, verifyEndToEnd = false)
             assertNull(skipped, "Fresh handshake must skip redundant ListInstances within minIntervalMs")
-            assertEquals(listCountAfterHandshake, listInstancesCount)
+            assertEquals(listCountAfterHandshake, listInstancesCount.value)
 
             // 3. Once stale (minIntervalMs = 0), refreshAvailableRelayHostsIfStale reflects live server flips immediately
-            macMiniCode = 2
-            vencialCode = 1
+            macMiniCode.value = 2
+            vencialCode.value = 1
             val refreshed = coordinator.refreshAvailableRelayHostsIfStale(minIntervalMs = 0L, verifyEndToEnd = false)
             assertNotNull(refreshed)
             assertFalse(
@@ -4714,7 +4787,7 @@ class CoreDomainStoreTest {
 
             // 4. Even with enableForegroundHeartbeatLoop = false (iOS mode), a summary stream INSTANCE_NOT_REGISTERED
             //    error MUST reconcile connectionStore immediately instead of being dropped.
-            streamShouldFailUnregistered = true
+            streamShouldFailUnregistered.value = true
             coordinator.connectCloudRelay(
                 relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
                 sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
@@ -4734,5 +4807,433 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun testDecoupledCloudOnlyOnlineStatusOutboxReplayAndReconnectWhenAllMacsOffline() = runTest {
+        withContext(Dispatchers.Default) {
+            val offlineMacUuid = "offline-mac-decoupled-domain-1"
+            val validKey = "AI" + "zaSyCLOUDONLYDOMAIN00000000000000000"
+            val cloudCascadeId = "5b6ff006d7c7b62eed25f8029806eef9"
+            var directCloudSendCount = 0
+            var listConversationsCount = 0
+
+            val engine = MockEngine { req ->
+                val url = req.url.toString()
+                when {
+                    url.contains("ApiService/ListInstances") -> {
+                        respond(
+                            content = """[[["$offlineMacUuid",["huangjiafandemac-mini","2.36.0",true],2,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/ListProjects") -> {
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/ListConversations") -> {
+                        listConversationsCount += 1
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    url.contains("aicode.clients6.google.com") && url.contains("/SendUserCascadeMessage") -> {
+                        directCloudSendCount += 1
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val storage = dev.antigravity.shared.domain.InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$offlineMacUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = offlineMacUuid,
+                relayApiKey = validKey,
+                hostName = "huangjiafandemac-mini",
+                startSummaryStream = false,
+            )
+
+            val conn = coordinator.connectionState.value
+            assertFalse(conn.isConnected, "No local Mac is online so isConnected must stay false")
+            assertTrue(conn.isCloudOnline, "Direct OnePlatform Cloud must report isCloudOnline = true")
+            assertTrue(conn.isCloudOnlyOnline, "isCloudOnlyOnline must be true when Cloud is online and all Macs are offline")
+            assertEquals("Cloud Online · Local hosts offline", conn.statusText)
+            assertNull(conn.errorText, "Cloud-only online state must not display a scary offline error banner")
+            assertTrue(conn.isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud))
+            assertTrue(conn.isHostScopeOnline(AgentsHostFilterScope.AllHosts))
+            assertFalse(conn.isLocalHostOnline(offlineMacUuid, "huangjiafandemac-mini"))
+
+            val cloudSummary = CascadeSummary(
+                cascadeId = cloudCascadeId,
+                title = "Cloud Task",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                status = CortexStepStatus.PENDING,
+                stepCount = 1,
+                isCloud = true,
+                originInstanceUuid = "cloud:aicode",
+                originHostName = "Antigravity",
+            )
+            val localSummary = CascadeSummary(
+                cascadeId = "local-offline-mac-chat",
+                title = "Local Task",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "file:///Users/dev/PocketAntigravity",
+                status = CortexStepStatus.PENDING,
+                stepCount = 1,
+                isCloud = false,
+                originInstanceUuid = offlineMacUuid,
+                originHostName = "huangjiafandemac-mini",
+            )
+            coordinator.conversationSyncStore.upsertSummary(cloudSummary)
+            coordinator.conversationSyncStore.upsertSummary(localSummary)
+
+            assertTrue(
+                coordinator.canReplayQueuedMessageNow(cascadeId = cloudCascadeId, summary = cloudSummary),
+                "Cloud outbox turns must be replayable even while all local Macs are offline",
+            )
+            assertFalse(
+                coordinator.canReplayQueuedMessageNow(cascadeId = localSummary.cascadeId, summary = localSummary),
+                "Offline local Mac outbox turns must stay paused while the Mac is offline",
+            )
+
+            // Queue a local Mac turn AHEAD of a Cloud turn: replayPendingOutbox must skip the offline Mac entry
+            // without starving the Cloud entry!
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-local-1",
+                    cascadeId = localSummary.cascadeId,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "Local turn waiting for Mac",
+                    workspaceUri = localSummary.workspaceUri,
+                    isCloud = false,
+                    instanceUuidOverride = offlineMacUuid,
+                )
+            )
+            storage.enqueueOutbox(
+                DurableOutboxEntry(
+                    id = "outbox-cloud-2",
+                    cascadeId = cloudCascadeId,
+                    kind = OutboxPayloadKind.USER_MESSAGE,
+                    messageText = "Cloud turn ready now",
+                    workspaceUri = cloudSummary.workspaceUri,
+                    isCloud = true,
+                )
+            )
+
+            val replayResult = coordinator.replayPendingOutbox()
+            assertEquals(1, replayResult.replayedCount, "Cloud outbox turn must replay while offline local Mac turn stays queued")
+            assertEquals(1, directCloudSendCount)
+            assertEquals(listOf("outbox-local-1"), storage.loadPendingOutbox().map { it.id })
+
+            // reconnectNow() in AllHosts must keep Cloud online, refresh Cloud summaries, and return true
+            val beforeListConvs = listConversationsCount
+            val reconnected = coordinator.reconnectNow()
+            assertTrue(reconnected, "reconnectNow() must succeed in AllHosts when Cloud is online")
+            assertTrue(listConversationsCount > beforeListConvs, "reconnectNow() must refresh Cloud conversations")
+            assertTrue(coordinator.connectionState.value.isCloudOnlyOnline)
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testCloudRelayBackgroundPreloadWarmsLocalRecentHistoryAndSurvivesOffline() = runTest {
+        withContext(Dispatchers.Default) {
+            val darkRayUuid = "dark-ray-preload-1"
+            val localCid = "local-recent-chat-1"
+            val cloudCid = "v1/default/jetski_remote_agents_3p_devbox/cloud-chat-no-preload"
+            var localFetchCount = 0
+            var cloudFetchCount = 0
+            var darkRayStatusCode = 1 // 1 = CONNECTED, 2 = DISCONNECTED
+
+            val engine = MockEngine { request ->
+                val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
+                when {
+                    url.contains("aicode.clients6.google.com") -> {
+                        if (url.contains("GetConversation")) {
+                            cloudFetchCount += 1
+                        }
+                        respond(
+                            content = ByteArray(0),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/ListInstances") -> respond(
+                        content = """[[["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    url.contains("ApiService/ProxyCommand") -> {
+                        val payload = when {
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/slardar_app_ai","gitRootUri":"file:///Users/dev/slardar_app_ai"}]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{"$localCid":{"summary":"Resolving Git Merge Conflicts","stepCount":2,"lastModifiedTime":"2026-12-01T10:00:00Z","status":"CASCADE_RUN_STATUS_IDLE","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/slardar_app_ai","branchName":"feat/support_slardar_pc"}]}}}"""
+                            body.contains("GetCascadeTrajectorySteps") -> {
+                                localFetchCount += 1
+                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Fix the git merge conflicts"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Resolved both merge conflicts cleanly."}}]}"""
+                            }
+                            else -> "{}"
+                        }
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val storage = InMemoryProjectionStorage()
+            val coordinator = AntigravityCoreCoordinator(
+                projectionStorage = storage,
+                autoPreloadConversations = true,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$darkRayUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = darkRayUuid,
+                relayApiKey = "AI" + "zaSyPRELOADRELAY00000000000000000000",
+                hostName = "fvtj1w3x2h-dark-ray",
+                startSummaryStream = false,
+            )
+
+            // Seed a Cloud conversation alongside the local Mac conversation and trigger preload on Wi-Fi/normal power.
+            coordinator.conversationSyncStore.updateSummaries { current ->
+                current + CascadeSummary(
+                    cascadeId = cloudCid,
+                    title = "Cloud Session",
+                    projectSlug = "cloud-repo",
+                    workspaceUri = "cloud://cloud-repo",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 4,
+                    isCloud = true,
+                    originHostName = "Antigravity",
+                    hasResolvedTitle = true,
+                )
+            }
+            coordinator.scheduleConversationPreload()
+
+            // Wait for background preloader to warm the recent local Mac conversation onto disk.
+            for (i in 0 until 80) {
+                if (storage.loadSteps(localCid).size >= 2) break
+                delay(25L)
+            }
+            assertEquals(2, storage.loadSteps(localCid).size, "Cloud Relay Wi-Fi preload must cache recent local Mac steps to disk")
+            assertEquals(0, cloudFetchCount, "Cloud Relay background preload must never speculatively fetch Cloud conversations")
+            assertTrue(localFetchCount >= 1)
+
+            // Now the Mac goes offline -> opening the previously unopened conversation reads disk cache with zero errors!
+            darkRayStatusCode = 2
+            coordinator.refreshAvailableRelayHosts(verifyEndToEnd = false)
+            assertFalse(coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"))
+
+            val fetchCountBeforeOfflineOpen = localFetchCount
+            val loadedOffline = coordinator.syncSteps(
+                cascadeId = localCid,
+                knownStepCount = 2,
+                isCloud = false,
+                instanceUuidOverride = darkRayUuid,
+            )
+            assertEquals(2, loadedOffline.size, "Preloaded local history must open offline cleanly")
+            assertEquals(fetchCountBeforeOfflineOpen, localFetchCount, "Offline open of cached history must issue 0 dead ProxyCommand calls")
+            assertNull(coordinator.chatState.value.stepLoadErrorText)
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testOfflinePeerSyncStepsProbesListInstancesAndHealsWhenHostReconnects() = runTest {
+        withContext(Dispatchers.Default) {
+            val onlineMacUuid = "mac-online-peer-1"
+            val darkRayUuid = "dark-ray-peer-offline-1"
+            val darkRayCid = "dark-ray-uncached-chat-1"
+            var darkRayStatusCode = 2 // starts DISCONNECTED
+            var listInstancesCalls = 0
+            var darkRayProxyStepCalls = 0
+            var onlineMacProxyStepCalls = 0
+
+            val engine = MockEngine { request ->
+                val url = request.url.toString()
+                val body = request.body.toByteArray().decodeToString()
+                when {
+                    url.contains("aicode.clients6.google.com") -> respond(
+                        content = ByteArray(0),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    url.contains("ApiService/ListInstances") -> {
+                        listInstancesCalls += 1
+                        respond(
+                            content = """[[["$onlineMacUuid",["mac-online","2.36.0",true],1,[1740000000,0]],["$darkRayUuid",["fvtj1w3x2h-dark-ray","2.36.0",true],$darkRayStatusCode,[1740000000,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    url.contains("ApiService/ProxyCommand") -> {
+                        val payload = when {
+                            body.contains("GetWorkspaceInfos") -> """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/repo","gitRootUri":"file:///Users/dev/repo"}]}"""
+                            body.contains("GetAllCascadeTrajectories") -> """{"trajectorySummaries":{}}"""
+                            body.contains("GetCascadeTrajectorySteps") -> {
+                                if (body.contains(darkRayUuid)) darkRayProxyStepCalls += 1
+                                if (body.contains(onlineMacUuid)) onlineMacProxyStepCalls += 1
+                                """{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"items":[{"text":"Recovered after reconnect"}]}},{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Loaded live steps after ListInstances heal."}}]}"""
+                            }
+                            else -> "{}"
+                        }
+                        val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$onlineMacUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = onlineMacUuid,
+                relayApiKey = "AI" + "zaSyPEERHEAL000000000000000000000000",
+                hostName = "mac-online",
+                startSummaryStream = false,
+            )
+
+            // Seed a cached summary for offline peer dark-ray (uncached steps)
+            coordinator.conversationSyncStore.updateSummaries {
+                listOf(
+                    CascadeSummary(
+                        cascadeId = darkRayCid,
+                        title = "Resolving Git Merge Conflicts",
+                        projectSlug = "slardar_app_ai",
+                        workspaceUri = "file:///Users/dev/slardar_app_ai",
+                        status = CortexStepStatus.DONE,
+                        stepCount = 2,
+                        isCloud = false,
+                        originInstanceUuid = darkRayUuid,
+                        originHostName = "fvtj1w3x2h-dark-ray",
+                        hasResolvedTitle = true,
+                    )
+                )
+            }
+            assertFalse(
+                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                "dark-ray must initially be reported offline; instances=${coordinator.connectionState.value.availableRelayInstances}",
+            )
+
+            // 1. While dark-ray is still offline, syncSteps short-circuits without sending dead ProxyCommand to dark-ray
+            var offlineErr: Throwable? = null
+            try {
+                coordinator.syncSteps(
+                    cascadeId = darkRayCid,
+                    knownStepCount = 2,
+                    isCloud = false,
+                    instanceUuidOverride = darkRayUuid,
+                )
+            } catch (e: Throwable) {
+                offlineErr = e
+            }
+            assertNotNull(offlineErr, "Uncached offline peer must surface 503 offline status without cross-host failover")
+            assertEquals(0, darkRayProxyStepCalls, "Confirmed-offline peer must not receive dead ProxyCommand step calls")
+            assertTrue(
+                coordinator.chatState.value.stepLoadErrorText.orEmpty().contains("fvtj1w3x2h-dark-ray"),
+                "Offline guidance should name the offline host; actual=${coordinator.chatState.value.stepLoadErrorText}",
+            )
+
+            // 2. dark-ray comes back online -> forceSyncSteps runs live ListInstances probe, heals status, and loads steps!
+            darkRayStatusCode = 1
+            val listCountBeforeHeal = listInstancesCalls
+            val healedSteps = coordinator.forceSyncSteps(
+                cascadeId = darkRayCid,
+                knownStepCount = 2,
+                isCloud = false,
+                instanceUuidOverride = darkRayUuid,
+            )
+            assertTrue(
+                listInstancesCalls > listCountBeforeHeal,
+                "forceSyncSteps on offline peer must probe live ListInstances (before=$listCountBeforeHeal after=$listInstancesCalls)",
+            )
+            assertTrue(
+                coordinator.isLocalHostOnline(darkRayUuid, "fvtj1w3x2h-dark-ray"),
+                "dark-ray must flip online after live ListInstances heal; instances=${coordinator.connectionState.value.availableRelayInstances}",
+            )
+            assertEquals(2, healedSteps.size, "Once ListInstances reports peer online, steps must load seamlessly")
+            assertTrue(
+                darkRayProxyStepCalls >= 1,
+                "Expected ProxyCommand step fetch against reconnected dark-ray (protobuf + JSON fallback), got $darkRayProxyStepCalls",
+            )
+            assertEquals(0, onlineMacProxyStepCalls, "Peer Mac steps must never fail over to unrelated online Mac")
+            assertNull(
+                coordinator.chatState.value.stepLoadErrorText,
+                "stepLoadErrorText must clear after healed steps load",
+            )
+            coordinator.close()
+        }
+    }
 }
+
 

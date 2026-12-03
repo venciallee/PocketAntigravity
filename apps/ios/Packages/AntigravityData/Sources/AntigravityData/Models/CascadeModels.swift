@@ -755,10 +755,22 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Self-heals legacy disk-cached steps that were mis-decoded before field 133 / binary string
-    /// validation hardened `ProtobufStepCodec` (where an upstream nested protobuf submessage such as
-    /// `execute_url` / `github.com` was dumped as raw UTF-8 wire bytes into `mcpToolCall.toolName`).
+    /// validation hardened `ProtobufStepCodec` — covering both:
+    /// 1. Empty synthetic placeholder cards (`mcp · call` / `mcp · tool` with `{}` args and no
+    ///    result/plugin, generated when pre-hardening field 133 or empty JSON `mcp` objects fell back to defaults).
+    /// 2. Raw UTF-8 wire bytes dumped into `mcpToolCall.toolName` / `serverName` (e.g. `execute_url` / `github.com`).
     public func sanitizingLegacyCorruptedMcpStep() -> CascadeStep {
         guard let mcp = mcpToolCall else { return self }
+        if !isWaitingForUser,
+           requestedInteraction == nil,
+           Self.isSyntheticPlaceholderMcp(mcp) {
+            var healed = self
+            healed.mcpToolCall = nil
+            if healed.type == .mcpToolCall {
+                healed.type = .unspecified
+            }
+            return healed
+        }
         let corrupted = Self.hasBinaryWireControlChars(mcp.toolName) || Self.hasBinaryWireControlChars(mcp.serverName)
         guard corrupted else { return self }
         let tokens = Self.extractCleanTokensFromCorruptedWireText(toolName: mcp.toolName, serverName: mcp.serverName)
@@ -787,6 +799,18 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
             healed.fallbackSummary = fallbackJoined
         }
         return healed
+    }
+
+    private static func isSyntheticPlaceholderMcp(_ mcp: McpToolCallPayload) -> Bool {
+        let server = mcp.serverName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tool = mcp.toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let args = mcp.argumentsPreview.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result = (mcp.resultPreview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let plugin = (mcp.pluginName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let placeholderServer = server.isEmpty || server == "mcp"
+        let placeholderTool = tool.isEmpty || tool == "call" || tool == "tool"
+        let emptyPayload = (args.isEmpty || args == "{}") && result.isEmpty && plugin.isEmpty
+        return placeholderServer && placeholderTool && emptyPayload
     }
 
     private static func hasBinaryWireControlChars(_ text: String) -> Bool {
@@ -965,11 +989,20 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Returns `true` only when `errorStepIndex` is the latest renderable non-housekeeping step
-    /// in `steps` and represents an error step.
-    public static func canRetryErrorStep(in steps: [CascadeStep], errorStepIndex: Int) -> Bool {
+    /// in `steps` and represents an error step — i.e., this error actually terminated the active
+    /// turn. Earlier, superseded, or auto-retried errors (such as `API error (attempt 1)` followed
+    /// by a subsequent retry step or newer turn) return `false` so the UI can collapse them into
+    /// a subtle single-line gray disclosure row instead of a prominent red error card.
+    public static func isTerminalErrorStep(in steps: [CascadeStep], errorStepIndex: Int) -> Bool {
         guard let lastRenderable = steps.last(where: { $0.hasRenderableChatContent }) else { return false }
         return lastRenderable.stepIndex == errorStepIndex
             && (lastRenderable.isErrorMessageStep || lastRenderable.status == .error)
+    }
+
+    /// Returns `true` only when `errorStepIndex` is the latest renderable non-housekeeping step
+    /// in `steps` and represents an error step.
+    public static func canRetryErrorStep(in steps: [CascadeStep], errorStepIndex: Int) -> Bool {
+        isTerminalErrorStep(in: steps, errorStepIndex: errorStepIndex)
     }
 
     /// Resolves the retry prompt for a terminated error turn: re-sends the last user prompt when the

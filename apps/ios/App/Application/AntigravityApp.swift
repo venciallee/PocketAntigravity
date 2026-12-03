@@ -245,7 +245,7 @@ public struct AntigravityApp: App {
             return
         }
         if let scheme = url.scheme?.lowercased(),
-           (scheme == "agpocket" || scheme == "antigravity"),
+           (scheme == "pocketagy" || scheme == "antigravity"),
            let host = url.host?.lowercased() {
             let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             switch host {
@@ -428,6 +428,14 @@ private struct WatchHostConnectivitySyncModifier: ViewModifier {
                 WatchConnectivityBridge.shared.sync(with: store)
             }
             .onChange(of: store.isLiveBackendConnected) { _, _ in
+                guard !isVerifyMode else { return }
+                WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.isCloudOnline) { _, _ in
+                guard !isVerifyMode else { return }
+                WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.isCloudReauthRequired) { _, _ in
                 guard !isVerifyMode else { return }
                 WatchConnectivityBridge.shared.sync(with: store)
             }

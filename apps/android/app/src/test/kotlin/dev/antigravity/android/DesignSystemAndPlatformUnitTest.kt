@@ -304,6 +304,41 @@ class DesignSystemAndPlatformUnitTest {
 
         storage.clearAll()
         assertTrue(storage.loadSteps(cid).isEmpty())
+
+        // Bounded disk LRU eviction caps persisted steps_*.json files while retaining newest entries
+        val boundedStorage = AndroidProjectionStorage(
+            context = context,
+            maxPersistedStepFiles = 4,
+            maxPersistedStepsBytes = 1024L * 1024L,
+        )
+        boundedStorage.clearAll()
+        for (idx in 1..6) {
+            val lruCid = "cas-disk-lru-$idx"
+            boundedStorage.saveSteps(
+                lruCid,
+                listOf(
+                    dev.antigravity.shared.model.CascadeStep(
+                        cascadeId = lruCid,
+                        stepIndex = 0,
+                        type = dev.antigravity.shared.model.CortexStepType.USER_INPUT,
+                        status = CortexStepStatus.DONE,
+                        userInput = "Disk LRU entry $idx",
+                    ),
+                ),
+            )
+            Thread.sleep(15L)
+        }
+        val projectionsDir = java.io.File(context.applicationContext.filesDir, "projections")
+        val remainingStepFiles = projectionsDir.listFiles { f ->
+            f.isFile && f.name.startsWith("steps_") && f.name.endsWith(".json")
+        }.orEmpty()
+        assertTrue(
+            "Expected at most 4 persisted step files after LRU eviction, got ${remainingStepFiles.size}",
+            remainingStepFiles.size <= 4,
+        )
+        val freshReader = AndroidProjectionStorage(context = context, maxPersistedStepFiles = 4)
+        assertEquals(1, freshReader.loadSteps("cas-disk-lru-6").size)
+        boundedStorage.clearAll()
     }
 
     @Test

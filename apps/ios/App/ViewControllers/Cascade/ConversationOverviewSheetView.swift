@@ -348,9 +348,27 @@ public struct ConversationOverviewSheetView: View {
                     .foregroundStyle(AntigravityTheme.inkSecondary)
             } else {
                 ForEach(store.conversationOverview.modifiedFiles, id: \.self) { file in
-                    Text(file)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkLabel)
+                    Button {
+                        store.presentedSheet = .fileDiffPreview(filePath: file, stepIndex: nil)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
+                            Text(file)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkLabel)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }

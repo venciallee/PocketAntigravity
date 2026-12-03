@@ -7,9 +7,15 @@ import dev.antigravity.shared.model.AppLocalizationFormatter
 import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.AutomationSectionKind
 import dev.antigravity.shared.model.CascadeExecutionMode
+import dev.antigravity.shared.model.CascadeStep
+import dev.antigravity.shared.model.CodeActionPayload
 import dev.antigravity.shared.model.ConversationSortField
+import dev.antigravity.shared.model.CortexStepStatus
+import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DiffCompareMode
+import dev.antigravity.shared.model.DiffLine
 import dev.antigravity.shared.model.EsddVerifySceneCase
+import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.PrimaryTab
 import dev.antigravity.shared.model.ProjectRuntimeTarget
@@ -773,6 +779,126 @@ class ExtendedDomainStoresTest {
                 coordinator.stopLiveChatStream()
             }
         }
+    }
+
+    @Test
+    fun codeActionDiffDecodingTrajectorySynthesisAndReviewStoreHydration() {
+        val unifiedStepJson = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "stepIndex": 1,
+              "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+              "status": "CORTEX_STEP_STATUS_DONE",
+              "codeAction": {
+                "targetFileUri": "file:///Users/dev/workspace/PocketAntigravity/apps/android/Foo.kt",
+                "description": "Inject clock dependency",
+                "actionResult": {
+                  "edit": {
+                    "diff": {
+                      "unifiedDiff": {
+                        "lines": [
+                          {"text": "@@ -42,3 +42,4 @@ fun run()", "type": "UNIFIED_DIFF_LINE_TYPE_HUNK_HEADER"},
+                          {"text": "    val old = now()", "type": "UNIFIED_DIFF_LINE_TYPE_DELETE"},
+                          {"text": "    val now = clock.now()", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                          {"text": "    log(now)", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                          {"text": "    return now", "type": "UNIFIED_DIFF_LINE_TYPE_UNCHANGED"}
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+        val step1 = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeJsonStep(
+            element = unifiedStepJson,
+            cascadeId = "cas-live-kmp",
+            fallbackIndex = 1,
+        )
+        assertNotNull(step1)
+        val ca1 = assertNotNull(step1.codeAction)
+        assertEquals(2, ca1.additions)
+        assertEquals(1, ca1.deletions)
+        assertEquals(5, ca1.diffPreviewLines.size)
+
+        val parsed = FilePatchDiff.parseUnifiedDiffLines(ca1.diffPreviewLines)
+        assertEquals(DiffLine.Kind.HUNK_HEADER, parsed[0].kind)
+        assertEquals(42, parsed[1].oldLineNumber)
+        assertEquals(42, parsed[2].newLineNumber)
+        assertEquals(43, parsed[3].newLineNumber)
+        assertEquals(44, parsed[4].newLineNumber)
+
+        val chunkStepJson = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "stepIndex": 3,
+              "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+              "status": "CORTEX_STEP_STATUS_DONE",
+              "replaceFileContent": {
+                "targetFileUri": "file:///Users/dev/workspace/PocketAntigravity/apps/android/Bar.kt",
+                "description": "Increase retries",
+                "replacementChunks": [
+                  {
+                    "startLine": 10,
+                    "targetContent": "val retries = 1",
+                    "replacementContent": "val retries = 3\nval delayMs = 200"
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+        val step2 = dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeJsonStep(
+            element = chunkStepJson,
+            cascadeId = "cas-live-kmp",
+            fallbackIndex = 3,
+        )
+        assertNotNull(step2)
+
+        val turn1User = CascadeStep(
+            cascadeId = "cas-live-kmp",
+            stepIndex = 0,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Fix Foo",
+        )
+        val turn2User = CascadeStep(
+            cascadeId = "cas-live-kmp",
+            stepIndex = 2,
+            type = CortexStepType.USER_INPUT,
+            status = CortexStepStatus.DONE,
+            userInput = "Fix Bar",
+        )
+        val artifactStep = CascadeStep(
+            cascadeId = "cas-live-kmp",
+            stepIndex = 4,
+            type = CortexStepType.CODE_ACTION,
+            status = CortexStepStatus.DONE,
+            codeAction = CodeActionPayload(
+                targetFileUri = "file:///Users/dev/.gemini/antigravity/brain/cas-live-kmp/plan.md",
+                description = "Write plan",
+                additions = 8,
+                deletions = 0,
+                isArtifactFile = true,
+            ),
+        )
+
+        val reviewStore = ReviewAndVcsStore()
+        reviewStore.hydrateFromStepsIfEmpty(listOf(turn1User, step1, turn2User, step2, artifactStep))
+        assertEquals(2, reviewStore.state.value.diffs.size)
+        assertEquals("apps/android/Foo.kt", reviewStore.state.value.diffs[0].filePath)
+        assertEquals(1, reviewStore.state.value.diffs[0].turnNumber)
+        assertEquals("apps/android/Bar.kt", reviewStore.state.value.diffs[1].filePath)
+        assertEquals(2, reviewStore.state.value.diffs[1].turnNumber)
+
+        reviewStore.selectDiffFileByPath("Bar.kt")
+        assertEquals(1, reviewStore.state.value.selectedDiffFileIndex)
+
+        reviewStore.resetForConversation()
+        assertTrue(reviewStore.state.value.diffs.isEmpty())
+        assertEquals(0, reviewStore.state.value.selectedDiffTurn)
     }
 
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =

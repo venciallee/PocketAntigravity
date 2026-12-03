@@ -8,6 +8,18 @@ import AntigravityData
 public struct CascadeChatViewController: View {
     @Bindable public var store: AntigravitySessionStore
     public var onBack: (() -> Void)?
+    private struct ChatScrollLayoutSnapshot: Equatable, Sendable {
+        let contentHeight: Int
+        let containerHeight: Int
+        let isOccluded: Bool
+
+        static let empty = ChatScrollLayoutSnapshot(
+            contentHeight: 0,
+            containerHeight: 0,
+            isOccluded: false
+        )
+    }
+
     @State private var isTurnStopped: Bool = false
     @State private var visibleTailLimit: Int = 60
     @State private var isLoadingOlderMessages: Bool = false
@@ -17,6 +29,9 @@ public struct CascadeChatViewController: View {
     @State private var autoScrollSettleTask: Task<Void, Never>?
     @State private var isContentOccludedBelowComposer: Bool = false
     @State private var isUserScrolling: Bool = false
+    @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
+    @State private var initialSettleSnapCount: Int = 0
+    @State private var isSettlingAutoScroll: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -85,7 +100,7 @@ public struct CascadeChatViewController: View {
             guard store.hasPairedBackend else { return true }
             guard store.isDeviceNetworkReachable else { return false }
             if store.activeHost.channel == .cloudRelay {
-                return true
+                return store.isCloudOnline && !store.isCloudReauthRequired
             }
             return store.isLiveBackendConnected && store.activeHost.isOnline
         }
@@ -101,15 +116,29 @@ public struct CascadeChatViewController: View {
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
-    private var effectiveHeaderHostLabel: String {
+    private var activeHostDisplayName: String {
         if isActiveSessionCloud {
-            return (store.hasPairedBackend || store.isLiveBackendConnected) ? "Antigravity" : lang.t("Cloud", "云端")
+            let base = (store.hasPairedBackend || store.isLiveBackendConnected) ? "Antigravity" : lang.t("Cloud", "云端")
+            if store.hasPairedBackend && !isActiveSessionHostOnline {
+                if store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting {
+                    return lang.t("Connecting · \(base)", "连接中 · \(base)")
+                }
+                return lang.t("Offline · \(base)", "离线 · \(base)")
+            }
+            return base
         }
         let originUuid = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid
-        let hostTitle = store.resolvedHostName(
+        return store.resolvedHostName(
             forInstanceUuid: originUuid,
             fallback: store.activeSummary?.originHostName ?? activeProjectWorkspace?.hostName
         )
+    }
+
+    private var effectiveHeaderHostLabel: String {
+        let hostTitle = activeHostDisplayName
+        if isActiveSessionCloud {
+            return hostTitle
+        }
         if store.hasPairedBackend && !isActiveSessionHostOnline {
             if !store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting) {
                 return lang.t("Connecting · \(hostTitle)", "连接中 · \(hostTitle)")
@@ -193,32 +222,42 @@ public struct CascadeChatViewController: View {
     }
 
     @MainActor
+    private func snapToBottomEdge(
+        scrollProxy: ScrollViewProxy,
+        alwaysTargetBottomAnchor: Bool = false
+    ) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if !alwaysTargetBottomAnchor, let waiting = store.pendingWaitingStep {
+                scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
+            } else {
+                scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+            }
+        }
+    }
+
+    @MainActor
     private func settleInitialScrollToBottom(
         scrollProxy: ScrollViewProxy,
         cascadeId: String
     ) async {
         hasSettledInitialScroll = false
-        isContentOccludedBelowComposer = false
+        initialSettleSnapCount = 0
 
-        func snapToBottomEdge() {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                if let waiting = store.pendingWaitingStep {
-                    scrollProxy.scrollTo(scrollTargetId(forStepIndex: waiting.stepIndex), anchor: .bottom)
-                } else {
-                    scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                }
-            }
-        }
-
-        snapToBottomEdge()
+        // IMPORTANT: Do NOT clobber `isContentOccludedBelowComposer = false` here while the
+        // ScrollView is mounted — `onScrollGeometryChange(for: Bool.self)` only fires on value
+        // transitions, so overwriting an already-`true` binding desynchronizes occlusion tracking.
+        snapToBottomEdge(scrollProxy: scrollProxy)
 
         if shouldAnimateLive {
-            // Variable-height LazyVStack Markdown rows can expand contentSize.height across the
-            // first 1-3 layout passes after initial presentation. Re-snap without animation while
-            // still occluded below the composer, immediately yielding if the user begins scrolling.
-            let settleDelaysMs = [45, 110, 200]
+            // Variable-height LazyVStack Markdown / TextKit rows can expand contentSize.height
+            // across multiple layout passes (and across the ~350ms NavigationStack push transition
+            // or initial step hydration). Re-snap without animation whenever still occluded,
+            // exiting early once 2 consecutive measured checks confirm flush bottom alignment,
+            // and yielding immediately if the user starts scrolling.
+            let settleDelaysMs = [40, 80, 120, 160, 220, 280, 360]
+            var consecutiveSettledChecks = 0
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
@@ -227,11 +266,28 @@ public struct CascadeChatViewController: View {
                       store.isAutoScrollPinnedToBottom else {
                     break
                 }
-                if isContentOccludedBelowComposer {
-                    snapToBottomEdge()
-                } else if idx >= 1 {
-                    break
+                let currentlyOccluded = isContentOccludedBelowComposer
+                    || latestScrollLayoutSnapshot.isOccluded
+                if currentlyOccluded && store.pendingWaitingStep == nil {
+                    consecutiveSettledChecks = 0
+                    snapToBottomEdge(scrollProxy: scrollProxy)
+                } else if latestScrollLayoutSnapshot.containerHeight > 0 {
+                    consecutiveSettledChecks += 1
+                    if consecutiveSettledChecks >= 2 && idx >= 2 && !store.isLoadingSteps {
+                        break
+                    }
                 }
+            }
+        } else {
+            // Deterministic non-animated verification / test path: yield two turns so LazyVStack
+            // tail cells measure and snap once more if occluded.
+            await Task.yield()
+            if !Task.isCancelled,
+               store.activeCascadeId == cascadeId,
+               !isUserScrolling,
+               store.isAutoScrollPinnedToBottom,
+               isContentOccludedBelowComposer || latestScrollLayoutSnapshot.isOccluded {
+                snapToBottomEdge(scrollProxy: scrollProxy)
             }
         }
 
@@ -296,11 +352,15 @@ public struct CascadeChatViewController: View {
         }
 
         let targetCascadeId = store.activeCascadeId
+        isSettlingAutoScroll = true
         scrollAnchor(animate: animated, duration: 0.20)
 
         autoScrollSettleTask?.cancel()
         autoScrollSettleTask = Task { @MainActor in
-            let settleDelaysMs = shouldAnimateLive ? [240, 180] : [20, 80]
+            defer {
+                isSettlingAutoScroll = false
+            }
+            let settleDelaysMs = shouldAnimateLive ? [140, 220, 260] : [20, 80]
             for (idx, delayMs) in settleDelaysMs.enumerated() {
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled,
@@ -311,7 +371,13 @@ public struct CascadeChatViewController: View {
                 } else {
                     guard store.isAutoScrollPinnedToBottom else { return }
                 }
-                scrollAnchor(animate: animated && idx == 0, duration: 0.16)
+                let currentlyOccluded = isContentOccludedBelowComposer
+                    || latestScrollLayoutSnapshot.isOccluded
+                if currentlyOccluded || idx == 0 {
+                    scrollAnchor(animate: animated && idx == 0, duration: 0.16)
+                } else {
+                    return
+                }
             }
         }
     }
@@ -388,7 +454,9 @@ public struct CascadeChatViewController: View {
                                                         CascadeStepCellView(
                                                             store: store,
                                                             step: step,
-                                                            isTargetHostOnline: store.isLiveBackendConnected && store.isDeviceNetworkReachable && isActiveSessionHostOnline
+                                                            isTargetHostOnline: store.isDeviceNetworkReachable
+                                                                && isActiveSessionHostOnline
+                                                                && (isActiveSessionCloud || store.isLiveBackendConnected)
                                                         )
                                                             .contextMenu {
                                                                 if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
@@ -450,20 +518,46 @@ public struct CascadeChatViewController: View {
                         ) { isPinned in
                             store.isAutoScrollPinnedToBottom = isPinned
                         }
-                        .onScrollGeometryChange(for: Int.self) { geometry in
-                            Int(geometry.containerSize.height.rounded())
-                        } action: { oldHeight, newHeight in
+                        .onScrollGeometryChange(for: ChatScrollLayoutSnapshot.self) { geometry in
+                            ChatScrollLayoutSnapshot(
+                                contentHeight: Int(geometry.contentSize.height.rounded()),
+                                containerHeight: Int(geometry.containerSize.height.rounded()),
+                                isOccluded: AntigravityScrollOcclusionMetrics.isContentOccludedBelow(geometry)
+                            )
+                        } action: { oldSnapshot, newSnapshot in
+                            latestScrollLayoutSnapshot = newSnapshot
                             guard !isStaticESDDFixtureView,
-                                  oldHeight > 0,
-                                  newHeight > 0,
-                                  newHeight < oldHeight,
-                                  hasSettledInitialScroll,
+                                  newSnapshot.containerHeight > 0,
+                                  newSnapshot.contentHeight > 0,
                                   !isUserScrolling,
+                                  !isLoadingOlderMessages,
                                   store.isAutoScrollPinnedToBottom else { return }
-                            var transaction = Transaction()
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) {
-                                scrollProxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+
+                            let viewportShrank = oldSnapshot.containerHeight > 0
+                                && newSnapshot.containerHeight < oldSnapshot.containerHeight
+                            let contentExpanded = newSnapshot.contentHeight > oldSnapshot.contentHeight
+                            let waitingStepActive = store.pendingWaitingStep != nil
+
+                            if !hasSettledInitialScroll {
+                                let shouldSnapInitial = waitingStepActive
+                                    ? (oldSnapshot.containerHeight == 0 || contentExpanded || viewportShrank)
+                                    : (newSnapshot.isOccluded || viewportShrank)
+                                if shouldSnapInitial && initialSettleSnapCount < 24 {
+                                    initialSettleSnapCount += 1
+                                    snapToBottomEdge(scrollProxy: scrollProxy)
+                                }
+                                return
+                            }
+
+                            if viewportShrank {
+                                snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
+                                return
+                            }
+
+                            if isSettlingAutoScroll
+                                && newSnapshot.isOccluded
+                                && (contentExpanded || !oldSnapshot.isOccluded) {
+                                snapToBottomEdge(scrollProxy: scrollProxy, alwaysTargetBottomAnchor: true)
                             }
                         }
                         .onAppear {
@@ -502,10 +596,16 @@ public struct CascadeChatViewController: View {
                         }
                         .onChange(of: streamingFollowSignature) { _, _ in
                             guard !isStaticESDDFixtureView,
-                                  hasSettledInitialScroll,
                                   !isUserScrolling,
                                   store.isAutoScrollPinnedToBottom,
                                   !isLoadingOlderMessages else { return }
+                            if !hasSettledInitialScroll {
+                                // Steps arrived/updated while initial entry scroll is still settling
+                                // (e.g. fresh server sync replacing cached steps). Snap immediately
+                                // without animation instead of dropping the update.
+                                snapToBottomEdge(scrollProxy: scrollProxy)
+                                return
+                            }
                             scrollToBottom(
                                 scrollProxy: scrollProxy,
                                 animated: shouldAnimateLive,
@@ -516,11 +616,13 @@ public struct CascadeChatViewController: View {
                             if userDriving {
                                 autoScrollSettleTask?.cancel()
                                 autoScrollSettleTask = nil
+                                isSettlingAutoScroll = false
                             }
                         }
                         .onDisappear {
                             autoScrollSettleTask?.cancel()
                             autoScrollSettleTask = nil
+                            isSettlingAutoScroll = false
                         }
                         .onChange(of: store.isCascadeStreaming) { wasStreaming, nowStreaming in
                             if wasStreaming && !nowStreaming {
@@ -535,6 +637,36 @@ public struct CascadeChatViewController: View {
                         .onAppear {
                             if !store.isCascadeStreaming {
                                 store.flushNextQueuedMessageIfIdle()
+                            }
+                        }
+                        .task(id: offlineReconnectWatchKey) {
+                            guard !store.isVerificationMode,
+                                  !isActiveSessionCloud,
+                                  store.hasPairedBackend,
+                                  store.isDeviceNetworkReachable,
+                                  !isActiveSessionHostOnline,
+                                  store.activeSteps.isEmpty,
+                                  activePendingDraft == nil,
+                                  !store.isBrandNewEmptyCascade(store.activeCascadeId) else {
+                                return
+                            }
+                            let intervalNs: UInt64 = store.isLowPowerModeEnabled
+                                ? 25_000_000_000
+                                : 10_000_000_000
+                            while !Task.isCancelled
+                                && store.isDeviceNetworkReachable
+                                && !isActiveSessionHostOnline
+                                && store.activeSteps.isEmpty {
+                                if store.activeHost.channel == .cloudRelay {
+                                    await store.refreshAvailableRelayHostsIfStale(
+                                        minIntervalSeconds: 8.0,
+                                        verifyEndToEnd: false
+                                    )
+                                }
+                                if Task.isCancelled || isActiveSessionHostOnline || !store.activeSteps.isEmpty {
+                                    break
+                                }
+                                try? await Task.sleep(nanoseconds: intervalNs)
                             }
                         }
                     }
@@ -565,6 +697,7 @@ public struct CascadeChatViewController: View {
                     olderMessagesLoadTask = nil
                     autoScrollSettleTask?.cancel()
                     autoScrollSettleTask = nil
+                    isSettlingAutoScroll = false
                     isLoadingOlderMessages = false
                     store.isAutoScrollPinnedToBottom = true
                 }
@@ -680,13 +813,18 @@ public struct CascadeChatViewController: View {
             olderMessagesLoadTask = nil
             autoScrollSettleTask?.cancel()
             autoScrollSettleTask = nil
+            isSettlingAutoScroll = false
             isLoadingOlderMessages = false
             visibleTailLimit = 60
             isUserScrolling = false
             store.isAutoScrollPinnedToBottom = true
             if anchoredCascadeId != store.activeCascadeId {
                 hasSettledInitialScroll = false
-                isContentOccludedBelowComposer = false
+                initialSettleSnapCount = 0
+                if store.displayItems.isEmpty {
+                    isContentOccludedBelowComposer = false
+                    latestScrollLayoutSnapshot = .empty
+                }
             }
             if (store.hasPairedBackend || store.isLiveBackendConnected)
                 && !store.activeCascadeId.isEmpty
@@ -711,12 +849,15 @@ public struct CascadeChatViewController: View {
             olderMessagesLoadTask = nil
             autoScrollSettleTask?.cancel()
             autoScrollSettleTask = nil
+            isSettlingAutoScroll = false
             isLoadingOlderMessages = false
             if case .cascadeChat = store.activeRoute {
                 return
             }
             anchoredCascadeId = nil
             hasSettledInitialScroll = false
+            initialSettleSnapCount = 0
+            latestScrollLayoutSnapshot = .empty
             isUserScrolling = false
             store.stopLiveChatStream()
         }
@@ -794,129 +935,142 @@ public struct CascadeChatViewController: View {
             .accessibilityIdentifier("chat-pending-draft-card")
         } else if isShowingHistoryLoadPill {
             EmptyView()
-        } else if (store.hasPairedBackend || store.isLiveBackendConnected), let err = store.stepLoadErrorText {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(AntigravityTheme.statusError)
-                        .frame(width: 8, height: 8)
-                    Text(lang.t("Could not load trajectory steps", "无法加载对话轨迹步骤"))
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                }
-                Text(err)
-                    .font(.system(size: 13))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                Button {
-                    triggerRetryOrReconnect()
-                } label: {
-                    Text(lang.t("Retry", "重试"))
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 36)
-                        .background(AntigravityTheme.surfaceElevated)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AntigravityTheme.surfaceCard)
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .padding(.top, 12)
         } else {
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let isOfflinePaired = (!isActiveSessionCloud && store.hasPairedBackend && !isActiveSessionHostOnline)
             let isBrandNewEmpty = activePendingDraft != nil || store.isBrandNewEmptyCascade(store.activeCascadeId)
-            let knownStepCount = store.activeSummary?.stepCount ?? 0
-            if isNoInternet || isOfflinePaired {
-                if !isBrandNewEmpty && store.activeSteps.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(AntigravityTheme.statusError)
-                                .frame(width: 8, height: 8)
-                            Text(
-                                isNoInternet
-                                    ? lang.t("No internet connection", "无网络连接")
-                                    : (isActiveSessionCloud
-                                        ? lang.t("Antigravity Desktop host offline", "Antigravity 桌面主机离线")
-                                        : lang.t("Host offline", "主机离线"))
-                            )
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                        }
+            let hasFailedSend = store.activeFailedSend != nil
+            if (isNoInternet || isOfflinePaired) && !isBrandNewEmpty && store.activeSteps.isEmpty && !hasFailedSend {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: isNoInternet ? "wifi.slash" : "desktopcomputer")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
                         Text(
                             isNoInternet
-                                ? lang.t(
-                                    "This conversation has not been cached on this device yet. Reconnect to load its history.",
-                                    "此对话尚未缓存到当前设备，恢复网络后即可加载历史记录。"
-                                )
-                                : lang.t(
-                                    "This conversation has not been cached on this device yet. Bring an Antigravity Desktop host online, then tap Retry.",
-                                    "此对话尚未缓存到当前设备。请确保 Antigravity 桌面端在线后点击重试。"
-                                )
+                                ? lang.t("No internet connection", "无网络连接")
+                                : lang.t("\(activeHostDisplayName) is offline", "\(activeHostDisplayName) 已离线")
                         )
-                            .font(.system(size: 13))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                    }
+                    Text(
+                        isNoInternet
+                            ? lang.t(
+                                "This conversation isn't cached on this device yet. History will load automatically when you're back online.",
+                                "此对话尚未缓存在当前设备，网络恢复后将自动加载历史记录。"
+                            )
+                            : lang.t(
+                                "This conversation isn't cached on this device yet. History will load automatically when \(activeHostDisplayName) reconnects.",
+                                "此对话尚未缓存在当前设备，\(activeHostDisplayName) 重新上线后将自动加载历史记录。"
+                            )
+                    )
+                        .font(.system(size: 13))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineSpacing(2)
+                    HStack(spacing: 12) {
                         Button {
                             triggerRetryOrReconnect()
                         } label: {
-                            Text(lang.t("Retry", "重试"))
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 36)
-                                .background(AntigravityTheme.surfaceElevated)
-                                .clipShape(Capsule())
+                            HStack(spacing: 6) {
+                                if store.isRefreshingRelayHosts {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .tint(AntigravityTheme.accentPeriwinkle)
+                                }
+                                Text(lang.t("Check Again", "重新检测"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(AntigravityTheme.surfaceElevated)
+                            .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .disabled(store.isRefreshingRelayHosts)
                         .accessibilityIdentifier("btn-chat-reload-empty")
+
+                        if !isNoInternet && store.activeHost.channel == .cloudRelay {
+                            Text(lang.t("Waiting for reconnect…", "等待重连…"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
+                        }
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AntigravityTheme.surfaceCard)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(.top, 12)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("chat-empty-history-card")
-                } else {
-                    HStack(spacing: 7) {
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.top, 12)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat-empty-history-card")
+            } else if (store.hasPairedBackend || store.isLiveBackendConnected), let err = store.stepLoadErrorText {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
                         Circle()
                             .fill(AntigravityTheme.statusError)
-                            .frame(width: 7, height: 7)
-                        Text(
-                            isNoInternet
-                                ? lang.t("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
-                                : (store.pendingOutboxCount > 0
-                                    ? lang.t("Host offline · \(store.pendingOutboxCount) queued", "主机离线 · \(store.pendingOutboxCount) 条排队中")
-                                    : lang.t("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送"))
-                        )
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .frame(width: 8, height: 8)
+                        Text(lang.t("Could not load trajectory steps", "无法加载对话轨迹步骤"))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(AntigravityTheme.surfaceCard)
-                    .overlay(
-                        Capsule()
-                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 16)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("chat-offline-status-pill")
+                    Text(err)
+                        .font(.system(size: 13))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Button {
+                        triggerRetryOrReconnect()
+                    } label: {
+                        Text(lang.t("Retry", "重试"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(AntigravityTheme.surfaceElevated)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.top, 12)
+            } else if isNoInternet || isOfflinePaired {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(AntigravityTheme.statusWaiting)
+                        .frame(width: 7, height: 7)
+                    Text(
+                        isNoInternet
+                            ? lang.t("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
+                            : (store.pendingOutboxCount > 0
+                                ? lang.t("Host offline · \(store.pendingOutboxCount) queued", "主机离线 · \(store.pendingOutboxCount) 条排队中")
+                                : lang.t("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送"))
+                    )
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(
+                    Capsule()
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 16)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat-offline-status-pill")
             } else if (store.hasPairedBackend || store.isLiveBackendConnected) && !isBrandNewEmpty {
                 let rawStepCount = store.activeSteps.count
                 VStack(alignment: .leading, spacing: 10) {
@@ -1002,9 +1156,29 @@ public struct CascadeChatViewController: View {
         }
     }
 
+    private var offlineReconnectWatchKey: String {
+        let shouldWatch = !store.isVerificationMode
+            && !isActiveSessionCloud
+            && store.hasPairedBackend
+            && store.isDeviceNetworkReachable
+            && !isActiveSessionHostOnline
+            && store.activeSteps.isEmpty
+            && activePendingDraft == nil
+            && !store.isBrandNewEmptyCascade(store.activeCascadeId)
+        return shouldWatch ? "\(store.activeCascadeId)|\(store.activeHost.channel.rawValue)" : ""
+    }
+
     private func triggerRetryOrReconnect() {
         if !store.isDeviceNetworkReachable || !isActiveSessionHostOnline {
             Task {
+                if !isActiveSessionCloud && store.activeHost.channel == .cloudRelay && store.isDeviceNetworkReachable {
+                    // Run a fast `ListInstances` check first so woken/rotated Macs heal without stale roster lockouts.
+                    await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+                    if store.isSummaryHostOnline(store.activeSummary) {
+                        store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        return
+                    }
+                }
                 if !isActiveSessionCloud,
                    let originId = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid,
                    !originId.isEmpty {
@@ -1030,7 +1204,7 @@ public struct CascadeChatViewController: View {
 
     private func draftTargetSelectorBar(draft: PendingDraftConversation) -> some View {
         let isNoProj = AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
-        let localizedNoProject = AntigravityCloudDetector.noProjectDisplayName
+        let localizedNoProject = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
         let currentLabel = isNoProj
             ? localizedNoProject
             : (activeProjectWorkspace?.name ?? AntigravityCloudDetector.stripProjectScopePrefix(draft.projectSlug))
@@ -1114,7 +1288,7 @@ public struct CascadeChatViewController: View {
         let strippedProjectLabel = AntigravityCloudDetector.stripProjectScopePrefix(rawProjectLabel)
         let isNoProjChat = (activePendingDraft != nil || isLiveOrPaired)
             && ((activeProjectWorkspace?.isNoProject == true) || AntigravityCloudDetector.isNoProjectSlug(strippedProjectLabel))
-        let projectLabel = isNoProjChat ? AntigravityCloudDetector.noProjectDisplayName : strippedProjectLabel
+        let projectLabel = isNoProjChat ? lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近") : strippedProjectLabel
         let branchLabel: String = {
             if isNoProjChat { return "" }
             return store.activeSummary?.branchName ?? activeProjectWorkspace?.activeBranch ?? "main"

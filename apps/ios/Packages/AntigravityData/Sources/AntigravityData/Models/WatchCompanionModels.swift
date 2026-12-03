@@ -651,9 +651,9 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
 // MARK: - WatchConnectivity Wire Codec & Notification Constants
 
 public enum WatchConnectivityCodec {
-    public static let snapshotKey = "agpocket_watch_snapshot_v1"
-    public static let commandKey = "agpocket_watch_command_v1"
-    public static let handoffActivityType = "com.thousandtimes.agpocket.handoff"
+    public static let snapshotKey = "pocketagy_watch_snapshot_v1"
+    public static let commandKey = "pocketagy_watch_command_v1"
+    public static let handoffActivityType = "com.thousandtimes.pocketagy.handoff"
     public static let approvalNotificationCategory = "AGPOCKET_APPROVAL_REQUEST"
     public static let allowActionIdentifier = "AGPOCKET_APPROVAL_ALLOW"
     public static let denyActionIdentifier = "AGPOCKET_APPROVAL_DENY"
@@ -1153,6 +1153,7 @@ public enum WatchCompanionProjector {
         // Include Cloud runtime entry only when Cloud projects/sessions exist or a real/verified Cloud Relay backend is configured
         let hasActiveRelayOrVerification = store.hasPairedBackend
             || store.isLiveBackendConnected
+            || store.isCloudOnline
             || store.isVerificationMode
         let cloudRunning = store.runningCount(for: .antigravityCloud)
         let hasCloudContext = cloudRunning > 0
@@ -1160,8 +1161,12 @@ public enum WatchCompanionProjector {
             || store.projects.contains(where: { $0.runtime == .cloud })
             || (store.activeHost.channel == .cloudRelay && hasActiveRelayOrVerification)
         if hasCloudContext {
-            let cloudOnline = store.isDeviceNetworkReachable
-                && (store.isLiveBackendConnected || store.isVerificationMode)
+            let cloudOnline = store.isDeviceNetworkReachable && (
+                store.isVerificationMode
+                    || (store.activeHost.channel == .cloudRelay
+                        ? (store.isCloudOnline && !store.isCloudReauthRequired)
+                        : store.isLiveBackendConnected)
+            )
             let cloudSelected: Bool = {
                 if case .antigravityCloud = selectedScope { return true }
                 return false

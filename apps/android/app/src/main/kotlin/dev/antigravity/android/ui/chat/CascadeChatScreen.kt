@@ -11,6 +11,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DeviceHub
@@ -57,6 +60,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
@@ -68,6 +72,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -170,6 +175,7 @@ fun CascadeChatScreen(
     onBack: () -> Unit,
     onOpenDiffReview: () -> Unit,
     onOpenPlanReview: () -> Unit,
+    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenAddContext: () -> Unit,
     onOpenModelAndMode: () -> Unit,
     onOpenPermissionsPreset: () -> Unit = {},
@@ -226,7 +232,14 @@ fun CascadeChatScreen(
         )
     }
     val effectiveHeaderHostLabel = when {
-        resolvedIsCloud -> if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
+        resolvedIsCloud -> {
+            val base = if (connectionState.hasPairedBackend || connectionState.isConnected) "Antigravity" else "Cloud"
+            if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline) {
+                if (connectionState.isConnecting) "Connecting · $base" else "Offline · $base"
+            } else {
+                base
+            }
+        }
         !coordinator.isVerificationMode && connectionState.hasPairedBackend && !isActiveSessionHostOnline ->
             if (connectionState.isConnecting) "Connecting · $cleanHostLabel" else "Offline · $cleanHostLabel"
         else -> cleanHostLabel
@@ -234,14 +247,12 @@ fun CascadeChatScreen(
     val fallbackProjectSlug = workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
         ?: syncState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
         ?: if (isLiveOrPaired) dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME else "ledger-svc"
-    val rawProjectLabel = activeSummary?.projectSlug ?: fallbackProjectSlug
-    val strippedProjectLabel = dev.antigravity.shared.model.AntigravityCloudDetector.stripProjectScopePrefix(rawProjectLabel)
-    val headerProjectLabel = if (isLiveOrPaired && dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(strippedProjectLabel)) {
-        dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
-    } else {
-        strippedProjectLabel
-    }
-    val headerSubtitle = "$headerProjectLabel · $effectiveHeaderHostLabel"
+    val rawHeaderProject = activeSummary?.projectSlug ?: fallbackProjectSlug
+    val displayHeaderProject = dev.antigravity.shared.model.AntigravityCloudDetector.displayProjectLabel(
+        rawSlug = rawHeaderProject,
+        fallback = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
+    )
+    val headerSubtitle = "$displayHeaderProject · $effectiveHeaderHostLabel"
     val totalAdditions = activeSummary?.totalAdditions ?: 128
     val totalDeletions = activeSummary?.totalDeletions ?: 14
 
@@ -1041,7 +1052,119 @@ fun CascadeChatScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (displayItems.isEmpty() && !chatState.stepLoadErrorText.isNullOrBlank() && !isShowingHistoryLoadPill) {
+            val isNoInternet = connectionState.hasPairedBackend && !connectionState.isDeviceNetworkReachable
+            val isOfflinePaired = !resolvedIsCloud && connectionState.hasPairedBackend && !isActiveSessionHostOnline
+            val isBrandNewEmpty = activeCascadeId.startsWith("cascade-new-") ||
+                (activeSummary == null && chatState.activeSteps.isEmpty()) ||
+                (activeSummary != null &&
+                    activeSummary.stepCount == 0 &&
+                    activeSummary.needsTitleHydration &&
+                    chatState.activeSteps.isEmpty())
+            val hasFailedSend = chatState.lastFailedSendByCascadeId[activeCascadeId] != null
+            val isUncachedOfflineWaiting = !coordinator.isVerificationMode &&
+                displayItems.isEmpty() &&
+                !isShowingHistoryLoadPill &&
+                (isNoInternet || isOfflinePaired) &&
+                !isBrandNewEmpty &&
+                chatState.activeSteps.isEmpty() &&
+                !hasFailedSend
+
+            if (isUncachedOfflineWaiting) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    AntigravitySurfaceCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("chat-empty-history-card"),
+                        contentPadding = PaddingValues(18.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isNoInternet) Icons.Rounded.WifiOff else Icons.Rounded.Computer,
+                                    contentDescription = null,
+                                    tint = colors.statusWaiting,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (isNoInternet) {
+                                        tr("No internet connection", "无网络连接")
+                                    } else {
+                                        tr("$cleanHostLabel is offline", "$cleanHostLabel 已离线")
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkReading,
+                                )
+                            }
+                            Text(
+                                text = if (isNoInternet) {
+                                    tr(
+                                        "This conversation isn't cached on this device yet. History will load automatically when you're back online.",
+                                        "此对话尚未缓存在当前设备，网络恢复后将自动加载历史记录。",
+                                    )
+                                } else {
+                                    tr(
+                                        "This conversation isn't cached on this device yet. History will load automatically when $cleanHostLabel reconnects.",
+                                        "此对话尚未缓存在当前设备，$cleanHostLabel 重新上线后将自动加载历史记录。",
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        coordinator.chatStore.clearStepLoadError()
+                                        onRetryLoadSteps()
+                                    },
+                                    enabled = !connectionState.isRefreshingRelayHosts,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = colors.accentPeriwinkle.copy(alpha = 0.16f),
+                                        contentColor = colors.accentPeriwinkle,
+                                    ),
+                                    modifier = Modifier.testTag("btn-chat-reload-empty"),
+                                ) {
+                                    if (connectionState.isRefreshingRelayHosts) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.accentPeriwinkle,
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = tr("Check Again", "重新检测"),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                                if (!isNoInternet &&
+                                    connectionState.activeHost?.channel == dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY
+                                ) {
+                                    Text(
+                                        text = tr("Waiting for reconnect…", "等待重连…"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (displayItems.isEmpty() && !chatState.stepLoadErrorText.isNullOrBlank() && !isShowingHistoryLoadPill) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1101,14 +1224,6 @@ fun CascadeChatScreen(
                 }
             } else if (!coordinator.isVerificationMode && displayItems.isEmpty()) {
                 if (!isShowingHistoryLoadPill) {
-                    val isNoInternet = connectionState.hasPairedBackend && !connectionState.isDeviceNetworkReachable
-                    val isOfflinePaired = !resolvedIsCloud && connectionState.hasPairedBackend && !isActiveSessionHostOnline
-                    val isBrandNewEmpty = activeCascadeId.startsWith("cascade-new-") ||
-                        (activeSummary == null && chatState.activeSteps.isEmpty()) ||
-                        (activeSummary != null &&
-                            activeSummary.stepCount == 0 &&
-                            activeSummary.needsTitleHydration &&
-                            chatState.activeSteps.isEmpty())
                     val knownStepCount = activeSummary?.stepCount ?: 0
                     Box(
                         modifier = Modifier
@@ -1117,102 +1232,35 @@ fun CascadeChatScreen(
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         if (isNoInternet || isOfflinePaired) {
-                            if (!isBrandNewEmpty && chatState.activeSteps.isEmpty()) {
-                                AntigravitySurfaceCard(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp)
-                                        .testTag("chat-empty-history-card"),
-                                    contentPadding = PaddingValues(18.dp),
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.surfaceCard,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                modifier = Modifier.testTag("chat-offline-status-pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(colors.statusError),
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.statusWaiting),
+                                    )
+                                    Text(
+                                        text = when {
+                                            isNoInternet -> tr("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
+                                            chatState.pendingOutboxCount > 0 -> tr(
+                                                "Host offline · ${chatState.pendingOutboxCount} queued",
+                                                "主机离线 · ${chatState.pendingOutboxCount} 条排队中",
                                             )
-                                            Text(
-                                                text = when {
-                                                    isNoInternet -> tr("No internet connection", "无网络连接")
-                                                    resolvedIsCloud -> tr("Antigravity Desktop host offline", "Antigravity 桌面主机离线")
-                                                    else -> tr("Host offline", "主机离线")
-                                                },
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = colors.inkReading,
-                                            )
-                                        }
-                                        Text(
-                                            text = if (isNoInternet) {
-                                                tr(
-                                                    "This conversation has not been cached on this device yet. Reconnect to load its history.",
-                                                    "此对话尚未缓存到当前设备，恢复网络后即可加载历史记录。",
-                                                )
-                                            } else {
-                                                tr(
-                                                    "This conversation has not been cached on this device yet. Bring an Antigravity Desktop host online, then tap Retry.",
-                                                    "此对话尚未缓存到当前设备。请确保 Antigravity 桌面端在线后点击重试。",
-                                                )
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkSecondary,
-                                        )
-                                        FilledTonalButton(
-                                            onClick = {
-                                                coordinator.chatStore.clearStepLoadError()
-                                                onRetryLoadSteps()
-                                            },
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = colors.accentPeriwinkle.copy(alpha = 0.16f),
-                                                contentColor = colors.accentPeriwinkle,
-                                            ),
-                                            modifier = Modifier.testTag("btn-chat-reload-empty"),
-                                        ) {
-                                            Text(
-                                                text = tr("Retry", "重试"),
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = colors.surfaceCard,
-                                    border = BorderStroke(1.dp, colors.cardBorder),
-                                    modifier = Modifier.testTag("chat-offline-status-pill"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.statusError),
-                                        )
-                                        Text(
-                                            text = when {
-                                                isNoInternet -> tr("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
-                                                chatState.pendingOutboxCount > 0 -> tr(
-                                                    "Host offline · ${chatState.pendingOutboxCount} queued",
-                                                    "主机离线 · ${chatState.pendingOutboxCount} 条排队中",
-                                                )
-                                                else -> tr("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送")
-                                            },
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.inkSecondary,
-                                        )
-                                    }
+                                            else -> tr("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.inkSecondary,
+                                    )
                                 }
                             }
                         } else if ((connectionState.hasPairedBackend || connectionState.isConnected) && !isBrandNewEmpty) {
@@ -1379,6 +1427,8 @@ fun CascadeChatScreen(
                 val listState = rememberLazyListState()
                 var anchoredCascadeId by remember { mutableStateOf<String?>(null) }
                 val isContentOccludedBelowComposer by rememberIsLazyListContentOccludedBelow(listState)
+                val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
+                var programmaticScrollDepth by remember(activeCascadeId, listState) { mutableIntStateOf(0) }
                 val occlusionThresholdPx = with(LocalDensity.current) {
                     AntigravityScrollOcclusionMetrics.DefaultOcclusionThreshold.roundToPx()
                 }
@@ -1418,43 +1468,63 @@ fun CascadeChatScreen(
                     Triple(renderedItems.size, hiddenPrefixCount, hasWorkingFooter),
                 )
 
-                suspend fun snapListToBottom(maxPasses: Int = 2) {
-                    for (pass in 0 until maxPasses) {
-                        if (listState.isScrollInProgress) break
-                        val (renderedCount, hiddenCount, workingFooter) = latestScrollCounts.value
-                        if (renderedCount <= 0) return
-                        val expectedLastIdx = (renderedCount - 1) +
-                            (if (hiddenCount > 0) 1 else 0) +
-                            (if (workingFooter) 1 else 0)
-                        val layoutLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                        val targetIdx = maxOf(expectedLastIdx, layoutLastIdx)
-                        listState.scrollToItem(targetIdx)
-                        val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
-                            listState.layoutInfo,
-                        )
-                        if (remainingPx in 1 until Int.MAX_VALUE) {
-                            listState.scrollBy(remainingPx.toFloat())
-                        }
-                        if (pass + 1 < maxPasses) {
-                            withFrameNanos { }
-                            val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                suspend fun snapListToBottom(
+                    maxPasses: Int = 2,
+                    requiredSettledFrames: Int = 1,
+                ) {
+                    programmaticScrollDepth += 1
+                    try {
+                        var consecutiveSettledFrames = 0
+                        for (pass in 0 until maxPasses) {
+                            if (isUserDragging || listState.isScrollInProgress) break
+                            val (renderedCount, hiddenCount, workingFooter) = latestScrollCounts.value
+                            if (renderedCount <= 0) return
+                            val expectedLastIdx = (renderedCount - 1) +
+                                (if (hiddenCount > 0) 1 else 0) +
+                                (if (workingFooter) 1 else 0)
+                            val layoutLastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            val targetIdx = maxOf(expectedLastIdx, layoutLastIdx)
+                            listState.scrollToItem(targetIdx)
+                            val remainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
                                 listState.layoutInfo,
                             )
-                            val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
-                            if (viewportMeasured && settledRemainingPx <= occlusionThresholdPx) {
-                                break
+                            if (remainingPx in 1 until Int.MAX_VALUE) {
+                                listState.scrollBy(remainingPx.toFloat())
+                            }
+                            if (pass + 1 < maxPasses) {
+                                withFrameNanos { }
+                                val settledRemainingPx = AntigravityScrollOcclusionMetrics.lazyListDistanceFromBottomPx(
+                                    listState.layoutInfo,
+                                )
+                                val viewportMeasured = listState.layoutInfo.viewportEndOffset > 0
+                                if (viewportMeasured && settledRemainingPx <= occlusionThresholdPx) {
+                                    consecutiveSettledFrames += 1
+                                    if (consecutiveSettledFrames >= requiredSettledFrames) {
+                                        break
+                                    }
+                                } else {
+                                    consecutiveSettledFrames = 0
+                                }
                             }
                         }
+                    } finally {
+                        programmaticScrollDepth = (programmaticScrollDepth - 1).coerceAtLeast(0)
                     }
                 }
 
                 LaunchedEffect(activeCascadeId, listState) {
-                    snapshotFlow { isContentOccludedBelowComposer to listState.isScrollInProgress }
+                    snapshotFlow {
+                        Triple(
+                            isContentOccludedBelowComposer,
+                            listState.isScrollInProgress,
+                            isUserDragging,
+                        )
+                    }
                         .distinctUntilChanged()
-                        .collect { (occluded, scrolling) ->
+                        .collect { (occluded, scrolling, dragging) ->
                             if (!occluded) {
                                 isAutoScrollPinnedToBottom = true
-                            } else if (scrolling) {
+                            } else if (dragging || (scrolling && programmaticScrollDepth == 0)) {
                                 isAutoScrollPinnedToBottom = false
                             }
                         }
@@ -1464,10 +1534,10 @@ fun CascadeChatScreen(
                     if (userSendScrollNonce <= 0) return@LaunchedEffect
                     isAutoScrollPinnedToBottom = true
                     withFrameNanos { }
-                    snapListToBottom(maxPasses = 3)
+                    snapListToBottom(maxPasses = 4)
                     if (!coordinator.isVerificationMode) {
                         delay(32L)
-                        if (!listState.isScrollInProgress && isAutoScrollPinnedToBottom) {
+                        if (!isUserDragging && !listState.isScrollInProgress && isAutoScrollPinnedToBottom) {
                             snapListToBottom(maxPasses = 2)
                         }
                     }
@@ -1485,10 +1555,12 @@ fun CascadeChatScreen(
                                 !coordinator.isVerificationMode &&
                                 hasSettledInitialScroll &&
                                 isAutoScrollPinnedToBottom &&
+                                !isUserDragging &&
                                 !listState.isScrollInProgress &&
+                                !isLoadingOlderMessages &&
                                 renderedItems.isNotEmpty()
                             ) {
-                                snapListToBottom(maxPasses = 2)
+                                snapListToBottom(maxPasses = 3)
                             }
                         }
                 }
@@ -1497,7 +1569,10 @@ fun CascadeChatScreen(
                     if (!coordinator.isVerificationMode && renderedItems.isNotEmpty()) {
                         val isInitialAnchor = anchoredCascadeId != activeCascadeId
                         if (isInitialAnchor || (isAutoScrollPinnedToBottom && !isLoadingOlderMessages)) {
-                            snapListToBottom(maxPasses = if (isInitialAnchor) 4 else 2)
+                            snapListToBottom(
+                                maxPasses = if (isInitialAnchor) 6 else 3,
+                                requiredSettledFrames = if (isInitialAnchor) 2 else 1,
+                            )
                             anchoredCascadeId = activeCascadeId
                         }
                         if (!hasSettledInitialScroll) {
@@ -1580,6 +1655,8 @@ fun CascadeChatScreen(
                                     item = item,
                                     expanded = item.id in chatState.expandedEvidenceGroupIds,
                                     onToggle = { coordinator.chatStore.toggleEvidenceGroupExpanded(item.id) },
+                                    onOpenFileDiff = onOpenFileDiff,
+                                    onOpenPlanReview = onOpenPlanReview,
                                 )
                             }
 
@@ -1590,6 +1667,7 @@ fun CascadeChatScreen(
                                     isThinkingExpanded = step.id in chatState.expandedThinkingStepIds,
                                     onToggleThinking = { coordinator.chatStore.toggleThinkingExpanded(step.id) },
                                     onOpenPlanReview = onOpenPlanReview,
+                                    onOpenFileDiff = onOpenFileDiff,
                                     onOpenSwarmBoard = onOpenSwarmBoard,
                                     onApproveCommand = {
                                         onBiometricPrompt("Approve command execution") {
@@ -1639,8 +1717,10 @@ fun CascadeChatScreen(
                                             )
                                         }
                                     },
+                                    isTerminalError = CascadeStep.isTerminalErrorStep(chatState.activeSteps, step.stepIndex),
                                     canRetryError = !isCascadeStreaming &&
                                         CascadeStep.canRetryErrorStep(chatState.activeSteps, step.stepIndex),
+                                    isVerificationMode = coordinator.isVerificationMode,
                                     onRetryErrorTurn = {
                                         isAutoScrollPinnedToBottom = true
                                         userSendScrollNonce += 1
@@ -1726,7 +1806,12 @@ fun CascadeChatScreen(
                     onClick = {
                         isAutoScrollPinnedToBottom = true
                         scope.launch {
-                            listState.animateScrollToBottom()
+                            programmaticScrollDepth += 1
+                            try {
+                                listState.animateScrollToBottom()
+                            } finally {
+                                programmaticScrollDepth = (programmaticScrollDepth - 1).coerceAtLeast(0)
+                            }
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),
@@ -1764,12 +1849,15 @@ private fun CascadeStepItemView(
     isThinkingExpanded: Boolean,
     onToggleThinking: () -> Unit,
     onOpenPlanReview: () -> Unit,
+    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
     onOpenSwarmBoard: () -> Unit,
     onApproveCommand: () -> Unit,
     onDenyCommand: () -> Unit,
     onStopSubagent: (String) -> Unit,
+    isTerminalError: Boolean = true,
     canRetryError: Boolean = false,
     onRetryErrorTurn: () -> Unit = {},
+    isVerificationMode: Boolean = false,
     isBackendOnline: Boolean = false,
     onFlushQueuedOutbox: () -> Unit = {},
     resolvePullRequest: (GitHubPullRequestInfo) -> GitHubPullRequestInfo = { it },
@@ -1801,6 +1889,7 @@ private fun CascadeStepItemView(
         step.isErrorMessageStep -> {
             ErrorMessageStepCard(
                 step = step,
+                isTerminalError = isTerminalError,
                 canRetry = canRetryError,
                 onRetry = onRetryErrorTurn,
             )
@@ -1848,6 +1937,93 @@ private fun CascadeStepItemView(
             BrowserActivityStepCard(step = step)
         }
 
+        // 5c. Standalone Code Action File Card -> lightweight single-file diff sheet
+        step.type == CortexStepType.CODE_ACTION && step.codeAction != null -> {
+            val ca = requireNotNull(step.codeAction)
+            val colors = LocalAntigravityColors.current
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val lower = ca.targetFileUri.lowercase()
+                        if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
+                            onOpenPlanReview()
+                        } else {
+                            onOpenFileDiff(ca.targetFileUri, step.stepIndex)
+                        }
+                    }
+                    .testTag("step-code-action-${step.stepIndex}"),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
+                        contentDescription = null,
+                        tint = colors.accentPeriwinkle,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = ca.fileName,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.inkReading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (ca.description.isNotBlank()) {
+                            Text(
+                                text = ca.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (ca.additions > 0 || ca.deletions > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (ca.additions > 0) {
+                                Text(
+                                    text = "+${ca.additions}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = colors.statusDone,
+                                )
+                            }
+                            if (ca.deletions > 0) {
+                                Text(
+                                    text = "-${ca.deletions}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = colors.statusError,
+                                )
+                            }
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
         // 6. Planner Response (Collapsible Thinking + Markdown Prose + Plan Artifact Card + Live PR Pills)
         step.type == CortexStepType.PLANNER_RESPONSE || step.type == CortexStepType.NOTIFY_USER -> {
             PlannerResponseStepView(
@@ -1859,6 +2035,7 @@ private fun CascadeStepItemView(
                 onResolvePullRequests = onResolvePullRequests,
                 onOpenPullRequest = onOpenPullRequest,
                 showFooterActions = showFooterActions,
+                isVerificationMode = isVerificationMode,
             )
         }
 
@@ -2120,6 +2297,8 @@ private fun EvidenceGroupCompactRow(
     item: CascadeDisplayItem.EvidenceGroup,
     expanded: Boolean,
     onToggle: () -> Unit,
+    onOpenFileDiff: (filePath: String, stepIndex: Int?) -> Unit = { _, _ -> },
+    onOpenPlanReview: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
     val isRunning = item.steps.any { it.status == CortexStepStatus.IN_PROGRESS || it.status == CortexStepStatus.PENDING }
@@ -2166,26 +2345,115 @@ private fun EvidenceGroupCompactRow(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     item.steps.forEach { ev ->
-                        val label = ev.codeAction?.let {
-                            tr(
-                                "Edited ${it.fileName} (+${it.additions} -${it.deletions})",
-                                "已编辑 ${it.fileName} (+${it.additions} -${it.deletions})",
-                            )
-                        } ?: ev.viewFile?.let {
-                            tr(
-                                "Viewed ${it.fileName} (L${it.startLine}–${it.endLine})",
-                                "已查看 ${it.fileName} (L${it.startLine}–${it.endLine})",
-                            )
-                        } ?: ev.runCommand?.let { cmd ->
-                            ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
-                        } ?: ev.search?.let {
-                            "Search: " + it.query
-                        } ?: ev.type.name
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkSecondary,
-                        )
+                        val ca = ev.codeAction
+                        val vf = ev.viewFile
+                        when {
+                            ca != null -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            val lower = ca.targetFileUri.lowercase()
+                                            if (ca.isArtifactFile && lower.contains("plan") && lower.endsWith(".md")) {
+                                                onOpenPlanReview()
+                                            } else {
+                                                onOpenFileDiff(ca.targetFileUri, ev.stepIndex)
+                                            }
+                                        }
+                                        .padding(vertical = 3.dp, horizontal = 2.dp)
+                                        .testTag("evidence-code-action-${ev.stepIndex}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (ca.isArtifactFile) Icons.Rounded.Description else Icons.Rounded.Code,
+                                        contentDescription = null,
+                                        tint = colors.accentPeriwinkle,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = ca.fileName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkReading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (ca.additions > 0 || ca.deletions > 0) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            if (ca.additions > 0) {
+                                                Text(
+                                                    text = "+${ca.additions}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = colors.statusDone,
+                                                )
+                                            }
+                                            if (ca.deletions > 0) {
+                                                Text(
+                                                    text = "-${ca.deletions}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = colors.statusError,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+
+                            vf != null -> {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            onOpenFileDiff(vf.fileUri, ev.stepIndex)
+                                        }
+                                        .padding(vertical = 3.dp, horizontal = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Description,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = vf.fileName,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkReading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "L${vf.startLine}–${vf.endLine}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = colors.inkSecondary,
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                val label = ev.runCommand?.let { cmd ->
+                                    ">_ " + cmd.commandLine.take(45) + (if (cmd.commandLine.length > 45) "…" else "") + (cmd.exitCode?.let { " (exit $it)" } ?: "")
+                                } ?: ev.search?.let {
+                                    "Search: " + it.query
+                                } ?: ev.type.name
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2203,6 +2471,7 @@ private fun PlannerResponseStepView(
     onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
     onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
     showFooterActions: Boolean = false,
+    isVerificationMode: Boolean = false,
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
@@ -2211,6 +2480,7 @@ private fun PlannerResponseStepView(
     var didCopyProse by remember(step.id) { mutableStateOf(false) }
     val planner = step.plannerResponse ?: return
     val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
+    val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
     val relativeTimeLabel = remember(step.createdAtEpochMs, lang) {
         formatChatRelativeTime(epochMs = step.createdAtEpochMs, language = lang)
     }
@@ -2230,22 +2500,95 @@ private fun PlannerResponseStepView(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (!planner.thinking.isNullOrBlank() && isThinkingExpanded) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleThinking)
-                    .testTag(thoughtTag),
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surfaceSubtleBox,
-                border = BorderStroke(1.dp, colors.cardBorder),
-            ) {
-                Text(
-                    text = planner.thinking.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(10.dp),
-                )
+        if (!planner.thinking.isNullOrBlank()) {
+            val thinkingElapsedSec = when {
+                seconds != null && seconds > 0 -> seconds
+                step.createdAtEpochMs > 1_000_000_000_000L ->
+                    ((System.currentTimeMillis() - step.createdAtEpochMs) / 1000L).toInt().coerceAtLeast(1)
+                else -> 1
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleThinking)
+                        .padding(vertical = 3.dp, horizontal = 2.dp)
+                        .testTag(thoughtTag),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isStreamingThought) {
+                        if (isVerificationMode) {
+                            CircularProgressIndicator(
+                                progress = { 0.72f },
+                                strokeWidth = 1.6.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = tr("Thinking · ${thinkingElapsedSec}s…", "思考中 · ${thinkingElapsedSec}秒…"),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.accentPeriwinkle,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (seconds != null && seconds > 0) {
+                                tr("Thought for ${seconds}s", "思考了 ${seconds} 秒")
+                            } else {
+                                tr("Thought process", "思考过程")
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isThinkingExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                        contentDescription = if (isThinkingExpanded) {
+                            tr("Collapse thought", "收起思考过程")
+                        } else {
+                            tr("Expand thought", "展开思考过程")
+                        },
+                        tint = if (isStreamingThought) colors.accentPeriwinkle else colors.inkSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+
+                if (isThinkingExpanded) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("thought-body-${step.stepIndex}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceSubtleBox,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Text(
+                            text = planner.thinking.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = colors.inkSecondary,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -2810,18 +3153,26 @@ private fun GenericFallbackInteractionCard(
 }
 
 /**
- * First-class error card rendered for upstream `CORTEX_STEP_TYPE_ERROR_MESSAGE` steps
+ * First-class error renderer for upstream `CORTEX_STEP_TYPE_ERROR_MESSAGE` steps
  * (including legacy offline-cached steps decoded before explicit `errorMessage` support).
+ *
+ * - Terminal errors (`isTerminalError == true`, the latest renderable step in the trajectory) render
+ *   as a prominent red card with `Copy debug info` and `Retry` CTA.
+ * - Non-terminal / recovered / auto-retried errors (e.g. `API error (attempt 1)` followed by a
+ *   subsequent retry step or newer turn) collapse into a subtle single-line gray disclosure row
+ *   that expands on tap to show full details and `Copy debug info`.
  */
 @Composable
 private fun ErrorMessageStepCard(
     step: CascadeStep,
+    isTerminalError: Boolean = true,
     canRetry: Boolean = false,
     onRetry: () -> Unit = {},
 ) {
     val colors = LocalAntigravityColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var isCompactExpanded by remember(step.id) { mutableStateOf(false) }
     var isDetailExpanded by remember(step.id) { mutableStateOf(false) }
     var didCopyDebugInfo by remember(step.id) { mutableStateOf(false) }
 
@@ -2845,10 +3196,130 @@ private fun ErrorMessageStepCard(
             ?.takeIf { it.isNotEmpty() && it != primaryMessage }
     }
 
-    val badgeLabel = step.errorMessage?.errorCode
+    val rawErrorCode = step.errorMessage?.errorCode
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
-        ?: tr("ERROR", "错误")
+
+    val badgeLabel = rawErrorCode ?: tr("ERROR", "错误")
+
+    val fallbackRecoveredLabel = tr("Transient error (retried)", "已重试的瞬时错误")
+    val collapsedSummaryLine = remember(primaryMessage, rawErrorCode, fallbackRecoveredLabel) {
+        val singleLineMsg = primaryMessage
+            ?.replace("\r\n", " ")
+            ?.replace("\n", " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        when {
+            rawErrorCode != null && singleLineMsg != null ->
+                if (singleLineMsg.contains(rawErrorCode, ignoreCase = true)) {
+                    singleLineMsg
+                } else {
+                    "$rawErrorCode · $singleLineMsg"
+                }
+            singleLineMsg != null -> singleLineMsg
+            rawErrorCode != null -> "$rawErrorCode · $fallbackRecoveredLabel"
+            else -> fallbackRecoveredLabel
+        }
+    }
+
+    val onCopyDebugInfo: () -> Unit = {
+        val payload = step.formatErrorDebugInfo()
+        if (payload.isNotEmpty()) {
+            val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Error Debug Info", payload))
+            didCopyDebugInfo = true
+            scope.launch {
+                delay(1_500L)
+                didCopyDebugInfo = false
+            }
+        }
+    }
+
+    if (!isTerminalError) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("step-error-${step.stepIndex}"),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { isCompactExpanded = !isCompactExpanded }
+                    .padding(vertical = 4.dp, horizontal = 2.dp)
+                    .testTag("row-step-error-collapsed-${step.stepIndex}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = collapsedSummaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = if (isCompactExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+
+            if (isCompactExpanded) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceSubtleBox,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (primaryMessage != null) {
+                            Text(
+                                text = primaryMessage,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                                color = colors.inkSecondary,
+                            )
+                        } else {
+                            Text(
+                                text = tr(
+                                    "Antigravity Desktop encountered an error while processing this turn.",
+                                    "Antigravity 桌面端在处理本轮请求时遇到错误。",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                            )
+                        }
+
+                        if (detailText != null) {
+                            ErrorDetailDisclosureSection(
+                                detailText = detailText,
+                                isExpanded = isDetailExpanded,
+                                onToggle = { isDetailExpanded = !isDetailExpanded },
+                            )
+                        }
+
+                        ErrorCopyDebugInfoPill(
+                            stepIndex = step.stepIndex,
+                            didCopy = didCopyDebugInfo,
+                            onClick = onCopyDebugInfo,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
 
     AntigravitySurfaceCard(
         modifier = Modifier
@@ -2912,49 +3383,11 @@ private fun ErrorMessageStepCard(
 
         if (detailText != null) {
             Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { isDetailExpanded = !isDetailExpanded }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = if (isDetailExpanded) {
-                        tr("Hide details", "收起详情")
-                    } else {
-                        tr("Show details", "查看详情")
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.inkSecondary,
-                )
-                Icon(
-                    imageVector = if (isDetailExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            if (isDetailExpanded) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.surfaceSubtleBox,
-                ) {
-                    Text(
-                        text = detailText,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                        ),
-                        color = colors.inkSecondary,
-                        modifier = Modifier.padding(8.dp),
-                    )
-                }
-            }
+            ErrorDetailDisclosureSection(
+                detailText = detailText,
+                isExpanded = isDetailExpanded,
+                onToggle = { isDetailExpanded = !isDetailExpanded },
+            )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -2964,47 +3397,11 @@ private fun ErrorMessageStepCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = colors.surfaceSubtleBox,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable {
-                        val payload = step.formatErrorDebugInfo()
-                        if (payload.isNotEmpty()) {
-                            val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Error Debug Info", payload))
-                            didCopyDebugInfo = true
-                            scope.launch {
-                                delay(1_500L)
-                                didCopyDebugInfo = false
-                            }
-                        }
-                    }
-                    .testTag("btn-step-error-copy-${step.stepIndex}"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = if (didCopyDebugInfo) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = null,
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = if (didCopyDebugInfo) {
-                            tr("Copied", "已复制")
-                        } else {
-                            tr("Copy debug info", "复制调试信息")
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.inkSecondary,
-                    )
-                }
-            }
+            ErrorCopyDebugInfoPill(
+                stepIndex = step.stepIndex,
+                didCopy = didCopyDebugInfo,
+                onClick = onCopyDebugInfo,
+            )
 
             Spacer(modifier = Modifier.weight(1f))
 
@@ -3036,6 +3433,99 @@ private fun ErrorMessageStepCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ErrorDetailDisclosureSection(
+    detailText: String,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    Column {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onToggle)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = if (isExpanded) {
+                    tr("Hide details", "收起详情")
+                } else {
+                    tr("Show details", "查看详情")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkSecondary,
+            )
+            Icon(
+                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (isExpanded) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = colors.surfaceSubtleBox,
+            ) {
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                    ),
+                    color = colors.inkSecondary,
+                    modifier = Modifier.padding(8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorCopyDebugInfoPill(
+    stepIndex: Int,
+    didCopy: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = colors.surfaceSubtleBox,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .testTag("btn-step-error-copy-$stepIndex"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                contentDescription = null,
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = if (didCopy) {
+                    tr("Copied", "已复制")
+                } else {
+                    tr("Copy debug info", "复制调试信息")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkSecondary,
+            )
         }
     }
 }

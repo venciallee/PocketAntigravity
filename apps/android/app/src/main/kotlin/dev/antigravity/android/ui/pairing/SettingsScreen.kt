@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonChecked
@@ -124,6 +125,9 @@ fun SettingsAndCustomizationsScreen(
         (connectionState.isConnecting || connectionState.lifecyclePhase is ConnectionLifecyclePhase.Connecting)
     val isOnlineConnected = coordinator.isVerificationMode ||
         (connectionState.isDeviceNetworkReachable && connectionState.isConnected && (activeHost?.isOnline == true))
+    val isCloudOnlyOnline = !coordinator.isVerificationMode &&
+        !isOnlineConnected &&
+        connectionState.isCloudOnlyOnline
     val isGoogleAuthExpired = !coordinator.isVerificationMode &&
         activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY &&
         (connectionState.statusText.contains("Expired", ignoreCase = true) ||
@@ -170,14 +174,23 @@ fun SettingsAndCustomizationsScreen(
             }
             val relayIds = fromRelay.map { it.instanceId }.toSet()
             val remainingKnown = connectionState.knownHosts
-                .filterNot { it.instanceId == "unpaired" || it.hostname.equals("cloud", ignoreCase = true) || it.instanceId in relayIds }
+                .filterNot {
+                    it.instanceId == "unpaired" ||
+                        it.instanceId == "antigravity-cloud" ||
+                        it.hostname.equals("cloud", ignoreCase = true) ||
+                        it.instanceId in relayIds
+                }
                 .map { host ->
                     host.copy(isOnline = connectionState.isLocalHostOnline(host.instanceId, host.hostname))
                 }
             fromRelay + remainingKnown
         } else {
             connectionState.knownHosts
-                .filterNot { it.instanceId == "unpaired" || it.hostname.equals("cloud", ignoreCase = true) }
+                .filterNot {
+                    it.instanceId == "unpaired" ||
+                        it.instanceId == "antigravity-cloud" ||
+                        it.hostname.equals("cloud", ignoreCase = true)
+                }
                 .map { host ->
                     host.copy(isOnline = connectionState.isLocalHostOnline(host.instanceId, host.hostname))
                 }
@@ -277,6 +290,7 @@ fun SettingsAndCustomizationsScreen(
         // 1. Connected Host Hero Card
         val heroTint = when {
             isOnlineConnected -> colors.statusDone
+            isCloudOnlyOnline -> colors.accentPeriwinkle
             isConnectingHero -> colors.accentPeriwinkle
             isGoogleAuthExpired -> colors.statusWaiting
             else -> colors.statusError
@@ -318,6 +332,7 @@ fun SettingsAndCustomizationsScreen(
                             Icon(
                                 imageVector = when {
                                     isOnlineConnected -> Icons.Rounded.LaptopMac
+                                    isCloudOnlyOnline -> Icons.Rounded.CloudDone
                                     isGoogleAuthExpired -> Icons.Rounded.Warning
                                     else -> Icons.Rounded.WifiOff
                                 },
@@ -334,6 +349,7 @@ fun SettingsAndCustomizationsScreen(
                         val hostDisplayName = activeHost?.hostname ?: "MacBook Pro"
                         val heroTitle = when {
                             isOnlineConnected -> tr("Connected: $hostDisplayName", "已连接：$hostDisplayName")
+                            isCloudOnlyOnline -> tr("Connected: Antigravity Cloud", "已连接：Antigravity Cloud")
                             isConnectingHero -> tr("Connecting: $hostDisplayName", "正在连接：$hostDisplayName")
                             isNoInternet -> tr("No Internet Connection", "无网络连接")
                             isGoogleAuthExpired -> tr("Google Sign-In Expired", "Google 登录已过期")
@@ -360,6 +376,10 @@ fun SettingsAndCustomizationsScreen(
                             isOnlineConnected -> tr(
                                 "$channelLabel · ${latencyMs}ms · $sessionCount sessions",
                                 "$channelLabel · ${latencyMs}ms · $sessionCount 个会话",
+                            )
+                            isCloudOnlyOnline -> tr(
+                                "Antigravity Cloud · Local hosts offline · $sessionCount sessions",
+                                "Antigravity Cloud · 本地主机离线 · $sessionCount 个会话",
                             )
                             isConnectingHero -> connectionState.statusText.ifBlank {
                                 tr("Checking host reachability...", "正在检查主机连通性...")
@@ -421,7 +441,11 @@ fun SettingsAndCustomizationsScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = tr("Reconnect", "重新连接"),
+                                text = if (isCloudOnlyOnline) {
+                                    tr("Reconnect Local", "重连本地主机")
+                                } else {
+                                    tr("Reconnect", "重新连接")
+                                },
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,

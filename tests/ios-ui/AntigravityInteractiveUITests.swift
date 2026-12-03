@@ -687,10 +687,14 @@ final class AntigravityInteractiveUITests: XCTestCase {
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
         )
-        let conversationsHeader = app.buttons["project-header-Conversations"]
+        let recentsHeader = app.buttons["project-header-Recents"]
         XCTAssertTrue(
-            conversationsHeader.waitForExistence(timeout: 5),
-            "Standalone outside-of-project and No Project sessions must unify under 'Conversations' header"
+            recentsHeader.waitForExistence(timeout: 5),
+            "Standalone outside-of-project and No Project sessions must unify under 'Recents' section"
+        )
+        XCTAssertFalse(
+            app.buttons["project-header-Conversations"].exists,
+            "Legacy 'Conversations' project folder header must not appear in Sidebar Drawer"
         )
         XCTAssertFalse(
             app.buttons["project-header-outside-of-project"].exists,
@@ -880,6 +884,131 @@ final class AntigravityInteractiveUITests: XCTestCase {
                 )
             }
         }
+
+        // 2e. Re-enter a long rich-Markdown historical conversation from Home -> MUST settle 100% flush at the bottom
+        // without leaving trailing messages occluded below the composer or showing btn-scroll-to-bottom.
+        let backToSessionsBtn = app.buttons["btn-back-sessions"]
+        XCTAssertTrue(
+            backToSessionsBtn.waitForExistence(timeout: 5),
+            "Back button must be available to return to Agents Home before re-entering long conversation"
+        )
+        backToSessionsBtn.tap()
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 6),
+            "Returning from chat must show Agents Home with btn-sidebar"
+        )
+
+        let markdownTableTurnReply = """
+        全部 6 个冲突 PR 已同步至最新提交 `8e4be30`（`./scripts/verify.py` 4/4 全绿，`0` 警告）。
+
+        | 顺序 | PR | `main` Commit | 核心冲突解决说明 |
+        | :--- | :--- | :--- | :--- |
+        | 1 | #130 | `85371b5` | 在 `CascadeChatViewController` 与 `AntigravityInteractiveUITests` 中保留主机在线态同步与多行富文本行高收敛。 |
+        | 2 | #135 | `1eeedae` | 保留 `ConversationSyncStore` 远端取消置顶收敛与 `AgentsHomeViewController` 排序一致性。 |
+        | 3 | #136 | `8e4be30` | 在 `CascadeChatScreen.kt` 与 `CascadeChatDomainStore` 中保留历史会话乐观发送气泡与发送后自动滚底。 |
+
+        最终冷进入滚底验证完成-END：`[Gate 3-5]` 已全部通过，进入会话页必须直接停在最底部且不显示悬浮向下箭头。
+        """
+
+        for turn in 1...8 {
+            server.injectPCMessage(
+                cascadeId: "cid-slardar-review",
+                userText: "冷进入长对话滚底回归测试第 \(turn) 轮：校验 `[Gate 1]`、`[Gate 2.5]` 与 `AntigravityShared.xcframework` 多行富文本行高展开。",
+                assistantReply: turn == 8
+                    ? markdownTableTurnReply
+                    : "第 \(turn) 轮状态更新：`[Gate 1]` Swift 6 XCTest 与 `[Gate 2.5]` KMP XCFramework 均已通过，正在执行 `[Gate 3-5]` 模拟器端到端验证并生成截图报告。"
+            )
+        }
+
+        sidebarButton.tap()
+        let reviewRowReenter = app.buttons["drawer-conv-cid-slardar-review"]
+        XCTAssertTrue(
+            reviewRowReenter.waitForExistence(timeout: 6),
+            "Conversation row must appear in Sidebar Drawer for re-entry verification"
+        )
+        reviewRowReenter.tap()
+        XCTAssertTrue(
+            navTitle.waitForExistence(timeout: 6),
+            "Re-entering long conversation must push CascadeChatViewController"
+        )
+
+        let finalReenterPredicate = NSPredicate(
+            format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@",
+            "最终冷进入滚底验证完成-END",
+            "最终冷进入滚底验证完成-END"
+        )
+        let finalReenterElement = app.descendants(matching: .any)
+            .matching(finalReenterPredicate)
+            .firstMatch
+        let finalReenterExists = finalReenterElement.waitForExistence(timeout: 12)
+        XCTAssertTrue(
+            finalReenterExists,
+            "Entering a long rich-Markdown conversation MUST automatically scroll down so the very last message is materialized and visible"
+        )
+        let finalReenterFrame = finalReenterExists ? finalReenterElement.frame : .zero
+        XCTAssertTrue(
+            finalReenterExists && finalReenterFrame.height > 0 && finalReenterFrame.maxY > 0 && finalReenterFrame.minY < app.frame.height,
+            "Very last message must be rendered inside the visible viewport on conversation entry (exists=\(finalReenterExists), got \(finalReenterFrame))"
+        )
+        XCTAssertTrue(
+            waitForNonExistence(scrollToBottomButton, timeout: 4),
+            "btn-scroll-to-bottom MUST NOT remain visible after entering a long historical conversation"
+        )
+
+        // 2f. Verify multi-line Markdown table renders with true wrapped row heights and zero vertical row overlap!
+        let tableCard = app.descendants(matching: .any)["markdown-table-card"].firstMatch
+        let tableHeader = app.descendants(matching: .any)["markdown-table-header"].firstMatch
+        let tableRow0 = app.descendants(matching: .any)["markdown-table-row-0"].firstMatch
+        let tableRow1 = app.descendants(matching: .any)["markdown-table-row-1"].firstMatch
+        let tableRow2 = app.descendants(matching: .any)["markdown-table-row-2"].firstMatch
+        XCTAssertTrue(tableCard.waitForExistence(timeout: 6), "Rendered GFM Markdown table card must exist")
+        XCTAssertTrue(tableHeader.waitForExistence(timeout: 4), "Rendered Markdown table header must exist")
+        XCTAssertTrue(tableRow0.waitForExistence(timeout: 4), "Rendered Markdown table row 0 must exist")
+        XCTAssertTrue(tableRow1.waitForExistence(timeout: 4), "Rendered Markdown table row 1 must exist")
+        XCTAssertTrue(tableRow2.waitForExistence(timeout: 4), "Rendered Markdown table row 2 must exist")
+        attachScreenshot(named: "02f_Live_Markdown_Table_NoOverlap")
+
+        let cardFrame = tableCard.frame
+        let headerFrame = tableHeader.frame
+        let row0Frame = tableRow0.frame
+        let row1Frame = tableRow1.frame
+        let row2Frame = tableRow2.frame
+
+        XCTAssertLessThanOrEqual(
+            cardFrame.maxX,
+            app.frame.width + 1.0,
+            "Markdown table card (\(cardFrame)) must not overflow portrait viewport width (\(app.frame.width))"
+        )
+        XCTAssertLessThanOrEqual(
+            headerFrame.maxY,
+            row0Frame.minY + 1.5,
+            "Markdown table header (\(headerFrame)) must not overlap body row 0 (\(row0Frame))"
+        )
+        XCTAssertLessThanOrEqual(
+            row0Frame.maxY,
+            row1Frame.minY + 1.5,
+            "Markdown table row 0 (\(row0Frame)) must not overlap body row 1 (\(row1Frame))"
+        )
+        XCTAssertLessThanOrEqual(
+            row1Frame.maxY,
+            row2Frame.minY + 1.5,
+            "Markdown table row 1 (\(row1Frame)) must not overlap body row 2 (\(row2Frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            row0Frame.height,
+            52.0,
+            "Multi-line description table row 0 must expand vertically to fit wrapped lines instead of collapsing to 1 line (got \(row0Frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            row1Frame.height,
+            52.0,
+            "Multi-line description table row 1 must expand vertically to fit wrapped lines (got \(row1Frame))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            row2Frame.height,
+            52.0,
+            "Multi-line description table row 2 must expand vertically to fit wrapped lines (got \(row2Frame))"
+        )
     }
 
     /// Domain: Sidebar Drawer Swipe Open/Close (`UE01B`) + Direct Project Collapse/Expand + Conversation Navigation & Left-Edge Swipe-Back.
@@ -1105,12 +1234,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Host switcher menu must not display 'Host & Pairing Settings' once a backend is already paired"
         )
         allHostsOption.tap()
+        _ = waitForNonExistence(allHostsOption, timeout: 3)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
 
         // 2. Open Sidebar -> Settings (`UE15`) -> verify Copyright / Trademark attribution & Language switcher
         let sidebarButton = app.buttons["btn-sidebar"]
         XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5))
-        sidebarButton.tap()
         let settingsNav = app.buttons["drawer-nav-settings"]
+        for _ in 0..<2 {
+            sidebarButton.tap()
+            if settingsNav.waitForExistence(timeout: 4) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
         XCTAssertTrue(settingsNav.waitForExistence(timeout: 5))
         settingsNav.tap()
 

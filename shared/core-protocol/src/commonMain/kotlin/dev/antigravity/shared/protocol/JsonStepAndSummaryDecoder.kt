@@ -173,12 +173,7 @@ public object JsonStepAndSummaryDecoder {
             annotations?.str("projectId"),
             obj.obj("projectEnvConfig")?.str("projectId"),
             obj.obj("metadata")?.str("projectId"),
-        ).firstNotNullOfOrNull { candidate ->
-            nonEmpty(candidate)?.takeIf {
-                !AntigravityCloudDetector.isNoProjectSlug(it) &&
-                    !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
-            }
-        }
+        ).firstNotNullOfOrNull { AntigravityCloudDetector.nonSentinelCloudProjectId(nonEmpty(it)) }
 
         val explicitCloudBool = (obj.bool("cloud") == true) ||
             (obj.bool("isCloud") == true) ||
@@ -884,27 +879,71 @@ public object JsonStepAndSummaryDecoder {
                     (ca.bool("isArtifactFile") == true) ||
                     lowerUri.contains("/.gemini/") ||
                     lowerUri.contains("/brain/")
-                val capturedContent = if (isArtifact || ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri)) {
-                    listOf(
-                        ca.str("codeContent"),
-                        ca.str("content"),
-                        ca.str("fileContent"),
-                        createFileSpec?.str("codeContent"),
-                        createFileSpec?.str("content"),
-                        createFileSpec?.str("fileContent"),
-                        createFileSpec?.str("instruction"),
-                    ).firstNotNullOfOrNull { c ->
-                        nonEmpty(c)?.takeIf { it.encodeToByteArray().size <= 524_288 }
-                    }
-                } else {
-                    null
+                val maxContentBytes = if (isArtifact || ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri)) 524_288 else 262_144
+                var capturedContent = listOf(
+                    ca.str("codeContent"),
+                    ca.str("content"),
+                    ca.str("fileContent"),
+                    createFileSpec?.str("codeContent"),
+                    createFileSpec?.str("content"),
+                    createFileSpec?.str("fileContent"),
+                    createFileSpec?.str("instruction"),
+                ).firstNotNullOfOrNull { c ->
+                    nonEmpty(c)?.takeIf { it.encodeToByteArray().size <= maxContentBytes }
                 }
+
+                val diffPreviewLines = extractCodeActionDiffLines(ca, actionSpec)
+
+                // Reconstruct newly created artifact content from unified diff lines if direct content was absent
+                if (capturedContent == null && (isArtifact || ResolvedEmbedResource.isEmbeddableTextArtifactPath(uri)) && diffPreviewLines.isNotEmpty()) {
+                    val hasRemoved = diffPreviewLines.any { it.startsWith("-") && !it.startsWith("---") }
+                    if (!hasRemoved) {
+                        val addedOnly = diffPreviewLines
+                            .filter { it.startsWith("+") && !it.startsWith("+++") }
+                            .map { it.drop(1) }
+                        if (addedOnly.isNotEmpty()) {
+                            val joined = addedOnly.joinToString("\n")
+                            if (joined.encodeToByteArray().size <= 524_288) {
+                                capturedContent = joined
+                            }
+                        }
+                    }
+                }
+
+                val explicitAdds = ca.int("additions") ?: 0
+                val explicitDels = ca.int("deletions") ?: 0
+                val computedAdds = if (explicitAdds > 0 || explicitDels > 0) {
+                    explicitAdds
+                } else if (diffPreviewLines.isNotEmpty()) {
+                    diffPreviewLines.count { it.startsWith("+") && !it.startsWith("+++") }
+                } else if (!capturedContent.isNullOrEmpty() && createFileSpec != null) {
+                    capturedContent.replace("\r\n", "\n").split('\n').size
+                } else {
+                    0
+                }
+                val computedDels = if (explicitAdds > 0 || explicitDels > 0) {
+                    explicitDels
+                } else if (diffPreviewLines.isNotEmpty()) {
+                    diffPreviewLines.count { it.startsWith("-") && !it.startsWith("---") }
+                } else {
+                    0
+                }
+                val startLine = ca.int("startLine")
+                    ?: actionSpec?.obj("replaceFileContent")?.int("startLine")
+                    ?: actionSpec?.obj("editFile")?.int("startLine")
+                val endLine = ca.int("endLine")
+                    ?: actionSpec?.obj("replaceFileContent")?.int("endLine")
+                    ?: actionSpec?.obj("editFile")?.int("endLine")
+
                 codeActionPayload = CodeActionPayload(
                     targetFileUri = uri,
                     description = nonEmpty(ca.str("description")) ?: nonEmpty(ca.str("instruction")) ?: "Updated file",
-                    additions = ca.int("additions") ?: 0,
-                    deletions = ca.int("deletions") ?: 0,
+                    additions = computedAdds,
+                    deletions = computedDels,
                     isArtifactFile = isArtifact,
+                    startLine = startLine,
+                    endLine = endLine,
+                    diffPreviewLines = diffPreviewLines,
                     fileContent = capturedContent,
                 )
                 if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.CODE_ACTION
@@ -1016,15 +1055,24 @@ public object JsonStepAndSummaryDecoder {
 
         var mcpToolCallPayload: McpToolCallPayload? = null
         (obj.obj("mcpToolCall") ?: obj.obj("mcp"))?.let { mcp ->
-            mcpToolCallPayload = McpToolCallPayload(
-                serverName = nonEmpty(mcp.str("serverName")) ?: "mcp",
-                toolName = nonEmpty(mcp.str("toolName")) ?: "tool",
-                pluginName = nonEmpty(mcp.str("pluginName")),
-                argumentsPreview = nonEmpty(mcp.str("argumentsPreview")) ?: "{}",
-                resultPreview = nonEmpty(mcp.str("resultPreview")),
-                isError = stepStatus == CortexStepStatus.ERROR,
-            )
-            if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.MCP_TOOL_CALL
+            val rawServer = nonEmpty(mcp.str("serverName"))
+            val rawTool = nonEmpty(mcp.str("toolName"))
+            val rawPlugin = nonEmpty(mcp.str("pluginName"))
+            val rawArgs = nonEmpty(mcp.str("argumentsPreview"))
+            val rawResult = nonEmpty(mcp.str("resultPreview"))
+            val hasMeaningfulArgs = rawArgs != null && rawArgs.trim() != "{}"
+            val hasRealMetadata = rawServer != null || rawTool != null || rawPlugin != null || hasMeaningfulArgs || rawResult != null
+            if (hasRealMetadata) {
+                mcpToolCallPayload = McpToolCallPayload(
+                    serverName = rawServer ?: "mcp",
+                    toolName = rawTool ?: "tool",
+                    pluginName = rawPlugin,
+                    argumentsPreview = rawArgs ?: "{}",
+                    resultPreview = rawResult,
+                    isError = stepStatus == CortexStepStatus.ERROR,
+                )
+                if (stepType == CortexStepType.UNSPECIFIED) stepType = CortexStepType.MCP_TOOL_CALL
+            }
         }
 
         var errorMessagePayload: ErrorMessagePayload? = null
@@ -1535,6 +1583,123 @@ public object JsonStepAndSummaryDecoder {
         prim.doubleOrNull?.let { return it }
         val raw = prim.contentOrNull?.trim()?.removeSuffix("s") ?: return null
         return raw.toDoubleOrNull()
+    }
+
+    private fun extractCodeActionDiffLines(
+        ca: JsonObject,
+        actionSpec: JsonObject?,
+    ): List<String> {
+        val maxLines = 1200
+        val maxBytes = 262_144
+        val result = mutableListOf<String>()
+        var totalBytes = 0
+
+        fun appendLine(line: String): Boolean {
+            if (result.size >= maxLines) return false
+            val lineBytes = line.encodeToByteArray().size + 1
+            if (totalBytes + lineBytes > maxBytes) return false
+            result.add(line)
+            totalBytes += lineBytes
+            return true
+        }
+
+        // 1. Structured unified diff lines arrays (`actionResult.edit.diff.unifiedDiff.lines`, etc.)
+        val lineArrays = listOfNotNull(
+            ca.obj("actionResult")?.obj("edit")?.obj("diff")?.obj("unifiedDiff")?.arr("lines"),
+            ca.obj("diff")?.obj("unifiedDiff")?.arr("lines"),
+            ca.obj("unifiedDiff")?.arr("lines"),
+            ca.arr("diffPreviewLines"),
+        )
+        for (arr in lineArrays) {
+            if (arr.isEmpty()) continue
+            for (item in arr) {
+                val formatted = when (item) {
+                    is JsonObject -> {
+                        val lineText = item.str("text") ?: ""
+                        val kind = (item.str("type") ?: "").uppercase()
+                        when {
+                            kind.contains("DELETE") || kind.contains("REMOVE") -> "-$lineText"
+                            kind.contains("INSERT") || kind.contains("ADD") -> "+$lineText"
+                            kind.contains("HUNK") || kind.contains("HEADER") -> lineText
+                            else -> " $lineText"
+                        }
+                    }
+                    is JsonPrimitive -> item.contentOrNull
+                    else -> null
+                } ?: continue
+                if (!appendLine(formatted)) break
+            }
+            if (result.isNotEmpty()) return result
+        }
+
+        // 2. Raw unified diff text strings (`unifiedDiff`, `patch`, `diff`)
+        val rawPatches = listOfNotNull(
+            nonEmpty(ca.obj("actionResult")?.obj("edit")?.obj("diff")?.str("unifiedDiff")),
+            nonEmpty(ca.str("unifiedDiff")),
+            nonEmpty(ca.str("patch")),
+            nonEmpty(ca.str("diff")),
+        )
+        for (rawPatch in rawPatches) {
+            for (line in rawPatch.replace("\r\n", "\n").split('\n')) {
+                if (!appendLine(line)) break
+            }
+            if (result.isNotEmpty()) return result
+        }
+
+        // 3. `replacementChunks` or direct `targetContent` -> `replacementContent` edits
+        val chunks = ca.arr("replacementChunks")
+            ?: ca.arr("ReplacementChunks")
+            ?: actionSpec?.obj("replaceFileContent")?.arr("replacementChunks")
+            ?: actionSpec?.obj("editFile")?.arr("replacementChunks")
+        if (chunks != null && chunks.isNotEmpty()) {
+            for (chunkEl in chunks) {
+                val chunk = chunkEl as? JsonObject ?: continue
+                val startLine = chunk.int("startLine") ?: chunk.int("StartLine")
+                if (startLine != null && startLine > 0) {
+                    if (!appendLine("@@ -$startLine +$startLine @@")) break
+                }
+                val targetContent = chunk.str("targetContent") ?: chunk.str("TargetContent")
+                val replacementContent = chunk.str("replacementContent") ?: chunk.str("ReplacementContent")
+                if (!targetContent.isNullOrEmpty()) {
+                    for (line in targetContent.replace("\r\n", "\n").split('\n')) {
+                        if (!appendLine("-$line")) break
+                    }
+                }
+                if (!replacementContent.isNullOrEmpty()) {
+                    for (line in replacementContent.replace("\r\n", "\n").split('\n')) {
+                        if (!appendLine("+$line")) break
+                    }
+                }
+            }
+            if (result.isNotEmpty()) return result
+        }
+
+        val directTarget = ca.str("targetContent")
+            ?: ca.str("TargetContent")
+            ?: actionSpec?.obj("replaceFileContent")?.str("targetContent")
+        val directReplacement = ca.str("replacementContent")
+            ?: ca.str("ReplacementContent")
+            ?: actionSpec?.obj("replaceFileContent")?.str("replacementContent")
+        if (!directTarget.isNullOrEmpty() || !directReplacement.isNullOrEmpty()) {
+            val startLine = ca.int("startLine")
+                ?: ca.int("StartLine")
+                ?: actionSpec?.obj("replaceFileContent")?.int("startLine")
+            if (startLine != null && startLine > 0) {
+                appendLine("@@ -$startLine +$startLine @@")
+            }
+            if (!directTarget.isNullOrEmpty()) {
+                for (line in directTarget.replace("\r\n", "\n").split('\n')) {
+                    if (!appendLine("-$line")) break
+                }
+            }
+            if (!directReplacement.isNullOrEmpty()) {
+                for (line in directReplacement.replace("\r\n", "\n").split('\n')) {
+                    if (!appendLine("+$line")) break
+                }
+            }
+        }
+
+        return result
     }
 
     private fun nonEmpty(value: String?): String? =

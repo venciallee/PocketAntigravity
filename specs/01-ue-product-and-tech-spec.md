@@ -55,7 +55,7 @@ See [`specs/04-ue-official-docs-conflict-audit.md`](04-ue-official-docs-conflict
 ## 3. Normative Swift 6 Public API Contract (Shared Across Modules)
 
 1. **Top-Level Navigation & Scene Enumeration**:
-   - `ESDDVerifySceneCase` preserves all 12 canonical cases (`UE01_AGENTS_HOME` .. `UE03`, `UE05` .. `UE13_LIVE_ACTIVITY_SPEC`) plus 7 extended deterministic scenes (`UE01B_SIDEBAR_DRAWER`, `UE06B_AUTOMATION_DETAIL`, `UE06C_AUTOMATION_EDIT`, `UE07B_PERMISSIONS_PRESET`, `UE08B_SLASH_MENU`, `UE14_RULES_AND_SKILLS`, `UE15_SETTINGS`) routable via `--ui-verify` and `agpocket://verify/<case>`.
+   - `ESDDVerifySceneCase` preserves all 12 canonical cases (`UE01_AGENTS_HOME` .. `UE03`, `UE05` .. `UE13_LIVE_ACTIVITY_SPEC`) plus 7 extended deterministic scenes (`UE01B_SIDEBAR_DRAWER`, `UE06B_AUTOMATION_DETAIL`, `UE06C_AUTOMATION_EDIT`, `UE07B_PERMISSIONS_PRESET`, `UE08B_SLASH_MENU`, `UE14_RULES_AND_SKILLS`, `UE15_SETTINGS`) routable via `--ui-verify` and `pocketagy://verify/<case>`.
 2. **Core Domain Models (`Packages/AntigravityData/Sources/AntigravityData/Models/` & `shared/core-model/`)**:
    - `AppLanguage` (`english`, `zhHans`) added to `AppAppearancePreferences`.
    - `CascadeModelConfig` default model = `MODEL_GOOGLE_GEMINI_4_NEON` (`Gemini 4 Neon`, `ThinkingEffortLevel.extra` / `Extra High`).

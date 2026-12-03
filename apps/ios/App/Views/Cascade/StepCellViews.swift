@@ -293,6 +293,7 @@ private struct AssistantMessageFooterRow: View {
 }
 
 /// Collapsible `👁 Thought for 14s ›` reasoning row (`row-thought-14s`) with live streaming timer & reasoning preview.
+/// Defaults to collapsed during both streaming and completed states; users tap to expand or collapse.
 public struct CollapsibleThoughtRowView: View {
     public let durationSeconds: Int
     public let reasoningSummary: String
@@ -301,7 +302,6 @@ public struct CollapsibleThoughtRowView: View {
     public let store: AntigravitySessionStore?
     @Environment(\.appLanguage) private var lang
     @State private var isExpanded: Bool = false
-    @State private var userCollapsedDuringStream: Bool = false
 
     public init(
         durationSeconds: Int = 14,
@@ -317,22 +317,11 @@ public struct CollapsibleThoughtRowView: View {
         self.store = store
     }
 
-    private var effectiveExpanded: Bool {
-        if isStreaming {
-            return !userCollapsedDuringStream
-        }
-        return isExpanded
-    }
-
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
-                    if isStreaming {
-                        userCollapsedDuringStream.toggle()
-                    } else {
-                        isExpanded.toggle()
-                    }
+                    isExpanded.toggle()
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -353,7 +342,7 @@ public struct CollapsibleThoughtRowView: View {
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(AntigravityTheme.inkSecondary)
                     }
-                    Image(systemName: effectiveExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(isStreaming ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
                     Spacer()
@@ -363,7 +352,7 @@ public struct CollapsibleThoughtRowView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("row-thought-14s")
 
-            if effectiveExpanded {
+            if isExpanded {
                 let trimmed = reasoningSummary.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     AntigravityMarkdownView(markdown: reasoningSummary, variant: .thought, store: store)
@@ -894,8 +883,18 @@ public struct CascadeEvidenceGroupCardView: View {
                     ForEach(steps) { step in
                         if let ca = step.codeAction {
                             Button {
-                                store.selectedDiffFilePath = ca.fileName
-                                store.currentRoute = .turnDiffReview
+                                if ca.isArtifactFile {
+                                    let lower = ca.targetFileUri.lowercased()
+                                    if lower.contains("plan") && lower.hasSuffix(".md") {
+                                        store.currentRoute = .planReview
+                                    } else if store.activeArtifacts.contains(where: { $0.artifactPath == ca.targetFileUri }) {
+                                        store.presentedSheet = .richArtifactViewer(artifactPath: ca.targetFileUri)
+                                    } else {
+                                        store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
+                                    }
+                                } else {
+                                    store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
+                                }
                             } label: {
                                 HStack {
                                     Image(systemName: ca.isArtifactFile ? "sparkles.rectangle.stack" : "pencil")
@@ -907,29 +906,47 @@ public struct CascadeEvidenceGroupCardView: View {
                                         .lineLimit(1)
                                     Spacer()
                                     if ca.additions > 0 || ca.deletions > 0 {
-                                        Text("+\(ca.additions) -\(ca.deletions)")
-                                            .font(.system(size: 11.5, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.statusDone)
+                                        HStack(spacing: 3) {
+                                            if ca.additions > 0 {
+                                                Text("+\(ca.additions)")
+                                                    .foregroundStyle(AntigravityTheme.statusDone)
+                                            }
+                                            if ca.deletions > 0 {
+                                                Text("-\(ca.deletions)")
+                                                    .foregroundStyle(AntigravityTheme.statusError)
+                                            }
+                                        }
+                                        .font(.system(size: 11.5, design: .monospaced))
                                     }
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.inkMuted)
                                 }
                                 .frame(minHeight: 26)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         } else if let vf = step.viewFile {
-                            HStack(spacing: 8) {
-                                Image(systemName: "doc.text.magnifyingglass")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                                Text(vf.fileName)
-                                    .font(.system(size: 12.5, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkReading)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("L\(vf.startLine)–\(vf.endLine)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                            Button {
+                                store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    Text(vf.fileName)
+                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.inkReading)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("L\(vf.startLine)–\(vf.endLine)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                                }
+                                .frame(minHeight: 24)
+                                .contentShape(Rectangle())
                             }
-                            .frame(minHeight: 24)
+                            .buttonStyle(.plain)
                         } else if let sc = step.search {
                             HStack(spacing: 8) {
                                 Image(systemName: "magnifyingglass")
@@ -1055,29 +1072,7 @@ public struct CascadeStepCellView: View {
                     }
                     if !prose.isEmpty {
                         if step.status == .error {
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.statusError)
-                                    .padding(.top, 2)
-                                AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(AntigravityTheme.surfaceCard)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(AntigravityTheme.surfaceDiffRemove)
-                                    )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(AntigravityTheme.statusError.opacity(0.32), lineWidth: 1)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .accessibilityIdentifier("step-error-\(step.stepIndex)")
+                            ErrorMessageStepCardView(step: step, store: store)
                         } else {
                             AntigravityMarkdownView(markdown: prose, variant: .assistant, store: store)
                                 .accessibilityElement(children: .contain)
@@ -1194,11 +1189,10 @@ public struct CascadeStepCellView: View {
             case .codeAction:
                 if let ca = step.codeAction {
                     Button {
-                        if ca.isArtifactFile || ca.fileContent != nil {
+                        if ca.isArtifactFile {
                             previewArtifactURI = ca.targetFileUri
                         } else {
-                            store.selectedDiffFilePath = ca.fileName
-                            store.currentRoute = .turnDiffReview
+                            store.presentedSheet = .fileDiffPreview(filePath: ca.targetFileUri, stepIndex: step.stepIndex)
                         }
                     } label: {
                         HStack(spacing: 10) {
@@ -1217,9 +1211,17 @@ public struct CascadeStepCellView: View {
                             }
                             Spacer()
                             if ca.additions > 0 || ca.deletions > 0 {
-                                Text("+\(ca.additions) -\(ca.deletions)")
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(AntigravityTheme.statusDone)
+                                HStack(spacing: 4) {
+                                    if ca.additions > 0 {
+                                        Text("+\(ca.additions)")
+                                            .foregroundStyle(AntigravityTheme.statusDone)
+                                    }
+                                    if ca.deletions > 0 {
+                                        Text("-\(ca.deletions)")
+                                            .foregroundStyle(AntigravityTheme.statusError)
+                                    }
+                                }
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
                             } else if ca.isArtifactFile || ca.fileContent != nil {
                                 Image(systemName: "arrow.up.right.square")
                                     .font(.system(size: 12.5, weight: .medium))
@@ -1235,19 +1237,31 @@ public struct CascadeStepCellView: View {
 
             case .viewFile, .listDirectory, .viewContentChunk:
                 if let vf = step.viewFile, !step.isWaitingForUser {
-                    HStack(spacing: 8) {
-                        Image(systemName: step.type == .listDirectory ? "folder" : "doc.text.magnifyingglass")
-                            .font(.system(size: 12))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                        Text(vf.fileName)
-                            .font(.system(size: 13, design: .monospaced))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                            .lineLimit(1)
-                        Spacer()
+                    Button {
+                        if step.type != .listDirectory {
+                            store.presentedSheet = .fileDiffPreview(filePath: vf.fileUri, stepIndex: step.stepIndex)
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: step.type == .listDirectory ? "folder" : "doc.text.magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                            Text(vf.fileName)
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(1)
+                            Spacer()
+                            if step.type != .listDirectory {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.inkMuted)
+                            }
+                        }
+                        .padding(10)
+                        .background(AntigravityTheme.surfaceCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .padding(10)
-                    .background(AntigravityTheme.surfaceCard)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .buttonStyle(.plain)
                 }
 
             case .search:
@@ -1355,12 +1369,19 @@ public struct CascadeStepCellView: View {
     }
 }
 
-/// First-class error card rendered for upstream `CORTEX_STEP_TYPE_ERROR_MESSAGE` steps
+/// First-class error renderer for upstream `CORTEX_STEP_TYPE_ERROR_MESSAGE` steps
 /// (including legacy offline-cached steps decoded before explicit `errorMessage` support).
+///
+/// - Terminal errors (the latest renderable step in the active trajectory) render as a prominent
+///   red error card with `Copy debug info` and `Retry` CTA.
+/// - Non-terminal / recovered / auto-retried errors (e.g. `API error (attempt 1)` followed by a
+///   subsequent retry step or newer turn) collapse into a subtle single-line gray disclosure row
+///   so they don't clutter the transcript, while still expanding on tap to expose details & debug info.
 private struct ErrorMessageStepCardView: View {
     let step: CascadeStep
     let store: AntigravitySessionStore
     @Environment(\.appLanguage) private var lang
+    @State private var isCompactExpanded: Bool = false
     @State private var isDetailExpanded: Bool = false
     @State private var didCopyDebugInfo: Bool = false
 
@@ -1393,16 +1414,41 @@ private struct ErrorMessageStepCardView: View {
         return detail
     }
 
-    private var badgeLabel: String {
-        if let code = step.errorMessage?.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
-            return code
+    private var rawErrorCode: String? {
+        guard let code = step.errorMessage?.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !code.isEmpty else {
+            return nil
         }
-        return lang.t("ERROR", "错误")
+        return code
+    }
+
+    private var badgeLabel: String {
+        rawErrorCode ?? lang.t("ERROR", "错误")
+    }
+
+    private var isTerminalError: Bool {
+        CascadeStep.isTerminalErrorStep(in: store.activeSteps, errorStepIndex: step.stepIndex)
     }
 
     private var canRetryThisError: Bool {
-        !store.isCascadeStreaming
-            && CascadeStep.canRetryErrorStep(in: store.activeSteps, errorStepIndex: step.stepIndex)
+        !store.isCascadeStreaming && isTerminalError
+    }
+
+    private var collapsedSummaryLine: String {
+        let singleLineMsg = primaryMessage?
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let code = rawErrorCode, let msg = singleLineMsg, !msg.isEmpty {
+            return msg.localizedCaseInsensitiveContains(code) ? msg : "\(code) · \(msg)"
+        }
+        if let msg = singleLineMsg, !msg.isEmpty {
+            return msg
+        }
+        if let code = rawErrorCode {
+            return "\(code) · \(lang.t("Transient error (retried)", "已重试的瞬时错误"))"
+        }
+        return lang.t("Transient error (retried)", "已重试的瞬时错误")
     }
 
     private func copyDebugInfo() {
@@ -1419,6 +1465,76 @@ private struct ErrorMessageStepCardView: View {
     }
 
     var body: some View {
+        if isTerminalError {
+            terminalErrorCardBody
+        } else {
+            compactRecoveredErrorBody
+        }
+    }
+
+    private var compactRecoveredErrorBody: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    isCompactExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Text(collapsedSummaryLine)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: isCompactExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 26)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("row-step-error-collapsed-\(step.stepIndex)")
+
+            if isCompactExpanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let message = primaryMessage {
+                        AntigravityMarkdownView(markdown: message, variant: .thought, store: store)
+                    } else {
+                        Text(lang.t(
+                            "Antigravity Desktop encountered an error while processing this turn.",
+                            "Antigravity 桌面端在处理本轮请求时遇到错误。"
+                        ))
+                            .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    detailDisclosureBlock
+
+                    HStack(spacing: 8) {
+                        copyDebugInfoButton
+                        Spacer(minLength: 4)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(AntigravityTheme.glassHairline, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("step-error-\(step.stepIndex)")
+    }
+
+    private var terminalErrorCardBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -1449,54 +1565,10 @@ private struct ErrorMessageStepCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let detail = detailText {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isDetailExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(isDetailExpanded
-                             ? lang.t("Hide details", "收起详情")
-                             : lang.t("Show details", "查看详情"))
-                            .font(.system(size: 12, weight: .medium))
-                        Image(systemName: isDetailExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                    }
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                }
-                .buttonStyle(.plain)
-
-                if isDetailExpanded {
-                    Text(detail)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .textSelection(.enabled)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-            }
+            detailDisclosureBlock
 
             HStack(spacing: 8) {
-                Button {
-                    copyDebugInfo()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: didCopyDebugInfo ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(didCopyDebugInfo
-                             ? lang.t("Copied", "已复制")
-                             : lang.t("Copy debug info", "复制调试信息"))
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AntigravityTheme.surfaceBadge, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("btn-step-error-copy-\(step.stepIndex)")
+                copyDebugInfoButton
 
                 Spacer(minLength: 4)
 
@@ -1537,6 +1609,59 @@ private struct ErrorMessageStepCardView: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityIdentifier("step-error-\(step.stepIndex)")
+    }
+
+    @ViewBuilder
+    private var detailDisclosureBlock: some View {
+        if let detail = detailText {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isDetailExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(isDetailExpanded
+                         ? lang.t("Hide details", "收起详情")
+                         : lang.t("Show details", "查看详情"))
+                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: isDetailExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+            .buttonStyle(.plain)
+
+            if isDetailExpanded {
+                Text(detail)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+    private var copyDebugInfoButton: some View {
+        Button {
+            copyDebugInfo()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: didCopyDebugInfo ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(didCopyDebugInfo
+                     ? lang.t("Copied", "已复制")
+                     : lang.t("Copy debug info", "复制调试信息"))
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(AntigravityTheme.inkSecondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(AntigravityTheme.surfaceBadge, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("btn-step-error-copy-\(step.stepIndex)")
     }
 }
 

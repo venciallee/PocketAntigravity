@@ -358,6 +358,8 @@ final class WatchCompanionTests: XCTestCase {
         store.activeHost = macHost
         store.hasPairedBackend = true
         store.isLiveBackendConnected = true
+        store.isCloudOnline = true
+        store.isCloudReauthRequired = false
         store.isDeviceNetworkReachable = true
         store.availableRelayInstances = [
             RelayInstanceInfo(uuid: "mac-uuid-1", name: "MacBook Pro", status: .connected),
@@ -380,10 +382,21 @@ final class WatchCompanionTests: XCTestCase {
         XCTAssertFalse(before.contentEquals(afterPeerOnline))
         XCTAssertEqual(afterPeerOnline.devices.first(where: { $0.id == "imac-uuid-2" })?.isOnline, true)
 
-        // Live backend drops -> Cloud immediately transitions to offline
+        // Local Mac Relay disconnects while Cloud stays online (decoupled Cloud status) -> Cloud stays online
         store.isLiveBackendConnected = false
-        let afterDisconnect = WatchCompanionProjector.project(from: store)
-        XCTAssertFalse(afterPeerOnline.contentEquals(afterDisconnect))
-        XCTAssertEqual(afterDisconnect.devices.first(where: { $0.id == "cloud" })?.isOnline, false)
+        let afterLocalDropCloudStillOnline = WatchCompanionProjector.project(from: store)
+        XCTAssertEqual(afterLocalDropCloudStillOnline.devices.first(where: { $0.id == "cloud" })?.isOnline, true)
+
+        // Cloud itself drops -> Cloud immediately transitions to offline
+        store.isCloudOnline = false
+        let afterCloudDisconnect = WatchCompanionProjector.project(from: store)
+        XCTAssertFalse(afterPeerOnline.contentEquals(afterCloudDisconnect))
+        XCTAssertEqual(afterCloudDisconnect.devices.first(where: { $0.id == "cloud" })?.isOnline, false)
+
+        // Cloud online again but reauth required -> Cloud stays offline
+        store.isCloudOnline = true
+        store.isCloudReauthRequired = true
+        let afterCloudReauthRequired = WatchCompanionProjector.project(from: store)
+        XCTAssertEqual(afterCloudReauthRequired.devices.first(where: { $0.id == "cloud" })?.isOnline, false)
     }
 }

@@ -262,7 +262,7 @@ public enum AntigravityCloudDetector {
         "codespace://"
     ]
 
-    public static let noProjectDisplayName = "Conversations"
+    public static let noProjectDisplayName = "Recents"
     public static let standaloneProjectId = "outside-of-project"
 
     public static let genericContainerRoots: Set<String> = [
@@ -297,6 +297,9 @@ public enum AntigravityCloudDetector {
         return lower == standaloneProjectId
             || lower == "outside of project"
             || lower == "outside_of_project"
+            || lower == "out-of-project"
+            || lower == "out of project"
+            || lower == "out_of_project"
     }
 
     public static func isNoProjectSlug(_ rawSlug: String) -> Bool {
@@ -307,21 +310,21 @@ public enum AntigravityCloudDetector {
             lower = String(lower.dropFirst("projects/".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return lower.isEmpty
-            || lower == "conversations"
             || lower == "recents"
             || lower == "recent"
+            || lower == "conversations"
+            || lower == "no project"
+            || lower == "no-project"
+            || lower == "no_project"
+            || lower == "noproject"
             || lower == standaloneProjectId
-            || lower == "outside of project"
             || lower == "outside_of_project"
+            || lower == "outside of project"
             || lower == "outsideofproject"
             || lower == "out-of-project"
             || lower == "out_of_project"
             || lower == "out of project"
             || lower == "outofproject"
-            || lower == "no project"
-            || lower == "no-project"
-            || lower == "no_project"
-            || lower == "noproject"
             || lower == "unassigned"
             || lower == "workspace"
             || lower == "antigravity"
@@ -450,7 +453,7 @@ public enum AntigravityCloudDetector {
             if parts.count >= 2 {
                 return "cloud://\(parts[0])/\(parts[1])"
             }
-            return tail.isEmpty ? "" : "cloud://\(tail)"
+            return (tail.isEmpty || isNoProjectSlug(tail)) ? "" : "cloud://\(tail)"
         }
 
         if lower.hasPrefix("vscode-vfs://") {
@@ -468,9 +471,10 @@ public enum AntigravityCloudDetector {
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let parts = suffix.split(separator: "/").map(String.init)
             if parts.count >= 2 {
+                if isNoProjectSlug(parts[0]) { return "" }
                 return "cloud://\(parts[0])/\(parts[1])"
             }
-            if let first = parts.first, !first.isEmpty {
+            if let first = parts.first, !first.isEmpty, !isNoProjectSlug(first) {
                 return "cloud://\(first)"
             }
             return ""
@@ -756,12 +760,12 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
         return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
     }
 
-    /// Returns `true` for Direct LAN / Companion Bridge pairing URIs (`agpocket://pair?url=...` or legacy `antigravity://pair?url=...`).
+    /// Returns `true` for Direct LAN / Companion Bridge pairing URIs (`pocketagy://pair?url=...` or legacy `antigravity://pair?url=...`).
     public static func isDirectLANPairingURI(_ rawInput: String) -> Bool {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let comps = URLComponents(string: trimmed),
               let scheme = comps.scheme?.lowercased(),
-              (scheme == "agpocket" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity"),
+              (scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity"),
               let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value,
               !targetURL.isEmpty else {
             return false
@@ -848,7 +852,7 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
 
     /// Parses an official Antigravity Remote Control QR URL (`https://antigravity.google.com/r/<id>?p=c%2F<conv>`),
     /// `/u/<authuser>/r/<id>`, Google `AccountChooser`/`ServiceLogin` wrappers, Google shortlinks (`g.co`, `c.gle`),
-    /// scheme-less Antigravity links, custom `agpocket://` / `antigravity://` / `agy://` URIs, JSON payloads, or bare device slugs.
+    /// scheme-less Antigravity links, custom `pocketagy://` / `antigravity://` / `agy://` URIs, JSON payloads, or bare device slugs.
     public static func parseRemoteControlTarget(_ rawInput: String) -> ParsedRemoteControlTarget? {
         parseRemoteControlTargetInternal(rawInput, depth: 0)
     }
@@ -957,10 +961,10 @@ public struct RemoteHostInstance: Codable, Sendable, Equatable, Identifiable {
             return nil
         }
 
-        // 4. Custom Pocket AGY / Antigravity deep-link schemes (`agpocket://`, `antigravity://`, `agy://`, `google-antigravity://`)
-        if scheme == "agpocket" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity" {
+        // 4. Custom Pocket AGY / Antigravity deep-link schemes (`pocketagy://`, `antigravity://`, `agy://`, `google-antigravity://`)
+        if scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity" {
             let hostLower = comps.host?.lowercased() ?? ""
-            if (scheme == "agpocket" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share") {
+            if (scheme == "pocketagy" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share") {
                 return nil
             }
             if let nested = unwrapRedirectQueryParameter(from: comps, depth: depth) {
