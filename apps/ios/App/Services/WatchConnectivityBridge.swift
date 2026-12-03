@@ -12,7 +12,7 @@ public final class WatchConnectivityBridge: NSObject {
     public static let shared = WatchConnectivityBridge()
 
     private weak var attachedStore: AntigravitySessionStore?
-    private var lastEncodedSnapshotHash: Int?
+    private var lastPushedSnapshot: WatchCompanionSnapshot?
     private var debounceTask: Task<Void, Never>?
     private var isActivated: Bool = false
 
@@ -65,10 +65,11 @@ public final class WatchConnectivityBridge: NSObject {
         }
 
         let snapshot = WatchCompanionProjector.project(from: store)
+        if let previous = lastPushedSnapshot, previous.contentEquals(snapshot) {
+            return
+        }
         guard let data = WatchConnectivityCodec.encodeSnapshot(snapshot) else { return }
-        let hash = data.hashValue
-        guard hash != lastEncodedSnapshotHash else { return }
-        lastEncodedSnapshotHash = hash
+        lastPushedSnapshot = snapshot
 
         let payload: [String: Any] = [WatchConnectivityCodec.snapshotKey: data]
         try? session.updateApplicationContext(payload)
@@ -77,8 +78,11 @@ public final class WatchConnectivityBridge: NSObject {
         }
         #else
         let snapshot = WatchCompanionProjector.project(from: store)
-        guard let data = WatchConnectivityCodec.encodeSnapshot(snapshot) else { return }
-        lastEncodedSnapshotHash = data.hashValue
+        if let previous = lastPushedSnapshot, previous.contentEquals(snapshot) {
+            return
+        }
+        guard WatchConnectivityCodec.encodeSnapshot(snapshot) != nil else { return }
+        lastPushedSnapshot = snapshot
         #endif
     }
 
@@ -163,14 +167,14 @@ public final class WatchConnectivityBridge: NSObject {
             Task { @MainActor [weak self, weak store] in
                 guard let self, let store else { return }
                 await store.refreshWorkspacesAndSummaries(forceFullSync: true)
-                self.lastEncodedSnapshotHash = nil
+                self.lastPushedSnapshot = nil
                 self.pushSnapshotNow(from: store)
             }
             return
         }
 
         // Push updated state back to Apple Watch immediately after applying mutation.
-        lastEncodedSnapshotHash = nil
+        lastPushedSnapshot = nil
         pushSnapshotNow(from: store)
     }
 
@@ -214,7 +218,7 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         guard activationState == .activated else { return }
         Task { @MainActor in
             if let store = WatchConnectivityBridge.shared.attachedStore {
-                WatchConnectivityBridge.shared.lastEncodedSnapshotHash = nil
+                WatchConnectivityBridge.shared.lastPushedSnapshot = nil
                 WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             }
         }
@@ -230,7 +234,7 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         guard session.isReachable else { return }
         Task { @MainActor in
             if let store = WatchConnectivityBridge.shared.attachedStore {
-                WatchConnectivityBridge.shared.lastEncodedSnapshotHash = nil
+                WatchConnectivityBridge.shared.lastPushedSnapshot = nil
                 WatchConnectivityBridge.shared.sync(with: store, immediate: true)
             }
         }
