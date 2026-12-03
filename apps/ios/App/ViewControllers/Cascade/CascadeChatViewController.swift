@@ -1287,7 +1287,7 @@ public struct CascadeChatViewController: View {
             .font(.system(size: 9.5, weight: .semibold))
             .foregroundStyle(accentColor)
             .padding(.horizontal, 5)
-            .frame(minWidth: 23, height: 16)
+            .frame(minWidth: 23, minHeight: 16, maxHeight: 16)
             .background(
                 Capsule()
                     .fill(accentColor.opacity(fillOpacity))
