@@ -77,6 +77,7 @@ import dev.antigravity.android.ui.review.SingleFileDiffSheet
 import dev.antigravity.android.ui.review.TurnDiffReviewScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.domain.EsddVerificationFixtures
+import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AppAppearanceMode
 import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.CascadeStep
@@ -107,7 +108,13 @@ private sealed interface AppRoute {
     data object PlanReview : AppRoute
     data object TurnDiffReview : AppRoute
     data object LiveUpdatesSpec : AppRoute
-    data class RulesAndSkills(val projectName: String = "ledger-svc") : AppRoute
+    data class RulesAndSkills(
+        val projectName: String = "ledger-svc",
+        val workspaceUri: String? = null,
+        val originInstanceUuid: String? = null,
+        val isCloudProject: Boolean = false,
+        val isGlobalCustomizations: Boolean = false,
+    ) : AppRoute
     data object Settings : AppRoute
     data object Pairing : AppRoute
     data class CloudRelaySignIn(val targetRelayUrl: String = SapisidHashGenerator.DEFAULT_ORIGIN) : AppRoute
@@ -1054,6 +1061,10 @@ fun AntigravityAppRoot(
                         ProjectRulesAndSkillsScreen(
                             coordinator = coordinator,
                             projectName = route.projectName,
+                            workspaceUri = route.workspaceUri,
+                            originInstanceUuid = route.originInstanceUuid,
+                            isCloudProject = route.isCloudProject,
+                            isGlobalCustomizations = route.isGlobalCustomizations,
                             onBack = { navigateBack() },
                         )
                     }
@@ -1198,9 +1209,12 @@ fun AntigravityAppRoot(
                             },
                             onOpenCustomizations = {
                                 closeDrawer(immediate = true)
-                                val activeProjName = workspaceState.projects
-                                    .firstOrNull { it.id == workspaceState.selectedProjectId }?.name ?: "ledger-svc"
-                                navigateTo(AppRoute.RulesAndSkills(activeProjName))
+                                navigateTo(
+                                    AppRoute.RulesAndSkills(
+                                        projectName = "",
+                                        isGlobalCustomizations = true,
+                                    ),
+                                )
                             },
                             onOpenDisplayOptions = {
                                 closeDrawer(immediate = true)
@@ -1218,7 +1232,19 @@ fun AntigravityAppRoot(
                             onOpenProjectCustomizations = { projectId, projectName ->
                                 closeDrawer(immediate = true)
                                 coordinator.workspaceStore.selectProject(projectId)
-                                navigateTo(AppRoute.RulesAndSkills(projectName))
+                                val matchedProject = (workspaceState.projects + syncState.projects)
+                                    .firstOrNull { it.id == projectId || it.name == projectName }
+                                val isCloud = matchedProject?.runtime == ProjectRuntimeTarget.CLOUD ||
+                                    (matchedProject?.workspaceUri?.let(AntigravityCloudDetector::isCloudWorkspaceUri) == true)
+                                navigateTo(
+                                    AppRoute.RulesAndSkills(
+                                        projectName = matchedProject?.name ?: projectName,
+                                        workspaceUri = matchedProject?.workspaceUri,
+                                        originInstanceUuid = matchedProject?.originInstanceUuid,
+                                        isCloudProject = isCloud,
+                                        isGlobalCustomizations = false,
+                                    ),
+                                )
                             },
                             onRevealProjectInFinder = { projectId ->
                                 scope.launch {

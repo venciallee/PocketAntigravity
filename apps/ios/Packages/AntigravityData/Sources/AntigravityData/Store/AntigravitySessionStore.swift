@@ -334,7 +334,13 @@ public final class AntigravitySessionStore {
     public var sideQuestionThread: SideQuestionThread = SideQuestionThread()
     public var queuedMessages: [QueuedMessageItem] = []
     public var voiceModeState: VoiceModeState = VoiceModeState()
-    public var customizations: CustomizationsCatalog = CustomizationsCatalog.defaultCatalog
+    public var customizations: CustomizationsCatalog = CustomizationsCatalog.empty
+    public var customizationsLoadPhase: CustomizationsLoadPhase = .idle
+    public var customizationsErrorMessage: String? = nil
+    public var customizationsHostName: String? = nil
+    public var customizationsScopeKey: String? = nil
+    public var customizationsPresentationScope: CustomizationsPresentationScope = .global
+    public var isRefreshingCustomizations: Bool = false
     public var appearancePreferences: AppAppearancePreferences = AppAppearancePreferences()
     public var diffCompareMode: DiffCompareMode = .turn
     public var gitCommitDraft: GitCommitDraft = GitCommitDraft()

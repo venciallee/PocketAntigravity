@@ -1387,6 +1387,12 @@ extension AntigravitySessionStore {
             workspaces = []
             summaries = []
             automations = []
+            customizations = .empty
+            customizationsLoadPhase = .idle
+            customizationsErrorMessage = nil
+            customizationsHostName = nil
+            customizationsScopeKey = nil
+            isRefreshingCustomizations = false
             stepsByCascadeId = [:]
             recentlyCreatedCascadeExpiryById.removeAll()
             knownCloudCascadeIds.removeAll()

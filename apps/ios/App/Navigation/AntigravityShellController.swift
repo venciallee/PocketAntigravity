@@ -347,7 +347,7 @@ public struct AntigravityRootContainerView: View {
                     },
                     onOpenCustomizations: {
                         closeSidebarDrawer(immediate: true)
-                        store.activeRoute = .rulesAndSkills
+                        store.openGlobalCustomizations()
                     },
                     onOpenSettings: {
                         closeSidebarDrawer(immediate: true)
@@ -369,8 +369,7 @@ public struct AntigravityRootContainerView: View {
                     },
                     onOpenProjectCustomizations: { slug in
                         closeSidebarDrawer(immediate: true)
-                        store.selectProject(slug)
-                        store.activeRoute = .rulesAndSkills
+                        store.openProjectCustomizations(projectId: slug)
                     },
                     onOpenConversation: { convId in
                         closeSidebarDrawer(immediate: true)
@@ -495,7 +494,7 @@ public struct AntigravityRootContainerView: View {
                     case .fileDiffPreview(let filePath, let stepIndex):
                         SingleFileDiffSheetView(store: store, filePath: filePath, stepIndex: stepIndex)
                     case .customizationsSettings:
-                        CustomizationsSettingsView(store: store)
+                        CustomizationsSettingsView(store: store, scope: .global)
                     case .automationEdit(let automationId):
                         AutomationEditSheetView(
                             store: store,
@@ -796,7 +795,7 @@ public struct AntigravityRootContainerView: View {
         case .rulesAndSkills:
             CustomizationsSettingsView(
                 store: store,
-                projectName: store.selectedProject?.name ?? "ledger-svc",
+                scope: store.customizationsPresentationScope,
                 onBack: {
                     popTopDestination()
                 }

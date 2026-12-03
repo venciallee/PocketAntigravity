@@ -652,5 +652,89 @@ enum KmpModelConverters {
             deletions: Int(kmp.deletions)
         )
     }
+
+    // MARK: - Customizations Catalog
+
+    static func toSwiftCustomizationsCatalog(
+        _ kmp: AntigravityShared.CustomizationsCatalog
+    ) -> AntigravityData.CustomizationsCatalog {
+        let skills = kmp.skills.map { item in
+            AntigravityData.SkillSummary(
+                name: item.name,
+                description: item.description_,
+                scope: item.scope,
+                isEnabled: item.isEnabled
+            )
+        }
+        let rules = kmp.rules.map { item in
+            AntigravityData.RuleSummary(
+                name: item.name,
+                scope: item.scope,
+                preview: item.preview,
+                isActive: item.isActive
+            )
+        }
+        let mcpServers = kmp.mcpServers.map { item in
+            let state: AntigravityData.McpServerStatusItem.ConnectionState
+            if item.errorMessage != nil && !item.errorMessage!.isEmpty {
+                state = .error
+            } else if item.isConnected {
+                state = .connected
+            } else {
+                state = .disconnected
+            }
+            return AntigravityData.McpServerStatusItem(
+                name: item.name,
+                transport: item.transport,
+                state: state,
+                toolCount: Int(item.toolCount),
+                errorMessage: item.errorMessage,
+                missingCommandHint: item.missingCommandHint,
+                oauthConnected: item.oauthConnected
+            )
+        }
+        let plugins = kmp.plugins.map { item in
+            AntigravityData.PluginCatalogItem(
+                id: item.id,
+                name: item.name,
+                provider: item.provider,
+                description: item.summary,
+                scope: item.scope,
+                isInstalled: item.isInstalled,
+                isEnabled: item.isEnabled,
+                isFeaturedPartner: item.isFeaturedPartner,
+                accountSignedIn: item.accountSignedIn,
+                mcpStartupError: item.mcpStartupError,
+                suggestedPrompts: item.suggestedPrompts,
+                directoryName: item.directoryName,
+                isBuiltIn: item.isBuiltIn,
+                skillCount: Int(item.skillCount),
+                ruleCount: Int(item.ruleCount),
+                agentCount: Int(item.agentCount),
+                mcpServerCount: Int(item.mcpServerCount),
+                hasHooks: item.hasHooks
+            )
+        }
+        let hooks = kmp.hooks.map { item in
+            AntigravityData.LifecycleHookItem(
+                id: item.id,
+                eventName: item.event,
+                matcher: item.matcher,
+                command: item.command,
+                timeoutSeconds: Int(item.timeoutSeconds),
+                isValid: item.isEnabled
+            )
+        }
+        return AntigravityData.CustomizationsCatalog(
+            skills: skills,
+            rules: rules,
+            customAgents: kmp.customAgents,
+            mcpServers: mcpServers,
+            plugins: plugins,
+            hooks: hooks,
+            loadedTokensLabel: kmp.loadedTokensLabel,
+            supportsPluginToggle: kmp.supportsPluginToggle
+        )
+    }
 }
 #endif

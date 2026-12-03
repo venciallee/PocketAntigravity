@@ -15,6 +15,7 @@ import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
+import dev.antigravity.shared.model.CustomizationsCatalog
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.LiveModelCatalogResult
@@ -4051,6 +4052,7 @@ public class AntigravityCoreCoordinator(
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
         chatStore.clear()
+        settingsStore.resetCustomizations()
         connectionStore.disconnectAndClearCredentials()
     }
 
@@ -4092,6 +4094,151 @@ public class AntigravityCoreCoordinator(
         }
         val client = connectionStore.activeClient() ?: return null
         return settingsStore.refreshModelCatalog(client = client, forceRefresh = forceRefresh)
+    }
+
+    /**
+     * Fetches remote customizations/plugins directly via KMP RPC (used by iOS `KmpCoreEngineAdapter`
+     * and Android `refreshCustomizations`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchCustomizationsCatalog(
+        workspaceUris: List<String> = emptyList(),
+        instanceUuidOverride: String? = null,
+    ): CustomizationsCatalog {
+        val client = connectionStore.activeClient()
+            ?: throw AntigravityRpcError.HttpError(503, "No connected Antigravity Desktop host.")
+        return client.fetchCustomizationsCatalog(
+            workspaceUris = workspaceUris,
+            instanceUuidOverride = instanceUuidOverride,
+        )
+    }
+
+    /**
+     * Resolves the target Desktop host and loads real remote installed plugins / custom agents
+     * for either global Customizations (`workspaceUri == null`) or a single project (`workspaceUri != null`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun refreshCustomizations(
+        workspaceUri: String? = null,
+        instanceUuidOverride: String? = null,
+        isCloudProject: Boolean = false,
+    ): CustomizationsCatalog {
+        val cleanedUri = workspaceUri?.trim()?.takeIf { it.isNotEmpty() }
+        val scopeKey = if (cleanedUri == null) "global" else "project:$cleanedUri"
+
+        if (isVerificationMode && !connectionStore.state.value.hasPairedBackend) {
+            return settingsStore.state.value.customizations
+        }
+
+        if (isCloudProject || (cleanedUri != null && AntigravityCloudDetector.isCloudWorkspaceUri(cleanedUri))) {
+            settingsStore.setCustomizationsDisconnected(
+                scopeKey = scopeKey,
+                hostName = "Cloud",
+                message = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Customizations.",
+            )
+            return CustomizationsCatalog.empty
+        }
+
+        val conn = connectionStore.state.value
+        val client = connectionStore.activeClient()
+        if (client == null || !conn.hasPairedBackend) {
+            settingsStore.setCustomizationsDisconnected(
+                scopeKey = scopeKey,
+                hostName = null,
+                message = "Connect to Antigravity Desktop to view installed plugins.",
+            )
+            return CustomizationsCatalog.empty
+        }
+
+        var targetInstanceUuid = instanceUuidOverride?.trim()?.takeIf { it.isNotEmpty() }
+        var targetHostName: String = conn.activeHost?.hostname ?: client.host.hostname
+
+        if (client.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            val allInstances = conn.availableRelayInstances
+            val reachableInstances = allInstances.filter { it.status.isReachable }
+            val explicitTarget = targetInstanceUuid?.let { targetId ->
+                allInstances.firstOrNull { it.instanceUuid == targetId }
+            }
+            if (explicitTarget != null) {
+                targetHostName = explicitTarget.hostname.ifBlank { targetHostName }
+                if (!explicitTarget.status.isReachable) {
+                    settingsStore.setCustomizationsDisconnected(
+                        scopeKey = scopeKey,
+                        hostName = targetHostName,
+                        message = "$targetHostName is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                    )
+                    return CustomizationsCatalog.empty
+                }
+            } else if (targetInstanceUuid == null) {
+                when (val scope = conn.selectedHostScope) {
+                    is AgentsHostFilterScope.LocalHost -> {
+                        val matched = allInstances.firstOrNull { it.instanceUuid == scope.instanceId }
+                        if (matched != null) {
+                            targetHostName = matched.hostname.ifBlank { scope.hostname }
+                            if (!matched.status.isReachable) {
+                                settingsStore.setCustomizationsDisconnected(
+                                    scopeKey = scopeKey,
+                                    hostName = targetHostName,
+                                    message = "$targetHostName is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                                )
+                                return CustomizationsCatalog.empty
+                            }
+                            targetInstanceUuid = matched.instanceUuid
+                        } else if (conn.isConnected && !AntigravityCloudDetector.isCloudHost(conn.activeHost)) {
+                            targetInstanceUuid = scope.instanceId
+                            targetHostName = scope.hostname
+                        } else {
+                            settingsStore.setCustomizationsDisconnected(
+                                scopeKey = scopeKey,
+                                hostName = scope.hostname,
+                                message = "${scope.hostname} is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                            )
+                            return CustomizationsCatalog.empty
+                        }
+                    }
+                    else -> {
+                        val preferredReachable = conn.activeHost?.instanceId?.let { activeId ->
+                            reachableInstances.firstOrNull { it.instanceUuid == activeId }
+                        } ?: reachableInstances.firstOrNull()
+                        if (preferredReachable != null) {
+                            targetInstanceUuid = preferredReachable.instanceUuid
+                            targetHostName = preferredReachable.hostname.ifBlank { targetHostName }
+                        } else if (!conn.isConnected || AntigravityCloudDetector.isCloudHost(conn.activeHost)) {
+                            settingsStore.setCustomizationsDisconnected(
+                                scopeKey = scopeKey,
+                                hostName = null,
+                                message = "No reachable Antigravity Desktop host is online. Bring Antigravity Desktop online to view installed plugins.",
+                            )
+                            return CustomizationsCatalog.empty
+                        }
+                    }
+                }
+            }
+        }
+
+        val workspaceUris = cleanedUri?.let { listOf(it) } ?: emptyList()
+        return settingsStore.refreshCustomizations(
+            client = client,
+            workspaceUris = workspaceUris,
+            scopeKey = scopeKey,
+            hostName = targetHostName,
+            instanceUuidOverride = targetInstanceUuid,
+        )
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun togglePlugin(
+        pluginId: String,
+        isEnabled: Boolean,
+        instanceUuidOverride: String? = null,
+    ) {
+        val rpc = if (isVerificationMode) null else connectionStore.activeClient()
+        settingsStore.togglePlugin(
+            client = rpc,
+            pluginId = pluginId,
+            isEnabled = isEnabled,
+            instanceUuidOverride = instanceUuidOverride,
+        )
     }
 
     @Throws(Throwable::class)

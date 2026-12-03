@@ -9954,17 +9954,101 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    @Throws(Throwable::class)
     public suspend fun fetchCustomizationsCatalog(
+        workspaceUris: List<String> = emptyList(),
         instanceUuidOverride: String? = null,
     ): CustomizationsCatalog {
-        val res = callUnaryJson(
-            method = "GetCustomizationsCatalog",
-            body = JsonObject(emptyMap()),
-            instanceUuidOverride = instanceUuidOverride,
-        )
-        return V233RpcPayloadCodec.parseCustomizationsCatalog(res)
+        val cleanedWorkspaceUris = workspaceUris
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !AntigravityCloudDetector.isCloudWorkspaceUri(it) }
+            .distinct()
+
+        val pluginsBody = if (cleanedWorkspaceUris.isEmpty()) {
+            JsonObject(emptyMap())
+        } else {
+            buildJsonObject {
+                put(
+                    "workspaceUris",
+                    buildJsonArray {
+                        cleanedWorkspaceUris.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
+        }
+
+        // Best-effort custom agents via real Antigravity `GetAllCustomAgentConfigs`
+        val customAgents = try {
+            val agentResp = callUnaryJson(
+                method = "GetAllCustomAgentConfigs",
+                body = JsonObject(emptyMap()),
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = false,
+                perCallTimeoutMs = 6_000L,
+            )
+            V233RpcPayloadCodec.parseCustomAgentNames(agentResp)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            emptyList()
+        }
+
+        // Primary path: real Antigravity Language Server `GetAllPlugins` RPC
+        val getAllPluginsError: Throwable? = try {
+            val pluginsResp = callUnaryJson(
+                method = "GetAllPlugins",
+                body = pluginsBody,
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = false,
+                perCallTimeoutMs = 12_000L,
+            )
+            return V233RpcPayloadCodec.parseGetAllPluginsResponse(
+                res = pluginsResp,
+                extraCustomAgents = customAgents,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            if (!ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                throw e
+            }
+            e
+        }
+
+        // Fallback path: Companion Bridge / legacy host `GetCustomizationsCatalog` RPC
+        val legacyBody = if (cleanedWorkspaceUris.isEmpty()) {
+            JsonObject(emptyMap())
+        } else {
+            buildJsonObject {
+                put("workspaceUri", cleanedWorkspaceUris.first())
+                put(
+                    "workspaceUris",
+                    buildJsonArray {
+                        cleanedWorkspaceUris.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
+        }
+        return try {
+            val res = callUnaryJson(
+                method = "GetCustomizationsCatalog",
+                body = legacyBody,
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = false,
+                perCallTimeoutMs = 10_000L,
+            )
+            V233RpcPayloadCodec.parseCustomizationsCatalog(
+                res = res,
+                extraCustomAgents = customAgents,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (fallbackErr: Throwable) {
+            throw (getAllPluginsError ?: fallbackErr)
+        }
     }
 
+    @Throws(Throwable::class)
     public suspend fun restartMcpServer(
         serverName: String,
         instanceUuidOverride: String? = null,
@@ -9976,6 +10060,7 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    @Throws(Throwable::class)
     public suspend fun togglePlugin(
         pluginId: String,
         isEnabled: Boolean,
@@ -9991,6 +10076,7 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    @Throws(Throwable::class)
     public suspend fun installMarketplacePlugin(
         pluginId: String,
         instanceUuidOverride: String? = null,

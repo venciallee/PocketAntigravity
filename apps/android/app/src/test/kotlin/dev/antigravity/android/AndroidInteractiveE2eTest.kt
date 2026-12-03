@@ -645,6 +645,77 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc22a_liveGlobalCustomizationsShowsDisconnectedAndRealReadOnlyPluginsWithoutFakeDefaults() {
+        val liveCoordinator = AntigravityCoreCoordinator()
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.ProjectRulesAndSkillsScreen(
+                    coordinator = liveCoordinator,
+                    projectName = "",
+                    isGlobalCustomizations = true,
+                    onBack = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Unpaired live mode shows real disconnected status card and ZERO fake demo tokens/skills/plugins
+        composeRule.onNodeWithTag("customizations-status-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-retry-customizations").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("rules-token-budget-card").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("skill-row-go-testing").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("plugin-row-plugin-firebase").fetchSemanticsNodes().size)
+
+        // When real read-only GetAllPlugins data arrives, renders Installed & Built-in groups with read-only status pill
+        liveCoordinator.settingsStore.seedVerificationCustomizations(
+            catalog = dev.antigravity.shared.model.CustomizationsCatalog(
+                plugins = listOf(
+                    dev.antigravity.shared.model.PluginCatalogItem(
+                        id = "github-tools",
+                        name = "GitHub",
+                        summary = "PRs, Issues & Actions",
+                        isInstalled = true,
+                        isEnabled = true,
+                        scope = "Global",
+                        directoryName = "github-tools",
+                        isBuiltIn = false,
+                        skillCount = 1,
+                        mcpServerCount = 1,
+                    ),
+                    dev.antigravity.shared.model.PluginCatalogItem(
+                        id = "antigravity-core",
+                        name = "Antigravity Core",
+                        summary = "Built-in developer tools",
+                        isInstalled = true,
+                        isEnabled = false,
+                        scope = "Built-in",
+                        directoryName = "antigravity-core",
+                        isBuiltIn = true,
+                    ),
+                ),
+                loadedTokensLabel = "",
+                supportsPluginToggle = false,
+            ),
+            hostName = "Dev MacBook",
+            scopeKey = "global",
+        )
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("plugin-row-github-tools").assertIsDisplayed()
+        composeRule.onNodeWithTag("status-plugin-github-tools").assertIsDisplayed()
+        composeRule.onNodeWithTag("plugin-row-antigravity-core").assertIsDisplayed()
+        composeRule.onNodeWithTag("status-plugin-antigravity-core").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("switch-plugin-github-tools").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("rules-token-budget-card").fetchSemanticsNodes().size)
+
+        // Search filters installed plugins in real time
+        composeRule.onNodeWithTag("customizations-search-field").performTextInput("github")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("plugin-row-github-tools").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("plugin-row-antigravity-core").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun atc22b_flattenedSettingsThemeLanguageAndPermissionsSubpage() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {

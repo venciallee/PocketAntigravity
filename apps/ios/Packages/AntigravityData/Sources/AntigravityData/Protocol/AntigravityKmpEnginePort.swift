@@ -308,6 +308,22 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Indicates whether the KMP engine natively fetches and toggles remote Customizations/Plugins.
+    var supportsNativeCustomizations: Bool { get }
+
+    /// Fetches real remote installed plugins and custom agents via KMP (`GetAllPlugins` + `GetAllCustomAgentConfigs`).
+    func fetchCustomizationsCatalog(
+        workspaceUris: [String],
+        instanceUuidOverride: String?
+    ) async throws -> CustomizationsCatalog
+
+    /// Toggles an installed plugin's enabled state on hosts supporting `TogglePlugin`.
+    func togglePlugin(
+        pluginId: String,
+        isEnabled: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
@@ -315,6 +331,18 @@ public protocol AntigravityKmpEnginePort: Sendable {
 public extension AntigravityKmpEnginePort {
     var lastHandshakeDiagnostic: String { "" }
     var supportsNativePinSync: Bool { false }
+    var supportsNativeCustomizations: Bool { false }
+    func fetchCustomizationsCatalog(
+        workspaceUris: [String],
+        instanceUuidOverride: String?
+    ) async throws -> CustomizationsCatalog {
+        CustomizationsCatalog.empty
+    }
+    func togglePlugin(
+        pluginId: String,
+        isEnabled: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
     func setAutoPinOnMessage(_ enabled: Bool) {}
     func pinConversation(
         cascadeId: String,

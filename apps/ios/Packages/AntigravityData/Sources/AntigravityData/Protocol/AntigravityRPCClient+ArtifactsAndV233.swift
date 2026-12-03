@@ -516,80 +516,378 @@ extension AntigravityRPCClient {
         )
     }
 
-    public func fetchCustomizationsCatalog() async throws -> CustomizationsCatalog {
-        let res = try await callUnaryJSON(method: "GetCustomizationsCatalog", body: [:])
+    public func fetchCustomizationsCatalog(
+        workspaceUris: [String] = [],
+        instanceUuidOverride: String? = nil
+    ) async throws -> CustomizationsCatalog {
+        let cleanedWorkspaceUris = Array(
+            Set(
+                workspaceUris
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && !AntigravityCloudDetector.isCloudWorkspaceURI($0) }
+            )
+        ).sorted()
+
+        let pluginsBody: [String: JSONValue] = cleanedWorkspaceUris.isEmpty
+            ? [:]
+            : ["workspaceUris": .array(cleanedWorkspaceUris.map { .string($0) })]
+
+        var customAgents: [String] = []
+        if let agentResp = try? await callUnaryJSON(
+            method: "GetAllCustomAgentConfigs",
+            body: [:],
+            instanceUuidOverride: instanceUuidOverride,
+            allowCrossHostFailover: false,
+            timeoutInterval: 6.0
+        ) {
+            let rawAgents = agentResp["customAgentConfigs"]?.arrayValue
+                ?? agentResp["agents"]?.arrayValue
+                ?? agentResp["configs"]?.arrayValue
+                ?? []
+            for item in rawAgents {
+                let candidate = Self.nonEmptyString(item.stringValue)
+                    ?? Self.nonEmptyString(item.objectValue?["name"]?.stringValue)
+                    ?? Self.nonEmptyString(item.objectValue?["displayName"]?.stringValue)
+                    ?? Self.nonEmptyString(item.objectValue?["agent"]?.objectValue?["name"]?.stringValue)
+                    ?? Self.nonEmptyString(item.objectValue?["agent"]?.objectValue?["displayName"]?.stringValue)
+                    ?? Self.nonEmptyString(item.objectValue?["id"]?.stringValue)
+                if let candidate,
+                   candidate.caseInsensitiveCompare("Default") != .orderedSame,
+                   !customAgents.contains(candidate) {
+                    customAgents.append(candidate)
+                }
+            }
+        }
+
+        var getAllPluginsError: Error?
+        do {
+            let pluginsResp = try await callUnaryJSON(
+                method: "GetAllPlugins",
+                body: pluginsBody,
+                instanceUuidOverride: instanceUuidOverride,
+                allowCrossHostFailover: false,
+                timeoutInterval: 12.0
+            )
+            return Self.parseGetAllPluginsResponse(pluginsResp, extraCustomAgents: customAgents)
+        } catch {
+            if !ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+                throw error
+            }
+            getAllPluginsError = error
+        }
+
+        let legacyBody: [String: JSONValue] = cleanedWorkspaceUris.isEmpty
+            ? [:]
+            : [
+                "workspaceUri": .string(cleanedWorkspaceUris[0]),
+                "workspaceUris": .array(cleanedWorkspaceUris.map { .string($0) })
+            ]
+        do {
+            let res = try await callUnaryJSON(
+                method: "GetCustomizationsCatalog",
+                body: legacyBody,
+                instanceUuidOverride: instanceUuidOverride,
+                allowCrossHostFailover: false,
+                timeoutInterval: 10.0
+            )
+            return Self.parseCustomizationsCatalogResponse(res, extraCustomAgents: customAgents)
+        } catch {
+            throw getAllPluginsError ?? error
+        }
+    }
+
+    public static func parseGetAllPluginsResponse(
+        _ res: [String: JSONValue],
+        extraCustomAgents: [String] = []
+    ) -> CustomizationsCatalog {
+        let rawPlugins = res["plugins"]?.arrayValue ?? []
+        var plugins: [PluginCatalogItem] = []
+        var skills: [SkillSummary] = []
+        var rules: [RuleSummary] = []
+        var mcpServers: [McpServerStatusItem] = []
+        var hooks: [LifecycleHookItem] = []
+        var customAgents: [String] = []
+        var seenPluginIds: Set<String> = []
+        var seenSkillNames: Set<String> = []
+        var seenRuleNames: Set<String> = []
+        var seenServerNames: Set<String> = []
+        var seenAgentNames: Set<String> = []
+
+        for val in rawPlugins {
+            guard let obj = val.objectValue else { continue }
+            let path = obj["path"]?.stringValue ?? ""
+            let dirName = path
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .split(separator: "/")
+                .last
+                .map(String.init)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawName = nonEmptyString(obj["name"]?.stringValue) ?? dirName
+            let displayName = nonEmptyString(obj["displayName"]?.stringValue) ?? rawName
+            let pluginId = nonEmptyString(obj["id"]?.stringValue) ?? (dirName.isEmpty ? rawName : dirName)
+            guard !pluginId.isEmpty, !displayName.isEmpty, seenPluginIds.insert(pluginId).inserted else { continue }
+
+            let disabled = obj["disabled"]?.boolValue ?? false
+            let isEnabled = obj["isEnabled"]?.boolValue ?? !disabled
+            let isBuiltIn = path.localizedCaseInsensitiveContains("/builtin/plugins/")
+                || (obj["isBuiltIn"]?.boolValue == true)
+                || (obj["isBuiltin"]?.boolValue == true)
+            let isGlobal = obj["isGlobal"]?.boolValue ?? false
+            let explicitScope = nonEmptyString(obj["scope"]?.stringValue)
+            let scope = explicitScope ?? (isBuiltIn ? "Built-in" : (isGlobal ? "Global" : "Workspace"))
+
+            let rawSkills = obj["skills"]?.arrayValue ?? []
+            let rawRules = obj["rules"]?.arrayValue ?? []
+            let rawAgents = obj["agents"]?.arrayValue ?? []
+            let rawMcpServers = obj["mcpServers"]?.arrayValue ?? []
+            let hasHooks = !(obj["hooksJson"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                || !(obj["hooks"]?.arrayValue?.isEmpty ?? true)
+
+            var firstMcpError = nonEmptyString(obj["mcpStartupError"]?.stringValue)
+            for srvVal in rawMcpServers {
+                guard let srvObj = srvVal.objectValue,
+                      let srvName = nonEmptyString(srvObj["name"]?.stringValue) else { continue }
+                let srvErr = nonEmptyString(srvObj["errorMessage"]?.stringValue)
+                    ?? nonEmptyString(srvObj["error"]?.stringValue)
+                if firstMcpError == nil, let srvErr {
+                    firstMcpError = srvErr
+                }
+                if isEnabled, seenServerNames.insert(srvName).inserted {
+                    let stateStr = (srvObj["state"]?.stringValue ?? (srvErr != nil ? "error" : "connected")).lowercased()
+                    let state = McpServerStatusItem.ConnectionState(rawValue: stateStr)
+                        ?? (srvErr != nil ? .error : .connected)
+                    mcpServers.append(
+                        McpServerStatusItem(
+                            name: srvName,
+                            transport: nonEmptyString(srvObj["transport"]?.stringValue) ?? "stdio",
+                            state: state,
+                            toolCount: srvObj["toolCount"]?.intValue ?? 0,
+                            errorMessage: srvErr,
+                            missingCommandHint: nonEmptyString(srvObj["missingCommandHint"]?.stringValue),
+                            oauthConnected: srvObj["oauthConnected"]?.boolValue ?? true
+                        )
+                    )
+                }
+            }
+
+            if isEnabled {
+                for skillVal in rawSkills {
+                    guard let skillObj = skillVal.objectValue,
+                          let skillName = nonEmptyString(skillObj["name"]?.stringValue),
+                          seenSkillNames.insert(skillName).inserted else { continue }
+                    let firstLineDesc = nonEmptyString(skillObj["description"]?.stringValue)?
+                        .components(separatedBy: .newlines)
+                        .first?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let desc = firstLineDesc.map { String($0.prefix(140)) } ?? "From plugin \(displayName)"
+                    skills.append(
+                        SkillSummary(
+                            name: skillName,
+                            description: desc,
+                            scope: "Plugin",
+                            isEnabled: true
+                        )
+                    )
+                }
+
+                for ruleVal in rawRules {
+                    guard let ruleObj = ruleVal.objectValue else { continue }
+                    let absPath = nonEmptyString(ruleObj["absolutePath"]?.stringValue)
+                        ?? nonEmptyString(ruleObj["path"]?.stringValue)
+                        ?? ""
+                    let pathBasename = absPath
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        .split(separator: "/")
+                        .last
+                        .map(String.init)
+                    guard let ruleName = nonEmptyString(ruleObj["name"]?.stringValue) ?? nonEmptyString(pathBasename),
+                          seenRuleNames.insert(ruleName).inserted else { continue }
+                    let preview = nonEmptyString(ruleObj["description"]?.stringValue)
+                        ?? nonEmptyString(ruleObj["preview"]?.stringValue)
+                        ?? "From plugin \(displayName)"
+                    rules.append(
+                        RuleSummary(
+                            name: ruleName,
+                            scope: (isGlobal || isBuiltIn) ? "Global" : "Workspace",
+                            preview: String(preview.prefix(160)),
+                            isActive: true
+                        )
+                    )
+                }
+
+                for agentVal in rawAgents {
+                    let agentName = nonEmptyString(agentVal.stringValue)
+                        ?? nonEmptyString(agentVal.objectValue?["agent"]?.objectValue?["name"]?.stringValue)
+                        ?? nonEmptyString(agentVal.objectValue?["agent"]?.objectValue?["displayName"]?.stringValue)
+                        ?? nonEmptyString(agentVal.objectValue?["name"]?.stringValue)
+                        ?? nonEmptyString(agentVal.objectValue?["displayName"]?.stringValue)
+                    if let agentName, seenAgentNames.insert(agentName).inserted {
+                        customAgents.append(agentName)
+                    }
+                }
+
+                if hasHooks {
+                    hooks.append(
+                        LifecycleHookItem(
+                            id: "hook-\(pluginId)",
+                            eventName: "PluginHook",
+                            command: displayName
+                        )
+                    )
+                }
+            }
+
+            var parts: [String] = []
+            if !rawSkills.isEmpty { parts.append("\(rawSkills.count) \(rawSkills.count == 1 ? "skill" : "skills")") }
+            if !rawMcpServers.isEmpty { parts.append("\(rawMcpServers.count) \(rawMcpServers.count == 1 ? "MCP server" : "MCP servers")") }
+            if !rawRules.isEmpty { parts.append("\(rawRules.count) \(rawRules.count == 1 ? "rule" : "rules")") }
+            if !rawAgents.isEmpty { parts.append("\(rawAgents.count) \(rawAgents.count == 1 ? "agent" : "agents")") }
+            if hasHooks { parts.append("hooks") }
+            let componentSummary = parts.joined(separator: " · ")
+
+            let manifestDesc = nonEmptyString(obj["description"]?.stringValue)?
+                .components(separatedBy: .newlines)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary = manifestDesc.map { String($0.prefix(160)) }
+                ?? (componentSummary.isEmpty ? (isBuiltIn ? "Built-in plugin" : "Installed plugin") : componentSummary)
+
+            let authorName = nonEmptyString(obj["author"]?.stringValue)
+                ?? nonEmptyString(obj["author"]?.objectValue?["name"]?.stringValue)
+
+            plugins.append(
+                PluginCatalogItem(
+                    id: pluginId,
+                    name: displayName,
+                    provider: authorName ?? nonEmptyString(obj["provider"]?.stringValue) ?? displayName,
+                    description: summary,
+                    scope: scope,
+                    isInstalled: true,
+                    isEnabled: isEnabled,
+                    isFeaturedPartner: obj["isFeaturedPartner"]?.boolValue ?? false,
+                    accountSignedIn: obj["accountSignedIn"]?.boolValue ?? false,
+                    mcpStartupError: firstMcpError,
+                    suggestedPrompts: Array((obj["suggestedPrompts"]?.arrayValue ?? []).compactMap(\.stringValue).prefix(3)),
+                    directoryName: dirName,
+                    isBuiltIn: isBuiltIn,
+                    skillCount: rawSkills.count,
+                    ruleCount: rawRules.count,
+                    agentCount: rawAgents.count,
+                    mcpServerCount: rawMcpServers.count,
+                    hasHooks: hasHooks
+                )
+            )
+        }
+
+        for agent in extraCustomAgents {
+            let cleaned = agent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty,
+               cleaned.caseInsensitiveCompare("Default") != .orderedSame,
+               seenAgentNames.insert(cleaned).inserted {
+                customAgents.append(cleaned)
+            }
+        }
+
+        return CustomizationsCatalog(
+            skills: skills,
+            rules: rules,
+            customAgents: customAgents,
+            mcpServers: mcpServers,
+            plugins: plugins,
+            hooks: hooks,
+            loadedTokensLabel: nonEmptyString(res["loadedTokensLabel"]?.stringValue) ?? "",
+            supportsPluginToggle: res["supportsToggle"]?.boolValue == true
+        )
+    }
+
+    public static func parseCustomizationsCatalogResponse(
+        _ res: [String: JSONValue],
+        extraCustomAgents: [String] = []
+    ) -> CustomizationsCatalog {
         let skills: [SkillSummary] = (res["skills"]?.arrayValue ?? []).compactMap { val in
-            guard let obj = val.objectValue, let name = obj["name"]?.stringValue else { return nil }
+            guard let obj = val.objectValue, let name = nonEmptyString(obj["name"]?.stringValue) else { return nil }
             return SkillSummary(
                 name: name,
                 description: obj["description"]?.stringValue ?? "",
-                scope: obj["scope"]?.stringValue ?? "Workspace",
+                scope: nonEmptyString(obj["scope"]?.stringValue) ?? "Workspace",
                 isEnabled: obj["isEnabled"]?.boolValue ?? true
             )
         }
         let rules: [RuleSummary] = (res["rules"]?.arrayValue ?? []).compactMap { val in
-            guard let obj = val.objectValue, let name = obj["name"]?.stringValue else { return nil }
+            guard let obj = val.objectValue, let name = nonEmptyString(obj["name"]?.stringValue) else { return nil }
             return RuleSummary(
                 name: name,
-                scope: obj["scope"]?.stringValue ?? "Workspace",
+                scope: nonEmptyString(obj["scope"]?.stringValue) ?? "Workspace",
                 preview: obj["preview"]?.stringValue ?? "",
                 isActive: obj["isActive"]?.boolValue ?? true
             )
         }
-        let agents = (res["customAgents"]?.arrayValue ?? []).compactMap(\.stringValue)
+        var agents: [String] = []
+        var seenAgents: Set<String> = []
+        for candidate in (res["customAgents"]?.arrayValue ?? []).compactMap(\.stringValue) + extraCustomAgents {
+            let cleaned = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty,
+               cleaned.caseInsensitiveCompare("Default") != .orderedSame,
+               seenAgents.insert(cleaned).inserted {
+                agents.append(cleaned)
+            }
+        }
         let servers: [McpServerStatusItem] = (res["mcpServers"]?.arrayValue ?? []).compactMap { val in
-            guard let obj = val.objectValue, let name = obj["name"]?.stringValue else { return nil }
+            guard let obj = val.objectValue, let name = nonEmptyString(obj["name"]?.stringValue) else { return nil }
             let state = McpServerStatusItem.ConnectionState(rawValue: (obj["state"]?.stringValue ?? "connected").lowercased()) ?? .connected
             return McpServerStatusItem(
                 name: name,
-                transport: obj["transport"]?.stringValue ?? "stdio",
+                transport: nonEmptyString(obj["transport"]?.stringValue) ?? "stdio",
                 state: state,
                 toolCount: obj["toolCount"]?.intValue ?? 0,
-                errorMessage: obj["errorMessage"]?.stringValue,
-                missingCommandHint: obj["missingCommandHint"]?.stringValue,
+                errorMessage: nonEmptyString(obj["errorMessage"]?.stringValue),
+                missingCommandHint: nonEmptyString(obj["missingCommandHint"]?.stringValue),
                 oauthConnected: obj["oauthConnected"]?.boolValue ?? true
             )
         }
         let plugins: [PluginCatalogItem] = (res["plugins"]?.arrayValue ?? []).compactMap { val in
             guard let obj = val.objectValue,
-                  let id = obj["id"]?.stringValue,
-                  let name = obj["name"]?.stringValue else { return nil }
+                  let id = nonEmptyString(obj["id"]?.stringValue),
+                  let name = nonEmptyString(obj["name"]?.stringValue) else { return nil }
+            let isBuiltIn = (obj["isBuiltIn"]?.boolValue == true) || (obj["isBuiltin"]?.boolValue == true)
             return PluginCatalogItem(
                 id: id,
                 name: name,
-                provider: obj["provider"]?.stringValue ?? name,
-                description: obj["description"]?.stringValue ?? "",
-                isInstalled: obj["isInstalled"]?.boolValue ?? false,
+                provider: nonEmptyString(obj["provider"]?.stringValue) ?? name,
+                description: obj["summary"]?.stringValue ?? obj["description"]?.stringValue ?? "",
+                scope: nonEmptyString(obj["scope"]?.stringValue) ?? (isBuiltIn ? "Built-in" : "Global"),
+                isInstalled: obj["isInstalled"]?.boolValue ?? true,
                 isEnabled: obj["isEnabled"]?.boolValue ?? true,
                 isFeaturedPartner: obj["isFeaturedPartner"]?.boolValue ?? false,
                 accountSignedIn: obj["accountSignedIn"]?.boolValue ?? false,
-                mcpStartupError: obj["mcpStartupError"]?.stringValue,
-                suggestedPrompts: (obj["suggestedPrompts"]?.arrayValue ?? []).compactMap(\.stringValue)
+                mcpStartupError: nonEmptyString(obj["mcpStartupError"]?.stringValue),
+                suggestedPrompts: (obj["suggestedPrompts"]?.arrayValue ?? []).compactMap(\.stringValue),
+                directoryName: nonEmptyString(obj["directoryName"]?.stringValue) ?? "",
+                isBuiltIn: isBuiltIn
             )
         }
         let hooks: [LifecycleHookItem] = (res["hooks"]?.arrayValue ?? []).compactMap { val in
             guard let obj = val.objectValue,
-                  let eventName = obj["eventName"]?.stringValue,
-                  let cmd = obj["command"]?.stringValue else { return nil }
+                  let eventName = nonEmptyString(obj["eventName"]?.stringValue) ?? nonEmptyString(obj["event"]?.stringValue),
+                  let cmd = nonEmptyString(obj["command"]?.stringValue) else { return nil }
             return LifecycleHookItem(
-                id: obj["id"]?.stringValue ?? UUID().uuidString,
+                id: nonEmptyString(obj["id"]?.stringValue) ?? UUID().uuidString,
                 eventName: eventName,
-                matcher: obj["matcher"]?.stringValue ?? "*",
+                matcher: nonEmptyString(obj["matcher"]?.stringValue) ?? "*",
                 command: cmd,
                 timeoutSeconds: obj["timeoutSeconds"]?.intValue ?? 60,
                 isValid: obj["isValid"]?.boolValue ?? true
             )
         }
-        if skills.isEmpty && rules.isEmpty && servers.isEmpty && plugins.isEmpty {
-            return CustomizationsCatalog.defaultCatalog
-        }
         return CustomizationsCatalog(
             skills: skills,
             rules: rules,
-            customAgents: agents.isEmpty ? ["Default"] : agents,
+            customAgents: agents,
             mcpServers: servers,
             plugins: plugins,
-            hooks: hooks
+            hooks: hooks,
+            loadedTokensLabel: nonEmptyString(res["loadedTokensLabel"]?.stringValue) ?? "",
+            supportsPluginToggle: res["supportsToggle"]?.boolValue ?? true
         )
     }
 
@@ -600,10 +898,15 @@ extension AntigravityRPCClient {
         )
     }
 
-    public func togglePlugin(pluginId: String, isEnabled: Bool) async throws {
+    public func togglePlugin(
+        pluginId: String,
+        isEnabled: Bool,
+        instanceUuidOverride: String? = nil
+    ) async throws {
         _ = try await callUnaryJSON(
             method: "TogglePlugin",
-            body: ["pluginId": .string(pluginId), "isEnabled": .bool(isEnabled)]
+            body: ["pluginId": .string(pluginId), "isEnabled": .bool(isEnabled)],
+            instanceUuidOverride: instanceUuidOverride
         )
     }
 

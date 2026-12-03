@@ -1471,7 +1471,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                             onOpenCustomizations()
                         } else {
                             store.isSidebarPresented = false
-                            store.activeRoute = .rulesAndSkills
+                            store.openGlobalCustomizations()
                         }
                     }
 
@@ -1601,8 +1601,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                                             onOpenProjectCustomizations(group.id)
                                         } else {
                                             store.isSidebarPresented = false
-                                            store.selectProject(group.id)
-                                            store.activeRoute = .rulesAndSkills
+                                            store.openProjectCustomizations(projectId: group.id)
                                         }
                                     } label: {
                                         Label(lang.t("Project Rules & Skills", "项目规则与技能"), systemImage: "doc.text")

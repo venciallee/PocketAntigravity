@@ -361,6 +361,13 @@ public data class PluginCatalogItem(
     public val mcpStartupError: String? = null,
     public val suggestedPrompts: List<String> = emptyList(),
     public val scope: String = "Global",
+    public val directoryName: String = "",
+    public val isBuiltIn: Boolean = false,
+    public val skillCount: Int = 0,
+    public val ruleCount: Int = 0,
+    public val agentCount: Int = 0,
+    public val mcpServerCount: Int = 0,
+    public val hasHooks: Boolean = false,
 )
 
 @Serializable
@@ -373,6 +380,15 @@ public data class LifecycleHookItem(
     public val timeoutSeconds: Int = 60,
 )
 
+public enum class CustomizationsLoadPhase {
+    IDLE,
+    LOADING,
+    LOADED,
+    DISCONNECTED,
+    UNSUPPORTED,
+    ERROR,
+}
+
 @Serializable
 public data class CustomizationsCatalog(
     public val skills: List<SkillSummary> = emptyList(),
@@ -380,10 +396,21 @@ public data class CustomizationsCatalog(
     public val mcpServers: List<McpServerStatusItem> = emptyList(),
     public val plugins: List<PluginCatalogItem> = emptyList(),
     public val hooks: List<LifecycleHookItem> = emptyList(),
-    public val customAgents: List<String> = listOf("go-reviewer"),
-    public val loadedTokensLabel: String = "6.2k tokens",
+    public val customAgents: List<String> = emptyList(),
+    public val loadedTokensLabel: String = "",
+    public val supportsPluginToggle: Boolean = false,
 ) {
+    public val isEmpty: Boolean
+        get() = skills.isEmpty() &&
+            rules.isEmpty() &&
+            mcpServers.isEmpty() &&
+            plugins.isEmpty() &&
+            hooks.isEmpty() &&
+            customAgents.isEmpty()
+
     public companion object {
+        public val empty: CustomizationsCatalog = CustomizationsCatalog()
+
         public val defaultCatalog: CustomizationsCatalog = CustomizationsCatalog(
             skills = listOf(
                 SkillSummary(name = "go-testing", description = "Table-driven tests with -race", scope = "Global"),
@@ -414,6 +441,9 @@ public data class CustomizationsCatalog(
                     accountSignedIn = true,
                     suggestedPrompts = listOf("Deploy preview channel"),
                     scope = "Global",
+                    directoryName = "firebase",
+                    skillCount = 2,
+                    mcpServerCount = 1,
                 ),
                 PluginCatalogItem(
                     id = "plugin-datadog",
@@ -426,6 +456,8 @@ public data class CustomizationsCatalog(
                     accountSignedIn = false,
                     mcpStartupError = "MCP needs an API key",
                     scope = "Workspace",
+                    directoryName = "datadog",
+                    mcpServerCount = 1,
                 ),
             ),
             hooks = listOf(
@@ -440,6 +472,7 @@ public data class CustomizationsCatalog(
             ),
             customAgents = listOf("go-reviewer"),
             loadedTokensLabel = "6.2k tokens",
+            supportsPluginToggle = true,
         )
     }
 }

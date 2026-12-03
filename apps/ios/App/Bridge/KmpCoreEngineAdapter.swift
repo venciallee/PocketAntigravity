@@ -554,6 +554,39 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public var supportsNativeCustomizations: Bool { true }
+
+    public func fetchCustomizationsCatalog(
+        workspaceUris: [String],
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.CustomizationsCatalog {
+        do {
+            let catalog = try await coordinator.fetchCustomizationsCatalog(
+                workspaceUris: workspaceUris,
+                instanceUuidOverride: instanceUuidOverride
+            )
+            return KmpModelConverters.toSwiftCustomizationsCatalog(catalog)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func togglePlugin(
+        pluginId: String,
+        isEnabled: Bool,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.togglePlugin(
+                pluginId: pluginId,
+                isEnabled: isEnabled,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var lastHandshakeDiagnostic: String {
         coordinator.lastHandshakeDiagnostic()
     }
