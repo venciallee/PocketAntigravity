@@ -244,14 +244,12 @@ fun CascadeChatScreen(
     val fallbackProjectSlug = workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
         ?: syncState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.id
         ?: if (isLiveOrPaired) dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME else "ledger-svc"
-    val rawProjectLabel = activeSummary?.projectSlug ?: fallbackProjectSlug
-    val strippedProjectLabel = dev.antigravity.shared.model.AntigravityCloudDetector.stripProjectScopePrefix(rawProjectLabel)
-    val headerProjectLabel = if (isLiveOrPaired && dev.antigravity.shared.model.AntigravityCloudDetector.isNoProjectSlug(strippedProjectLabel)) {
-        dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
-    } else {
-        strippedProjectLabel
-    }
-    val headerSubtitle = "$headerProjectLabel · $effectiveHeaderHostLabel"
+    val rawHeaderProject = activeSummary?.projectSlug ?: fallbackProjectSlug
+    val displayHeaderProject = dev.antigravity.shared.model.AntigravityCloudDetector.displayProjectLabel(
+        rawSlug = rawHeaderProject,
+        fallback = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
+    )
+    val headerSubtitle = "$displayHeaderProject · $effectiveHeaderHostLabel"
     val totalAdditions = activeSummary?.totalAdditions ?: 128
     val totalDeletions = activeSummary?.totalDeletions ?: 14
 

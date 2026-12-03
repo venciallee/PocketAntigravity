@@ -71,7 +71,7 @@ fun ConversationContextSheetScreen(
     val metadataLine = if (targetSummary != null) {
         val displayProject = dev.antigravity.shared.model.AntigravityCloudDetector.displayProjectLabel(
             rawSlug = targetSummary.projectSlug,
-            fallback = dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+            fallback = tr(dev.antigravity.shared.model.AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
         )
         "$displayProject · ${targetSummary.modelLabel} · ${AppLocalizationFormatter.localizeRelativeTime(targetSummary.relativeTimeLabel, lang)}"
     } else {

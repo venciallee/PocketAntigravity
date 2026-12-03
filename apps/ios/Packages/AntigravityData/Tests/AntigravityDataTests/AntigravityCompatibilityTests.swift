@@ -3699,7 +3699,7 @@ final class AntigravityCompatibilityTests: XCTestCase {
         )
         XCTAssertEqual(ProtobufStepCodec.extractGoogleRpcStatusMessage(from: Data()), "")
 
-        // 2. ListProjects filters out archived=true projects
+        // 2. ListProjects filters out archived=true and outside-of-project / out-of-project sentinel entries
         var activeProj = Data()
         activeProj.append(pbLen(1, Data("proj-active".utf8)))
         activeProj.append(pbLen(2, Data("Active Project".utf8)))
@@ -3707,27 +3707,33 @@ final class AntigravityCompatibilityTests: XCTestCase {
         archivedProj.append(pbLen(1, Data("proj-old".utf8)))
         archivedProj.append(pbLen(2, Data("Archived Project".utf8)))
         archivedProj.append(pbVarint(4, 1))
-        var standaloneProj = Data()
-        standaloneProj.append(pbLen(1, Data("outside-of-project".utf8)))
-        standaloneProj.append(pbLen(2, Data("outside-of-project".utf8)))
+        var outsideProj = Data()
+        outsideProj.append(pbLen(1, Data("outside-of-project".utf8)))
+        outsideProj.append(pbLen(2, Data("outside-of-project".utf8)))
+        var outOfProj = Data()
+        outOfProj.append(pbLen(1, Data("out-of-project".utf8)))
+        outOfProj.append(pbLen(2, Data("out-of-project".utf8)))
         var projResp = Data()
         projResp.append(pbLen(1, activeProj))
         projResp.append(pbLen(1, archivedProj))
-        projResp.append(pbLen(1, standaloneProj))
+        projResp.append(pbLen(1, outsideProj))
+        projResp.append(pbLen(1, outOfProj))
         let decodedProjects = ProtobufStepCodec.decodeListProjectsResponse(projResp)
         XCTAssertEqual(decodedProjects.map(\.id), ["proj-active"])
         XCTAssertEqual(decodedProjects.first?.name, "Active Project")
 
-        // 3. ListConversations handles No Project, RUNNING, WAITING, and nextPageToken
+        // 3. ListConversations handles Recents (outside-of-project / out-of-project / No Project), RUNNING, WAITING, and nextPageToken
         var waitingConv = Data()
         waitingConv.append(pbLen(1, Data("Needs Approval".utf8)))
         waitingConv.append(pbLen(4, Data("v1/default/jetski_remote_agents_3p_devbox/wait-1".utf8)))
         waitingConv.append(pbVarint(5, 2)) // RUNNING
         waitingConv.append(pbLen(8, pbVarint(1, 0))) // waiting_steps present -> .waiting
+        waitingConv.append(pbLen(15, pbLen(23, Data("outside-of-project".utf8))))
         var runningConv = Data()
         runningConv.append(pbLen(1, Data("Running Turn".utf8)))
         runningConv.append(pbLen(4, Data("v1/default/jetski_remote_agents_3p_devbox/run-1".utf8)))
         runningConv.append(pbVarint(5, 2)) // RUNNING
+        runningConv.append(pbLen(17, pbLen(7, Data("file:///home/antigravity/out-of-project".utf8)) + pbLen(18, Data("out-of-project".utf8))))
         var listResp = Data()
         listResp.append(pbLen(1, waitingConv))
         listResp.append(pbLen(1, runningConv))
@@ -3736,8 +3742,28 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(nextToken, "next-tok-2")
         XCTAssertEqual(decodedConvs.count, 2)
         XCTAssertEqual(decodedConvs[0].status, .waiting)
+        XCTAssertEqual(decodedConvs[0].projectSlug, "Recents")
         XCTAssertEqual(decodedConvs[0].projectSlug, AntigravityCloudDetector.noProjectDisplayName)
+        XCTAssertNil(decodedConvs[0].cloudProjectId)
+        XCTAssertEqual(decodedConvs[0].workspaceUri, "")
+        XCTAssertEqual(decodedConvs[0].branchName, "")
         XCTAssertEqual(decodedConvs[1].status, .inProgress)
+        XCTAssertEqual(decodedConvs[1].projectSlug, "Recents")
+        XCTAssertNil(decodedConvs[1].cloudProjectId)
+        XCTAssertEqual(decodedConvs[1].workspaceUri, "")
+
+        // Ensure StartCascade translates Recents back to wire sentinel "outside-of-project"
+        let startWire = String(
+            decoding: DirectOnePlatformCodec.encodeStartCascadeRequest(initialPrompt: "hi", projectId: "Recents"),
+            as: UTF8.self
+        )
+        XCTAssertTrue(startWire.contains("outside-of-project"))
+        XCTAssertFalse(startWire.contains("Recents"))
+        let envWire = String(
+            decoding: DirectOnePlatformCodec.encodeEnsureEnvironmentAceRequest(projectId: "Recents"),
+            as: UTF8.self
+        )
+        XCTAssertFalse(envWire.contains("Recents"))
 
         // 4. ListTriggers maps PAUSED and ERROR states and resolves projectId via projectNameById
         var pausedTrig = Data()

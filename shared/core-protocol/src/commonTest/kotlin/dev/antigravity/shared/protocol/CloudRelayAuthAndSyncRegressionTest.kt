@@ -10,6 +10,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okio.ByteString
@@ -369,15 +371,16 @@ class CloudRelayAuthAndSyncRegressionTest {
         withContext(Dispatchers.Default) {
             val validKey = "AI" + "zaSyHANDSHAKEKEY000000000000000000000"
             val rawUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
+            val recordLock = Mutex()
             var streamCalls = 0
             val observedUrls = mutableListOf<String>()
             val engine = MockEngine { request ->
                 val fullUrl = request.url.toString()
-                observedUrls.add(fullUrl)
+                recordLock.withLock { observedUrls.add(fullUrl) }
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/StreamProxyCommand") -> {
-                        streamCalls += 1
+                        recordLock.withLock { streamCalls += 1 }
                         respond("", HttpStatusCode.OK)
                     }
                     path.endsWith("/ListInstances") -> {
@@ -417,16 +420,17 @@ class CloudRelayAuthAndSyncRegressionTest {
             )
 
             val handshake = client.verifyConnection(allowCrossHostFallback = true)
+            val (recordedStreams, recordedUrls) = recordLock.withLock { streamCalls to observedUrls.toList() }
             assertEquals("MacBook Pro", handshake.resolvedHostname)
             assertEquals(rawUuid, handshake.resolvedInstanceUuid)
-            assertEquals(0, streamCalls, "verifyConnection must not open/cancel StreamProxyCommand during handshake")
+            assertEquals(0, recordedStreams, "verifyConnection must not open/cancel StreamProxyCommand during handshake")
             assertTrue(
-                observedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ListInstances") },
-                "ListInstances must preserve unencoded /\$rpc/ path; saw $observedUrls",
+                recordedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ListInstances") },
+                "ListInstances must preserve unencoded /\$rpc/ path; saw $recordedUrls",
             )
             assertTrue(
-                observedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ProxyCommand?\$unique=") },
-                "ProxyCommand must preserve unencoded /\$rpc/ and ?\$unique= query; saw $observedUrls",
+                recordedUrls.any { it.contains("/\$rpc/devtools_jetski_boq_api_proto.ApiService/ProxyCommand?\$unique=") },
+                "ProxyCommand must preserve unencoded /\$rpc/ and ?\$unique= query; saw $recordedUrls",
             )
         }
     }

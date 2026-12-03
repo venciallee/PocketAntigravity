@@ -262,7 +262,7 @@ public enum AntigravityCloudDetector {
         "codespace://"
     ]
 
-    public static let noProjectDisplayName = "Conversations"
+    public static let noProjectDisplayName = "Recents"
     public static let standaloneProjectId = "outside-of-project"
 
     public static let genericContainerRoots: Set<String> = [
@@ -297,6 +297,9 @@ public enum AntigravityCloudDetector {
         return lower == standaloneProjectId
             || lower == "outside of project"
             || lower == "outside_of_project"
+            || lower == "out-of-project"
+            || lower == "out of project"
+            || lower == "out_of_project"
     }
 
     public static func isNoProjectSlug(_ rawSlug: String) -> Bool {
@@ -307,21 +310,21 @@ public enum AntigravityCloudDetector {
             lower = String(lower.dropFirst("projects/".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return lower.isEmpty
-            || lower == "conversations"
             || lower == "recents"
             || lower == "recent"
+            || lower == "conversations"
+            || lower == "no project"
+            || lower == "no-project"
+            || lower == "no_project"
+            || lower == "noproject"
             || lower == standaloneProjectId
-            || lower == "outside of project"
             || lower == "outside_of_project"
+            || lower == "outside of project"
             || lower == "outsideofproject"
             || lower == "out-of-project"
             || lower == "out_of_project"
             || lower == "out of project"
             || lower == "outofproject"
-            || lower == "no project"
-            || lower == "no-project"
-            || lower == "no_project"
-            || lower == "noproject"
             || lower == "unassigned"
             || lower == "workspace"
             || lower == "antigravity"
@@ -450,7 +453,7 @@ public enum AntigravityCloudDetector {
             if parts.count >= 2 {
                 return "cloud://\(parts[0])/\(parts[1])"
             }
-            return tail.isEmpty ? "" : "cloud://\(tail)"
+            return (tail.isEmpty || isNoProjectSlug(tail)) ? "" : "cloud://\(tail)"
         }
 
         if lower.hasPrefix("vscode-vfs://") {
@@ -468,9 +471,10 @@ public enum AntigravityCloudDetector {
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let parts = suffix.split(separator: "/").map(String.init)
             if parts.count >= 2 {
+                if isNoProjectSlug(parts[0]) { return "" }
                 return "cloud://\(parts[0])/\(parts[1])"
             }
-            if let first = parts.first, !first.isEmpty {
+            if let first = parts.first, !first.isEmpty, !isNoProjectSlug(first) {
                 return "cloud://\(first)"
             }
             return ""

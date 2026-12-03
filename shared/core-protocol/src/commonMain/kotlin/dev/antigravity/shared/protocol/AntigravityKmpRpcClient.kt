@@ -3161,25 +3161,31 @@ public class AntigravityKmpRpcClient(
         summary: CascadeSummary,
         cloudProjectsById: Map<String, ProjectWorkspace>,
     ): CascadeSummary {
-        val namedProjects = cloudProjectsById.filterValues { !it.isNoProject }
-        if (!summary.isCloud || namedProjects.isEmpty()) return summary
-        val cid = summary.cloudProjectId?.takeIf { !AntigravityCloudDetector.isNoProjectSlug(it) }
+        val sanitizedCid = AntigravityCloudDetector.nonSentinelCloudProjectId(summary.cloudProjectId)
+        val cleanedSummary = if (summary.cloudProjectId != null && sanitizedCid == null) {
+            summary.copy(cloudProjectId = null)
+        } else {
+            summary
+        }
+        if (!cleanedSummary.isCloud || cloudProjectsById.isEmpty()) return cleanedSummary
+        val namedProjects = cloudProjectsById.values.filter { !it.isNoProject }
+        if (namedProjects.isEmpty()) return cleanedSummary
         val matched = when {
-            !cid.isNullOrEmpty() -> namedProjects[cid] ?: namedProjects.values.firstOrNull { cp ->
-                val normTarget = cid.removePrefix("projects/").lowercase()
+            !sanitizedCid.isNullOrEmpty() -> cloudProjectsById[sanitizedCid]?.takeIf { !it.isNoProject } ?: namedProjects.firstOrNull { cp ->
+                val normTarget = sanitizedCid.removePrefix("projects/").lowercase()
                 val cpId = (cp.cloudProjectId ?: cp.id).removePrefix("projects/").lowercase()
                 cpId == normTarget || cp.id.removePrefix("projects/").lowercase() == normTarget
             }
-            summary.workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(summary.workspaceUri) -> namedProjects.values.firstOrNull { cp ->
-                cp.workspaceUri.equals(summary.workspaceUri, ignoreCase = true) ||
-                    cp.name.equals(summary.projectSlug, ignoreCase = true)
+            cleanedSummary.workspaceUri.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(cleanedSummary.workspaceUri) -> namedProjects.firstOrNull { cp ->
+                cp.workspaceUri.equals(cleanedSummary.workspaceUri, ignoreCase = true) ||
+                    (!AntigravityCloudDetector.isNoProjectSlug(cleanedSummary.projectSlug) && cp.name.equals(cleanedSummary.projectSlug, ignoreCase = true))
             }
             else -> null
-        } ?: return summary
-        return summary.copy(
+        } ?: return cleanedSummary
+        return cleanedSummary.copy(
             projectSlug = matched.name,
             workspaceUri = matched.workspaceUri,
-            branchName = summary.branchName.ifBlank { matched.activeBranch },
+            branchName = cleanedSummary.branchName.ifBlank { matched.activeBranch },
             cloudProjectId = matched.cloudProjectId ?: matched.id,
         )
     }
@@ -3225,8 +3231,6 @@ public class AntigravityKmpRpcClient(
             else -> base.title
         }
         val resolvedHasTitle = existing.hasResolvedTitle || resolvedIncoming.hasResolvedTitle
-        val preferIncomingProj = resolvedIncoming.projectSlug.isNotBlank() &&
-            !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
         val resolvedPinned = when {
             resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.isPinned
             existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.isPinned
@@ -3239,19 +3243,33 @@ public class AntigravityKmpRpcClient(
             resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isArchived
             else -> existing.isArchived || resolvedIncoming.isArchived
         }
+        val incomingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
+        val existingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(existing.projectSlug)
+        val resolvedProjectSlug = when {
+            incomingHasNamedProj -> resolvedIncoming.projectSlug
+            existingHasNamedProj -> existing.projectSlug
+            else -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        }
+        val resolvedWorkspaceUri = when {
+            incomingHasNamedProj && resolvedIncoming.workspaceUri.isNotBlank() -> resolvedIncoming.workspaceUri
+            existingHasNamedProj && existing.workspaceUri.isNotBlank() -> existing.workspaceUri
+            else -> resolvedIncoming.workspaceUri.ifBlank { existing.workspaceUri }
+        }
+        val resolvedCloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(resolvedIncoming.cloudProjectId)
+            ?: AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
         map[existingKey] = base.copy(
             cascadeId = existingKey,
             title = resolvedTitle,
             hasResolvedTitle = resolvedHasTitle,
-            projectSlug = if (preferIncomingProj) resolvedIncoming.projectSlug else existing.projectSlug.ifBlank { resolvedIncoming.projectSlug },
-            workspaceUri = if (preferIncomingProj && resolvedIncoming.workspaceUri.isNotBlank()) resolvedIncoming.workspaceUri else existing.workspaceUri.ifBlank { resolvedIncoming.workspaceUri },
+            projectSlug = resolvedProjectSlug,
+            workspaceUri = resolvedWorkspaceUri,
             stepCount = maxOf(existing.stepCount, resolvedIncoming.stepCount),
             totalSteps = maxOf(existing.totalSteps, resolvedIncoming.totalSteps),
             updatedAtEpochMs = maxOf(existing.updatedAtEpochMs, resolvedIncoming.updatedAtEpochMs),
             isPinned = resolvedPinned,
             isArchived = resolvedArchived,
             isCloud = existing.isCloud || resolvedIncoming.isCloud,
-            cloudProjectId = resolvedIncoming.cloudProjectId ?: existing.cloudProjectId,
+            cloudProjectId = resolvedCloudProjectId,
             localProjectId = resolvedIncoming.localProjectId ?: existing.localProjectId,
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolvedIncoming.hasAuthoritativeAnnotations,
         )
@@ -9950,9 +9968,9 @@ public class AntigravityKmpRpcClient(
                         }.getOrNull() ?: return@async null
                         val projObj = readResp["project"] as? JsonObject ?: return@async null
                         V233RpcPayloadCodec.decodeCloudProjectObject(projObj, fallbackId = pid, originInstanceUuid = targetUuid)
-                            .takeIf { !it.isNoProject }
+                            ?.takeIf { !it.isNoProject }
                     }
-                }.awaitAll().filterNotNull()
+                }.awaitAll().filterNotNull().filter { !it.isNoProject }
             }
 
             if (loaded.isNotEmpty()) {
