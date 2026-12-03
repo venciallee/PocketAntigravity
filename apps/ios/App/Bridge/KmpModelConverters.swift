@@ -681,7 +681,7 @@ enum KmpModelConverters {
             } else if item.isConnected {
                 state = .connected
             } else {
-                state = .disconnected
+                state = .stopped
             }
             return AntigravityData.McpServerStatusItem(
                 name: item.name,
