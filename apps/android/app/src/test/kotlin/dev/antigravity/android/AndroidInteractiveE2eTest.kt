@@ -1335,14 +1335,14 @@ class AndroidInteractiveE2eTest {
         coordinator.chatStore.injectDebugSteps(
             listOf(
                 CascadeStep(
-                    cascadeId = "a1b2c3d4-0001-4000-8000-000000000001",
+                    cascadeId = "cas-rate-limiter",
                     stepIndex = 301,
                     type = CortexStepType.USER_INPUT,
                     status = CortexStepStatus.DONE,
                     userInput = "hi",
                 ),
                 CascadeStep(
-                    cascadeId = "a1b2c3d4-0001-4000-8000-000000000001",
+                    cascadeId = "cas-rate-limiter",
                     stepIndex = 302,
                     type = CortexStepType.ERROR_MESSAGE,
                     status = CortexStepStatus.ERROR,
@@ -1386,7 +1386,7 @@ class AndroidInteractiveE2eTest {
             composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-302"))
         }
         composeRule.onNodeWithTag("panel-step-error-details-302", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Error ID: a1b2c3d4-0001-4000-8000-000000000001-302", substring = true, useUnmergedTree = true)
+        composeRule.onNodeWithText("Error ID: cas-rate-limiter-302", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
         composeRule.onNodeWithText("TraceID: 0x0000000000000001", substring = true, useUnmergedTree = true)
             .assertIsDisplayed()
