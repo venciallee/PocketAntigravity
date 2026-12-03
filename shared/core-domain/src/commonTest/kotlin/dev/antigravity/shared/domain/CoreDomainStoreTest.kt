@@ -5349,14 +5349,17 @@ class CoreDomainStoreTest {
     fun testRestoreSavedSessionStartsForegroundBackoffLoopAfterColdStartFailure() = runTest {
         withContext(Dispatchers.Default) {
             val hostUuid = "uuid-coldfail-v2"
-            var listCalls = 0
+            var failColdStart = true
             val engine = MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/ListInstances") -> {
-                        listCalls += 1
-                        if (listCalls == 1) {
-                            respond("[]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json+protobuf"))
+                        if (failColdStart) {
+                            respond(
+                                content = """{"error":{"message":"relay temporarily unavailable"}}""",
+                                status = HttpStatusCode.ServiceUnavailable,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
                         } else {
                             respond(
                                 content = """[[["$hostUuid",["devmac01a2-dark-ray","2.36.0",true],1,[1740000000,0]]],5]""",
@@ -5408,7 +5411,7 @@ class CoreDomainStoreTest {
                 },
             )
 
-            // Cold start fails (ListInstances returned empty -> 404)
+            // Cold start fails with HTTP 503 relay outage
             var thrown: Throwable? = null
             try {
                 coordinator.restoreSavedSession(startSummaryStream = true)
@@ -5416,6 +5419,7 @@ class CoreDomainStoreTest {
                 thrown = e
             }
             assertNotNull(thrown, "Cold-start failure must propagate")
+            failColdStart = false
             val stateAfterFail = coordinator.connectionState.value
             assertTrue(stateAfterFail.hasPairedBackend, "Paired state must be preserved")
             assertTrue(
