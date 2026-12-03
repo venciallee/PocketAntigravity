@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
@@ -621,6 +623,54 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("slash-menu-card").assertIsDisplayed()
         composeRule.onNodeWithTag("slash-item-plan").performClick()
         assertEquals("/plan ", coordinator.chatState.value.draftInputText)
+    }
+
+    @Test
+    fun atc21c_floatingSlashPopupSupportsHomeFilteringChainingAndChatCompact() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // Typing "/" on Home opens floating categorized popup directly above composer without leaving Home
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/")
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-grill-me").assertIsDisplayed()
+
+        // Composable chaining: `/plan /gr` filters to `/grill-me` and preserves `/plan `
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan /gr")
+        composeRule.onNodeWithTag("composer-slash-item-grill-me").performClick()
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-composer-input").assertTextContains("/plan /grill-me ")
+
+        // Dismiss button closes popup cleanly
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/")
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-dismiss").performClick()
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+    }
+
+    @Test
+    fun atc21d_chatFloatingSlashPopupShowsCompactAndDismissesOnTrailingSpace() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        coordinator.chatStore.setDraftInputText("/co")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-compact").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-compact").performClick()
+        assertEquals("/compact ", coordinator.chatState.value.draftInputText)
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
     }
 
     @Test

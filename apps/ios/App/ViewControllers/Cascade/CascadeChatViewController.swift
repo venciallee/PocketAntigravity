@@ -1,5 +1,8 @@
 import SwiftUI
 import AntigravityData
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// State `UE07_CHAT_AND_COMPOSER`: Official Message List, 7-Segment Task Card, Face ID Command Gate & Composer (`iOS · 消息列表与输入框`).
 /// Dynamically renders live `store.displayItems` (`CascadeStepCellView` / `CascadeEvidenceGroupCardView`)
@@ -32,6 +35,8 @@ public struct CascadeChatViewController: View {
     @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
+    @State private var chatDraftText: String
+    @State private var chatComposerHeight: CGFloat = 116
 
     public init(
         store: AntigravitySessionStore,
@@ -39,6 +44,35 @@ public struct CascadeChatViewController: View {
     ) {
         self.store = store
         self.onBack = onBack
+        if !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
+            self._chatDraftText = State(initialValue: store.composerDraftText)
+        } else {
+            self._chatDraftText = State(initialValue: store.composerDraftText.isEmpty ? "Use 1000/s instead — staging is smaller than prod." : store.composerDraftText)
+        }
+    }
+
+    private var activeChatSlashCommands: [SlashCommandItem] {
+        guard !store.isSlashPopupDismissedManually else { return [] }
+        return store.filteredSlashCommands(
+            for: chatDraftText,
+            isRemoteOverride: isActiveSessionCloud,
+            isNewConversation: activePendingDraft != nil
+        )
+    }
+
+    private func handleChatSlashSelection(_ cmd: SlashCommandItem) {
+        if cmd.executionKind == .clientAction {
+            chatDraftText = ""
+            store.composerDraftText = ""
+            #if canImport(UIKit)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            #endif
+            _ = store.executeImmediateSlashClientAction(cmd)
+            return
+        }
+        let updated = SlashCommandItem.applySelection(cmd, toDraft: chatDraftText)
+        chatDraftText = updated
+        store.composerDraftText = updated
     }
 
     private var isStaticESDDFixtureView: Bool {
@@ -391,6 +425,7 @@ public struct CascadeChatViewController: View {
             ? Array(allDisplayItems.suffix(visibleTailLimit))
             : allDisplayItems
         let floatingPill = floatingHistoryLoadingPillState
+        let chatSlashMatches = activeChatSlashCommands
 
         VStack(spacing: 0) {
             chatTopNavigationBar
@@ -398,7 +433,15 @@ public struct CascadeChatViewController: View {
             Divider()
                 .overlay(AntigravityTheme.subtleDivider)
 
-            ScrollViewReader { scrollProxy in
+            GeometryReader { chatProxy in
+                let slashPopupMaxHeight = min(
+                    300,
+                    max(168, chatProxy.size.height - max(chatComposerHeight, 104) - 24)
+                )
+
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        ScrollViewReader { scrollProxy in
                 ZStack(alignment: .top) {
                     if !isStaticESDDFixtureView && allDisplayItems.isEmpty {
                         ScrollView {
@@ -765,16 +808,50 @@ public struct CascadeChatViewController: View {
                     .padding(.bottom, 2)
             }
 
-            // Pinned Composer Card
-            ChatComposerView(
-                store: store,
-                isRemoteSessionOverride: isActiveSessionCloud
-            )
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
+                        // Pinned Composer Card
+                        ChatComposerView(
+                            store: store,
+                            isRemoteSessionOverride: isActiveSessionCloud,
+                            externalDraftText: $chatDraftText,
+                            presentsInlineSlashPopup: false
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                        .padding(.bottom, 8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                            if newHeight > 1, abs(chatComposerHeight - newHeight) > 1 {
+                                chatComposerHeight = newHeight
+                            }
+                        }
+                    }
+
+                    if !chatSlashMatches.isEmpty {
+                        SlashCommandAutocompletePopupView(
+                            commands: chatSlashMatches,
+                            language: lang,
+                            maxHeight: slashPopupMaxHeight,
+                            onSelect: { cmd in
+                                handleChatSlashSelection(cmd)
+                            },
+                            onDismiss: {
+                                store.isSlashPopupDismissedManually = true
+                            }
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, max(chatComposerHeight, 96) + 6)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .frame(width: chatProxy.size.width, height: chatProxy.size.height)
+                .animation(.easeOut(duration: 0.16), value: chatSlashMatches.map(\.id))
+            }
         }
         .background(AntigravityTheme.canvasObsidian)
+        .onChange(of: store.composerDraftText) { _, newValue in
+            if chatDraftText != newValue {
+                chatDraftText = newValue
+            }
+        }
         .onChange(of: store.isCascadeStreaming) { _, streaming in
             if streaming {
                 isTurnStopped = false

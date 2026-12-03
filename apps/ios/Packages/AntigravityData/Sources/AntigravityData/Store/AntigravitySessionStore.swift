@@ -335,6 +335,9 @@ public final class AntigravitySessionStore {
     public var queuedMessages: [QueuedMessageItem] = []
     public var voiceModeState: VoiceModeState = VoiceModeState()
     public var customizations: CustomizationsCatalog = CustomizationsCatalog.defaultCatalog
+    /// True once `customizations` has been hydrated from a real host fetch or persisted live cache
+    /// (prevents offline ESDD fixture skills from polluting live hosts' `/` slash menu).
+    public var hasLiveCustomizationsCatalog: Bool = false
     public var appearancePreferences: AppAppearancePreferences = AppAppearancePreferences()
     public var diffCompareMode: DiffCompareMode = .turn
     public var gitCommitDraft: GitCommitDraft = GitCommitDraft()

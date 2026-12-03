@@ -591,6 +591,7 @@ extension AntigravitySessionStore {
         }
         if let custom = await projectionStore.loadCustomizations() {
             customizations = custom
+            hasLiveCustomizationsCatalog = true
         }
     }
 
@@ -825,6 +826,7 @@ extension AntigravitySessionStore {
         do {
             let fetched = try await client.fetchCustomizationsCatalog()
             customizations = fetched
+            hasLiveCustomizationsCatalog = true
             await projectionStore.saveCustomizations(fetched)
             await refreshHostCapabilitiesFromClient()
         } catch {
