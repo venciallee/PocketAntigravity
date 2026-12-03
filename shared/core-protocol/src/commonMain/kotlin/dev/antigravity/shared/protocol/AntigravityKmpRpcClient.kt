@@ -9506,6 +9506,7 @@ public class AntigravityKmpRpcClient(
                 method = "GetUserStatus",
                 body = metaReq,
                 instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = instanceUuidOverride == null,
                 respectNegativeCache = false,
                 perCallTimeoutMs = 5_000L,
             )
@@ -9517,7 +9518,7 @@ public class AntigravityKmpRpcClient(
         return V233RpcPayloadCodec.parseUserProfileResponse(resp)
     }
 
-    // MARK: - Models, Quota & Custom Agents (`GetCascadeModelConfigs` / `GetAvailableModels`)
+    // MARK: - Models, Quota & Custom Agents (`GetUserStatus` / `GetCascadeModelConfigData` / `GetCascadeModelConfigs` / `GetAvailableModels`)
 
     public suspend fun fetchModelCatalog(forceRefresh: Boolean = false): LiveModelCatalogResult {
         if (forceRefresh) {
@@ -9531,70 +9532,138 @@ public class AntigravityKmpRpcClient(
         val validIds = linkedSetOf<String>()
         var defaultModelId: String? = null
         var parsedQuota: ModelUsageQuota? = null
+        var accountTier: V233RpcPayloadCodec.UserAccountTierInfo? = null
         val agents = mutableListOf("Default")
 
-        val metaReq = buildJsonObject {
+        val metadataObj = buildJsonObject {
+            put("ideName", "antigravity")
+            put("extensionName", "antigravity")
+            put("locale", "en")
+        }
+        val cleanMetaReq = buildJsonObject {
+            put("metadata", metadataObj)
+        }
+        val refreshMetaReq = buildJsonObject {
             put("forceRefresh", forceRefresh)
-            put(
-                "metadata",
-                buildJsonObject {
-                    put("ideName", "antigravity")
-                    put("extensionName", "antigravity")
-                    put("locale", "en")
-                },
+            put("metadata", metadataObj)
+        }
+
+        suspend fun callCatalogRpc(method: String, body: JsonObject): JsonObject? = try {
+            callUnaryJson(
+                method = method,
+                body = body,
+                allowCrossHostFailover = true,
+                respectNegativeCache = false,
+                perCallTimeoutMs = 7_000L,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
+        fun adoptSlice(slice: V233RpcPayloadCodec.DecodedModelCatalogSlice) {
+            parsedModels.clear()
+            parsedModels.addAll(slice.models)
+            validIds.clear()
+            validIds.addAll(slice.validIds)
+            defaultModelId = slice.defaultModelId
+            if (slice.quota != null) {
+                parsedQuota = slice.quota
+            }
+            if (slice.accountTier != null) {
+                accountTier = slice.accountTier
+            }
+            for (name in slice.inlineAgents) {
+                if (name !in agents) agents.add(name)
+            }
+        }
+
+        // 1. Query `GetUserStatus` first: on real Antigravity Language Server it returns BOTH
+        // account tier (`userTier`/`planStatus`) AND `userStatus.cascadeModelConfigData.clientModelConfigs`
+        // (including disabled / Paid Pro models and per-model quotaInfo) in a single roundtrip.
+        var userStatusSlice: V233RpcPayloadCodec.DecodedModelCatalogSlice? = null
+        callCatalogRpc(method = "GetUserStatus", body = cleanMetaReq)?.let { statusResp ->
+            accountTier = V233RpcPayloadCodec.parseUserAccountTierInfo(statusResp)
+            userStatusSlice = V233RpcPayloadCodec.parseClientModelConfigsResponse(
+                obj = statusResp,
+                accountTier = accountTier,
             )
         }
 
-        for (method in listOf("GetCascadeModelConfigs", "GetCascadeModelConfigData")) {
-            val obj = runCatching { callUnaryJson(method = method, body = metaReq) }.getOrNull() ?: continue
-            val slice = V233RpcPayloadCodec.parseClientModelConfigsResponse(obj) ?: continue
-            if (slice.models.isNotEmpty()) {
-                parsedModels.addAll(slice.models)
-                validIds.addAll(slice.validIds)
-                if (defaultModelId == null) defaultModelId = slice.defaultModelId
-                if (parsedQuota == null) parsedQuota = slice.quota
-                for (name in slice.inlineAgents) {
-                    if (name !in agents) agents.add(name)
-                }
-                break
-            }
-        }
+        // 2. If `GetUserStatus` didn't embed `cascadeModelConfigData` (e.g. older LS / Companion Bridge / mock)
+        // or the user explicitly triggered a forced refresh, query `GetCascadeModelConfigData` (clean protojson
+        // payload without unknown `forceRefresh`) and then `GetCascadeModelConfigs` / `GetAvailableModels`.
+        if (userStatusSlice == null || userStatusSlice?.models.isNullOrEmpty() || forceRefresh) {
+            var fetchedSlice: V233RpcPayloadCodec.DecodedModelCatalogSlice? = null
 
-        if (parsedModels.isEmpty()) {
-            val availWrapper = runCatching {
-                callUnaryJson(
+            callCatalogRpc(method = "GetCascadeModelConfigData", body = cleanMetaReq)?.let { cfgObj ->
+                val slice = V233RpcPayloadCodec.parseClientModelConfigsResponse(
+                    obj = cfgObj,
+                    accountTier = accountTier,
+                )
+                if (slice != null && slice.models.isNotEmpty()) {
+                    fetchedSlice = slice
+                }
+            }
+
+            if (fetchedSlice == null) {
+                callCatalogRpc(method = "GetCascadeModelConfigs", body = refreshMetaReq)?.let { cfgObj ->
+                    val slice = V233RpcPayloadCodec.parseClientModelConfigsResponse(
+                        obj = cfgObj,
+                        accountTier = accountTier,
+                    )
+                    if (slice != null && slice.models.isNotEmpty()) {
+                        fetchedSlice = slice
+                    }
+                }
+            }
+
+            if (fetchedSlice == null && userStatusSlice?.models.isNullOrEmpty()) {
+                callCatalogRpc(
                     method = "GetAvailableModels",
                     body = buildJsonObject { put("forceRefresh", forceRefresh) },
-                )
-            }.getOrNull()
-            if (availWrapper != null) {
-                val slice = V233RpcPayloadCodec.parseAvailableModelsResponse(availWrapper)
-                parsedModels.addAll(slice.models)
-                validIds.addAll(slice.validIds)
-                if (defaultModelId == null) defaultModelId = slice.defaultModelId
-                if (parsedQuota == null) parsedQuota = slice.quota
+                )?.let { availWrapper ->
+                    val slice = V233RpcPayloadCodec.parseAvailableModelsResponse(
+                        wrapper = availWrapper,
+                        accountTier = accountTier,
+                    )
+                    if (slice.models.isNotEmpty()) {
+                        fetchedSlice = slice
+                    } else if (parsedQuota == null) {
+                        parsedQuota = slice.quota
+                    }
+                }
             }
+
+            (fetchedSlice ?: userStatusSlice)?.takeIf { it.models.isNotEmpty() }?.let(::adoptSlice)
+        } else {
+            userStatusSlice?.let(::adoptSlice)
         }
+
+        val isFromLiveServer = parsedModels.isNotEmpty()
 
         stateMutex.withLock {
             if (validIds.isNotEmpty()) {
                 cachedValidUpstreamModels = validIds
-                cachedDefaultUpstreamModel = defaultModelId ?: parsedModels.firstOrNull()?.modelId
+                cachedDefaultUpstreamModel = defaultModelId
+                    ?: parsedModels.firstOrNull { !it.isDisabled }?.modelId
             } else {
                 cachedValidUpstreamModels = emptySet()
                 cachedDefaultUpstreamModel = null
             }
         }
 
-        runCatching { callUnaryJson(method = "GetAllCustomAgentConfigs") }.getOrNull()?.let { agentResp ->
+        callCatalogRpc(method = "GetAllCustomAgentConfigs", body = JsonObject(emptyMap()))?.let { agentResp ->
             for (name in V233RpcPayloadCodec.parseCustomAgentNames(agentResp)) {
                 if (name !in agents) agents.add(name)
             }
         }
 
-        if (parsedModels.isNotEmpty()) {
-            val hasOrchestrator = parsedModels.any { it.isOrchestrator }
-            val hasExtraEffort = parsedModels.any { ThinkingEffortLevel.EXTRA in it.supportedEfforts }
+        if (isFromLiveServer) {
+            val enabledModels = parsedModels.filterNot { it.isDisabled }
+            val hasOrchestrator = enabledModels.any { it.isOrchestrator }
+            val hasExtraEffort = enabledModels.any { ThinkingEffortLevel.EXTRA in it.supportedEfforts }
             val hasQuota = (parsedQuota != null)
             mutateCapabilityProfile(null) { profile ->
                 profile
@@ -9614,11 +9683,18 @@ public class AntigravityKmpRpcClient(
         }
 
         val finalModels = parsedModels.ifEmpty { CascadeModelConfig.liveDefaultCatalog }
+        val resolvedDefaultId = defaultModelId
+            ?: finalModels.firstOrNull { !it.isDisabled }?.modelId
+            ?: finalModels.firstOrNull()?.modelId
         return LiveModelCatalogResult(
             models = finalModels,
             quota = parsedQuota,
             customAgents = agents,
-            defaultModelId = defaultModelId ?: finalModels.firstOrNull()?.modelId,
+            defaultModelId = resolvedDefaultId,
+            isFromLiveServer = isFromLiveServer,
+            accountPlanDisplayName = accountTier?.planDisplayName ?: parsedQuota?.planTierLabel,
+            isStarterOrFreeTier = accountTier?.isStarterOrFreeTier == true,
+            upgradeSubscriptionUri = accountTier?.upgradeSubscriptionUri,
         )
     }
 

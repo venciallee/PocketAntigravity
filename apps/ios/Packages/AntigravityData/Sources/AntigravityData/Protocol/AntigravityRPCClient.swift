@@ -467,22 +467,51 @@ public actor AntigravityRPCClient {
         handshakeDiagBox.snapshot()
     }
 
-    public struct LiveModelCatalogResult: Sendable, Equatable {
+    public struct LiveModelCatalogResult: Codable, Sendable, Equatable {
         public let models: [CascadeModelConfig]
         public let defaultModelId: String?
         public let agents: [String]
         public let usageQuota: ModelUsageQuota?
+        public let isFromLiveServer: Bool
+        public let accountPlanDisplayName: String?
+        public let isStarterOrFreeTier: Bool
+        public let upgradeSubscriptionUri: String?
 
         public init(
             models: [CascadeModelConfig],
             defaultModelId: String? = nil,
             agents: [String] = ["Default"],
-            usageQuota: ModelUsageQuota? = nil
+            usageQuota: ModelUsageQuota? = nil,
+            isFromLiveServer: Bool = true,
+            accountPlanDisplayName: String? = nil,
+            isStarterOrFreeTier: Bool = false,
+            upgradeSubscriptionUri: String? = nil
         ) {
             self.models = models
             self.defaultModelId = defaultModelId
             self.agents = agents
             self.usageQuota = usageQuota
+            self.isFromLiveServer = isFromLiveServer
+            self.accountPlanDisplayName = accountPlanDisplayName
+            self.isStarterOrFreeTier = isStarterOrFreeTier
+            self.upgradeSubscriptionUri = upgradeSubscriptionUri
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case models, defaultModelId, agents, usageQuota
+            case isFromLiveServer, accountPlanDisplayName, isStarterOrFreeTier, upgradeSubscriptionUri
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.models = try c.decode([CascadeModelConfig].self, forKey: .models)
+            self.defaultModelId = try c.decodeIfPresent(String.self, forKey: .defaultModelId)
+            self.agents = try c.decodeIfPresent([String].self, forKey: .agents) ?? ["Default"]
+            self.usageQuota = try c.decodeIfPresent(ModelUsageQuota.self, forKey: .usageQuota)
+            self.isFromLiveServer = try c.decodeIfPresent(Bool.self, forKey: .isFromLiveServer) ?? true
+            self.accountPlanDisplayName = try c.decodeIfPresent(String.self, forKey: .accountPlanDisplayName)
+            self.isStarterOrFreeTier = try c.decodeIfPresent(Bool.self, forKey: .isStarterOrFreeTier) ?? false
+            self.upgradeSubscriptionUri = try c.decodeIfPresent(String.self, forKey: .upgradeSubscriptionUri)
         }
     }
 
@@ -1932,11 +1961,180 @@ public actor AntigravityRPCClient {
     /// Queries the connected `language_server` / `agy` daemon for its live model, custom agent catalog,
     /// and dual-pool usage quota via `GetCascadeModelConfigs`, `GetCascadeModelConfigData`, `GetAvailableModels`,
     /// and `GetAllCustomAgentConfigs`.
+    internal struct UserAccountTierInfo: Sendable, Equatable {
+        let tierId: String?
+        let teamsTier: String?
+        let planDisplayName: String?
+        let isStarterOrFreeTier: Bool
+        let upgradeSubscriptionUri: String?
+
+        func isTierAllowed(_ allowedTiers: [String]) -> Bool {
+            let normalizedAllowed = allowedTiers
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+            guard !normalizedAllowed.isEmpty else { return true }
+            let myTokens = [tierId, teamsTier, planDisplayName]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+            guard !myTokens.isEmpty else { return true }
+
+            if myTokens.contains(where: { normalizedAllowed.contains($0) }) { return true }
+
+            let allowsFree = normalizedAllowed.contains {
+                $0.contains("free") || $0.contains("starter") || $0.contains("basic") || $0.contains("unspecified")
+            }
+            if isStarterOrFreeTier {
+                return allowsFree
+            }
+            let isUltra = myTokens.contains { $0.contains("ultra") || $0.contains("ultimate") }
+            let isPro = myTokens.contains { $0.contains("pro") }
+            let isEnterprise = myTokens.contains { $0.contains("enterprise") || $0.contains("teams") }
+            if isUltra {
+                return normalizedAllowed.contains {
+                    $0.contains("ultra") || $0.contains("ultimate") || $0.contains("pro") || allowsFree
+                }
+            }
+            if isPro {
+                return normalizedAllowed.contains {
+                    ($0.contains("pro") && !$0.contains("ultimate") && !$0.contains("ultra"))
+                        || $0 == "teams_tier_pro"
+                        || allowsFree
+                }
+            }
+            if isEnterprise {
+                return normalizedAllowed.contains {
+                    $0.contains("enterprise") || $0.contains("teams") || $0.contains("pro") || allowsFree
+                }
+            }
+            return true
+        }
+    }
+
     internal struct DecodedModelCatalogSlice: Sendable {
         let models: [CascadeModelConfig]
         let validIds: Set<String>
         let defaultModelId: String?
         let usageQuota: ModelUsageQuota?
+        let inlineAgents: [String]
+        let accountTier: UserAccountTierInfo?
+    }
+
+    internal static func parseUserAccountTierInfo(_ resp: [String: JSONValue]) -> UserAccountTierInfo? {
+        let statusObj = resp["userStatus"]?.objectValue ?? resp["user_status"]?.objectValue
+        let tierObj = statusObj?["userTier"]?.objectValue
+            ?? statusObj?["user_tier"]?.objectValue
+            ?? resp["userTier"]?.objectValue
+            ?? resp["user_tier"]?.objectValue
+        let planStatusObj = statusObj?["planStatus"]?.objectValue
+            ?? statusObj?["plan_status"]?.objectValue
+            ?? resp["planStatus"]?.objectValue
+            ?? resp["plan_status"]?.objectValue
+        let planInfoObj = planStatusObj?["planInfo"]?.objectValue ?? planStatusObj?["plan_info"]?.objectValue
+
+        let tierId = Self.nonEmptyString(tierObj?["id"]?.stringValue)
+        let teamsTier = Self.nonEmptyString(planInfoObj?["teamsTier"]?.stringValue)
+            ?? Self.nonEmptyString(planInfoObj?["teams_tier"]?.stringValue)
+        let planName = Self.nonEmptyString(tierObj?["name"]?.stringValue)
+            ?? Self.nonEmptyString(planInfoObj?["planDisplayName"]?.stringValue)
+            ?? Self.nonEmptyString(planInfoObj?["plan_display_name"]?.stringValue)
+            ?? Self.nonEmptyString(planInfoObj?["planName"]?.stringValue)
+            ?? Self.nonEmptyString(planInfoObj?["plan_name"]?.stringValue)
+        let upgradeUri = Self.nonEmptyString(tierObj?["upgradeSubscriptionUri"]?.stringValue)
+            ?? Self.nonEmptyString(tierObj?["upgrade_subscription_uri"]?.stringValue)
+            ?? Self.nonEmptyString(tierObj?["upgradeUri"]?.stringValue)
+            ?? Self.nonEmptyString(planInfoObj?["upgradeUri"]?.stringValue)
+
+        guard tierId != nil || teamsTier != nil || planName != nil || upgradeUri != nil else {
+            return nil
+        }
+
+        let combined = [tierId, teamsTier, planName].compactMap { $0 }.joined(separator: " ").lowercased()
+        let isTrial = combined.contains("trial")
+        let isPaid = !isTrial && (
+            combined.contains("pro")
+                || combined.contains("ultra")
+                || combined.contains("ultimate")
+                || combined.contains("enterprise")
+                || combined.contains("teams_tier_teams")
+        )
+        let isStarterOrFree = !isPaid && (
+            isTrial
+                || combined.contains("free")
+                || combined.contains("starter")
+                || combined.contains("basic")
+                || combined.contains("plus")
+        )
+
+        return UserAccountTierInfo(
+            tierId: tierId,
+            teamsTier: teamsTier,
+            planDisplayName: planName,
+            isStarterOrFreeTier: isStarterOrFree,
+            upgradeSubscriptionUri: upgradeUri
+        )
+    }
+
+    private static func mergeAccountTier(
+        primary: UserAccountTierInfo?,
+        fallback: UserAccountTierInfo?
+    ) -> UserAccountTierInfo? {
+        guard let primary else { return fallback }
+        guard let fallback else { return primary }
+        return UserAccountTierInfo(
+            tierId: primary.tierId ?? fallback.tierId,
+            teamsTier: primary.teamsTier ?? fallback.teamsTier,
+            planDisplayName: primary.planDisplayName ?? fallback.planDisplayName,
+            isStarterOrFreeTier: primary.isStarterOrFreeTier || (primary.tierId == nil && primary.teamsTier == nil && fallback.isStarterOrFreeTier),
+            upgradeSubscriptionUri: primary.upgradeSubscriptionUri ?? fallback.upgradeSubscriptionUri
+        )
+    }
+
+    private static func inferPaidTierBadge(allowedTiers: [String], hintLower: String) -> String {
+        let allowsPro = allowedTiers.contains { t in
+            let l = t.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return l == "teams_tier_pro" || l == "g1-pro-tier" || (l.contains("pro") && !l.contains("ultra") && !l.contains("ultimate"))
+        }
+        let mentionsUltra = allowedTiers.contains { t in
+            let l = t.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return l.contains("ultra") || l.contains("ultimate")
+        } || hintLower.contains("ultra")
+        let onlyUltra = mentionsUltra && !allowsPro && !hintLower.contains("pro")
+        return onlyUltra ? "Paid Ultra" : "Paid Pro"
+    }
+
+    private static func orderClientModelConfigsBySorts(
+        _ configs: [JSONValue],
+        sorts: [JSONValue]?
+    ) -> [[String: JSONValue]] {
+        let objects = configs.compactMap(\.objectValue)
+        guard let sorts, !sorts.isEmpty else { return objects }
+        var rankByLabel: [String: Int] = [:]
+        var nextRank = 0
+        for sort in sorts {
+            for grp in sort.objectValue?["groups"]?.arrayValue ?? [] {
+                let labels = grp.objectValue?["modelLabels"]?.arrayValue
+                    ?? grp.objectValue?["model_labels"]?.arrayValue
+                    ?? []
+                for lblVal in labels {
+                    if let lbl = Self.nonEmptyString(lblVal.stringValue)?.lowercased(),
+                       rankByLabel[lbl] == nil {
+                        rankByLabel[lbl] = nextRank
+                        nextRank += 1
+                    }
+                }
+            }
+        }
+        guard !rankByLabel.isEmpty else { return objects }
+        return objects.enumerated().sorted { lhs, rhs in
+            let lName = (Self.nonEmptyString(lhs.element["label"]?.stringValue)
+                ?? Self.nonEmptyString(lhs.element["displayName"]?.stringValue) ?? "").lowercased()
+            let rName = (Self.nonEmptyString(rhs.element["label"]?.stringValue)
+                ?? Self.nonEmptyString(rhs.element["displayName"]?.stringValue) ?? "").lowercased()
+            let lRank = rankByLabel[lName] ?? Int.max
+            let rRank = rankByLabel[rName] ?? Int.max
+            if lRank != rRank { return lRank < rRank }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
     internal static func parseExplicitSupportedEfforts(_ rawArray: [JSONValue]?) -> [ThinkingEffortLevel]? {
@@ -1950,40 +2148,123 @@ public actor AntigravityRPCClient {
         return order.filter { mapped.contains($0) }
     }
 
-    internal static func parseClientModelConfigsResponse(_ obj: [String: JSONValue]) -> DecodedModelCatalogSlice? {
-        guard let configs = obj["clientModelConfigs"]?.arrayValue, !configs.isEmpty else {
+    private static func inferDefaultEffort(for label: String) -> ThinkingEffortLevel {
+        if let parsed = CascadeModelConfig.stripEffortSuffix(from: label) {
+            return parsed.effort
+        }
+        let lowerLabel = label.lowercased()
+        if lowerLabel.contains("(xhigh)") || lowerLabel.contains("(x-high)")
+            || lowerLabel.contains("(extra") || lowerLabel.contains("(max)") {
+            return .extra
+        }
+        if lowerLabel.contains("(low)") || lowerLabel.contains("(minimal)") {
+            return .low
+        }
+        if lowerLabel.contains("(medium)") || lowerLabel.contains("(med)") || lowerLabel.contains("flash") {
+            return .medium
+        }
+        return .high
+    }
+
+    private static func synthesizeQuotaFromModels(
+        geminiFractions: [Double],
+        partnerFractions: [Double],
+        hasAnyPartnerModel: Bool,
+        accountTier: UserAccountTierInfo?
+    ) -> ModelUsageQuota? {
+        guard !geminiFractions.isEmpty || !partnerFractions.isEmpty || accountTier?.planDisplayName != nil else {
             return nil
         }
-        var parsedQuota: ModelUsageQuota? = nil
-        if let quotaObj = obj["usageQuota"]?.objectValue ?? obj["quotaSummary"]?.objectValue {
-            parsedQuota = Self.parseUsageQuota(quotaObj)
+        let geminiRem = geminiFractions.min().map { min(1.0, max(0.0, $0)) } ?? 1.0
+        let partnerRem: Double = {
+            if let minP = partnerFractions.min() { return min(1.0, max(0.0, minP)) }
+            return hasAnyPartnerModel ? 0.0 : geminiRem
+        }()
+        let planName = accountTier?.planDisplayName
+            ?? ((accountTier?.isStarterOrFreeTier == true) ? "Antigravity Starter" : "Google AI Pro")
+        return ModelUsageQuota(
+            geminiWeeklyRemaining: geminiRem,
+            geminiFiveHourRemaining: geminiRem,
+            partnerWeeklyRemaining: partnerRem,
+            partnerFiveHourRemaining: partnerRem,
+            aiCreditOveragesEnabled: false,
+            planDisplayName: planName
+        )
+    }
+
+    internal static func parseClientModelConfigsResponse(
+        _ obj: [String: JSONValue],
+        accountTier: UserAccountTierInfo? = nil
+    ) -> DecodedModelCatalogSlice? {
+        let statusObj = obj["userStatus"]?.objectValue ?? obj["user_status"]?.objectValue
+        let configRoot = statusObj?["cascadeModelConfigData"]?.objectValue
+            ?? statusObj?["cascade_model_config_data"]?.objectValue
+            ?? obj["cascadeModelConfigData"]?.objectValue
+            ?? obj["cascade_model_config_data"]?.objectValue
+            ?? obj
+
+        guard let configs = configRoot["clientModelConfigs"]?.arrayValue
+            ?? configRoot["client_model_configs"]?.arrayValue,
+              !configs.isEmpty else {
+            return nil
         }
+
+        let embeddedTier = Self.parseUserAccountTierInfo(obj)
+        let effectiveTier = Self.mergeAccountTier(primary: accountTier, fallback: embeddedTier)
+
+        let explicitQuotaObj = configRoot["usageQuota"]?.objectValue
+            ?? configRoot["quotaSummary"]?.objectValue
+            ?? obj["usageQuota"]?.objectValue
+            ?? obj["quotaSummary"]?.objectValue
+        let explicitQuota = explicitQuotaObj.map {
+            Self.parseUsageQuota($0, fallbackPlanName: effectiveTier?.planDisplayName)
+        }
+        let inlineAgents: [String] = (configRoot["agents"]?.arrayValue ?? obj["agents"]?.arrayValue ?? [])
+            .compactMap { Self.nonEmptyString($0.stringValue) }
+
+        let orderedConfigs = Self.orderClientModelConfigsBySorts(
+            configs,
+            sorts: configRoot["clientModelSorts"]?.arrayValue ?? configRoot["client_model_sorts"]?.arrayValue
+        )
+
         var rawEntries: [CascadeModelConfig.RawModelVariantEntry] = []
+        var seenIds = Set<String>()
         var validIds = Set<String>()
-        var defaultModelId: String? = Self.nonEmptyString(obj["defaultModel"]?.stringValue)
+        var defaultModelId: String? = (Self.nonEmptyString(configRoot["defaultModel"]?.stringValue)
+            ?? Self.nonEmptyString(obj["defaultModel"]?.stringValue))
             .flatMap { $0 == "MODEL_UNSPECIFIED" ? nil : $0 }
 
-        for entry in configs {
-            guard let cfg = entry.objectValue else { continue }
-            if cfg["disabled"]?.boolValue == true { continue }
-            let label = (cfg["label"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var enabledGeminiFractions: [Double] = []
+        var enabledPartnerFractions: [Double] = []
+        var hasAnyPartnerModel = false
+
+        for cfg in orderedConfigs {
+            if cfg["isInternal"]?.boolValue == true
+                || cfg["is_internal"]?.boolValue == true
+                || cfg["hidden"]?.boolValue == true {
+                continue
+            }
+            let label = (cfg["label"]?.stringValue ?? cfg["displayName"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.isEmpty else { continue }
-            let moa = cfg["modelOrAlias"]?.objectValue
-            let rawModel = moa?["model"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rawAlias = moa?["alias"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let moa = cfg["modelOrAlias"]?.objectValue ?? cfg["model_or_alias"]?.objectValue
+            let rawModel = (moa?["model"]?.stringValue ?? cfg["model"]?.stringValue)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawAlias = (moa?["alias"]?.stringValue ?? cfg["alias"]?.stringValue)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let isAlias = (rawModel == nil || rawModel == "MODEL_UNSPECIFIED" || rawModel?.isEmpty == true) && (rawAlias?.isEmpty == false)
             guard let modelId = isAlias ? rawAlias : rawModel,
                   !modelId.isEmpty,
                   modelId != "MODEL_UNSPECIFIED",
-                  !validIds.contains(modelId) else {
+                  seenIds.insert(modelId).inserted else {
                 continue
             }
-            validIds.insert(modelId)
 
             let lowerLabel = label.lowercased()
-            let isOrchestrator = (cfg["isOrchestrator"]?.boolValue ?? false) || lowerLabel.contains("orchestrator")
+            let isOrchestrator = (cfg["isOrchestrator"]?.boolValue ?? cfg["is_orchestrator"]?.boolValue ?? false)
+                || lowerLabel.contains("orchestrator")
             let supportsThinking = (cfg["supportsThoughtCirculation"]?.boolValue ?? false)
-                || (cfg["supportsThinking"]?.boolValue ?? false)
+                || (cfg["supportsThinking"]?.boolValue ?? cfg["supports_thinking"]?.boolValue ?? false)
                 || lowerLabel.contains("thinking")
                 || lowerLabel.contains("neon")
                 || lowerLabel.contains("carbon")
@@ -1991,48 +2272,141 @@ public actor AntigravityRPCClient {
                 || lowerLabel.contains("hydrogen")
                 || lowerLabel.contains("pro")
                 || lowerLabel.contains("opus")
-            let explicitEfforts = Self.parseExplicitSupportedEfforts(cfg["supportedEfforts"]?.arrayValue)
-            let supportedEfforts: [ThinkingEffortLevel] = {
-                if isOrchestrator { return [] }
-                if let explicitEfforts, !explicitEfforts.isEmpty { return explicitEfforts }
-                if lowerLabel.contains("neon") || lowerLabel.contains("hydrogen") {
-                    return [.low, .medium, .high, .extra]
-                }
-                return [.low, .medium, .high]
-            }()
-            let effort: ThinkingEffortLevel = {
-                if lowerLabel.contains("(xhigh)") || lowerLabel.contains("(x-high)")
-                    || lowerLabel.contains("(extra") || lowerLabel.contains("(max)") {
-                    return .extra
-                }
-                if lowerLabel.contains("(low)") || lowerLabel.contains("(minimal)") {
-                    return .low
-                }
-                if lowerLabel.contains("(medium)") || lowerLabel.contains("(med)") || lowerLabel.contains("flash") {
-                    return .medium
-                }
-                return .high
-            }()
+
             let rawTag = Self.nonEmptyString(cfg["tagTitle"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["tag_title"]?.stringValue)
                 ?? Self.nonEmptyString(cfg["badge"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["tierBadge"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["planBadge"]?.stringValue)
             let rawDesc = Self.nonEmptyString(cfg["description"]?.stringValue)
             let cleanDesc: String? = {
                 guard let rawDesc, !CascadeModelConfig.isGenericBadgeLabel(rawDesc) else { return nil }
                 return rawDesc
             }()
             let badgeTitle = rawTag ?? (rawDesc != nil && cleanDesc == nil ? rawDesc : nil)
+
+            let allowedTiers: [String] = (cfg["allowedTiers"]?.arrayValue ?? cfg["allowed_tiers"]?.arrayValue ?? [])
+                .compactMap { Self.nonEmptyString($0.stringValue) }
+            let tierBlocked = !allowedTiers.isEmpty && (effectiveTier.map { !$0.isTierAllowed(allowedTiers) } ?? false)
+
+            let rawStatusStr = (Self.nonEmptyString(cfg["modelStatus"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["accessStatus"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["availability"]?.stringValue)
+                ?? "").uppercased()
+            let statusDisabled = rawStatusStr.contains("DISABLED")
+                || rawStatusStr.contains("LOCKED")
+                || rawStatusStr.contains("UNAVAILABLE")
+                || rawStatusStr.contains("UPGRADE")
+                || rawStatusStr.contains("PAID_ONLY")
+                || rawStatusStr.contains("NOT_INCLUDED")
+                || rawStatusStr.contains("TIER_RESTRICTED")
+
+            let explicitDisabled = (cfg["disabled"]?.boolValue == true)
+                || (cfg["isDisabled"]?.boolValue == true)
+                || (cfg["is_disabled"]?.boolValue == true)
+                || (cfg["locked"]?.boolValue == true)
+                || (cfg["isLocked"]?.boolValue == true)
+                || (cfg["unavailable"]?.boolValue == true)
+                || (cfg["requiresUpgrade"]?.boolValue == true)
+                || (cfg["requires_upgrade"]?.boolValue == true)
+                || (cfg["requiresPaidPlan"]?.boolValue == true)
+                || (cfg["requires_paid_plan"]?.boolValue == true)
+                || modelId.lowercased().hasSuffix("-disabled")
+                || modelId.lowercased().hasSuffix("_disabled")
+
+            let paidTagLocked = CascadeModelConfig.isPaidOrLockedBadgeLabel(badgeTitle)
+            let isDisabled = explicitDisabled || tierBlocked || statusDisabled || paidTagLocked
+
+            let rawUpgradeNote = Self.nonEmptyString(cfg["upgradeNote"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["upgrade_note"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["tagDescription"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["tag_description"]?.stringValue)
+            let rawDisabledReason = Self.nonEmptyString(cfg["disabledReason"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["disabled_reason"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["unavailableReason"]?.stringValue)
+                ?? Self.nonEmptyString(cfg["lockReason"]?.stringValue)
+                ?? rawUpgradeNote
+
+            let paidHintCombined = [badgeTitle, rawUpgradeNote, rawDisabledReason, rawStatusStr]
+                .compactMap { $0 }
+                .joined(separator: " ")
+                .lowercased()
+            let requiresPaidPlan = isDisabled && (
+                tierBlocked
+                    || cfg["requiresUpgrade"]?.boolValue == true
+                    || cfg["requires_upgrade"]?.boolValue == true
+                    || cfg["requiresPaidPlan"]?.boolValue == true
+                    || cfg["requires_paid_plan"]?.boolValue == true
+                    || paidHintCombined.contains("paid")
+                    || paidHintCombined.contains("pro")
+                    || paidHintCombined.contains("ultra")
+                    || paidHintCombined.contains("upgrade")
+                    || paidHintCombined.contains("plan")
+                    || paidHintCombined.contains("subscription")
+                    || (effectiveTier?.isStarterOrFreeTier == true)
+            )
+
+            let resolvedBadgeTitle: String? = {
+                if isDisabled {
+                    if let badgeTitle, badgeTitle.caseInsensitiveCompare("New") != .orderedSame {
+                        return badgeTitle
+                    }
+                    return requiresPaidPlan
+                        ? Self.inferPaidTierBadge(allowedTiers: allowedTiers, hintLower: paidHintCombined)
+                        : "Unavailable"
+                }
+                return badgeTitle
+            }()
+            let resolvedDisabledReason: String? = isDisabled
+                ? (rawDisabledReason ?? (requiresPaidPlan
+                    ? "Available on paid Google AI Pro and Ultra plans. Not included with your current plan."
+                    : "Unavailable on your current account."))
+                : nil
+
+            if !isDisabled {
+                validIds.insert(modelId)
+            }
+
+            let explicitEfforts = Self.parseExplicitSupportedEfforts(cfg["supportedEfforts"]?.arrayValue)
+            let supportedEfforts: [ThinkingEffortLevel] = {
+                if isDisabled || isOrchestrator { return [] }
+                if let explicitEfforts, !explicitEfforts.isEmpty { return explicitEfforts }
+                if lowerLabel.contains("neon") || lowerLabel.contains("hydrogen") {
+                    return [.low, .medium, .high, .extra]
+                }
+                return [.low, .medium, .high]
+            }()
+            let effort = Self.inferDefaultEffort(for: label)
             let baseSubtitle = cleanDesc ?? CascadeModelConfig.descriptiveSubtitle(forModelLabel: label)
+            let quotaObj = cfg["quotaInfo"]?.objectValue ?? cfg["quota_info"]?.objectValue
+            let remFrac = quotaObj?["remainingFraction"]?.doubleValue ?? quotaObj?["remaining_fraction"]?.doubleValue
+
+            let isPartnerModel = lowerLabel.contains("claude") || lowerLabel.contains("gpt")
+                || lowerLabel.contains("openai") || lowerLabel.contains("anthropic")
+            if isPartnerModel { hasAnyPartnerModel = true }
+            if !isDisabled, let remFrac {
+                let clamped = min(1.0, max(0.0, remFrac))
+                if isPartnerModel {
+                    enabledPartnerFractions.append(clamped)
+                } else {
+                    enabledGeminiFractions.append(clamped)
+                }
+            }
+
             let quotaSuffix: String? = {
-                if let rem = cfg["quotaInfo"]?.objectValue?["remainingFraction"]?.doubleValue, rem < 0.99 {
+                if !isDisabled, let rem = remFrac, rem < 0.99 {
                     let pct = max(0, min(100, Int((rem * 100.0).rounded())))
                     return pct == 0 ? "Quota exhausted" : "\(pct)% quota left"
                 }
                 return nil
             }()
             let desc = quotaSuffix.map { "\(baseSubtitle) · \($0)" } ?? baseSubtitle
-            let hasNonNewTag = badgeTitle != nil && badgeTitle?.caseInsensitiveCompare("New") != .orderedSame
-            let isNew = !hasNonNewTag && ((cfg["isNew"]?.boolValue ?? false) || lowerLabel.contains("gemini 4") || isOrchestrator)
-            let isRecommended = cfg["isRecommended"]?.boolValue == true
+            let hasNonNewTag = resolvedBadgeTitle != nil && resolvedBadgeTitle?.caseInsensitiveCompare("New") != .orderedSame
+            let isNew = !isDisabled && !hasNonNewTag && (
+                (cfg["isNew"]?.boolValue ?? cfg["is_new"]?.boolValue ?? false)
+                    || (resolvedBadgeTitle?.caseInsensitiveCompare("New") == .orderedSame)
+            )
+            let isRecommended = !isDisabled && (cfg["isRecommended"]?.boolValue == true || cfg["is_recommended"]?.boolValue == true)
             if isRecommended && defaultModelId == nil {
                 defaultModelId = modelId
             }
@@ -2042,17 +2416,20 @@ public actor AntigravityRPCClient {
                 displayName: label,
                 subtitle: desc,
                 hasThinkingBadge: supportsThinking,
-                requiresUpgradeNote: Self.nonEmptyString(cfg["upgradeNote"]?.stringValue),
+                requiresUpgradeNote: rawUpgradeNote ?? (requiresPaidPlan ? "Google AI Pro or Ultra" : nil),
                 mode: .planning,
                 agentPersona: "Default",
                 effort: effort,
                 isModelAlias: isAlias,
-                badgeTitle: badgeTitle,
+                badgeTitle: resolvedBadgeTitle ?? (isNew ? "New" : nil),
                 isOrchestrator: isOrchestrator,
                 plannerModelName: Self.nonEmptyString(cfg["plannerModelName"]?.stringValue),
                 executorModelName: Self.nonEmptyString(cfg["executorModelName"]?.stringValue),
                 supportedEfforts: supportedEfforts,
-                isNewBadge: isNew
+                isNewBadge: isNew,
+                isDisabled: isDisabled,
+                disabledReason: resolvedDisabledReason,
+                requiresPaidPlan: requiresPaidPlan
             )
             rawEntries.append(
                 CascadeModelConfig.RawModelVariantEntry(
@@ -2065,27 +2442,58 @@ public actor AntigravityRPCClient {
             )
         }
 
-        let overrideMoa = obj["defaultOverrideModelConfig"]?.objectValue?["modelOrAlias"]?.objectValue
-        if let defM = Self.nonEmptyString(overrideMoa?["model"]?.stringValue), defM != "MODEL_UNSPECIFIED" {
-            defaultModelId = defM
-        } else if let defA = Self.nonEmptyString(overrideMoa?["alias"]?.stringValue) {
-            defaultModelId = defA
+        let overrideObj = configRoot["defaultOverrideModelConfig"]?.objectValue
+            ?? configRoot["default_override_model_config"]?.objectValue
+            ?? obj["defaultOverrideModelConfig"]?.objectValue
+        let overrideMoa = overrideObj?["modelOrAlias"]?.objectValue ?? overrideObj?["model_or_alias"]?.objectValue
+        let overrideCandidate = Self.nonEmptyString(overrideMoa?["model"]?.stringValue)
+            .flatMap { $0 == "MODEL_UNSPECIFIED" ? nil : $0 }
+            ?? Self.nonEmptyString(overrideMoa?["alias"]?.stringValue)
+        if let overrideCandidate, validIds.contains(overrideCandidate) {
+            defaultModelId = overrideCandidate
+        } else if let curDef = defaultModelId, !validIds.contains(curDef) {
+            defaultModelId = nil
         }
 
         let groupedModels = CascadeModelConfig.groupEffortVariants(rawEntries, defaultModelId: defaultModelId)
+        if defaultModelId == nil {
+            defaultModelId = groupedModels.first(where: { !$0.isDisabled })?.modelId
+        }
+        let resolvedQuota = explicitQuota ?? Self.synthesizeQuotaFromModels(
+            geminiFractions: enabledGeminiFractions,
+            partnerFractions: enabledPartnerFractions,
+            hasAnyPartnerModel: hasAnyPartnerModel,
+            accountTier: effectiveTier
+        )
         return DecodedModelCatalogSlice(
             models: groupedModels,
             validIds: validIds,
             defaultModelId: defaultModelId,
-            usageQuota: parsedQuota
+            usageQuota: resolvedQuota,
+            inlineAgents: inlineAgents,
+            accountTier: effectiveTier
         )
     }
 
-    internal static func parseAvailableModelsResponse(_ availWrapper: [String: JSONValue]) -> DecodedModelCatalogSlice {
+    internal static func parseAvailableModelsResponse(
+        _ availWrapper: [String: JSONValue],
+        accountTier: UserAccountTierInfo? = nil
+    ) -> DecodedModelCatalogSlice {
         let resp = availWrapper["response"]?.objectValue ?? availWrapper
-        let parsedQuota = resp["usageQuota"]?.objectValue.map { Self.parseUsageQuota($0) }
+        let embeddedTier = Self.parseUserAccountTierInfo(resp) ?? Self.parseUserAccountTierInfo(availWrapper)
+        let effectiveTier = Self.mergeAccountTier(primary: accountTier, fallback: embeddedTier)
+        let parsedQuota = resp["usageQuota"]?.objectValue.map {
+            Self.parseUsageQuota($0, fallbackPlanName: effectiveTier?.planDisplayName)
+        }
         guard let modelsMap = resp["models"]?.objectValue, !modelsMap.isEmpty else {
-            return DecodedModelCatalogSlice(models: [], validIds: [], defaultModelId: nil, usageQuota: parsedQuota)
+            return DecodedModelCatalogSlice(
+                models: [],
+                validIds: [],
+                defaultModelId: nil,
+                usageQuota: parsedQuota,
+                inlineAgents: [],
+                accountTier: effectiveTier
+            )
         }
 
         var orderedKeys: [String] = []
@@ -2104,17 +2512,67 @@ public actor AntigravityRPCClient {
         }
 
         var rawEntries: [CascadeModelConfig.RawModelVariantEntry] = []
+        var seenIds = Set<String>()
         var validIds = Set<String>()
         for key in orderedKeys {
             guard let details = modelsMap[key]?.objectValue else { continue }
-            if details["disabled"]?.boolValue == true || details["isInternal"]?.boolValue == true {
+            if details["isInternal"]?.boolValue == true
+                || details["is_internal"]?.boolValue == true
+                || details["hidden"]?.boolValue == true {
                 continue
             }
             let displayName = Self.nonEmptyString(details["displayName"]?.stringValue) ?? key
             let protoEnum = Self.nonEmptyString(details["model"]?.stringValue)
             let modelId = (protoEnum != nil && protoEnum != "MODEL_UNSPECIFIED") ? protoEnum! : key
-            guard !validIds.contains(modelId) else { continue }
-            validIds.insert(modelId)
+            guard seenIds.insert(modelId).inserted else { continue }
+
+            let rawTag = Self.nonEmptyString(details["tagTitle"]?.stringValue)
+                ?? Self.nonEmptyString(details["badge"]?.stringValue)
+            let rawDesc = Self.nonEmptyString(details["description"]?.stringValue)
+            let cleanDesc: String? = {
+                guard let rawDesc, !CascadeModelConfig.isGenericBadgeLabel(rawDesc) else { return nil }
+                return rawDesc
+            }()
+            let badgeTitle = rawTag ?? (rawDesc != nil && cleanDesc == nil ? rawDesc : nil)
+            let allowedTiers = (details["allowedTiers"]?.arrayValue ?? details["allowed_tiers"]?.arrayValue ?? [])
+                .compactMap { Self.nonEmptyString($0.stringValue) }
+            let tierBlocked = !allowedTiers.isEmpty && (effectiveTier.map { !$0.isTierAllowed(allowedTiers) } ?? false)
+            let isDisabled = (details["disabled"]?.boolValue == true)
+                || (details["isDisabled"]?.boolValue == true)
+                || (details["locked"]?.boolValue == true)
+                || (details["unavailable"]?.boolValue == true)
+                || (details["requiresUpgrade"]?.boolValue == true)
+                || (details["requiresPaidPlan"]?.boolValue == true)
+                || modelId.lowercased().hasSuffix("-disabled")
+                || tierBlocked
+                || CascadeModelConfig.isPaidOrLockedBadgeLabel(badgeTitle)
+
+            let rawUpgradeNote = Self.nonEmptyString(details["upgradeNote"]?.stringValue)
+                ?? Self.nonEmptyString(details["tagDescription"]?.stringValue)
+            let rawDisabledReason = Self.nonEmptyString(details["disabledReason"]?.stringValue) ?? rawUpgradeNote
+            let paidHint = [badgeTitle, rawUpgradeNote, rawDisabledReason].compactMap { $0 }.joined(separator: " ").lowercased()
+            let requiresPaidPlan = isDisabled && (
+                tierBlocked
+                    || paidHint.contains("paid")
+                    || paidHint.contains("pro")
+                    || paidHint.contains("ultra")
+                    || paidHint.contains("upgrade")
+                    || (effectiveTier?.isStarterOrFreeTier == true)
+            )
+            let resolvedBadgeTitle: String? = {
+                if isDisabled {
+                    if let badgeTitle, badgeTitle.caseInsensitiveCompare("New") != .orderedSame {
+                        return badgeTitle
+                    }
+                    return requiresPaidPlan
+                        ? Self.inferPaidTierBadge(allowedTiers: allowedTiers, hintLower: paidHint)
+                        : "Unavailable"
+                }
+                return badgeTitle
+            }()
+            if !isDisabled {
+                validIds.insert(modelId)
+            }
 
             let lowerLabel = displayName.lowercased()
             let isOrchestrator = (details["isOrchestrator"]?.boolValue ?? false) || lowerLabel.contains("orchestrator")
@@ -2127,56 +2585,46 @@ public actor AntigravityRPCClient {
                 || lowerLabel.contains("opus")
             let explicitEfforts = Self.parseExplicitSupportedEfforts(details["supportedEfforts"]?.arrayValue)
             let supportedEfforts: [ThinkingEffortLevel] = {
-                if isOrchestrator { return [] }
+                if isDisabled || isOrchestrator { return [] }
                 if let explicitEfforts, !explicitEfforts.isEmpty { return explicitEfforts }
                 return (lowerLabel.contains("neon") || lowerLabel.contains("hydrogen"))
                     ? [.low, .medium, .high, .extra] : [.low, .medium, .high]
             }()
-            let effort: ThinkingEffortLevel = {
-                if lowerLabel.contains("(xhigh)") || lowerLabel.contains("(x-high)")
-                    || lowerLabel.contains("(extra") || lowerLabel.contains("(max)") {
-                    return .extra
-                }
-                if lowerLabel.contains("(low)") || lowerLabel.contains("(minimal)") {
-                    return .low
-                }
-                if lowerLabel.contains("(medium)") || lowerLabel.contains("(med)") || lowerLabel.contains("flash") {
-                    return .medium
-                }
-                return .high
-            }()
-            let rawTag = Self.nonEmptyString(details["tagTitle"]?.stringValue)
-                ?? Self.nonEmptyString(details["badge"]?.stringValue)
-            let rawDesc = Self.nonEmptyString(details["description"]?.stringValue)
-            let cleanDesc: String? = {
-                guard let rawDesc, !CascadeModelConfig.isGenericBadgeLabel(rawDesc) else { return nil }
-                return rawDesc
-            }()
-            let badgeTitle = rawTag ?? (rawDesc != nil && cleanDesc == nil ? rawDesc : nil)
+            let effort = Self.inferDefaultEffort(for: displayName)
             let subtitle = cleanDesc ?? CascadeModelConfig.descriptiveSubtitle(forModelLabel: displayName)
-            let hasNonNewTag = badgeTitle != nil && badgeTitle?.caseInsensitiveCompare("New") != .orderedSame
-            let isNew = !hasNonNewTag && (lowerLabel.contains("gemini 4") || isOrchestrator)
+            let hasNonNewTag = resolvedBadgeTitle != nil && resolvedBadgeTitle?.caseInsensitiveCompare("New") != .orderedSame
+            let isNew = !isDisabled && !hasNonNewTag && (
+                (details["isNew"]?.boolValue == true)
+                    || (resolvedBadgeTitle?.caseInsensitiveCompare("New") == .orderedSame)
+            )
 
             let config = CascadeModelConfig(
                 modelId: modelId,
                 displayName: displayName,
                 subtitle: subtitle,
                 hasThinkingBadge: supportsThinking,
-                requiresUpgradeNote: nil,
+                requiresUpgradeNote: rawUpgradeNote ?? (requiresPaidPlan ? "Google AI Pro or Ultra" : nil),
                 mode: .planning,
                 agentPersona: "Default",
                 effort: effort,
                 isModelAlias: !modelId.hasPrefix("MODEL_"),
-                badgeTitle: badgeTitle,
+                badgeTitle: resolvedBadgeTitle ?? (isNew ? "New" : nil),
                 isOrchestrator: isOrchestrator,
                 supportedEfforts: supportedEfforts,
-                isNewBadge: isNew
+                isNewBadge: isNew,
+                isDisabled: isDisabled,
+                disabledReason: isDisabled
+                    ? (rawDisabledReason ?? (requiresPaidPlan
+                        ? "Available on paid Google AI Pro and Ultra plans. Not included with your current plan."
+                        : "Unavailable on your current account."))
+                    : nil,
+                requiresPaidPlan: requiresPaidPlan
             )
             rawEntries.append(
                 CascadeModelConfig.RawModelVariantEntry(
                     config: config,
                     explicitSupportedEfforts: explicitEfforts,
-                    isRecommended: rawEntries.isEmpty,
+                    isRecommended: !isDisabled && validIds.count == 1,
                     rawDescription: cleanDesc
                 )
             )
@@ -2186,8 +2634,10 @@ public actor AntigravityRPCClient {
         return DecodedModelCatalogSlice(
             models: groupedModels,
             validIds: validIds,
-            defaultModelId: groupedModels.first?.modelId,
-            usageQuota: parsedQuota
+            defaultModelId: groupedModels.first(where: { !$0.isDisabled })?.modelId,
+            usageQuota: parsedQuota,
+            inlineAgents: [],
+            accountTier: effectiveTier
         )
     }
 
@@ -2200,52 +2650,114 @@ public actor AntigravityRPCClient {
         var validIds = Set<String>()
         var defaultModelId: String? = nil
         var parsedQuota: ModelUsageQuota? = nil
+        var accountTier: UserAccountTierInfo? = nil
+        var agents: [String] = ["Default"]
 
-        let metaReq: [String: JSONValue] = [
-            "forceRefresh": .bool(forceRefresh),
-            "metadata": .object([
-                "ideName": .string("antigravity"),
-                "extensionName": .string("antigravity"),
-                "locale": .string("en")
-            ])
+        let metadataObj: JSONValue = .object([
+            "ideName": .string("antigravity"),
+            "extensionName": .string("antigravity"),
+            "locale": .string("en")
+        ])
+        let cleanMetaReq: [String: JSONValue] = [
+            "metadata": metadataObj
         ]
-        for method in ["GetCascadeModelConfigs", "GetCascadeModelConfigData"] {
-            if let obj = try? await callUnaryJSON(method: method, body: metaReq, timeoutInterval: 8.0),
-               let slice = Self.parseClientModelConfigsResponse(obj),
-               !slice.models.isEmpty {
-                parsedModels = slice.models
-                validIds = slice.validIds
-                defaultModelId = slice.defaultModelId
-                parsedQuota = slice.usageQuota
-                break
-            }
-        }
+        let refreshMetaReq: [String: JSONValue] = [
+            "forceRefresh": .bool(forceRefresh),
+            "metadata": metadataObj
+        ]
 
-        if parsedModels.isEmpty,
-           let availWrapper = try? await callUnaryJSON(
-               method: "GetAvailableModels",
-               body: ["forceRefresh": .bool(forceRefresh)],
-               timeoutInterval: 8.0
-           ) {
-            let slice = Self.parseAvailableModelsResponse(availWrapper)
+        func adoptSlice(_ slice: DecodedModelCatalogSlice) {
             parsedModels = slice.models
             validIds = slice.validIds
             defaultModelId = slice.defaultModelId
-            if parsedQuota == nil {
-                parsedQuota = slice.usageQuota
+            if let q = slice.usageQuota {
+                parsedQuota = q
+            }
+            if let tier = slice.accountTier {
+                accountTier = tier
+            }
+            for name in slice.inlineAgents where !agents.contains(name) {
+                agents.append(name)
             }
         }
 
+        // 1. Query `GetUserStatus` first: returns account tier + `userStatus.cascadeModelConfigData`
+        var userStatusSlice: DecodedModelCatalogSlice? = nil
+        if let statusResp = try? await callUnaryJSON(
+            method: "GetUserStatus",
+            body: cleanMetaReq,
+            allowCrossHostFailover: true,
+            timeoutInterval: 7.0,
+            respectNegativeCache: false
+        ) {
+            accountTier = Self.parseUserAccountTierInfo(statusResp)
+            userStatusSlice = Self.parseClientModelConfigsResponse(statusResp, accountTier: accountTier)
+        }
+
+        // 2. Fetch `GetCascadeModelConfigData` (clean protojson) / `GetCascadeModelConfigs` / `GetAvailableModels`
+        if userStatusSlice == nil || userStatusSlice?.models.isEmpty == true || forceRefresh {
+            var fetchedSlice: DecodedModelCatalogSlice? = nil
+
+            if let obj = try? await callUnaryJSON(
+                method: "GetCascadeModelConfigData",
+                body: cleanMetaReq,
+                allowCrossHostFailover: true,
+                timeoutInterval: 7.0,
+                respectNegativeCache: false
+            ), let slice = Self.parseClientModelConfigsResponse(obj, accountTier: accountTier), !slice.models.isEmpty {
+                fetchedSlice = slice
+            }
+
+            if fetchedSlice == nil,
+               let obj = try? await callUnaryJSON(
+                   method: "GetCascadeModelConfigs",
+                   body: refreshMetaReq,
+                   allowCrossHostFailover: true,
+                   timeoutInterval: 7.0,
+                   respectNegativeCache: false
+               ), let slice = Self.parseClientModelConfigsResponse(obj, accountTier: accountTier), !slice.models.isEmpty {
+                fetchedSlice = slice
+            }
+
+            if fetchedSlice == nil && (userStatusSlice?.models.isEmpty != false),
+               let availWrapper = try? await callUnaryJSON(
+                   method: "GetAvailableModels",
+                   body: ["forceRefresh": .bool(forceRefresh)],
+                   allowCrossHostFailover: true,
+                   timeoutInterval: 7.0,
+                   respectNegativeCache: false
+               ) {
+                let slice = Self.parseAvailableModelsResponse(availWrapper, accountTier: accountTier)
+                if !slice.models.isEmpty {
+                    fetchedSlice = slice
+                } else if parsedQuota == nil {
+                    parsedQuota = slice.usageQuota
+                }
+            }
+
+            if let chosen = fetchedSlice ?? userStatusSlice, !chosen.models.isEmpty {
+                adoptSlice(chosen)
+            }
+        } else if let userStatusSlice {
+            adoptSlice(userStatusSlice)
+        }
+
+        let isFromLiveServer = !parsedModels.isEmpty
+
         if !validIds.isEmpty {
             self.cachedValidUpstreamModels = validIds
-            self.cachedDefaultUpstreamModel = defaultModelId ?? parsedModels.first?.modelId
+            self.cachedDefaultUpstreamModel = defaultModelId ?? parsedModels.first(where: { !$0.isDisabled })?.modelId
         } else {
             self.cachedValidUpstreamModels = []
             self.cachedDefaultUpstreamModel = nil
         }
 
-        var agents: [String] = ["Default"]
-        if let agentResp = try? await callUnaryJSON(method: "GetAllCustomAgentConfigs", body: [:], timeoutInterval: 5.0) {
+        if let agentResp = try? await callUnaryJSON(
+            method: "GetAllCustomAgentConfigs",
+            body: [:],
+            allowCrossHostFailover: true,
+            timeoutInterval: 5.0
+        ) {
             let rawAgents = agentResp["customAgentConfigs"]?.arrayValue
                 ?? agentResp["agents"]?.arrayValue
                 ?? agentResp["configs"]?.arrayValue
@@ -2260,9 +2772,10 @@ public actor AntigravityRPCClient {
             }
         }
 
-        if !parsedModels.isEmpty {
-            let hasOrchestrator = parsedModels.contains(where: \.isOrchestrator)
-            let hasExtraEffort = parsedModels.contains(where: { $0.supportedEfforts.contains(.extra) })
+        if isFromLiveServer {
+            let enabledModels = parsedModels.filter { !$0.isDisabled }
+            let hasOrchestrator = enabledModels.contains(where: \.isOrchestrator)
+            let hasExtraEffort = enabledModels.contains(where: { $0.supportedEfforts.contains(.extra) })
             let hasQuota = (parsedQuota != nil)
             mutateCapabilityProfile(for: nil) { profile in
                 profile.recordPassiveSignal(.orchestratorModels, state: hasOrchestrator ? .supported : .unsupported)
@@ -2272,22 +2785,32 @@ public actor AntigravityRPCClient {
         }
 
         let finalModels = parsedModels.isEmpty ? CascadeModelConfig.liveDefaultCatalog : parsedModels
+        let resolvedDefaultId = defaultModelId
+            ?? finalModels.first(where: { !$0.isDisabled })?.modelId
+            ?? finalModels.first?.modelId
         return LiveModelCatalogResult(
             models: finalModels,
-            defaultModelId: defaultModelId ?? finalModels.first?.modelId,
+            defaultModelId: resolvedDefaultId,
             agents: agents,
-            usageQuota: parsedQuota
+            usageQuota: parsedQuota,
+            isFromLiveServer: isFromLiveServer,
+            accountPlanDisplayName: accountTier?.planDisplayName ?? parsedQuota?.planDisplayName,
+            isStarterOrFreeTier: accountTier?.isStarterOrFreeTier ?? false,
+            upgradeSubscriptionUri: accountTier?.upgradeSubscriptionUri
         )
     }
 
-    internal static func parseUsageQuota(_ obj: [String: JSONValue]) -> ModelUsageQuota {
+    internal static func parseUsageQuota(
+        _ obj: [String: JSONValue],
+        fallbackPlanName: String? = nil
+    ) -> ModelUsageQuota {
         ModelUsageQuota(
             geminiWeeklyRemaining: obj["geminiWeeklyRemaining"]?.doubleValue ?? 0.85,
             geminiFiveHourRemaining: obj["geminiFiveHourRemaining"]?.doubleValue ?? 0.92,
             partnerWeeklyRemaining: obj["partnerWeeklyRemaining"]?.doubleValue ?? 0.70,
             partnerFiveHourRemaining: obj["partnerFiveHourRemaining"]?.doubleValue ?? 0.80,
             aiCreditOveragesEnabled: obj["aiCreditOveragesEnabled"]?.boolValue ?? obj["hasExtraCredits"]?.boolValue ?? false,
-            planDisplayName: obj["planDisplayName"]?.stringValue ?? obj["planTier"]?.stringValue ?? "Google AI Ultra"
+            planDisplayName: obj["planDisplayName"]?.stringValue ?? obj["planTier"]?.stringValue ?? fallbackPlanName ?? "Google AI Ultra"
         )
     }
 

@@ -1403,6 +1403,14 @@ extension AntigravitySessionStore {
             activeCascadeId = ""
             activeRoute = .tabRoot
             userDisplayName = nil
+            availableModels = CascadeModelConfig.liveDefaultCatalog
+            selectedModelConfig = CascadeModelConfig.liveDefaultCatalog[0]
+            availableAgents = ["Default"]
+            hasLiveModelCatalog = false
+            isRefreshingModels = false
+            accountPlanDisplayName = nil
+            isStarterOrFreeTier = false
+            upgradeSubscriptionUri = nil
         }
         preferencesStore.set(nil, forKey: Self.userDisplayNameDefaultsKey)
         _ = await projectionStore.drainOutbox()
@@ -1997,6 +2005,12 @@ extension AntigravitySessionStore {
             scheduleConversationPreload()
             Task { [weak self] in
                 await self?.replayPendingOutbox()
+                if self?.hasLiveModelCatalog == false {
+                    await self?.refreshModelCatalog()
+                }
+                if self?.userDisplayName == nil {
+                    await self?.refreshUserProfile()
+                }
             }
         }
     }
@@ -2423,19 +2437,41 @@ extension AntigravitySessionStore {
         return namedProjects + unassignedProjects
     }
 
-    /// Queries the connected `language_server` / `agy` daemon for live models, dual-pool usage quota, custom agents, and Cloud GitHub repos.
+    /// Queries the connected `language_server` / `agy` daemon for live models, disabled/tier-locked models,
+    /// dual-pool usage quota, custom agents, and Cloud GitHub repos (KMP-first when attached).
     public func refreshModelCatalog(forceRefresh: Bool = false) async {
-        guard let client = rpcClient else { return }
-        let result = await client.fetchModelCatalog(forceRefresh: forceRefresh)
-        if let quota = result.usageQuota {
-            usageQuota = quota
-            await projectionStore.saveUsageQuota(quota)
-        }
-        applyModelCatalogResult(result)
+        guard kmpEngine != nil || rpcClient != nil else { return }
+        isRefreshingModels = true
+        defer { isRefreshingModels = false }
 
-        let cloudRepos = await client.fetchCloudGitHubRepos()
-        if !cloudRepos.isEmpty {
-            availableGitHubRepos = cloudRepos
+        var resolvedResult: AntigravityRPCClient.LiveModelCatalogResult? = nil
+        if let engine = kmpEngine {
+            resolvedResult = await engine.fetchModelCatalog(forceRefresh: forceRefresh)
+        }
+        if (resolvedResult == nil || resolvedResult?.isFromLiveServer == false),
+           let client = rpcClient {
+            let swiftResult = await client.fetchModelCatalog(forceRefresh: forceRefresh)
+            if swiftResult.isFromLiveServer || resolvedResult == nil {
+                resolvedResult = swiftResult
+            }
+        }
+
+        if let result = resolvedResult {
+            if let quota = result.usageQuota {
+                usageQuota = quota
+                await projectionStore.saveUsageQuota(quota)
+            }
+            applyModelCatalogResult(result)
+            if !isVerificationMode, result.isFromLiveServer, !result.models.isEmpty {
+                await projectionStore.saveModelCatalog(result)
+            }
+        }
+
+        if let client = rpcClient {
+            let cloudRepos = await client.fetchCloudGitHubRepos()
+            if !cloudRepos.isEmpty {
+                availableGitHubRepos = cloudRepos
+            }
         }
     }
 
@@ -2443,24 +2479,43 @@ extension AntigravitySessionStore {
         if let quota = result.usageQuota {
             usageQuota = quota
         }
+        if !result.isFromLiveServer && hasLiveModelCatalog {
+            if !result.agents.isEmpty {
+                availableAgents = result.agents
+            }
+            return
+        }
         guard !result.models.isEmpty else { return }
         availableModels = result.models
         availableAgents = result.agents.isEmpty ? ["Default"] : result.agents
+        if result.isFromLiveServer {
+            hasLiveModelCatalog = true
+            isStarterOrFreeTier = result.isStarterOrFreeTier
+        }
+        if let planName = result.accountPlanDisplayName, !planName.isEmpty {
+            accountPlanDisplayName = planName
+        }
+        if let upgradeUri = result.upgradeSubscriptionUri, !upgradeUri.isEmpty {
+            upgradeSubscriptionUri = upgradeUri
+        }
 
         let currentMode = selectedModelConfig.mode
         let currentPersona = availableAgents.contains(selectedModelConfig.agentPersona)
             ? selectedModelConfig.agentPersona
             : (availableAgents.first ?? "Default")
 
-        let matchedByPrevId = result.models.first(where: { $0.containsModelId(selectedModelConfig.modelId) })
+        let selectablePool = result.models.filter { !$0.isDisabled }
+        let selectionCandidates = selectablePool.isEmpty ? result.models : selectablePool
+
+        let matchedByPrevId = selectionCandidates.first(where: { $0.containsModelId(selectedModelConfig.modelId) })
         let matchedByDefault = result.defaultModelId.flatMap { defId in
-            result.models.first(where: { $0.containsModelId(defId) })
+            selectionCandidates.first(where: { $0.containsModelId(defId) })
         }
         let prevName = selectedModelConfig.canonicalDisplayName
-        let matchedByName = result.models.first(where: {
+        let matchedByName = selectionCandidates.first(where: {
             $0.canonicalDisplayName.caseInsensitiveCompare(prevName) == .orderedSame
         })
-        let matchedModel = matchedByPrevId ?? matchedByDefault ?? matchedByName ?? result.models[0]
+        let matchedModel = matchedByPrevId ?? matchedByDefault ?? matchedByName ?? selectionCandidates[0]
 
         let resolvedEffort: ThinkingEffortLevel = {
             if matchedModel.isOrchestrator || matchedModel.supportedEfforts.isEmpty {
@@ -2492,6 +2547,7 @@ extension AntigravitySessionStore {
     /// Selects a model family first, resolving its initial effort within `option.supportedEfforts`
     /// and updating `modelId` to the exact upstream effort variant when applicable.
     public func selectModel(_ option: CascadeModelConfig) {
+        guard !option.isDisabled else { return }
         let isSameFamily = option.containsModelId(selectedModelConfig.modelId)
         let targetEffort: ThinkingEffortLevel = {
             if option.isOrchestrator || option.supportedEfforts.isEmpty {

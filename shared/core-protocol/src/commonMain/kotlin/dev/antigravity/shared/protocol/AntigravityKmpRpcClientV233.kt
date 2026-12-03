@@ -58,44 +58,184 @@ import kotlin.math.roundToInt
  */
 internal object V233RpcPayloadCodec {
 
+    internal data class UserAccountTierInfo(
+        val tierId: String? = null,
+        val teamsTier: String? = null,
+        val planDisplayName: String? = null,
+        val isStarterOrFreeTier: Boolean = false,
+        val upgradeSubscriptionUri: String? = null,
+    ) {
+        fun isTierAllowed(allowedTiers: List<String>): Boolean {
+            if (allowedTiers.isEmpty()) return true
+            val normalizedAllowed = allowedTiers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            if (normalizedAllowed.isEmpty()) return true
+            val myTokens = listOfNotNull(tierId, teamsTier, planDisplayName)
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+            if (myTokens.isEmpty()) return true
+
+            // Exact match against tier ID or teamsTier enum name
+            if (myTokens.any { token -> token in normalizedAllowed }) return true
+
+            val allowsFree = normalizedAllowed.any {
+                it.contains("free") || it.contains("starter") || it.contains("basic") || it.contains("unspecified")
+            }
+            if (isStarterOrFreeTier) {
+                return allowsFree
+            }
+            val isUltra = myTokens.any { it.contains("ultra") || it.contains("ultimate") }
+            val isPro = myTokens.any { it.contains("pro") }
+            val isEnterprise = myTokens.any { it.contains("enterprise") || it.contains("teams") }
+            if (isUltra) {
+                return normalizedAllowed.any {
+                    it.contains("ultra") || it.contains("ultimate") || it.contains("pro") || allowsFree
+                }
+            }
+            if (isPro) {
+                return normalizedAllowed.any {
+                    (it.contains("pro") && !it.contains("ultimate") && !it.contains("ultra")) ||
+                        it == "teams_tier_pro" ||
+                        allowsFree
+                }
+            }
+            if (isEnterprise) {
+                return normalizedAllowed.any {
+                    it.contains("enterprise") || it.contains("teams") || it.contains("pro") || allowsFree
+                }
+            }
+            return true
+        }
+    }
+
     internal data class DecodedModelCatalogSlice(
         val models: List<CascadeModelConfig>,
         val validIds: Set<String>,
         val defaultModelId: String?,
         val quota: ModelUsageQuota?,
         val inlineAgents: List<String>,
+        val accountTier: UserAccountTierInfo? = null,
     )
 
-    // MARK: - Models & Dual-Pool Usage Quota
+    // MARK: - Models, Account Tier & Dual-Pool Usage Quota
 
-    fun parseClientModelConfigsResponse(obj: JsonObject): DecodedModelCatalogSlice? {
-        val configs = obj.arr("clientModelConfigs") ?: return null
+    fun parseUserAccountTierInfo(resp: JsonObject): UserAccountTierInfo? {
+        val statusObj = resp.obj("userStatus") ?: resp.obj("user_status")
+        val tierObj = statusObj?.obj("userTier")
+            ?: statusObj?.obj("user_tier")
+            ?: resp.obj("userTier")
+            ?: resp.obj("user_tier")
+        val planStatusObj = statusObj?.obj("planStatus")
+            ?: statusObj?.obj("plan_status")
+            ?: resp.obj("planStatus")
+            ?: resp.obj("plan_status")
+        val planInfoObj = planStatusObj?.obj("planInfo") ?: planStatusObj?.obj("plan_info")
+
+        val tierId = nonEmpty(tierObj?.str("id"))
+        val teamsTier = nonEmpty(planInfoObj?.str("teamsTier")) ?: nonEmpty(planInfoObj?.str("teams_tier"))
+        val planName = nonEmpty(tierObj?.str("name"))
+            ?: nonEmpty(planInfoObj?.str("planDisplayName"))
+            ?: nonEmpty(planInfoObj?.str("plan_display_name"))
+            ?: nonEmpty(planInfoObj?.str("planName"))
+            ?: nonEmpty(planInfoObj?.str("plan_name"))
+        val upgradeUri = nonEmpty(tierObj?.str("upgradeSubscriptionUri"))
+            ?: nonEmpty(tierObj?.str("upgrade_subscription_uri"))
+            ?: nonEmpty(tierObj?.str("upgradeUri"))
+            ?: nonEmpty(planInfoObj?.str("upgradeUri"))
+
+        if (tierId == null && teamsTier == null && planName == null && upgradeUri == null) {
+            return null
+        }
+
+        val combined = listOfNotNull(tierId, teamsTier, planName).joinToString(" ").lowercase()
+        val isTrial = combined.contains("trial")
+        val isPaid = !isTrial && (
+            combined.contains("pro") ||
+                combined.contains("ultra") ||
+                combined.contains("ultimate") ||
+                combined.contains("enterprise") ||
+                combined.contains("teams_tier_teams")
+            )
+        val isStarterOrFree = !isPaid && (
+            isTrial ||
+                combined.contains("free") ||
+                combined.contains("starter") ||
+                combined.contains("basic") ||
+                combined.contains("plus")
+            )
+
+        return UserAccountTierInfo(
+            tierId = tierId,
+            teamsTier = teamsTier,
+            planDisplayName = planName,
+            isStarterOrFreeTier = isStarterOrFree,
+            upgradeSubscriptionUri = upgradeUri,
+        )
+    }
+
+    fun parseClientModelConfigsResponse(
+        obj: JsonObject,
+        accountTier: UserAccountTierInfo? = null,
+    ): DecodedModelCatalogSlice? {
+        val statusObj = obj.obj("userStatus") ?: obj.obj("user_status")
+        val configRoot = statusObj?.obj("cascadeModelConfigData")
+            ?: statusObj?.obj("cascade_model_config_data")
+            ?: obj.obj("cascadeModelConfigData")
+            ?: obj.obj("cascade_model_config_data")
+            ?: obj
+
+        val configs = configRoot.arr("clientModelConfigs")
+            ?: configRoot.arr("client_model_configs")
+            ?: return null
         if (configs.isEmpty()) return null
 
-        val quota = (obj.obj("usageQuota") ?: obj.obj("quotaSummary"))?.let { parseUsageQuota(it) }
-        val inlineAgents = obj.arr("agents")
+        val embeddedTier = parseUserAccountTierInfo(obj)
+        val effectiveTier = mergeAccountTier(primary = accountTier, fallback = embeddedTier)
+
+        val explicitQuotaObj = configRoot.obj("usageQuota")
+            ?: configRoot.obj("quotaSummary")
+            ?: obj.obj("usageQuota")
+            ?: obj.obj("quotaSummary")
+        val explicitQuota = explicitQuotaObj?.let { parseUsageQuota(it, fallbackPlanName = effectiveTier?.planDisplayName) }
+        val inlineAgents = (configRoot.arr("agents") ?: obj.arr("agents"))
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
             ?: emptyList()
 
-        val rawEntries = mutableListOf<CascadeModelConfig.RawModelVariantEntry>()
-        val validIds = linkedSetOf<String>()
-        var defaultModelId: String? = nonEmpty(obj.str("defaultModel"))?.takeIf { it != "MODEL_UNSPECIFIED" }
+        // Honor upstream `clientModelSorts` order when present so mobile matches Desktop's exact grouping/order
+        val orderedConfigObjects = orderClientModelConfigsBySorts(
+            configs = configs,
+            sorts = configRoot.arr("clientModelSorts") ?: configRoot.arr("client_model_sorts"),
+        )
 
-        for (entry in configs) {
-            val cfg = entry as? JsonObject ?: continue
-            if (cfg.bool("disabled") == true) continue
-            val label = nonEmpty(cfg.str("label")) ?: continue
-            val moa = cfg.obj("modelOrAlias")
-            val rawModel = nonEmpty(moa?.str("model"))
-            val rawAlias = nonEmpty(moa?.str("alias"))
+        val rawEntries = mutableListOf<CascadeModelConfig.RawModelVariantEntry>()
+        val seenIds = linkedSetOf<String>()
+        val validIds = linkedSetOf<String>()
+        var defaultModelId: String? = (nonEmpty(configRoot.str("defaultModel")) ?: nonEmpty(obj.str("defaultModel")))
+            ?.takeIf { it != "MODEL_UNSPECIFIED" }
+
+        val enabledGeminiFractions = mutableListOf<Double>()
+        val enabledPartnerFractions = mutableListOf<Double>()
+        var hasAnyPartnerModel = false
+        var earliestResetTime: String? = null
+
+        for (cfg in orderedConfigObjects) {
+            if (cfg.bool("isInternal") == true || cfg.bool("is_internal") == true || cfg.bool("hidden") == true) {
+                continue
+            }
+            val label = nonEmpty(cfg.str("label")) ?: nonEmpty(cfg.str("displayName")) ?: continue
+            val moa = cfg.obj("modelOrAlias") ?: cfg.obj("model_or_alias")
+            val rawModel = nonEmpty(moa?.str("model")) ?: nonEmpty(cfg.str("model"))
+            val rawAlias = nonEmpty(moa?.str("alias")) ?: nonEmpty(cfg.str("alias"))
             val isAlias = (rawModel == null || rawModel == "MODEL_UNSPECIFIED") && rawAlias != null
             val modelId = (if (isAlias) rawAlias else rawModel) ?: continue
-            if (modelId == "MODEL_UNSPECIFIED" || !validIds.add(modelId)) continue
+            if (modelId == "MODEL_UNSPECIFIED" || !seenIds.add(modelId)) continue
 
             val lowerLabel = label.lowercase()
-            val isOrchestrator = (cfg.bool("isOrchestrator") == true) || lowerLabel.contains("orchestrator")
+            val isOrchestrator = (cfg.bool("isOrchestrator") == true) ||
+                (cfg.bool("is_orchestrator") == true) ||
+                lowerLabel.contains("orchestrator")
             val supportsThinking = (cfg.bool("supportsThoughtCirculation") == true) ||
                 (cfg.bool("supportsThinking") == true) ||
+                (cfg.bool("supports_thinking") == true) ||
                 lowerLabel.contains("thinking") ||
                 lowerLabel.contains("neon") ||
                 lowerLabel.contains("carbon") ||
@@ -104,29 +244,137 @@ internal object V233RpcPayloadCodec {
                 lowerLabel.contains("pro") ||
                 lowerLabel.contains("opus")
 
-            val explicitEfforts = parseExplicitSupportedEfforts(cfg.arr("supportedEfforts"))
-            val supportedEfforts = parseSupportedEfforts(
-                explicitEfforts = explicitEfforts,
-                isOrchestrator = isOrchestrator,
-                lowerLabel = lowerLabel,
-            )
-            val effort = inferDefaultEffort(lowerLabel)
-            val rawTag = nonEmpty(cfg.str("tagTitle")) ?: nonEmpty(cfg.str("badge"))
+            val rawTag = nonEmpty(cfg.str("tagTitle"))
+                ?: nonEmpty(cfg.str("tag_title"))
+                ?: nonEmpty(cfg.str("badge"))
+                ?: nonEmpty(cfg.str("tierBadge"))
+                ?: nonEmpty(cfg.str("planBadge"))
             val rawDesc = nonEmpty(cfg.str("description"))
             val cleanDesc = rawDesc?.takeUnless { CascadeModelConfig.isGenericBadgeLabel(it) }
             val badgeTitle = rawTag ?: if (rawDesc != null && cleanDesc == null) rawDesc else null
+
+            val allowedTiers = (cfg.arr("allowedTiers") ?: cfg.arr("allowed_tiers"))
+                ?.mapNotNull { nonEmpty((it as? JsonPrimitive)?.contentOrNull) }
+                ?: emptyList()
+            val tierBlocked = allowedTiers.isNotEmpty() && effectiveTier != null && !effectiveTier.isTierAllowed(allowedTiers)
+
+            val rawStatusStr = (nonEmpty(cfg.str("modelStatus"))
+                ?: nonEmpty(cfg.str("accessStatus"))
+                ?: nonEmpty(cfg.str("availability")))
+                ?.uppercase()
+                .orEmpty()
+            val statusDisabled = rawStatusStr.contains("DISABLED") ||
+                rawStatusStr.contains("LOCKED") ||
+                rawStatusStr.contains("UNAVAILABLE") ||
+                rawStatusStr.contains("UPGRADE") ||
+                rawStatusStr.contains("PAID_ONLY") ||
+                rawStatusStr.contains("NOT_INCLUDED") ||
+                rawStatusStr.contains("TIER_RESTRICTED")
+
+            val explicitDisabled = (cfg.bool("disabled") == true) ||
+                (cfg.bool("isDisabled") == true) ||
+                (cfg.bool("is_disabled") == true) ||
+                (cfg.bool("locked") == true) ||
+                (cfg.bool("isLocked") == true) ||
+                (cfg.bool("unavailable") == true) ||
+                (cfg.bool("requiresUpgrade") == true) ||
+                (cfg.bool("requires_upgrade") == true) ||
+                (cfg.bool("requiresPaidPlan") == true) ||
+                (cfg.bool("requires_paid_plan") == true) ||
+                modelId.endsWith("-disabled", ignoreCase = true) ||
+                modelId.endsWith("_disabled", ignoreCase = true)
+
+            val paidTagLocked = CascadeModelConfig.isPaidOrLockedBadgeLabel(badgeTitle)
+            val isDisabled = explicitDisabled || tierBlocked || statusDisabled || paidTagLocked
+
+            val rawUpgradeNote = nonEmpty(cfg.str("upgradeNote"))
+                ?: nonEmpty(cfg.str("upgrade_note"))
+                ?: nonEmpty(cfg.str("tagDescription"))
+                ?: nonEmpty(cfg.str("tag_description"))
+            val rawDisabledReason = nonEmpty(cfg.str("disabledReason"))
+                ?: nonEmpty(cfg.str("disabled_reason"))
+                ?: nonEmpty(cfg.str("unavailableReason"))
+                ?: nonEmpty(cfg.str("lockReason"))
+                ?: rawUpgradeNote
+
+            val paidHintCombined = listOfNotNull(badgeTitle, rawUpgradeNote, rawDisabledReason, rawStatusStr)
+                .joinToString(" ")
+                .lowercase()
+            val requiresPaidPlan = isDisabled && (
+                tierBlocked ||
+                    (cfg.bool("requiresUpgrade") == true) ||
+                    (cfg.bool("requires_upgrade") == true) ||
+                    (cfg.bool("requiresPaidPlan") == true) ||
+                    (cfg.bool("requires_paid_plan") == true) ||
+                    paidHintCombined.contains("paid") ||
+                    paidHintCombined.contains("pro") ||
+                    paidHintCombined.contains("ultra") ||
+                    paidHintCombined.contains("upgrade") ||
+                    paidHintCombined.contains("plan") ||
+                    paidHintCombined.contains("subscription") ||
+                    (effectiveTier?.isStarterOrFreeTier == true)
+                )
+
+            val resolvedBadgeTitle: String? = when {
+                isDisabled -> badgeTitle?.takeUnless { it.equals("New", ignoreCase = true) }
+                    ?: if (requiresPaidPlan) inferPaidTierBadge(allowedTiers, paidHintCombined) else "Unavailable"
+                else -> badgeTitle
+            }
+            val resolvedDisabledReason: String? = if (isDisabled) {
+                rawDisabledReason ?: if (requiresPaidPlan) {
+                    "Available on paid Google AI Pro and Ultra plans. Not included with your current plan."
+                } else {
+                    "Unavailable on your current account."
+                }
+            } else {
+                null
+            }
+
+            if (!isDisabled) {
+                validIds.add(modelId)
+            }
+
+            val explicitEfforts = parseExplicitSupportedEfforts(cfg.arr("supportedEfforts"))
+            val supportedEfforts = if (isDisabled) {
+                emptyList()
+            } else {
+                parseSupportedEfforts(
+                    explicitEfforts = explicitEfforts,
+                    isOrchestrator = isOrchestrator,
+                    lowerLabel = lowerLabel,
+                )
+            }
+            val effort = inferDefaultEffort(label)
             val baseSubtitle = cleanDesc ?: CascadeModelConfig.descriptiveSubtitle(label)
-            val remFrac = cfg.obj("quotaInfo")?.dbl("remainingFraction")
-            val quotaSuffix = if (remFrac != null && remFrac < 0.99) {
+            val quotaObj = cfg.obj("quotaInfo") ?: cfg.obj("quota_info")
+            val remFrac = quotaObj?.dbl("remainingFraction") ?: quotaObj?.dbl("remaining_fraction")
+            val resetTime = nonEmpty(quotaObj?.str("resetTime")) ?: nonEmpty(quotaObj?.str("reset_time"))
+
+            val isPartnerModel = lowerLabel.contains("claude") || lowerLabel.contains("gpt") ||
+                lowerLabel.contains("openai") || lowerLabel.contains("anthropic")
+            if (isPartnerModel) hasAnyPartnerModel = true
+            if (!isDisabled && remFrac != null) {
+                val clamped = remFrac.coerceIn(0.0, 1.0)
+                if (isPartnerModel) enabledPartnerFractions.add(clamped) else enabledGeminiFractions.add(clamped)
+                if (resetTime != null && (earliestResetTime == null || resetTime < earliestResetTime)) {
+                    earliestResetTime = resetTime
+                }
+            }
+
+            val quotaSuffix = if (!isDisabled && remFrac != null && remFrac < 0.99) {
                 val pct = (remFrac * 100.0).roundToInt().coerceIn(0, 100)
                 if (pct == 0) "Quota exhausted" else "$pct% quota left"
             } else {
                 null
             }
             val desc = quotaSuffix?.let { "$baseSubtitle · $it" } ?: baseSubtitle
-            val hasNonNewTag = badgeTitle != null && !badgeTitle.equals("New", ignoreCase = true)
-            val isNew = !hasNonNewTag && ((cfg.bool("isNew") == true) || lowerLabel.contains("gemini 4") || isOrchestrator)
-            val isRecommended = cfg.bool("isRecommended") == true
+            val hasNonNewTag = resolvedBadgeTitle != null && !resolvedBadgeTitle.equals("New", ignoreCase = true)
+            val isNew = !isDisabled && !hasNonNewTag && (
+                (cfg.bool("isNew") == true) ||
+                    (cfg.bool("is_new") == true) ||
+                    resolvedBadgeTitle.equals("New", ignoreCase = true)
+                )
+            val isRecommended = !isDisabled && (cfg.bool("isRecommended") == true || cfg.bool("is_recommended") == true)
             if (isRecommended && defaultModelId == null) {
                 defaultModelId = modelId
             }
@@ -139,16 +387,19 @@ internal object V233RpcPayloadCodec {
                 supportsThinking = supportsThinking,
                 isThinkingEnabled = supportsThinking,
                 thinkingEffort = effort,
-                badgeTag = badgeTitle ?: if (isNew) "New" else null,
+                badgeTag = resolvedBadgeTitle ?: if (isNew) "New" else null,
                 agentPersona = "Default",
-                isDefault = isRecommended || modelId == defaultModelId,
+                isDefault = !isDisabled && (isRecommended || modelId == defaultModelId),
                 isOrchestrator = isOrchestrator,
                 plannerModelName = nonEmpty(cfg.str("plannerModelName")),
                 executorModelName = nonEmpty(cfg.str("executorModelName")),
                 supportedEfforts = supportedEfforts,
                 isNewBadge = isNew,
-                requiresUpgradeNote = nonEmpty(cfg.str("upgradeNote")),
+                requiresUpgradeNote = rawUpgradeNote ?: if (requiresPaidPlan) "Google AI Pro or Ultra" else null,
                 isModelAlias = isAlias,
+                isDisabled = isDisabled,
+                disabledReason = resolvedDisabledReason,
+                requiresPaidPlan = requiresPaidPlan,
             )
             rawEntries.add(
                 CascadeModelConfig.RawModelVariantEntry(
@@ -161,35 +412,56 @@ internal object V233RpcPayloadCodec {
             )
         }
 
-        val overrideMoa = obj.obj("defaultOverrideModelConfig")?.obj("modelOrAlias")
+        val overrideMoa = (configRoot.obj("defaultOverrideModelConfig")
+            ?: configRoot.obj("default_override_model_config")
+            ?: obj.obj("defaultOverrideModelConfig"))
+            ?.let { it.obj("modelOrAlias") ?: it.obj("model_or_alias") }
         val overrideModel = nonEmpty(overrideMoa?.str("model"))?.takeIf { it != "MODEL_UNSPECIFIED" }
         val overrideAlias = nonEmpty(overrideMoa?.str("alias"))
-        if (overrideModel != null) {
-            defaultModelId = overrideModel
-        } else if (overrideAlias != null) {
-            defaultModelId = overrideAlias
+        val overrideCandidate = overrideModel ?: overrideAlias
+        if (overrideCandidate != null && overrideCandidate in validIds) {
+            defaultModelId = overrideCandidate
+        } else if (defaultModelId != null && defaultModelId !in validIds) {
+            defaultModelId = null
         }
 
         val groupedModels = CascadeModelConfig.groupEffortVariants(
             entries = rawEntries,
             defaultModelId = defaultModelId,
         )
+        if (defaultModelId == null) {
+            defaultModelId = groupedModels.firstOrNull { !it.isDisabled }?.modelId
+        }
+
+        val resolvedQuota = explicitQuota ?: synthesizeQuotaFromModels(
+            geminiFractions = enabledGeminiFractions,
+            partnerFractions = enabledPartnerFractions,
+            hasAnyPartnerModel = hasAnyPartnerModel,
+            earliestResetTime = earliestResetTime,
+            accountTier = effectiveTier,
+        )
 
         return DecodedModelCatalogSlice(
             models = groupedModels,
             validIds = validIds,
             defaultModelId = defaultModelId,
-            quota = quota,
+            quota = resolvedQuota,
             inlineAgents = inlineAgents,
+            accountTier = effectiveTier,
         )
     }
 
-    fun parseAvailableModelsResponse(wrapper: JsonObject): DecodedModelCatalogSlice {
+    fun parseAvailableModelsResponse(
+        wrapper: JsonObject,
+        accountTier: UserAccountTierInfo? = null,
+    ): DecodedModelCatalogSlice {
         val resp = wrapper.obj("response") ?: wrapper
-        val quota = resp.obj("usageQuota")?.let { parseUsageQuota(it) }
+        val embeddedTier = parseUserAccountTierInfo(resp) ?: parseUserAccountTierInfo(wrapper)
+        val effectiveTier = mergeAccountTier(primary = accountTier, fallback = embeddedTier)
+        val explicitQuota = resp.obj("usageQuota")?.let { parseUsageQuota(it, fallbackPlanName = effectiveTier?.planDisplayName) }
         val modelsMap = resp.obj("models")
         if (modelsMap == null || modelsMap.isEmpty()) {
-            return DecodedModelCatalogSlice(emptyList(), emptySet(), null, quota, emptyList())
+            return DecodedModelCatalogSlice(emptyList(), emptySet(), null, explicitQuota, emptyList(), effectiveTier)
         }
 
         val orderedKeys = mutableListOf<String>()
@@ -209,14 +481,56 @@ internal object V233RpcPayloadCodec {
         }
 
         val rawEntries = mutableListOf<CascadeModelConfig.RawModelVariantEntry>()
+        val seenIds = linkedSetOf<String>()
         val validIds = linkedSetOf<String>()
         for (key in orderedKeys) {
             val details = modelsMap.obj(key) ?: continue
-            if (details.bool("disabled") == true || details.bool("isInternal") == true) continue
+            if (details.bool("isInternal") == true || details.bool("is_internal") == true || details.bool("hidden") == true) {
+                continue
+            }
             val displayName = nonEmpty(details.str("displayName")) ?: key
             val protoEnum = nonEmpty(details.str("model"))
             val modelId = if (protoEnum != null && protoEnum != "MODEL_UNSPECIFIED") protoEnum else key
-            if (!validIds.add(modelId)) continue
+            if (!seenIds.add(modelId)) continue
+
+            val rawTag = nonEmpty(details.str("tagTitle")) ?: nonEmpty(details.str("badge"))
+            val rawDesc = nonEmpty(details.str("description"))
+            val cleanDesc = rawDesc?.takeUnless { CascadeModelConfig.isGenericBadgeLabel(it) }
+            val badgeTitle = rawTag ?: if (rawDesc != null && cleanDesc == null) rawDesc else null
+            val allowedTiers = (details.arr("allowedTiers") ?: details.arr("allowed_tiers"))
+                ?.mapNotNull { nonEmpty((it as? JsonPrimitive)?.contentOrNull) }
+                ?: emptyList()
+            val tierBlocked = allowedTiers.isNotEmpty() && effectiveTier != null && !effectiveTier.isTierAllowed(allowedTiers)
+            val isDisabled = (details.bool("disabled") == true) ||
+                (details.bool("isDisabled") == true) ||
+                (details.bool("locked") == true) ||
+                (details.bool("unavailable") == true) ||
+                (details.bool("requiresUpgrade") == true) ||
+                (details.bool("requiresPaidPlan") == true) ||
+                modelId.endsWith("-disabled", ignoreCase = true) ||
+                tierBlocked ||
+                CascadeModelConfig.isPaidOrLockedBadgeLabel(badgeTitle)
+
+            val rawUpgradeNote = nonEmpty(details.str("upgradeNote")) ?: nonEmpty(details.str("tagDescription"))
+            val rawDisabledReason = nonEmpty(details.str("disabledReason")) ?: rawUpgradeNote
+            val paidHint = listOfNotNull(badgeTitle, rawUpgradeNote, rawDisabledReason).joinToString(" ").lowercase()
+            val requiresPaidPlan = isDisabled && (
+                tierBlocked ||
+                    paidHint.contains("paid") ||
+                    paidHint.contains("pro") ||
+                    paidHint.contains("ultra") ||
+                    paidHint.contains("upgrade") ||
+                    (effectiveTier?.isStarterOrFreeTier == true)
+                )
+            val resolvedBadgeTitle = if (isDisabled) {
+                badgeTitle?.takeUnless { it.equals("New", ignoreCase = true) }
+                    ?: if (requiresPaidPlan) inferPaidTierBadge(allowedTiers, paidHint) else "Unavailable"
+            } else {
+                badgeTitle
+            }
+            if (!isDisabled) {
+                validIds.add(modelId)
+            }
 
             val lowerLabel = displayName.lowercase()
             val isOrchestrator = (details.bool("isOrchestrator") == true) || lowerLabel.contains("orchestrator")
@@ -228,19 +542,21 @@ internal object V233RpcPayloadCodec {
                 lowerLabel.contains("hydrogen") ||
                 lowerLabel.contains("opus")
             val explicitEfforts = parseExplicitSupportedEfforts(details.arr("supportedEfforts"))
-            val supportedEfforts = parseSupportedEfforts(
-                explicitEfforts = explicitEfforts,
-                isOrchestrator = isOrchestrator,
-                lowerLabel = lowerLabel,
-            )
-            val effort = inferDefaultEffort(lowerLabel)
-            val rawTag = nonEmpty(details.str("tagTitle")) ?: nonEmpty(details.str("badge"))
-            val rawDesc = nonEmpty(details.str("description"))
-            val cleanDesc = rawDesc?.takeUnless { CascadeModelConfig.isGenericBadgeLabel(it) }
-            val badgeTitle = rawTag ?: if (rawDesc != null && cleanDesc == null) rawDesc else null
+            val supportedEfforts = if (isDisabled) {
+                emptyList()
+            } else {
+                parseSupportedEfforts(
+                    explicitEfforts = explicitEfforts,
+                    isOrchestrator = isOrchestrator,
+                    lowerLabel = lowerLabel,
+                )
+            }
+            val effort = inferDefaultEffort(displayName)
             val subtitle = cleanDesc ?: CascadeModelConfig.descriptiveSubtitle(displayName)
-            val hasNonNewTag = badgeTitle != null && !badgeTitle.equals("New", ignoreCase = true)
-            val isNew = !hasNonNewTag && (lowerLabel.contains("gemini 4") || isOrchestrator)
+            val hasNonNewTag = resolvedBadgeTitle != null && !resolvedBadgeTitle.equals("New", ignoreCase = true)
+            val isNew = !isDisabled && !hasNonNewTag && (
+                (details.bool("isNew") == true) || resolvedBadgeTitle.equals("New", ignoreCase = true)
+                )
 
             val config = CascadeModelConfig(
                 modelId = modelId,
@@ -250,19 +566,31 @@ internal object V233RpcPayloadCodec {
                 supportsThinking = supportsThinking,
                 isThinkingEnabled = supportsThinking,
                 thinkingEffort = effort,
-                badgeTag = badgeTitle ?: if (isNew) "New" else null,
+                badgeTag = resolvedBadgeTitle ?: if (isNew) "New" else null,
                 agentPersona = "Default",
-                isDefault = rawEntries.isEmpty(),
+                isDefault = !isDisabled && validIds.size == 1,
                 isOrchestrator = isOrchestrator,
                 supportedEfforts = supportedEfforts,
                 isNewBadge = isNew,
+                requiresUpgradeNote = rawUpgradeNote ?: if (requiresPaidPlan) "Google AI Pro or Ultra" else null,
                 isModelAlias = !modelId.startsWith("MODEL_"),
+                isDisabled = isDisabled,
+                disabledReason = if (isDisabled) {
+                    rawDisabledReason ?: if (requiresPaidPlan) {
+                        "Available on paid Google AI Pro and Ultra plans. Not included with your current plan."
+                    } else {
+                        "Unavailable on your current account."
+                    }
+                } else {
+                    null
+                },
+                requiresPaidPlan = requiresPaidPlan,
             )
             rawEntries.add(
                 CascadeModelConfig.RawModelVariantEntry(
                     config = config,
                     explicitSupportedEfforts = explicitEfforts,
-                    isRecommended = rawEntries.isEmpty(),
+                    isRecommended = !isDisabled && validIds.size == 1,
                     rawDescription = cleanDesc,
                 ),
             )
@@ -271,13 +599,14 @@ internal object V233RpcPayloadCodec {
         return DecodedModelCatalogSlice(
             models = groupedModels,
             validIds = validIds,
-            defaultModelId = groupedModels.firstOrNull()?.modelId,
-            quota = quota,
+            defaultModelId = groupedModels.firstOrNull { !it.isDisabled }?.modelId,
+            quota = explicitQuota,
             inlineAgents = emptyList(),
+            accountTier = effectiveTier,
         )
     }
 
-    fun parseUsageQuota(obj: JsonObject): ModelUsageQuota {
+    fun parseUsageQuota(obj: JsonObject, fallbackPlanName: String? = null): ModelUsageQuota {
         val geminiWeekly = (obj.dbl("geminiWeeklyRemaining") ?: 0.85).coerceIn(0.0, 1.0)
         val geminiFiveHour = (obj.dbl("geminiFiveHourRemaining") ?: 0.92).coerceIn(0.0, 1.0)
         val partnerWeekly = (obj.dbl("partnerWeeklyRemaining") ?: 0.70).coerceIn(0.0, 1.0)
@@ -285,6 +614,7 @@ internal object V233RpcPayloadCodec {
         val overages = obj.bool("aiCreditOveragesEnabled") ?: obj.bool("hasExtraCredits") ?: false
         val planName = nonEmpty(obj.str("planDisplayName"))
             ?: nonEmpty(obj.str("planTier"))
+            ?: fallbackPlanName
             ?: "Google AI Ultra"
         val usedPct = ((1.0 - geminiWeekly) * 100.0).coerceIn(0.0, 100.0)
         return ModelUsageQuota(
@@ -300,6 +630,109 @@ internal object V233RpcPayloadCodec {
             partnerFiveHourRemaining = partnerFiveHour,
             aiCreditOveragesEnabled = overages,
         )
+    }
+
+    private fun mergeAccountTier(
+        primary: UserAccountTierInfo?,
+        fallback: UserAccountTierInfo?,
+    ): UserAccountTierInfo? {
+        if (primary == null) return fallback
+        if (fallback == null) return primary
+        return UserAccountTierInfo(
+            tierId = primary.tierId ?: fallback.tierId,
+            teamsTier = primary.teamsTier ?: fallback.teamsTier,
+            planDisplayName = primary.planDisplayName ?: fallback.planDisplayName,
+            isStarterOrFreeTier = primary.isStarterOrFreeTier || (primary.tierId == null && primary.teamsTier == null && fallback.isStarterOrFreeTier),
+            upgradeSubscriptionUri = primary.upgradeSubscriptionUri ?: fallback.upgradeSubscriptionUri,
+        )
+    }
+
+    private fun inferPaidTierBadge(allowedTiers: List<String>, hintLower: String): String {
+        val allowsPro = allowedTiers.any { t ->
+            val l = t.trim().lowercase()
+            l == "teams_tier_pro" || l == "g1-pro-tier" || (l.contains("pro") && !l.contains("ultra") && !l.contains("ultimate"))
+        }
+        val mentionsUltra = allowedTiers.any { t ->
+            val l = t.trim().lowercase()
+            l.contains("ultra") || l.contains("ultimate")
+        } || hintLower.contains("ultra")
+        val onlyUltra = mentionsUltra && !allowsPro && !hintLower.contains("pro")
+        return if (onlyUltra) "Paid Ultra" else "Paid Pro"
+    }
+
+    private fun orderClientModelConfigsBySorts(
+        configs: JsonArray,
+        sorts: JsonArray?,
+    ): List<JsonObject> {
+        val objects = configs.mapNotNull { it as? JsonObject }
+        if (sorts == null || sorts.isEmpty()) return objects
+        val sortRankByLabel = linkedMapOf<String, Int>()
+        var rank = 0
+        for (sortEl in sorts) {
+            val sortObj = sortEl as? JsonObject ?: continue
+            for (grpEl in sortObj.arr("groups") ?: JsonArray(emptyList())) {
+                val grpObj = grpEl as? JsonObject ?: continue
+                val labels = grpObj.arr("modelLabels") ?: grpObj.arr("model_labels") ?: JsonArray(emptyList())
+                for (lblEl in labels) {
+                    val lbl = nonEmpty((lblEl as? JsonPrimitive)?.contentOrNull)?.lowercase() ?: continue
+                    if (lbl !in sortRankByLabel) {
+                        sortRankByLabel[lbl] = rank++
+                    }
+                }
+            }
+        }
+        if (sortRankByLabel.isEmpty()) return objects
+        return objects.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<JsonObject>> { indexed ->
+                    val lbl = (nonEmpty(indexed.value.str("label")) ?: nonEmpty(indexed.value.str("displayName")))
+                        ?.lowercase()
+                        .orEmpty()
+                    sortRankByLabel[lbl] ?: Int.MAX_VALUE
+                }.thenBy { it.index },
+            )
+            .map { it.value }
+    }
+
+    private fun synthesizeQuotaFromModels(
+        geminiFractions: List<Double>,
+        partnerFractions: List<Double>,
+        hasAnyPartnerModel: Boolean,
+        earliestResetTime: String?,
+        accountTier: UserAccountTierInfo?,
+    ): ModelUsageQuota? {
+        if (geminiFractions.isEmpty() && partnerFractions.isEmpty() && accountTier?.planDisplayName == null) {
+            return null
+        }
+        val geminiRemaining = geminiFractions.minOrNull()?.coerceIn(0.0, 1.0) ?: 1.0
+        val partnerRemaining = when {
+            partnerFractions.isNotEmpty() -> partnerFractions.minOrNull()!!.coerceIn(0.0, 1.0)
+            hasAnyPartnerModel -> 0.0
+            else -> geminiRemaining
+        }
+        val planName = accountTier?.planDisplayName
+            ?: if (accountTier?.isStarterOrFreeTier == true) "Antigravity Starter" else "Google AI Pro"
+        val resetLabel = earliestResetTime?.let { formatShortResetTimestamp(it) }.orEmpty()
+        return ModelUsageQuota(
+            planTierLabel = planName,
+            usedPercent = ((1.0 - geminiRemaining) * 100.0).coerceIn(0.0, 100.0),
+            refreshCountdownLabel = resetLabel,
+            creditsRemaining = null,
+            isQuotaWarning = geminiRemaining < 0.15,
+            updatedAtEpochMs = currentTimeMillis(),
+            geminiWeeklyRemaining = geminiRemaining,
+            geminiFiveHourRemaining = geminiRemaining,
+            partnerWeeklyRemaining = partnerRemaining,
+            partnerFiveHourRemaining = partnerRemaining,
+            aiCreditOveragesEnabled = false,
+        )
+    }
+
+    private fun formatShortResetTimestamp(iso: String): String {
+        val tIdx = iso.indexOf('T')
+        if (tIdx < 0 || tIdx + 5 >= iso.length) return ""
+        val hhmm = iso.substring(tIdx + 1, minOf(iso.length, tIdx + 6))
+        return if (hhmm.length == 5 && hhmm[2] == ':') "resets $hhmm UTC" else ""
     }
 
     fun parseCustomAgentNames(obj: JsonObject): List<String> {
@@ -357,14 +790,18 @@ internal object V233RpcPayloadCodec {
         }
     }
 
-    private fun inferDefaultEffort(lowerLabel: String): ThinkingEffortLevel = when {
-        lowerLabel.contains("(xhigh)") || lowerLabel.contains("(x-high)") ||
-            lowerLabel.contains("(extra") || lowerLabel.contains("(max)") ->
-            ThinkingEffortLevel.EXTRA
-        lowerLabel.contains("(low)") || lowerLabel.contains("(minimal)") -> ThinkingEffortLevel.LOW
-        lowerLabel.contains("(medium)") || lowerLabel.contains("(med)") || lowerLabel.contains("flash") ->
-            ThinkingEffortLevel.MEDIUM
-        else -> ThinkingEffortLevel.HIGH
+    private fun inferDefaultEffort(label: String): ThinkingEffortLevel {
+        CascadeModelConfig.stripEffortSuffix(label)?.let { return it.effort }
+        val lowerLabel = label.lowercase()
+        return when {
+            lowerLabel.contains("(xhigh)") || lowerLabel.contains("(x-high)") ||
+                lowerLabel.contains("(extra") || lowerLabel.contains("(max)") ->
+                ThinkingEffortLevel.EXTRA
+            lowerLabel.contains("(low)") || lowerLabel.contains("(minimal)") -> ThinkingEffortLevel.LOW
+            lowerLabel.contains("(medium)") || lowerLabel.contains("(med)") || lowerLabel.contains("flash") ->
+                ThinkingEffortLevel.MEDIUM
+            else -> ThinkingEffortLevel.HIGH
+        }
     }
 
     // MARK: - Artifacts & Plan Review

@@ -3192,6 +3192,15 @@ public class AntigravityCoreCoordinator(
         val host = connectionStore.state.value.activeHost
         if (summaryStreamEnabled && client != null && host != null && host.isOnline) {
             startManagedSummaryStream(client, host)
+            scope.launch {
+                try {
+                    refreshModelCatalog(forceRefresh = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort model catalog refresh on host switch.
+                }
+            }
         } else {
             conversationSyncStore.stopSummarySubscriptionStream()
         }
@@ -4051,6 +4060,7 @@ public class AntigravityCoreCoordinator(
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
         chatStore.clear()
+        settingsStore.resetModelCatalogForSignOut()
         connectionStore.disconnectAndClearCredentials()
     }
 

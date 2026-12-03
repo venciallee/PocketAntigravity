@@ -195,4 +195,234 @@ class ModelCatalogGroupingTest {
         )
         assertTrue(extra.isEmpty())
     }
+
+    @Test
+    fun parseStarterAccountUserStatusPreservesDisabledPaidProModelsAndSynthesizesQuota() {
+        val userStatusPayload = Json.parseToJsonElement(
+            """
+            {
+              "userStatus": {
+                "name": "Demo User",
+                "userTier": {
+                  "id": "g1-free-tier",
+                  "name": "Antigravity Starter",
+                  "upgradeSubscriptionUri": "https://one.google.com/about/google-ai-plans/"
+                },
+                "planStatus": {
+                  "planInfo": {
+                    "teamsTier": "TEAMS_TIER_FREE",
+                    "planName": "Antigravity Starter"
+                  }
+                },
+                "cascadeModelConfigData": {
+                  "clientModelSorts": [
+                    {
+                      "name": "recommended",
+                      "groups": [
+                        {
+                          "modelLabels": [
+                            "Gemini 4 Hydrogen High",
+                            "Gemini 4 Hydrogen Medium",
+                            "Gemini 4 Carbon",
+                            "Gemini 4 Neon",
+                            "Claude Opus 5.5",
+                            "Claude Sonnet 5.5"
+                          ]
+                        }
+                      ]
+                    }
+                  ],
+                  "clientModelConfigs": [
+                    {
+                      "label": "Gemini 4 Carbon",
+                      "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M44" },
+                      "disabled": true,
+                      "tagTitle": "Paid Pro"
+                    },
+                    {
+                      "label": "Gemini 4 Neon",
+                      "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M41" },
+                      "allowedTiers": ["TEAMS_TIER_PRO", "TEAMS_TIER_ULTRA"]
+                    },
+                    {
+                      "label": "Claude Opus 5.5",
+                      "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M52" },
+                      "requiresUpgrade": true,
+                      "tagTitle": "Paid Pro"
+                    },
+                    {
+                      "label": "Claude Sonnet 5.5",
+                      "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M55" },
+                      "modelStatus": "MODEL_STATUS_DISABLED",
+                      "requiresPaidPlan": true
+                    },
+                    {
+                      "label": "Gemini 4 Hydrogen High",
+                      "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M49" },
+                      "tagTitle": "New",
+                      "isRecommended": true,
+                      "quotaInfo": {
+                        "remainingFraction": 0.85,
+                        "resetTime": "2026-12-05T00:00:00Z"
+                      }
+                    },
+                    {
+                      "label": "Gemini 4 Hydrogen Medium",
+                      "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M48" },
+                      "tagTitle": "New",
+                      "quotaInfo": {
+                        "remainingFraction": 0.85
+                      }
+                    },
+                    {
+                      "label": "Internal Debug Model",
+                      "modelOrAlias": { "model": "MODEL_INTERNAL_ONLY" },
+                      "isInternal": true
+                    }
+                  ],
+                  "defaultOverrideModelConfig": {
+                    "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M41" }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val tierInfo = V233RpcPayloadCodec.parseUserAccountTierInfo(userStatusPayload)
+        assertNotNull(tierInfo)
+        assertEquals("Antigravity Starter", tierInfo.planDisplayName)
+        assertTrue(tierInfo.isStarterOrFreeTier)
+        assertFalse(tierInfo.isTierAllowed(listOf("TEAMS_TIER_PRO", "TEAMS_TIER_ULTRA")))
+
+        val slice = V233RpcPayloadCodec.parseClientModelConfigsResponse(
+            resp = userStatusPayload,
+            accountTier = tierInfo,
+        )
+        assertNotNull(slice)
+
+        // Internal model is excluded; enabled Hydrogen + 4 Paid Pro disabled models are ordered by clientModelSorts
+        assertEquals(
+            listOf(
+                "Gemini 4 Hydrogen",
+                "Gemini 4 Carbon",
+                "Gemini 4 Neon",
+                "Claude Opus 5.5",
+                "Claude Sonnet 5.5",
+            ),
+            slice.models.map { it.displayName },
+        )
+
+        // Enabled Hydrogen groups space-delimited variants and preserves New badge
+        val hydrogen = slice.models.first { it.displayName == "Gemini 4 Hydrogen" }
+        assertFalse(hydrogen.isDisabled)
+        assertTrue(hydrogen.isSelectable)
+        assertTrue(hydrogen.isNewBadge)
+        assertEquals(
+            listOf(ThinkingEffortLevel.MEDIUM, ThinkingEffortLevel.HIGH),
+            hydrogen.supportedEfforts,
+        )
+        assertEquals("MODEL_PLACEHOLDER_M49", hydrogen.resolvedModelId(ThinkingEffortLevel.HIGH))
+        assertEquals("MODEL_PLACEHOLDER_M48", hydrogen.resolvedModelId(ThinkingEffortLevel.MEDIUM))
+
+        // Disabled Paid Pro models are preserved with locked badges, zero effort chips, and excluded from validIds/defaultModelId
+        val disabled = CascadeModelConfig.disabledModels(slice.models)
+        assertEquals(
+            listOf("Gemini 4 Carbon", "Gemini 4 Neon", "Claude Opus 5.5", "Claude Sonnet 5.5"),
+            disabled.map { it.displayName },
+        )
+        assertTrue(disabled.all { it.isDisabled && !it.isSelectable && it.requiresPaidPlan && it.supportedEfforts.isEmpty() && !it.isNewBadge })
+        assertEquals("Paid Pro", disabled[0].resolvedDisabledBadge(dev.antigravity.shared.model.AppLanguage.ENGLISH))
+        assertEquals("付费 Pro", disabled[0].resolvedDisabledBadge(dev.antigravity.shared.model.AppLanguage.ZH_HANS))
+
+        assertEquals(setOf("MODEL_PLACEHOLDER_M49", "MODEL_PLACEHOLDER_M48"), slice.validIds)
+        assertFalse("MODEL_PLACEHOLDER_M41" in slice.validIds)
+        assertEquals("MODEL_PLACEHOLDER_M49", slice.defaultModelId)
+
+        val (primary, extra) = CascadeModelConfig.partitionPrimaryAndExtraModels(slice.models)
+        assertEquals(listOf("Gemini 4 Hydrogen"), primary.map { it.displayName })
+        assertTrue(extra.isEmpty())
+
+        // Synthesized quota reflects Starter plan name and per-model remaining fraction
+        val quota = assertNotNull(slice.usageQuota)
+        assertEquals("Antigravity Starter", quota.planTierLabel)
+        assertEquals(85, quota.geminiFiveHourPercent)
+    }
+
+    @Test
+    fun fetchModelCatalogQueriesGetUserStatusAndMarksOfflineFallbackAsNonLive() = kotlinx.coroutines.test.runTest {
+        val requestedMethods = mutableListOf<String>()
+        var failAll = false
+        val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+            val method = request.url.encodedPath.substringAfterLast('/')
+            requestedMethods.add(method)
+            if (failAll) {
+                io.ktor.client.engine.mock.respond(
+                    content = "host offline",
+                    status = io.ktor.http.HttpStatusCode.ServiceUnavailable,
+                )
+            } else if (method == "GetUserStatus") {
+                io.ktor.client.engine.mock.respond(
+                    content = """
+                    {
+                      "userStatus": {
+                        "userTier": {
+                          "id": "starter",
+                          "name": "Antigravity Starter"
+                        },
+                        "cascadeModelConfigData": {
+                          "clientModelConfigs": [
+                            {
+                              "label": "Gemini 4 Hydrogen High",
+                              "modelOrAlias": { "model": "MODEL_HYDROGEN_HIGH" },
+                              "tagTitle": "New",
+                              "isRecommended": true
+                            },
+                            {
+                              "label": "Gemini 4 Carbon",
+                              "modelOrAlias": { "model": "MODEL_CARBON_PRO" },
+                              "disabled": true,
+                              "tagTitle": "Paid Pro"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                    """.trimIndent(),
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                io.ktor.client.engine.mock.respond(
+                    content = "{}",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val client = AntigravityKmpRpcClient(
+            host = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "devstation-mac-mini",
+                hostname = "Mac Mini",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_LAN,
+                endpointUrl = "http://127.0.0.1:42100",
+                isOnline = true,
+            ),
+            csrfToken = "csrf-test",
+            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+        )
+
+        val liveResult = client.fetchModelCatalog(forceRefresh = true)
+        assertTrue(liveResult.isFromLiveServer)
+        assertEquals("Antigravity Starter", liveResult.accountPlanDisplayName)
+        assertTrue(liveResult.isStarterOrFreeTier)
+        assertEquals(listOf("Gemini 4 Hydrogen", "Gemini 4 Carbon"), liveResult.models.map { it.displayName })
+        assertTrue(liveResult.models.last().isDisabled)
+        assertTrue("GetUserStatus" in requestedMethods)
+
+        failAll = true
+        val offlineResult = client.fetchModelCatalog(forceRefresh = true)
+        assertFalse(offlineResult.isFromLiveServer)
+        assertEquals(CascadeModelConfig.liveDefaultCatalog, offlineResult.models)
+    }
 }

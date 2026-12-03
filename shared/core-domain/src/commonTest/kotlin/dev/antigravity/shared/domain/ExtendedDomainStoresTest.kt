@@ -901,6 +901,94 @@ class ExtendedDomainStoresTest {
         assertEquals(0, reviewStore.state.value.selectedDiffTurn)
     }
 
+    @Test
+    fun starterModelCatalogPersistsBlocksDisabledSelectionAndProtectsAgainstOfflineOverwrite() {
+        val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val store1 = SettingsAndCustomizationStore(preferencesStore = prefs)
+        assertFalse(store1.state.value.hasLiveModelCatalog)
+
+        val hydrogen = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_HYDROGEN_HIGH",
+            displayName = "Gemini 4 Hydrogen",
+            subtitle = "Fast execution",
+            thinkingEffort = ThinkingEffortLevel.HIGH,
+            supportedEfforts = listOf(ThinkingEffortLevel.MEDIUM, ThinkingEffortLevel.HIGH),
+            isNewBadge = true,
+            effortVariantModelIds = mapOf(
+                "medium" to "MODEL_HYDROGEN_MED",
+                "high" to "MODEL_HYDROGEN_HIGH",
+            ),
+        )
+        val carbonDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_CARBON_PRO",
+            displayName = "Gemini 4 Carbon",
+            subtitle = "Balanced SWE reasoning",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+        val neonDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_NEON_PRO",
+            displayName = "Gemini 4 Neon",
+            subtitle = "Frontier reasoning",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+
+        val starterCatalog = dev.antigravity.shared.model.LiveModelCatalogResult(
+            models = listOf(hydrogen, carbonDisabled, neonDisabled),
+            quota = dev.antigravity.shared.model.ModelUsageQuota(
+                planTierLabel = "Antigravity Starter",
+                geminiFiveHourRemaining = 0.85,
+            ),
+            defaultModelId = "MODEL_NEON_PRO",
+            isFromLiveServer = true,
+            accountPlanDisplayName = "Antigravity Starter",
+            isStarterOrFreeTier = true,
+        )
+
+        store1.applyModelCatalog(starterCatalog)
+        assertTrue(store1.state.value.hasLiveModelCatalog)
+        assertEquals("Antigravity Starter", store1.state.value.accountPlanDisplayName)
+        assertTrue(store1.state.value.isStarterOrFreeTier)
+        assertEquals("MODEL_HYDROGEN_HIGH", store1.state.value.selectedModelId)
+        assertEquals(2, dev.antigravity.shared.model.CascadeModelConfig.disabledModels(store1.state.value.availableModels).size)
+
+        // Selecting a disabled Paid Pro model must be rejected without mutating selection
+        store1.selectModel("MODEL_CARBON_PRO")
+        assertEquals("MODEL_HYDROGEN_HIGH", store1.state.value.selectedModelId)
+
+        // Offline fallback catalog must NEVER overwrite a previously synced live account catalog
+        store1.applyModelCatalog(
+            dev.antigravity.shared.model.LiveModelCatalogResult(
+                models = dev.antigravity.shared.model.CascadeModelConfig.liveDefaultCatalog,
+                isFromLiveServer = false,
+            ),
+        )
+        assertTrue(store1.state.value.hasLiveModelCatalog)
+        assertEquals(
+            listOf("Gemini 4 Hydrogen", "Gemini 4 Carbon", "Gemini 4 Neon"),
+            store1.state.value.availableModels.map { it.displayName },
+        )
+
+        // Cold-start instance immediately hydrates persisted live Starter catalog
+        val store2 = SettingsAndCustomizationStore(preferencesStore = prefs)
+        assertTrue(store2.state.value.hasLiveModelCatalog)
+        assertEquals("Antigravity Starter", store2.state.value.accountPlanDisplayName)
+        assertEquals("MODEL_HYDROGEN_HIGH", store2.state.value.selectedModelId)
+        assertEquals(2, dev.antigravity.shared.model.CascadeModelConfig.disabledModels(store2.state.value.availableModels).size)
+
+        // Sign-out clears persisted catalog and resets live flag
+        store2.resetModelCatalogForSignOut()
+        assertFalse(store2.state.value.hasLiveModelCatalog)
+        assertEquals(null, prefs.getString(SettingsAndCustomizationStore.KEY_CACHED_MODEL_CATALOG))
+    }
+
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =
         displayOptions.filterScopeLabel
 }

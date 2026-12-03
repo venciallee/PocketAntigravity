@@ -2321,6 +2321,194 @@ final class KmpEnginePortTests: XCTestCase {
             "12 秒后自动重连"
         )
     }
+
+    @MainActor
+    func testRefreshModelCatalogDelegatesToKmpEnginePersistsAcrossColdStartAndBlocksDisabledSelection() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityKmpModelCatalog-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let engine = ModelCatalogKmpEngineDouble()
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        defer { store.suspendNetworkingForBackground() }
+
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18799",
+            csrfToken: "csrf-models-test",
+            hostName: "Models-Mac"
+        )
+        XCTAssertTrue(connected)
+
+        await store.refreshModelCatalog(forceRefresh: true)
+        let fetchCalls = await engine.fetchModelCatalogCalls
+        XCTAssertGreaterThanOrEqual(fetchCalls, 1, "iOS store must delegate live model catalog refresh through KMP engine")
+        XCTAssertTrue(store.hasLiveModelCatalog)
+        XCTAssertEqual(store.accountPlanDisplayName, "Antigravity Starter")
+        XCTAssertTrue(store.isStarterOrFreeTier)
+        XCTAssertEqual(store.selectedModelConfig.modelId, "MODEL_HYDROGEN_HIGH")
+        XCTAssertEqual(CascadeModelConfig.disabledModels(store.availableModels).count, 2)
+
+        // Disabled Paid Pro model cannot be selected
+        if let disabledCarbon = store.availableModels.first(where: { $0.modelId == "MODEL_CARBON_PRO" }) {
+            store.selectModel(disabledCarbon)
+        } else {
+            XCTFail("Expected disabled MODEL_CARBON_PRO in availableModels")
+        }
+        XCTAssertEqual(store.selectedModelConfig.modelId, "MODEL_HYDROGEN_HIGH")
+
+        // Offline fallback response must NOT clobber synced live Starter catalog
+        await engine.setReturnOfflineFallback(true)
+        await store.refreshModelCatalog(forceRefresh: true)
+        XCTAssertTrue(store.hasLiveModelCatalog)
+        XCTAssertEqual(
+            store.availableModels.map(\.displayName),
+            ["Gemini 4 Hydrogen", "Gemini 4 Carbon", "Gemini 4 Neon"]
+        )
+
+        // Cold-start store immediately hydrates persisted Starter catalog
+        let coldStore = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        await coldStore.loadPersistedV233Preferences()
+        XCTAssertTrue(coldStore.hasLiveModelCatalog)
+        XCTAssertEqual(coldStore.accountPlanDisplayName, "Antigravity Starter")
+        XCTAssertEqual(coldStore.selectedModelConfig.modelId, "MODEL_HYDROGEN_HIGH")
+        XCTAssertEqual(CascadeModelConfig.disabledModels(coldStore.availableModels).count, 2)
+
+        // Sign-out resets catalog & clears persisted cache
+        await store.disconnectBackendAndClearKeychain()
+        XCTAssertFalse(store.hasLiveModelCatalog)
+        let cachedAfterSignOut = await projection.loadModelCatalog()
+        XCTAssertNil(cachedAfterSignOut)
+    }
+}
+
+private actor ModelCatalogKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "ModelCatalogKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=ModelCatalogKmpEngineDouble" }
+    var fetchModelCatalogCalls: Int = 0
+    var returnOfflineFallback: Bool = false
+
+    func setReturnOfflineFallback(_ value: Bool) {
+        returnOfflineFallback = value
+    }
+
+    func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? {
+        fetchModelCatalogCalls += 1
+        if returnOfflineFallback {
+            return AntigravityRPCClient.LiveModelCatalogResult(
+                models: CascadeModelConfig.liveDefaultCatalog,
+                isFromLiveServer: false
+            )
+        }
+        return AntigravityRPCClient.LiveModelCatalogResult(
+            models: [
+                CascadeModelConfig(
+                    modelId: "MODEL_HYDROGEN_HIGH",
+                    displayName: "Gemini 4 Hydrogen",
+                    subtitle: "Fast execution",
+                    effort: .high,
+                    supportedEfforts: [.medium, .high],
+                    isNewBadge: true,
+                    effortVariantModelIds: [
+                        "medium": "MODEL_HYDROGEN_MED",
+                        "high": "MODEL_HYDROGEN_HIGH"
+                    ]
+                ),
+                CascadeModelConfig(
+                    modelId: "MODEL_CARBON_PRO",
+                    displayName: "Gemini 4 Carbon",
+                    subtitle: "Balanced SWE reasoning",
+                    badgeTitle: "Paid Pro",
+                    supportedEfforts: [],
+                    isDisabled: true,
+                    disabledReason: "Paid Pro",
+                    requiresPaidPlan: true
+                ),
+                CascadeModelConfig(
+                    modelId: "MODEL_NEON_PRO",
+                    displayName: "Gemini 4 Neon",
+                    subtitle: "Frontier reasoning",
+                    badgeTitle: "Paid Pro",
+                    supportedEfforts: [],
+                    isDisabled: true,
+                    disabledReason: "Paid Pro",
+                    requiresPaidPlan: true
+                )
+            ],
+            defaultModelId: "MODEL_NEON_PRO",
+            usageQuota: ModelUsageQuota(
+                geminiFiveHourRemaining: 0.82,
+                planDisplayName: "Antigravity Starter"
+            ),
+            isFromLiveServer: true,
+            accountPlanDisplayName: "Antigravity Starter",
+            isStarterOrFreeTier: true
+        )
+    }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(
+            latencyMs: 8,
+            workspaces: [],
+            summaries: [],
+            resolvedHostname: hostName,
+            isSelectedHostOnline: true
+        )
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 8, workspaces: [], summaries: [], isSelectedHostOnline: true)
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        HostReachabilityProbeResult(latencyMs: 8, isSelectedHostOnline: true)
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        KmpFederatedSyncResult(workspaces: [], summaries: [], succeededInstanceUuids: [], latencyMs: 8)
+    }
+
+    func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "cid" }
+    func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+        KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+    func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
 }
 
 private actor NilClientRecoveryKmpEngineDouble: AntigravityKmpEnginePort {

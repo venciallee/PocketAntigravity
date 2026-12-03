@@ -1046,16 +1046,45 @@ public data class CascadeModelConfig(
     public val isModelAlias: Boolean = false,
     public val effortVariantModelIds: Map<String, String> = emptyMap(),
     public val effortVariantAliases: Map<String, Boolean> = emptyMap(),
+    public val isDisabled: Boolean = false,
+    public val disabledReason: String? = null,
+    public val requiresPaidPlan: Boolean = false,
 ) {
     public val id: String get() = modelId
+
+    public val isSelectable: Boolean get() = !isDisabled
 
     public val hasThinkingBadge: Boolean get() = supportsThinking
 
     public val supportsEffortAdjustment: Boolean
-        get() = !isOrchestrator && supportedEfforts.size > 1
+        get() = !isDisabled && !isOrchestrator && supportedEfforts.size > 1
 
     public val canonicalDisplayName: String
         get() = canonicalDisplayName(displayName)
+
+    public fun resolvedDisabledBadge(language: AppLanguage = AppLanguage.ENGLISH): String {
+        val explicit = badgeTag?.trim()?.takeIf { it.isNotEmpty() && !it.equals("New", ignoreCase = true) }
+        if (explicit != null) {
+            return when (explicit.lowercase()) {
+                "paid pro" -> language.t("Paid Pro", "付费 Pro")
+                "paid ultra" -> language.t("Paid Ultra", "付费 Ultra")
+                "paid", "pro / ultra", "pro/ultra" -> language.t("Paid Pro", "需付费订阅")
+                "upgrade", "upgrade required" -> language.t("Upgrade", "需升级")
+                "unavailable", "disabled", "locked" -> language.t("Unavailable", "已禁用")
+                else -> explicit
+            }
+        }
+        return if (requiresPaidPlan || requiresUpgradeNote != null) {
+            val note = requiresUpgradeNote?.lowercase().orEmpty()
+            if (note.contains("ultra") && !note.contains("pro")) {
+                language.t("Paid Ultra", "付费 Ultra")
+            } else {
+                language.t("Paid Pro", "付费 Pro")
+            }
+        } else {
+            language.t("Unavailable", "已禁用")
+        }
+    }
 
     public val shortOrchestratorRoleLabel: String
         get() {
@@ -1146,6 +1175,12 @@ public data class CascadeModelConfig(
             " (Med)" to ThinkingEffortLevel.MEDIUM,
             " (Low)" to ThinkingEffortLevel.LOW,
             " (Minimal)" to ThinkingEffortLevel.LOW,
+            " Extra High" to ThinkingEffortLevel.EXTRA,
+            " XHigh" to ThinkingEffortLevel.EXTRA,
+            " X-High" to ThinkingEffortLevel.EXTRA,
+            " High" to ThinkingEffortLevel.HIGH,
+            " Medium" to ThinkingEffortLevel.MEDIUM,
+            " Low" to ThinkingEffortLevel.LOW,
         )
 
         private fun stripGeminiFamilyPrefix(name: String): String {
@@ -1167,9 +1202,28 @@ public data class CascadeModelConfig(
 
         public fun isGenericBadgeLabel(text: String): Boolean {
             return when (text.trim().lowercase()) {
-                "new", "beta", "preview", "alpha", "experimental", "recommended", "legacy", "leaving soon", "notice" -> true
+                "new", "beta", "preview", "alpha", "experimental", "recommended",
+                "legacy", "leaving soon", "notice", "paid pro", "paid ultra",
+                "paid", "unavailable", "disabled", "locked", "upgrade" -> true
                 else -> false
             }
+        }
+
+        public fun isPaidOrLockedBadgeLabel(text: String?): Boolean {
+            val norm = text?.trim()?.lowercase().orEmpty()
+            if (norm.isEmpty()) return false
+            return norm == "paid pro" ||
+                norm == "paid ultra" ||
+                norm == "paid" ||
+                norm == "upgrade" ||
+                norm == "upgrade required" ||
+                norm == "unavailable" ||
+                norm == "disabled" ||
+                norm == "locked" ||
+                norm == "not included" ||
+                norm.startsWith("paid ") ||
+                norm.contains("pro only") ||
+                norm.contains("ultra only")
         }
 
         public fun canonicalDisplayName(label: String): String {
@@ -1215,9 +1269,11 @@ public data class CascadeModelConfig(
          * reflect the exact effort tiers advertised by the server.
          *
          * Single-variant models with a fixed effort suffix (e.g. `GPT-OSS 120B (Medium)`) remain
-         * ungrouped with `supportedEfforts = emptyList()` (matching Antigravity Desktop), and
-         * Orchestrator presets (`Orchestrator (Neon)`, `Orchestrator (Carbon)`, `Orchestrator (Argon)`)
-         * remain separate entries without effort tiers.
+         * ungrouped with `supportedEfforts = emptyList()` (matching Antigravity Desktop),
+         * disabled/plan-locked families collapse cleanly into a single non-selectable row with
+         * `isDisabled = true` and `supportedEfforts = emptyList()`, and Orchestrator presets
+         * (`Orchestrator (Neon)`, `Orchestrator (Carbon)`, `Orchestrator (Argon)`) remain separate
+         * entries without effort tiers.
          */
         public fun groupEffortVariants(
             entries: List<RawModelVariantEntry>,
@@ -1245,10 +1301,14 @@ public data class CascadeModelConfig(
             entries.forEachIndexed { idx, entry ->
                 val key = entryGroupKey[idx]
                 if (key == null) {
-                    val cfg = if (entry.config.isOrchestrator) {
-                        entry.config.copy(supportedEfforts = emptyList())
-                    } else {
-                        entry.config
+                    val cfg = when {
+                        entry.config.isDisabled -> entry.config.copy(
+                            supportedEfforts = emptyList(),
+                            isNewBadge = false,
+                            isDefault = false,
+                        )
+                        entry.config.isOrchestrator -> entry.config.copy(supportedEfforts = emptyList())
+                        else -> entry.config
                     }
                     result.add(cfg)
                     return@forEachIndexed
@@ -1259,38 +1319,55 @@ public data class CascadeModelConfig(
                 if (members.size == 1) {
                     val only = members.first().entry
                     val explicit = only.explicitSupportedEfforts
-                    if (explicit != null && explicit.size > 1) {
-                        result.add(only.config.copy(supportedEfforts = explicit))
-                    } else {
-                        result.add(only.config.copy(supportedEfforts = emptyList()))
+                    when {
+                        only.config.isDisabled -> result.add(
+                            only.config.copy(
+                                displayName = members.first().baseName,
+                                supportedEfforts = emptyList(),
+                                isNewBadge = false,
+                                isDefault = false,
+                            ),
+                        )
+                        explicit != null && explicit.size > 1 -> result.add(only.config.copy(supportedEfforts = explicit))
+                        else -> result.add(only.config.copy(supportedEfforts = emptyList()))
                     }
                     return@forEachIndexed
                 }
 
+                val enabledMembers = members.filterNot { it.entry.config.isDisabled }
+                val allDisabled = enabledMembers.isEmpty()
+                val activeMembers = if (allDisabled) members else enabledMembers
+
                 val variantIds = linkedMapOf<String, String>()
                 val variantAliases = linkedMapOf<String, Boolean>()
-                for (member in members) {
-                    val effortKey = member.effort.cliValue
-                    if (effortKey !in variantIds) {
-                        variantIds[effortKey] = member.entry.config.modelId
-                        variantAliases[effortKey] = member.entry.config.isModelAlias
+                if (!allDisabled) {
+                    for (member in activeMembers) {
+                        val effortKey = member.effort.cliValue
+                        if (effortKey !in variantIds) {
+                            variantIds[effortKey] = member.entry.config.modelId
+                            variantAliases[effortKey] = member.entry.config.isModelAlias
+                        }
                     }
                 }
-                val sortedEfforts = CANONICAL_EFFORT_ORDER.filter { it.cliValue in variantIds }
-                val representative = members.firstOrNull { defaultModelId != null && it.entry.config.modelId == defaultModelId }
-                    ?: members.firstOrNull { it.entry.isRecommended }
-                    ?: members.first()
+                val sortedEfforts = if (allDisabled) {
+                    emptyList()
+                } else {
+                    CANONICAL_EFFORT_ORDER.filter { it.cliValue in variantIds }
+                }
+                val representative = activeMembers.firstOrNull { defaultModelId != null && it.entry.config.modelId == defaultModelId }
+                    ?: activeMembers.firstOrNull { it.entry.isRecommended }
+                    ?: activeMembers.first()
 
                 val cleanName = members.first().baseName
-                val nonNewTag = members.firstNotNullOfOrNull { member ->
+                val nonNewTag = activeMembers.firstNotNullOfOrNull { member ->
                     member.entry.config.badgeTag?.takeIf { it.isNotBlank() && !it.equals("New", ignoreCase = true) }
                 }
-                val isNew = nonNewTag == null && members.any { it.entry.config.isNewBadge }
+                val isNew = !allDisabled && nonNewTag == null && activeMembers.any { it.entry.config.isNewBadge }
                 val resolvedBadgeTag = nonNewTag
-                    ?: members.firstNotNullOfOrNull { it.entry.config.badgeTag?.takeIf { t -> t.isNotBlank() } }
+                    ?: activeMembers.firstNotNullOfOrNull { it.entry.config.badgeTag?.takeIf { t -> t.isNotBlank() } }
                     ?: if (isNew) "New" else null
                 val rawDesc = representative.entry.rawDescription
-                    ?: members.firstNotNullOfOrNull { it.entry.rawDescription }
+                    ?: activeMembers.firstNotNullOfOrNull { it.entry.rawDescription }
                 val baseSubtitle = rawDesc ?: descriptiveSubtitle(cleanName)
                 val finalSubtitle = representative.entry.quotaSuffix?.let { "$baseSubtitle · $it" } ?: baseSubtitle
 
@@ -1299,19 +1376,33 @@ public data class CascadeModelConfig(
                         modelId = representative.entry.config.modelId,
                         displayName = cleanName,
                         subtitle = finalSubtitle,
-                        supportsThinking = members.any { it.entry.config.supportsThinking },
-                        isThinkingEnabled = members.any { it.entry.config.isThinkingEnabled },
+                        supportsThinking = activeMembers.any { it.entry.config.supportsThinking },
+                        isThinkingEnabled = activeMembers.any { it.entry.config.isThinkingEnabled },
                         thinkingEffort = representative.effort,
                         badgeTag = resolvedBadgeTag,
-                        isDefault = members.any { it.entry.config.isDefault } ||
-                            (defaultModelId != null && members.any { it.entry.config.modelId == defaultModelId }),
+                        isDefault = !allDisabled && (
+                            activeMembers.any { it.entry.config.isDefault } ||
+                                (defaultModelId != null && activeMembers.any { it.entry.config.modelId == defaultModelId })
+                            ),
                         supportedEfforts = sortedEfforts,
                         isNewBadge = isNew,
                         requiresUpgradeNote = representative.entry.config.requiresUpgradeNote
-                            ?: members.firstNotNullOfOrNull { it.entry.config.requiresUpgradeNote },
+                            ?: activeMembers.firstNotNullOfOrNull { it.entry.config.requiresUpgradeNote },
                         isModelAlias = representative.entry.config.isModelAlias,
                         effortVariantModelIds = variantIds,
                         effortVariantAliases = variantAliases,
+                        isDisabled = allDisabled,
+                        disabledReason = if (allDisabled) {
+                            representative.entry.config.disabledReason
+                                ?: members.firstNotNullOfOrNull { it.entry.config.disabledReason }
+                        } else {
+                            null
+                        },
+                        requiresPaidPlan = if (allDisabled) {
+                            members.any { it.entry.config.requiresPaidPlan }
+                        } else {
+                            false
+                        },
                     ),
                 )
             }
@@ -1320,14 +1411,15 @@ public data class CascadeModelConfig(
         }
 
         /**
-         * Partitions non-orchestrator models into primary picker rows (up to 6, ordered by official
-         * Antigravity flagship priority using ID OR clean name matching so live `MODEL_PLACEHOLDER_Mxx`
-         * IDs never fall back to stale offline defaults) and remaining `More models` rows.
+         * Partitions selectable (`!isDisabled`) non-orchestrator models into primary picker rows
+         * (up to 6, ordered by official Antigravity flagship priority using ID OR clean name matching
+         * so live `MODEL_PLACEHOLDER_Mxx` IDs never fall back to stale offline defaults) and remaining
+         * `More models` rows. Disabled/plan-locked models are returned separately by [disabledModels].
          */
         public fun partitionPrimaryAndExtraModels(
             catalog: List<CascadeModelConfig>,
         ): Pair<List<CascadeModelConfig>, List<CascadeModelConfig>> {
-            val nonOrch = catalog.filterNot { it.isOrchestrator }
+            val nonOrch = catalog.filterNot { it.isOrchestrator || it.isDisabled }
             if (nonOrch.isEmpty()) return emptyList<CascadeModelConfig>() to emptyList()
 
             val matchers: List<(CascadeModelConfig) -> Boolean> = listOf(
@@ -1364,6 +1456,17 @@ public data class CascadeModelConfig(
             }
             val extra = nonOrch.filterNot { it.modelId in usedIds }
             return primary to extra
+        }
+
+        /**
+         * Returns server-reported disabled / plan-locked models (e.g. `Paid Pro` models on Starter accounts)
+         * deduplicated by canonical display name while preserving server order.
+         */
+        public fun disabledModels(catalog: List<CascadeModelConfig>): List<CascadeModelConfig> {
+            val seen = mutableSetOf<String>()
+            return catalog.filter { model ->
+                model.isDisabled && seen.add(model.canonicalDisplayName.lowercase())
+            }
         }
 
         public fun descriptiveSubtitle(modelLabel: String): String {
@@ -1415,12 +1518,11 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.PLANNING,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 isOrchestrator = true,
                 plannerModelName = "Gemini 4 Neon",
                 executorModelName = "Gemini 4 Hydrogen",
                 supportedEfforts = emptyList(),
-                isNewBadge = true,
+                isNewBadge = false,
                 isModelAlias = true,
             ),
             CascadeModelConfig(
@@ -1430,12 +1532,11 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.PLANNING,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 isOrchestrator = true,
                 plannerModelName = "Gemini 4 Carbon",
                 executorModelName = "Gemini 4 Hydrogen",
                 supportedEfforts = emptyList(),
-                isNewBadge = true,
+                isNewBadge = false,
                 requiresUpgradeNote = "Google AI Ultra",
                 isModelAlias = true,
             ),
@@ -1446,12 +1547,11 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.PLANNING,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 isOrchestrator = true,
                 plannerModelName = "Gemini 4 Argon",
                 executorModelName = "Gemini 4 Hydrogen",
                 supportedEfforts = emptyList(),
-                isNewBadge = true,
+                isNewBadge = false,
                 isModelAlias = true,
             ),
             CascadeModelConfig(
@@ -1461,13 +1561,12 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.PLANNING,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 supportedEfforts = listOf(
                     ThinkingEffortLevel.LOW,
                     ThinkingEffortLevel.MEDIUM,
                     ThinkingEffortLevel.HIGH,
                 ),
-                isNewBadge = true,
+                isNewBadge = false,
                 requiresUpgradeNote = "Google AI Ultra",
             ),
             CascadeModelConfig(
@@ -1477,13 +1576,12 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.PLANNING,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 supportedEfforts = listOf(
                     ThinkingEffortLevel.LOW,
                     ThinkingEffortLevel.MEDIUM,
                     ThinkingEffortLevel.HIGH,
                 ),
-                isNewBadge = true,
+                isNewBadge = false,
             ),
             CascadeModelConfig(
                 modelId = "MODEL_GOOGLE_GEMINI_4_HYDROGEN",
@@ -1492,14 +1590,13 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.FAST,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 supportedEfforts = listOf(
                     ThinkingEffortLevel.LOW,
                     ThinkingEffortLevel.MEDIUM,
                     ThinkingEffortLevel.HIGH,
                     ThinkingEffortLevel.EXTRA,
                 ),
-                isNewBadge = true,
+                isNewBadge = false,
             ),
             CascadeModelConfig(
                 modelId = "MODEL_GOOGLE_GEMINI_3_8_FLASH",
@@ -1522,13 +1619,12 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.PLANNING,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 supportedEfforts = listOf(
                     ThinkingEffortLevel.LOW,
                     ThinkingEffortLevel.MEDIUM,
                     ThinkingEffortLevel.HIGH,
                 ),
-                isNewBadge = true,
+                isNewBadge = false,
                 requiresUpgradeNote = "Google AI Pro or Ultra",
             ),
             CascadeModelConfig(
@@ -1538,13 +1634,12 @@ public data class CascadeModelConfig(
                 mode = CascadeExecutionMode.PLANNING,
                 supportsThinking = true,
                 thinkingEffort = ThinkingEffortLevel.HIGH,
-                badgeTag = "New",
                 supportedEfforts = listOf(
                     ThinkingEffortLevel.LOW,
                     ThinkingEffortLevel.MEDIUM,
                     ThinkingEffortLevel.HIGH,
                 ),
-                isNewBadge = true,
+                isNewBadge = false,
                 requiresUpgradeNote = "Google AI Pro or Ultra",
             ),
             CascadeModelConfig(
@@ -1578,12 +1673,54 @@ public data class CascadeModelConfig(
     }
 }
 
+/**
+ * Official store links & third-party client disclosure copy for paid Google AI Pro / Ultra models.
+ * PocketAntigravity is an independent third-party client and does NOT process in-app purchases;
+ * users subscribe via the official Google or Google One app and refresh their catalog.
+ */
+public object OfficialGoogleSubscriptionLinks {
+    public const val IOS_GOOGLE_ONE_APP_STORE_URL: String =
+        "https://apps.apple.com/app/google-one/id1451784328"
+    public const val IOS_GOOGLE_APP_STORE_URL: String =
+        "https://apps.apple.com/app/google/id284815942"
+    public const val ANDROID_GOOGLE_ONE_PACKAGE: String =
+        "com.google.android.apps.subscriptions.red"
+    public const val ANDROID_GOOGLE_APP_PACKAGE: String =
+        "com.google.android.googlequicksearchbox"
+    public const val ANDROID_GOOGLE_ONE_PLAY_STORE_URL: String =
+        "https://play.google.com/store/apps/details?id=com.google.android.apps.subscriptions.red"
+    public const val ANDROID_GOOGLE_APP_PLAY_STORE_URL: String =
+        "https://play.google.com/store/apps/details?id=com.google.android.googlequicksearchbox"
+
+    public fun paidModelsSectionHeader(language: AppLanguage, hasPaidPlanRestriction: Boolean): String =
+        if (hasPaidPlanRestriction) {
+            language.t(
+                "Available on paid Google AI Pro and Ultra plans. Not included with your current plan.",
+                "需订阅 Google AI Pro 或 Ultra 付费套餐，当前账号套餐暂不包含。",
+            )
+        } else {
+            language.t(
+                "Currently unavailable on your account or remote host.",
+                "当前账号或远程主机暂不可用以下模型。",
+            )
+        }
+
+    public fun thirdPartyPurchaseNotice(language: AppLanguage): String = language.t(
+        "This is a third-party app and does not support purchasing subscriptions. Download the official Google or Google One app to subscribe to Google AI Pro or Ultra, then tap Refresh.",
+        "本应用为第三方客户端，不支持应用内购买。请下载官方 Google 或 Google One 应用购买 Google AI Pro / Ultra 订阅，开通后点击刷新即可同步。",
+    )
+}
+
 @Serializable
 public data class LiveModelCatalogResult(
     public val models: List<CascadeModelConfig>,
     public val quota: ModelUsageQuota? = null,
     public val customAgents: List<String> = emptyList(),
-    public val defaultModelId: String? = models.firstOrNull()?.modelId,
+    public val defaultModelId: String? = models.firstOrNull { !it.isDisabled }?.modelId ?: models.firstOrNull()?.modelId,
+    public val isFromLiveServer: Boolean = true,
+    public val accountPlanDisplayName: String? = null,
+    public val isStarterOrFreeTier: Boolean = false,
+    public val upgradeSubscriptionUri: String? = null,
 )
 
 @Serializable(with = SlashCommandCategorySerializer::class)
