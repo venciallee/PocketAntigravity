@@ -116,7 +116,7 @@ public struct CascadeChatViewController: View {
 
     private var lang: AppLanguage { store.appearancePreferences.language }
 
-    private var effectiveHeaderHostLabel: String {
+    private var activeHostDisplayName: String {
         if isActiveSessionCloud {
             let base = (store.hasPairedBackend || store.isLiveBackendConnected) ? "Antigravity" : lang.t("Cloud", "云端")
             if store.hasPairedBackend && !isActiveSessionHostOnline {
@@ -128,10 +128,17 @@ public struct CascadeChatViewController: View {
             return base
         }
         let originUuid = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid
-        let hostTitle = store.resolvedHostName(
+        return store.resolvedHostName(
             forInstanceUuid: originUuid,
             fallback: store.activeSummary?.originHostName ?? activeProjectWorkspace?.hostName
         )
+    }
+
+    private var effectiveHeaderHostLabel: String {
+        let hostTitle = activeHostDisplayName
+        if isActiveSessionCloud {
+            return hostTitle
+        }
         if store.hasPairedBackend && !isActiveSessionHostOnline {
             if !store.isLiveBackendConnected && (store.isConnectingToBackend || store.connectionLifecyclePhase == .connecting) {
                 return lang.t("Connecting · \(hostTitle)", "连接中 · \(hostTitle)")
@@ -632,6 +639,36 @@ public struct CascadeChatViewController: View {
                                 store.flushNextQueuedMessageIfIdle()
                             }
                         }
+                        .task(id: offlineReconnectWatchKey) {
+                            guard !store.isVerificationMode,
+                                  !isActiveSessionCloud,
+                                  store.hasPairedBackend,
+                                  store.isDeviceNetworkReachable,
+                                  !isActiveSessionHostOnline,
+                                  store.activeSteps.isEmpty,
+                                  activePendingDraft == nil,
+                                  !store.isBrandNewEmptyCascade(store.activeCascadeId) else {
+                                return
+                            }
+                            let intervalNs: UInt64 = store.isLowPowerModeEnabled
+                                ? 25_000_000_000
+                                : 10_000_000_000
+                            while !Task.isCancelled
+                                && store.isDeviceNetworkReachable
+                                && !isActiveSessionHostOnline
+                                && store.activeSteps.isEmpty {
+                                if store.activeHost.channel == .cloudRelay {
+                                    await store.refreshAvailableRelayHostsIfStale(
+                                        minIntervalSeconds: 8.0,
+                                        verifyEndToEnd: false
+                                    )
+                                }
+                                if Task.isCancelled || isActiveSessionHostOnline || !store.activeSteps.isEmpty {
+                                    break
+                                }
+                                try? await Task.sleep(nanoseconds: intervalNs)
+                            }
+                        }
                     }
 
                     if let floatingPill {
@@ -898,129 +935,142 @@ public struct CascadeChatViewController: View {
             .accessibilityIdentifier("chat-pending-draft-card")
         } else if isShowingHistoryLoadPill {
             EmptyView()
-        } else if (store.hasPairedBackend || store.isLiveBackendConnected), let err = store.stepLoadErrorText {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(AntigravityTheme.statusError)
-                        .frame(width: 8, height: 8)
-                    Text(lang.t("Could not load trajectory steps", "无法加载对话轨迹步骤"))
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                }
-                Text(err)
-                    .font(.system(size: 13))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                Button {
-                    triggerRetryOrReconnect()
-                } label: {
-                    Text(lang.t("Retry", "重试"))
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 36)
-                        .background(AntigravityTheme.surfaceElevated)
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AntigravityTheme.surfaceCard)
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .padding(.top, 12)
         } else {
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let isOfflinePaired = (!isActiveSessionCloud && store.hasPairedBackend && !isActiveSessionHostOnline)
             let isBrandNewEmpty = activePendingDraft != nil || store.isBrandNewEmptyCascade(store.activeCascadeId)
-            let knownStepCount = store.activeSummary?.stepCount ?? 0
-            if isNoInternet || isOfflinePaired {
-                if !isBrandNewEmpty && store.activeSteps.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(AntigravityTheme.statusError)
-                                .frame(width: 8, height: 8)
-                            Text(
-                                isNoInternet
-                                    ? lang.t("No internet connection", "无网络连接")
-                                    : (isActiveSessionCloud
-                                        ? lang.t("Antigravity Desktop host offline", "Antigravity 桌面主机离线")
-                                        : lang.t("Host offline", "主机离线"))
-                            )
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.inkReading)
-                        }
+            let hasFailedSend = store.activeFailedSend != nil
+            if (isNoInternet || isOfflinePaired) && !isBrandNewEmpty && store.activeSteps.isEmpty && !hasFailedSend {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: isNoInternet ? "wifi.slash" : "desktopcomputer")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.statusWaiting)
                         Text(
                             isNoInternet
-                                ? lang.t(
-                                    "This conversation has not been cached on this device yet. Reconnect to load its history.",
-                                    "此对话尚未缓存到当前设备，恢复网络后即可加载历史记录。"
-                                )
-                                : lang.t(
-                                    "This conversation has not been cached on this device yet. Bring an Antigravity Desktop host online, then tap Retry.",
-                                    "此对话尚未缓存到当前设备。请确保 Antigravity 桌面端在线后点击重试。"
-                                )
+                                ? lang.t("No internet connection", "无网络连接")
+                                : lang.t("\(activeHostDisplayName) is offline", "\(activeHostDisplayName) 已离线")
                         )
-                            .font(.system(size: 13))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                    }
+                    Text(
+                        isNoInternet
+                            ? lang.t(
+                                "This conversation isn't cached on this device yet. History will load automatically when you're back online.",
+                                "此对话尚未缓存在当前设备，网络恢复后将自动加载历史记录。"
+                            )
+                            : lang.t(
+                                "This conversation isn't cached on this device yet. History will load automatically when \(activeHostDisplayName) reconnects.",
+                                "此对话尚未缓存在当前设备，\(activeHostDisplayName) 重新上线后将自动加载历史记录。"
+                            )
+                    )
+                        .font(.system(size: 13))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineSpacing(2)
+                    HStack(spacing: 12) {
                         Button {
                             triggerRetryOrReconnect()
                         } label: {
-                            Text(lang.t("Retry", "重试"))
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 36)
-                                .background(AntigravityTheme.surfaceElevated)
-                                .clipShape(Capsule())
+                            HStack(spacing: 6) {
+                                if store.isRefreshingRelayHosts {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .tint(AntigravityTheme.accentPeriwinkle)
+                                }
+                                Text(lang.t("Check Again", "重新检测"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(AntigravityTheme.surfaceElevated)
+                            .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .disabled(store.isRefreshingRelayHosts)
                         .accessibilityIdentifier("btn-chat-reload-empty")
+
+                        if !isNoInternet && store.activeHost.channel == .cloudRelay {
+                            Text(lang.t("Waiting for reconnect…", "等待重连…"))
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.inkMuted)
+                        }
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AntigravityTheme.surfaceCard)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(.top, 12)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("chat-empty-history-card")
-                } else {
-                    HStack(spacing: 7) {
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.top, 12)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat-empty-history-card")
+            } else if (store.hasPairedBackend || store.isLiveBackendConnected), let err = store.stepLoadErrorText {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
                         Circle()
                             .fill(AntigravityTheme.statusError)
-                            .frame(width: 7, height: 7)
-                        Text(
-                            isNoInternet
-                                ? lang.t("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
-                                : (store.pendingOutboxCount > 0
-                                    ? lang.t("Host offline · \(store.pendingOutboxCount) queued", "主机离线 · \(store.pendingOutboxCount) 条排队中")
-                                    : lang.t("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送"))
-                        )
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .frame(width: 8, height: 8)
+                        Text(lang.t("Could not load trajectory steps", "无法加载对话轨迹步骤"))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(AntigravityTheme.surfaceCard)
-                    .overlay(
-                        Capsule()
-                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                    )
-                    .clipShape(Capsule())
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 16)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("chat-offline-status-pill")
+                    Text(err)
+                        .font(.system(size: 13))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Button {
+                        triggerRetryOrReconnect()
+                    } label: {
+                        Text(lang.t("Retry", "重试"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(AntigravityTheme.surfaceElevated)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.top, 12)
+            } else if isNoInternet || isOfflinePaired {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(AntigravityTheme.statusWaiting)
+                        .frame(width: 7, height: 7)
+                    Text(
+                        isNoInternet
+                            ? lang.t("No internet · Messages will queue", "无网络 · 消息将排队等待发送")
+                            : (store.pendingOutboxCount > 0
+                                ? lang.t("Host offline · \(store.pendingOutboxCount) queued", "主机离线 · \(store.pendingOutboxCount) 条排队中")
+                                : lang.t("Host offline · Messages will send on reconnect", "主机离线 · 重连后自动发送"))
+                    )
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(
+                    Capsule()
+                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 16)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat-offline-status-pill")
             } else if (store.hasPairedBackend || store.isLiveBackendConnected) && !isBrandNewEmpty {
                 let rawStepCount = store.activeSteps.count
                 VStack(alignment: .leading, spacing: 10) {
@@ -1106,9 +1156,29 @@ public struct CascadeChatViewController: View {
         }
     }
 
+    private var offlineReconnectWatchKey: String {
+        let shouldWatch = !store.isVerificationMode
+            && !isActiveSessionCloud
+            && store.hasPairedBackend
+            && store.isDeviceNetworkReachable
+            && !isActiveSessionHostOnline
+            && store.activeSteps.isEmpty
+            && activePendingDraft == nil
+            && !store.isBrandNewEmptyCascade(store.activeCascadeId)
+        return shouldWatch ? "\(store.activeCascadeId)|\(store.activeHost.channel.rawValue)" : ""
+    }
+
     private func triggerRetryOrReconnect() {
         if !store.isDeviceNetworkReachable || !isActiveSessionHostOnline {
             Task {
+                if !isActiveSessionCloud && store.activeHost.channel == .cloudRelay && store.isDeviceNetworkReachable {
+                    // Run a fast `ListInstances` check first so woken/rotated Macs heal without stale roster lockouts.
+                    await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+                    if store.isSummaryHostOnline(store.activeSummary) {
+                        store.syncStepsForCascade(store.activeCascadeId, pollUntilIdle: true, forceRefresh: true)
+                        return
+                    }
+                }
                 if !isActiveSessionCloud,
                    let originId = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid,
                    !originId.isEmpty {

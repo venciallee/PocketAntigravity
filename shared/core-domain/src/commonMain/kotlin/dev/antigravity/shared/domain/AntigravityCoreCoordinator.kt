@@ -1600,6 +1600,70 @@ public class AntigravityCoreCoordinator(
             it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
         val resolvedCloud = isCloud || isSummaryCloudRuntime(cascadeId, summary)
+        if (!resolvedCloud && summary != null) {
+            var connNow = connectionStore.state.value
+            if (connNow.hasPairedBackend && !isSummaryHostReachable(summary, connNow)) {
+                val cached = chatStore.loadCachedSteps(cascadeId)
+                if (cached.isNotEmpty() && !forceRefresh) {
+                    conversationSyncStore.applyHydratedStepsMetadata(
+                        host = connNow.activeHost,
+                        cascadeId = cascadeId,
+                        steps = cached,
+                        persist = false,
+                    )
+                    chatStore.setLoadingSteps(cascadeId, false)
+                    chatStore.clearStepLoadError()
+                    return cached
+                }
+                // Before short-circuiting a locally cached "offline" peer Mac on Cloud Relay,
+                // run a lightweight `ListInstances` probe (throttled when automatic, immediate on explicit retry)
+                // so a recently woken/reconnected Mac heals seamlessly instead of staying trapped offline.
+                if (client.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                    connNow.isDeviceNetworkReachable &&
+                    !isVerificationMode
+                ) {
+                    runCatching {
+                        refreshAvailableRelayHostsIfStale(
+                            minIntervalMs = if (forceRefresh) 0L else OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS,
+                            verifyEndToEnd = false,
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                    }
+                    connNow = connectionStore.state.value
+                }
+                if (!isSummaryHostReachable(summary, connNow)) {
+                    if (cached.isNotEmpty()) {
+                        conversationSyncStore.applyHydratedStepsMetadata(
+                            host = connNow.activeHost,
+                            cascadeId = cascadeId,
+                            steps = cached,
+                            persist = false,
+                        )
+                        chatStore.setLoadingSteps(cascadeId, false)
+                        chatStore.clearStepLoadError()
+                        return cached
+                    }
+                    val isBrandNewEmpty = cascadeId.startsWith("cascade-new-") ||
+                        (summary.stepCount == 0 && summary.needsTitleHydration)
+                    if (!isBrandNewEmpty) {
+                        val offlineMsg = if (!connNow.isDeviceNetworkReachable) {
+                            "No internet connection and this conversation has not been cached on this device yet."
+                        } else {
+                            val hostLabel = summary.originHostName?.takeIf { it.isNotBlank() }
+                                ?: connNow.activeHost?.hostname
+                                ?: "Antigravity Desktop"
+                            "$hostLabel is currently offline and this conversation has not been cached on this device yet."
+                        }
+                        chatStore.setLoadingSteps(cascadeId, false)
+                        chatStore.setStepLoadError(offlineMsg)
+                        throw AntigravityRpcError.HttpError(503, offlineMsg)
+                    }
+                    chatStore.setLoadingSteps(cascadeId, false)
+                    return emptyList()
+                }
+            }
+        }
         if (resolvedCloud) {
             knownCloudCascadeIds.update {
                 it + cascadeId + AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
@@ -1830,10 +1894,12 @@ public class AntigravityCoreCoordinator(
         val conn = connectionStore.state.value
         val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId } ?: return
         if (conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            if (isSummaryCloud(summary) || !isSummaryHostReachable(summary, conn)) return
+            val canWarmRelayLocalSteps = !powerStateProvider.isLowPowerModeEnabled &&
+                !conn.isNetworkExpensiveOrConstrained
             val activeUuid = conn.activeHost?.instanceId
-            val isActiveHostLocal = !isSummaryCloud(summary) &&
-                (summary.originInstanceUuid == null || summary.originInstanceUuid == activeUuid)
-            if (!summary.needsTitleHydration || !isActiveHostLocal) return
+            val isActiveHostLocal = summary.originInstanceUuid == null || summary.originInstanceUuid == activeUuid
+            if (!canWarmRelayLocalSteps && (!summary.needsTitleHydration || !isActiveHostLocal)) return
         }
         val hasCachedSteps = !chatStore.state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()
         if (!summary.needsTitleHydration && hasCachedSteps) return
@@ -1842,7 +1908,7 @@ public class AntigravityCoreCoordinator(
 
     /**
      * Schedules bounded-concurrency background preloading of unhydrated conversation titles and
-     * top recent conversations' steps so both sidebar titles and conversation entry load fast.
+     * top recent conversations' steps so both sidebar titles and offline history browsing work cleanly.
      */
     public fun scheduleConversationPreload(priorityCascadeIds: List<String> = emptyList()) {
         if (!autoPreloadConversations || isVerificationMode) return
@@ -1851,16 +1917,25 @@ public class AntigravityCoreCoordinator(
 
         val isCloudRelay = conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
         val activeHostUuid = conn.activeHost?.instanceId
+        val canWarmRelayLocalSteps = !powerStateProvider.isLowPowerModeEnabled &&
+            !conn.isNetworkExpensiveOrConstrained
         val maxHydrateCount = if (isCloudRelay) 4 else MAX_BACKGROUND_HYDRATE_COUNT
-        val maxRecentCount = if (isCloudRelay) 0 else MAX_RECENT_STEP_PRELOAD_COUNT
+        val maxRecentCount = when {
+            !isCloudRelay -> MAX_RECENT_STEP_PRELOAD_COUNT
+            canWarmRelayLocalSteps -> MAX_CLOUD_RELAY_RECENT_STEP_PRELOAD_COUNT
+            else -> 0
+        }
         val collapsedIds = workspaceStore.state.value.collapsedProjectIds
         val sync = conversationSyncStore.state.value
         val existingStepsById = chatStore.state.value.stepsByCascadeId
         fun isRelayPreloadEligible(s: CascadeSummary): Boolean {
             if (!isCloudRelay) return true
-            // Match Chrome Remote Control on Cloud Relay: never open speculative background Cloud
-            // streams (`StreamAgentStateUpdates`) or hit secondary/peer tunnels for unopened chats.
-            if (isSummaryCloud(s) || !s.needsTitleHydration) return false
+            // Never open speculative background Cloud streams (`StreamAgentStateUpdates`): Cloud
+            // conversations hydrate directly via 1-hop `aicode.clients6.google.com/GetConversation`
+            // even when all paired Desktop Macs are offline.
+            if (isSummaryCloud(s) || !isSummaryHostReachable(s, conn)) return false
+            if (canWarmRelayLocalSteps) return true
+            if (!s.needsTitleHydration) return false
             return s.originInstanceUuid == null || s.originInstanceUuid == activeHostUuid
         }
 
@@ -1876,16 +1951,31 @@ public class AntigravityCoreCoordinator(
                 }
             }
             for (cid in priorityCascadeIds) addIfEligible(cid)
-            // 1. Prioritize recent conversations in expanded projects on Direct LAN ONLY
+            // 1. Warm recent local Desktop conversations on Direct LAN and on Cloud Relay (Wi-Fi + normal power)
+            //    so recent histories remain readable offline if the paired Mac sleeps or disconnects later.
             if (maxRecentCount > 0) {
-                val recentToWarm = sync.summaries.filter { s ->
+                val recentExpanded = sync.summaries.filter { s ->
                     !s.isArchived &&
                         s.projectSlug !in collapsedIds &&
                         existingStepsById[s.cascadeId].isNullOrEmpty() &&
-                        isSummaryHostReachable(s, conn)
-                }
-                for (s in recentToWarm.take(maxRecentCount)) {
+                        isSummaryHostReachable(s, conn) &&
+                        isRelayPreloadEligible(s)
+                }.sortedByDescending { it.updatedAtEpochMs }
+                for (s in recentExpanded.take(maxRecentCount)) {
                     addIfEligible(s.cascadeId)
+                }
+                if (isCloudRelay && recentExpanded.size < maxRecentCount) {
+                    val remaining = maxRecentCount - recentExpanded.size
+                    val recentCollapsed = sync.summaries.filter { s ->
+                        !s.isArchived &&
+                            s.projectSlug in collapsedIds &&
+                            existingStepsById[s.cascadeId].isNullOrEmpty() &&
+                            isSummaryHostReachable(s, conn) &&
+                            isRelayPreloadEligible(s)
+                    }.sortedByDescending { it.updatedAtEpochMs }
+                    for (s in recentCollapsed.take(remaining)) {
+                        addIfEligible(s.cascadeId)
+                    }
                 }
             }
             // 2. Hydrate remaining unresolved-title conversations in expanded projects
@@ -4503,7 +4593,9 @@ public class AntigravityCoreCoordinator(
     public companion object {
         private const val MAX_BACKGROUND_HYDRATE_COUNT: Int = 32
         private const val MAX_RECENT_STEP_PRELOAD_COUNT: Int = 8
+        private const val MAX_CLOUD_RELAY_RECENT_STEP_PRELOAD_COUNT: Int = 12
         private const val PRELOAD_RETRY_COOLDOWN_MS: Long = 30_000L
+        private const val OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS: Long = 5_000L
 
         public fun createEsddVerificationCoordinator(): AntigravityCoreCoordinator =
             EsddVerificationFixtures.createVerificationCoordinator()
