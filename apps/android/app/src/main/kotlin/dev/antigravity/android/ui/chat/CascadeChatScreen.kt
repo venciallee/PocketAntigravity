@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -106,6 +107,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -202,7 +206,13 @@ fun CascadeChatScreen(
         it.cascadeId == activeCascadeId ||
             dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
     } ?: if (isLiveOrPaired) null else syncState.summaries.firstOrNull()
-    val resolvedIsCloud = remember(activeCascadeId, activeSummary, workspaceState.projects, syncState.projects) {
+    val resolvedIsCloud = remember(
+        activeCascadeId,
+        activeSummary,
+        workspaceState.projects,
+        syncState.projects,
+        connectionState.selectedHostScope,
+    ) {
         coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
     }
 
@@ -453,7 +463,7 @@ fun CascadeChatScreen(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (isHeaderTitleLoading) {
                         Row(
@@ -492,20 +502,76 @@ fun CascadeChatScreen(
                     val isHeaderOfflineTappable = !coordinator.isVerificationMode &&
                         connectionState.hasPairedBackend &&
                         !isActiveSessionHostOnline
-                    Text(
-                        text = headerSubtitle,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = if (isHeaderOfflineTappable) colors.statusWaiting else colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (isHeaderOfflineTappable) {
-                            Modifier
-                                .clickable { onRetryLoadSteps() }
-                                .testTag("btn-chat-header-reconnect")
-                        } else {
-                            Modifier
-                        },
-                    )
+                    val envBadgeTint = when {
+                        isHeaderOfflineTappable -> colors.statusWaiting
+                        resolvedIsCloud -> colors.accentPeriwinkle
+                        else -> colors.statusDone
+                    }
+                    val envBadgeBgAlpha = if (resolvedIsCloud || isHeaderOfflineTappable) 0.16f else 0.14f
+                    val envBadgeBorderAlpha = if (resolvedIsCloud || isHeaderOfflineTappable) 0.32f else 0.28f
+                    val envBadgeDescription = if (resolvedIsCloud) {
+                        tr("Cloud environment", "云端环境")
+                    } else {
+                        tr("Local environment", "本地环境")
+                    }
+                    val envBadgeState = if (resolvedIsCloud) "cloud" else "local"
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = envBadgeTint.copy(alpha = envBadgeBgAlpha),
+                            border = BorderStroke(0.75.dp, envBadgeTint.copy(alpha = envBadgeBorderAlpha)),
+                            modifier = Modifier
+                                .height(17.dp)
+                                .widthIn(min = 24.dp)
+                                .then(
+                                    if (isHeaderOfflineTappable) {
+                                        Modifier.clickable { onRetryLoadSteps() }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = envBadgeDescription
+                                    stateDescription = envBadgeState
+                                }
+                                .testTag("chat-env-badge"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (resolvedIsCloud) Icons.Rounded.Cloud else Icons.Rounded.Computer,
+                                    contentDescription = null,
+                                    tint = envBadgeTint,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = headerSubtitle,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                            color = if (isHeaderOfflineTappable) colors.statusWaiting else colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .then(
+                                    if (isHeaderOfflineTappable) {
+                                        Modifier
+                                            .clickable { onRetryLoadSteps() }
+                                            .testTag("btn-chat-header-reconnect")
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        )
+                    }
                 }
 
                 Surface(

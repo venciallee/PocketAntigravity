@@ -1272,6 +1272,33 @@ public struct CascadeChatViewController: View {
 
     // MARK: - Top Navigation Bar
 
+    private func chatEnvironmentBadgeLabel(isOfflineOrConnecting: Bool) -> some View {
+        let accentColor: Color = {
+            if isOfflineOrConnecting {
+                return AntigravityTheme.statusWaiting
+            }
+            return isActiveSessionCloud ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.statusDone
+        }()
+        let symbolName = isActiveSessionCloud ? "cloud.fill" : "laptopcomputer"
+        let fillOpacity: Double = (isActiveSessionCloud || isOfflineOrConnecting) ? 0.16 : 0.14
+        let borderOpacity: Double = (isActiveSessionCloud || isOfflineOrConnecting) ? 0.32 : 0.28
+
+        return Image(systemName: symbolName)
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(accentColor)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 23, height: 16)
+            .background(
+                Capsule()
+                    .fill(accentColor.opacity(fillOpacity))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(accentColor.opacity(borderOpacity), lineWidth: 0.75)
+            )
+            .fixedSize()
+    }
+
     private var chatTopNavigationBar: some View {
         let isLiveOrPaired = store.hasPairedBackend || store.isLiveBackendConnected
         let isNavTitleLoading: Bool = {
@@ -1297,6 +1324,11 @@ public struct CascadeChatViewController: View {
             ? "\(projectLabel) · \(effectiveHeaderHostLabel)"
             : "\(projectLabel) · \(branchLabel) · \(effectiveHeaderHostLabel)"
         let showDiffPill = activePendingDraft == nil && (!isLiveOrPaired || store.totalDiffAdditions > 0 || store.totalDiffDeletions > 0)
+        let isHeaderOffline = store.hasPairedBackend && !isActiveSessionHostOnline
+        let envBadgeAccessibilityLabel = isActiveSessionCloud
+            ? lang.t("Cloud environment", "云端环境")
+            : lang.t("Local environment", "本地环境")
+        let envBadgeAccessibilityValue = isActiveSessionCloud ? "cloud" : "local"
 
         return HStack(spacing: 8) {
             Button {
@@ -1338,25 +1370,48 @@ public struct CascadeChatViewController: View {
                         .accessibilityIdentifier("chat-nav-title")
                 }
 
-                if store.hasPairedBackend && !isActiveSessionHostOnline {
-                    Button {
-                        triggerRetryOrReconnect()
-                    } label: {
+                HStack(alignment: .center, spacing: 5) {
+                    if isHeaderOffline {
+                        Button {
+                            triggerRetryOrReconnect()
+                        } label: {
+                            chatEnvironmentBadgeLabel(isOfflineOrConnecting: true)
+                        }
+                        .buttonStyle(.plain)
+                        .layoutPriority(1)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(envBadgeAccessibilityLabel)
+                        .accessibilityValue(envBadgeAccessibilityValue)
+                        .accessibilityIdentifier("chat-env-badge")
+                    } else {
+                        chatEnvironmentBadgeLabel(isOfflineOrConnecting: false)
+                            .layoutPriority(1)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(envBadgeAccessibilityLabel)
+                            .accessibilityValue(envBadgeAccessibilityValue)
+                            .accessibilityIdentifier("chat-env-badge")
+                    }
+
+                    if isHeaderOffline {
+                        Button {
+                            triggerRetryOrReconnect()
+                        } label: {
+                            Text(subtitleLine)
+                                .font(.system(size: 12))
+                                .foregroundStyle(AntigravityTheme.statusWaiting)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(lang.t("Reconnect to host", "重新连接主机"))
+                        .accessibilityIdentifier("btn-chat-header-reconnect")
+                    } else {
                         Text(subtitleLine)
                             .font(.system(size: 12))
-                            .foregroundStyle(AntigravityTheme.statusWaiting)
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(lang.t("Reconnect to host", "重新连接主机"))
-                    .accessibilityIdentifier("btn-chat-header-reconnect")
-                } else {
-                    Text(subtitleLine)
-                        .font(.system(size: 12))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
                 }
             }
 
