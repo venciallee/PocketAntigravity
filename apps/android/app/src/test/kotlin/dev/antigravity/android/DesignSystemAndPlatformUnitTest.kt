@@ -254,12 +254,25 @@ class DesignSystemAndPlatformUnitTest {
         assertNull(dev.antigravity.android.ui.pairing.parseEvaluateJsStringResult("\"\""))
         assertNull(dev.antigravity.android.ui.pairing.parseEvaluateJsStringResult("\"short\""))
 
-        // DOM inspection script covers WIZ_global_data + inline scripts without hardcoding any secret literal
+        // DOM inspection script covers ConfigService.API_KEY + WIZ_global_data + inline scripts,
+        // excludes Firebase/Feedback third-party keys, and never hardcodes any AIza literal
         val inspectJs = dev.antigravity.android.ui.pairing.ANDROID_API_KEY_INSPECT_JS
         assertTrue(inspectJs.contains("WIZ_global_data"))
         assertTrue(inspectJs.contains("WIu0Nc"))
         assertTrue(inspectJs.contains("antigravity-relay-api-key"))
+        assertTrue(inspectJs.contains("ConfigService"))
+        assertTrue(inspectJs.contains("feedback_oneplatform_api_key"))
+        assertTrue(inspectJs.contains("authdomain"))
         assertFalse("Inspect script must split prefix instead of hardcoding AIza literal", inspectJs.contains("AI" + "za"))
+
+        // XHR/fetch capture hook uses strict allowlist rejecting Firebase & Feedback API keys
+        val captureJs = dev.antigravity.android.ui.pairing.ANDROID_API_KEY_CAPTURE_JS
+        assertTrue(captureJs.contains("isAllowedRelayFallbackUrl"))
+        assertTrue(captureJs.contains("jetskiremoteagentproxyservice"))
+        assertTrue(captureJs.contains("firebase"))
+        assertTrue(captureJs.contains("fcmregistrations"))
+        assertTrue(captureJs.contains("feedback-pa"))
+        assertTrue(captureJs.contains("aicode.clients6.google.com"))
 
         // Effective relay target resolves WebView finalUrl and canonicalizes vanity host
         val resolved = dev.antigravity.shared.model.RemoteHostInstance.resolveEffectiveRelayTarget(

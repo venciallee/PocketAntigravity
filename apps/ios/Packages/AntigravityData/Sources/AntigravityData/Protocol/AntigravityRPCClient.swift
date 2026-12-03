@@ -39,9 +39,12 @@ public actor AntigravityRPCClient {
     internal var resolvedInstanceUuid: String?
     internal var relayApiKey: String?
     internal var discoveredRelayApiKeyCandidates: [String] = []
+    internal var rejectedRelayApiKeys: Set<String> = []
     internal var hasAttemptedApiKeyDiscovery: Bool = false
     internal var didRunOriginApiKeyDiscovery: Bool = false
     internal var didForceRefreshInvalidApiKey: Bool = false
+    internal var inFlightApiKeyDiscoveryTask: Task<[String], Never>? = nil
+    internal var apiKeyDiscoveryTimeoutSeconds: TimeInterval = 10.0
     internal var preferredCloudInstanceUuid: String? = nil
     internal static let endToEndFreshnessWindowSeconds: TimeInterval = 120.0
     internal static let livenessProbeTimeoutSeconds: TimeInterval = 10.0
@@ -204,6 +207,34 @@ public actor AntigravityRPCClient {
     internal func setDirectCloudEnsureEnvTiming(pollIntervalMs: UInt64, maxWaitMs: UInt64) {
         self.directCloudEnsureEnvPollIntervalMs = pollIntervalMs
         self.directCloudEnsureEnvMaxWaitMs = maxWaitMs
+    }
+
+    internal func setApiKeyDiscoveryTimeoutSeconds(_ seconds: TimeInterval) {
+        self.apiKeyDiscoveryTimeoutSeconds = max(0.1, seconds)
+    }
+
+    /// Executes `URLSession.data(for:)` under a hard wall-clock deadline so slow/trickling
+    /// HTTP/2 responses (such as a multi-MB JS bundle over VPN) never hang until `timeoutIntervalForResource`.
+    nonisolated internal static func fetchDataWithWallClockTimeout(
+        session: URLSession,
+        request: URLRequest,
+        timeoutSeconds: TimeInterval
+    ) async throws -> (Data, URLResponse) {
+        let boundedSeconds = max(0.05, timeoutSeconds)
+        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+            group.addTask {
+                try await session.data(for: request)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(boundedSeconds * 1_000_000_000))
+                throw URLError(.timedOut)
+            }
+            guard let first = try await group.next() else {
+                throw URLError(.timedOut)
+            }
+            group.cancelAll()
+            return first
+        }
     }
 
     public func shouldFallbackCloudToDesktopRelay() -> Bool {
@@ -659,35 +690,60 @@ public actor AntigravityRPCClient {
 
     /// Resolves the public browser `X-Goog-Api-Key` required by Google Boq `ApiService`
     /// without hardcoding any API key literal in source code.
-    public func resolveRelayApiKey(forceRefresh: Bool = false) async -> String? {
+    public func resolveRelayApiKey(forceRefresh: Bool = false, rejectedKey: String? = nil) async -> String? {
         let originStr = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
         let isLoopback = SAPISIDHashGenerator.isLoopbackOrigin(originStr)
 
+        if let rej = rejectedKey?.trimmingCharacters(in: .whitespacesAndNewlines), !rej.isEmpty {
+            rejectedRelayApiKeys.insert(rej)
+            if relayApiKey == rej {
+                relayApiKey = nil
+                if !isLoopback {
+                    await KeychainStore.shared.clearRelayWebApiKey(forOrigin: originStr)
+                }
+            }
+        }
+
         if forceRefresh {
+            if let existing = relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+                rejectedRelayApiKeys.insert(existing)
+            }
             relayApiKey = nil
-            hasAttemptedApiKeyDiscovery = false
             if !isLoopback {
                 await KeychainStore.shared.clearRelayWebApiKey(forOrigin: originStr)
             }
-        } else if let existing = relayApiKey, !existing.isEmpty {
+            if let nextCached = discoveredRelayApiKeyCandidates.first(where: { !$0.isEmpty && !rejectedRelayApiKeys.contains($0) }) {
+                relayApiKey = nextCached
+                if !isLoopback {
+                    await KeychainStore.shared.saveRelayWebApiKey(nextCached, forOrigin: originStr)
+                }
+                return nextCached
+            }
+        } else if let existing = relayApiKey, !existing.isEmpty, !rejectedRelayApiKeys.contains(existing) {
             return existing
+        } else if let nextCached = discoveredRelayApiKeyCandidates.first(where: { !$0.isEmpty && !rejectedRelayApiKeys.contains($0) }) {
+            relayApiKey = nextCached
+            return nextCached
         } else if !isLoopback,
-                  let cached = await KeychainStore.shared.loadRelayWebApiKey(forOrigin: originStr) {
+                  let cached = await KeychainStore.shared.loadRelayWebApiKey(forOrigin: originStr),
+                  !rejectedRelayApiKeys.contains(cached) {
             relayApiKey = cached
             return cached
         }
 
-        guard !hasAttemptedApiKeyDiscovery else {
+        if !forceRefresh && (hasAttemptedApiKeyDiscovery || didRunOriginApiKeyDiscovery) {
             return relayApiKey
         }
         hasAttemptedApiKeyDiscovery = true
 
-        if let discovered = await discoverRelayWebApiKeyFromOrigin(originStr: originStr) {
-            relayApiKey = discovered
+        // Coalesce with any in-flight origin discovery instead of launching duplicate HTML/JS crawls.
+        let candidates = await discoverRelayWebApiKeysFromOrigin(originStr: originStr, forceRefresh: false)
+        if let chosen = candidates.first(where: { !$0.isEmpty && !rejectedRelayApiKeys.contains($0) }) {
+            relayApiKey = chosen
             if !isLoopback {
-                await KeychainStore.shared.saveRelayWebApiKey(discovered, forOrigin: originStr)
+                await KeychainStore.shared.saveRelayWebApiKey(chosen, forOrigin: originStr)
             }
-            return discovered
+            return chosen
         }
         return relayApiKey
     }
@@ -724,16 +780,22 @@ public actor AntigravityRPCClient {
     }
 
     internal func discoverRelayWebApiKeyFromOrigin(originStr: String) async -> String? {
-        await discoverRelayWebApiKeysFromOrigin(originStr: originStr).first
+        await discoverRelayWebApiKeysFromOrigin(originStr: originStr)
+            .first(where: { !$0.isEmpty && !rejectedRelayApiKeys.contains($0) })
     }
 
     internal func discoverRelayWebApiKeysFromOrigin(
         originStr: String,
         forceRefresh: Bool = false
     ) async -> [String] {
+        // Single-flight coalescing across Swift actor re-entrancy: never run two overlapping crawls.
+        if let existingTask = inFlightApiKeyDiscoveryTask {
+            return await existingTask.value
+        }
         if !forceRefresh && didRunOriginApiKeyDiscovery {
             return discoveredRelayApiKeyCandidates
         }
+
         let originHost = relayOriginURL.host?.lowercased()
         var candidatePages: [URL] = []
         if endpointURL.host?.lowercased() == originHost {
@@ -744,116 +806,171 @@ public actor AntigravityRPCClient {
             candidatePages.append(rootURL)
         }
 
-        var seenKeys = Set<String>()
-        var collectedKeys: [String] = []
-        var seenScripts = Set<String>()
-        var scriptURLsToInspect: [URL] = []
-
-        func appendKey(_ raw: String) {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && seenKeys.insert(trimmed).inserted {
-                collectedKeys.append(trimmed)
-            }
-        }
-
-        let discoveryStart = Date()
-        handshakeDiagBox.record("discoverKey:start")
-
-        for (pageIdx, pageURL) in candidatePages.enumerated() {
-            if Date().timeIntervalSince(discoveryStart) >= 5.5 {
-                break
-            }
-            if pageIdx > 0 && (!collectedKeys.isEmpty || !scriptURLsToInspect.isEmpty) {
-                break
-            }
-            var pageReq = makeBootstrapGetRequest(
+        let session = urlSession
+        let diagBox = handshakeDiagBox
+        let originURLForCookies = relayOriginURL
+        let totalBudgetSeconds = max(0.2, apiKeyDiscoveryTimeoutSeconds)
+        let page0BudgetSeconds = min(4.5, max(0.15, totalBudgetSeconds * 0.45))
+        let page1BudgetSeconds = min(3.0, max(0.15, totalBudgetSeconds * 0.30))
+        let page1CutoffSeconds = min(5.5, totalBudgetSeconds * 0.55)
+        let scriptCutoffSeconds = max(0.1, totalBudgetSeconds - 0.5)
+        let scriptCapSeconds = min(6.5, max(0.15, totalBudgetSeconds * 0.65))
+        let prebuiltPageRequests: [(URL, URLRequest)] = candidatePages.enumerated().map { idx, pageURL in
+            var req = makeBootstrapGetRequest(
                 for: pageURL,
                 originStr: originStr,
                 includeSessionCookie: pageURL.host?.lowercased() == originHost
             )
-            pageReq.timeoutInterval = pageIdx == 0 ? 3.0 : 2.5
-            guard let (data, response) = try? await urlSession.data(for: pageReq),
-                  let http = response as? HTTPURLResponse,
-                  (200..<400).contains(http.statusCode) else {
-                continue
-            }
-            if pageURL.host?.lowercased() == originHost {
-                await recordResponseSetCookies(from: http, originURL: relayOriginURL)
-            }
-
-            if let finalHost = http.url?.host?.lowercased(),
-               let expectedHost = originHost,
-               finalHost != expectedHost,
-               !RemoteHostInstance.isAntigravityRelayHost(finalHost) {
-                continue
-            }
-
-            if let headerKey = http.value(forHTTPHeaderField: "X-Goog-Api-Key") {
-                appendKey(headerKey)
-            }
-
-            let html = String(data: data, encoding: .utf8)
-                ?? String(data: data, encoding: .isoLatin1)
-                ?? ""
-            for key in SAPISIDHashGenerator.extractAllWebApiKeys(from: html) {
-                appendKey(key)
-            }
-
-            let effectiveBaseURL = http.url ?? pageURL
-            for scriptURL in SAPISIDHashGenerator.extractBootstrapScriptURLs(
-                fromHTML: html,
-                baseURL: effectiveBaseURL,
-                limit: 2
-            ) {
-                if seenScripts.insert(scriptURL.absoluteString).inserted {
-                    scriptURLsToInspect.append(scriptURL)
-                }
-            }
-            if collectedKeys.count >= 2 {
-                break
-            }
+            req.timeoutInterval = idx == 0 ? page0BudgetSeconds : page1BudgetSeconds
+            return (pageURL, req)
         }
+        let capturedCookieHeader = sessionCookie
 
-        if collectedKeys.count < 2 && !scriptURLsToInspect.isEmpty && Date().timeIntervalSince(discoveryStart) < 5.5 {
-            let session = urlSession
-            let remainingScriptTimeout = max(1.5, min(3.0, 6.0 - Date().timeIntervalSince(discoveryStart)))
-            let indexedRequests: [(Int, URLRequest)] = scriptURLsToInspect.prefix(2).enumerated().map { idx, scriptURL in
-                var scriptReq = makeBootstrapGetRequest(
-                    for: scriptURL,
-                    originStr: originStr,
-                    includeSessionCookie: scriptURL.host?.lowercased() == originHost
-                )
-                scriptReq.timeoutInterval = remainingScriptTimeout
-                return (idx, scriptReq)
-            }
-            var orderedResults: [(Int, [String])] = []
-            await withTaskGroup(of: (Int, [String]).self) { group in
-                for (idx, req) in indexedRequests {
-                    group.addTask {
-                        guard let (scriptData, scriptResp) = try? await session.data(for: req),
-                              let scriptHTTP = scriptResp as? HTTPURLResponse,
-                              (200..<300).contains(scriptHTTP.statusCode) else {
-                            return (idx, [])
-                        }
-                        let scriptText = String(data: scriptData, encoding: .utf8)
-                            ?? String(data: scriptData, encoding: .isoLatin1)
-                            ?? ""
-                        return (idx, SAPISIDHashGenerator.extractAllWebApiKeys(from: scriptText))
-                    }
-                }
-                for await pair in group {
-                    orderedResults.append(pair)
+        let discoveryTask = Task<[String], Never> { [self] in
+            var seenKeys = Set<String>()
+            var collectedKeys: [String] = []
+            var seenScripts = Set<String>()
+            var scriptURLsToInspect: [URL] = []
+
+            func appendKey(_ raw: String) {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && seenKeys.insert(trimmed).inserted {
+                    collectedKeys.append(trimmed)
                 }
             }
-            for (_, keys) in orderedResults.sorted(by: { $0.0 < $1.0 }) {
-                for key in keys {
+
+            let discoveryStart = Date()
+            diagBox.record("discoverKey:start")
+
+            for (pageIdx, entry) in prebuiltPageRequests.enumerated() {
+                let elapsed = Date().timeIntervalSince(discoveryStart)
+                if elapsed >= totalBudgetSeconds {
+                    break
+                }
+                if pageIdx > 0 && (!collectedKeys.isEmpty || !scriptURLsToInspect.isEmpty || elapsed >= page1CutoffSeconds) {
+                    break
+                }
+                let pageURL = entry.0
+                let pageReq = entry.1
+                let remaining = max(0.05, totalBudgetSeconds - elapsed)
+                let reqTimeout = min(pageIdx == 0 ? page0BudgetSeconds : page1BudgetSeconds, remaining)
+                guard let (data, response) = try? await Self.fetchDataWithWallClockTimeout(
+                    session: session,
+                    request: pageReq,
+                    timeoutSeconds: reqTimeout
+                ),
+                      let http = response as? HTTPURLResponse,
+                      (200..<400).contains(http.statusCode) else {
+                    continue
+                }
+                if pageURL.host?.lowercased() == originHost {
+                    await self.recordResponseSetCookies(from: http, originURL: originURLForCookies)
+                }
+
+                if let finalHost = http.url?.host?.lowercased(),
+                   let expectedHost = originHost,
+                   finalHost != expectedHost,
+                   !RemoteHostInstance.isAntigravityRelayHost(finalHost) {
+                    continue
+                }
+
+                if let headerKey = http.value(forHTTPHeaderField: "X-Goog-Api-Key") {
+                    appendKey(headerKey)
+                }
+
+                let html = String(data: data, encoding: .utf8)
+                    ?? String(data: data, encoding: .isoLatin1)
+                    ?? ""
+                for key in SAPISIDHashGenerator.extractAllWebApiKeys(from: html) {
                     appendKey(key)
                 }
-                if collectedKeys.count >= 4 {
+
+                let effectiveBaseURL = http.url ?? pageURL
+                for scriptURL in SAPISIDHashGenerator.extractBootstrapScriptURLs(
+                    fromHTML: html,
+                    baseURL: effectiveBaseURL,
+                    limit: 2
+                ) {
+                    if seenScripts.insert(scriptURL.absoluteString).inserted {
+                        scriptURLsToInspect.append(scriptURL)
+                    }
+                }
+                if collectedKeys.count >= 2 {
                     break
                 }
             }
+
+            diagBox.record("discoverKey:html(s=\(scriptURLsToInspect.count),k=\(collectedKeys.count))")
+
+            let elapsedBeforeScripts = Date().timeIntervalSince(discoveryStart)
+            if collectedKeys.count < 2 && !scriptURLsToInspect.isEmpty && elapsedBeforeScripts < scriptCutoffSeconds {
+                let remainingScriptTimeout = min(
+                    scriptCapSeconds,
+                    max(0.1, (totalBudgetSeconds - 0.2) - elapsedBeforeScripts)
+                )
+                let indexedRequests: [(Int, URLRequest)] = scriptURLsToInspect.prefix(2).enumerated().map { idx, scriptURL in
+                    var scriptReq = URLRequest(url: scriptURL)
+                    scriptReq.httpMethod = "GET"
+                    scriptReq.cachePolicy = .reloadIgnoringLocalCacheData
+                    scriptReq.timeoutInterval = remainingScriptTimeout
+                    #if os(iOS) || os(macOS)
+                    scriptReq.assumesHTTP3Capable = false
+                    #endif
+                    scriptReq.setValue("application/javascript,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                    scriptReq.setValue(SAPISIDHashGenerator.mobileRemoteUserAgent, forHTTPHeaderField: "User-Agent")
+                    scriptReq.setValue("\(originStr)/", forHTTPHeaderField: "Referer")
+                    if scriptURL.host?.lowercased() == originHost,
+                       var cleaned = capturedCookieHeader?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !cleaned.isEmpty {
+                        if cleaned.lowercased().hasPrefix("cookie:") {
+                            cleaned = String(cleaned.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        if !cleaned.isEmpty && !cleaned.lowercased().hasPrefix("bearer ") && !cleaned.hasPrefix("ya29.") {
+                            scriptReq.setValue(cleaned, forHTTPHeaderField: "Cookie")
+                        }
+                    }
+                    return (idx, scriptReq)
+                }
+                var orderedResults: [(Int, [String])] = []
+                await withTaskGroup(of: (Int, [String]).self) { group in
+                    for (idx, req) in indexedRequests {
+                        group.addTask {
+                            guard let (scriptData, scriptResp) = try? await Self.fetchDataWithWallClockTimeout(
+                                session: session,
+                                request: req,
+                                timeoutSeconds: remainingScriptTimeout
+                            ),
+                                  let scriptHTTP = scriptResp as? HTTPURLResponse,
+                                  (200..<300).contains(scriptHTTP.statusCode) else {
+                                return (idx, [])
+                            }
+                            let scriptText = String(data: scriptData, encoding: .utf8)
+                                ?? String(data: scriptData, encoding: .isoLatin1)
+                                ?? ""
+                            return (idx, SAPISIDHashGenerator.extractAllWebApiKeys(from: scriptText))
+                        }
+                    }
+                    for await pair in group {
+                        orderedResults.append(pair)
+                    }
+                }
+                for (_, keys) in orderedResults.sorted(by: { $0.0 < $1.0 }) {
+                    for key in keys {
+                        appendKey(key)
+                    }
+                    if collectedKeys.count >= 4 {
+                        break
+                    }
+                }
+            }
+
+            diagBox.record("discoverKey:n=\(collectedKeys.count)")
+            return collectedKeys
         }
+
+        inFlightApiKeyDiscoveryTask = discoveryTask
+        let collectedKeys = await discoveryTask.value
+        inFlightApiKeyDiscoveryTask = nil
 
         didRunOriginApiKeyDiscovery = true
         if !collectedKeys.isEmpty {
@@ -862,7 +979,6 @@ public actor AntigravityRPCClient {
                 handshakeDiagBox.setKeySource("discovered(n=\(collectedKeys.count),len=\(collectedKeys[0].count))")
             }
         }
-        handshakeDiagBox.record("discoverKey:n=\(collectedKeys.count)")
         return collectedKeys
     }
 
@@ -1451,7 +1567,7 @@ public actor AntigravityRPCClient {
             if !didRetryInvalidApiKey && (http.statusCode == 400 || http.statusCode == 403) {
                 let text = String(data: data, encoding: .utf8) ?? ""
                 if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: text),
-                   let refreshedKey = await resolveRelayApiKey(forceRefresh: true),
+                   let refreshedKey = await resolveRelayApiKey(forceRefresh: true, rejectedKey: activeApiKey),
                    refreshedKey != activeApiKey {
                     return try await sendOnce(
                         to: targetUuid,
@@ -2366,7 +2482,7 @@ public actor AntigravityRPCClient {
                             }
                             let errText = String(decoding: errData.prefix(2048), as: UTF8.self)
                             if SAPISIDHashGenerator.isInvalidApiKeyError(statusCode: http.statusCode, responseBody: errText),
-                               let refreshedKey = await self.resolveRelayApiKey(forceRefresh: true),
+                               let refreshedKey = await self.resolveRelayApiKey(forceRefresh: true, rejectedKey: activeApiKey),
                                refreshedKey != activeApiKey {
                                 activeApiKey = refreshedKey
                                 streamHandle.cancel()
