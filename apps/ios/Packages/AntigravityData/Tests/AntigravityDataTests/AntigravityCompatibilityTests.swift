@@ -3882,7 +3882,26 @@ final class AntigravityCompatibilityTests: XCTestCase {
         )
         XCTAssertEqual(reconciled.status, .error)
         XCTAssertFalse(reconciled.stillActive)
+        XCTAssertTrue(CascadeStep.isTerminalErrorStep(in: turnSteps, errorStepIndex: 526))
         XCTAssertTrue(CascadeStep.canRetryErrorStep(in: turnSteps, errorStepIndex: 526))
+
+        // Same-turn auto-retry: transient error followed by active streaming thinking is non-terminal
+        // so the UI collapses it into a single-line gray disclosure row instead of a prominent red card.
+        let autoRetryThinkingStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 528,
+            type: .plannerResponse,
+            status: .inProgress,
+            plannerResponse: PlannerResponsePayload(
+                response: "",
+                thinking: "Retrying after connection reset by peer...",
+                thinkingDurationSeconds: 168
+            )
+        )
+        let autoRetriedSteps = [userStep, errStep, autoRetryThinkingStep]
+        XCTAssertFalse(CascadeStep.isTerminalErrorStep(in: autoRetriedSteps, errorStepIndex: 526))
+        XCTAssertFalse(CascadeStep.canRetryErrorStep(in: autoRetriedSteps, errorStepIndex: 526))
+
         XCTAssertEqual(
             CascadeStep.resolveErrorTurnRetryPrompt(in: turnSteps, errorStepIndex: 526),
             "消息队列机制还需要优化吗，要怎么优化"
