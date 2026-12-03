@@ -17,7 +17,9 @@ import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.RunCommandInteractionSpec
 import dev.antigravity.shared.model.RunCommandPayload
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
+import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.NetworkReachabilityStatus
+import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
 import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.BackendHandshakeResult
