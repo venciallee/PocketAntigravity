@@ -94,7 +94,7 @@ class AntigravityMarkdownParserTest {
 
     @Test
     fun testAgentEmbedRichHtmlMermaidCarouselAndGenericsParity() {
-        // 1. User screenshot with immediate <agent-embed>
+        // 1. Markdown message with inline code tokens & immediate <agent-embed>
         val screenshotMd = """
         ### 2.2 全栈测试验收清单
 

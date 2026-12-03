@@ -2703,7 +2703,7 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     func testUniversalMarkdownAgentEmbedRichHTMLMermaidCarouselAndUserScreenshotParity() throws {
-        // 1. Reproduce the exact user screenshot message with inline code tokens & immediate `<agent-embed>`
+        // 1. Reproduce a markdown message with inline code tokens & immediate `<agent-embed>`
         let screenshotMarkdown = """
         ### 2.2 全栈测试验收清单
 
@@ -2866,7 +2866,7 @@ final class AntigravityProtocolTests: XCTestCase {
             ])
         ])
         let decodedArtifactStep = try XCTUnwrap(
-            AntigravityRPCClient.decodeJSONStep(createArtifactStepJSON, cascadeId: "cid-pyramid", fallbackIndex: 5)
+            AntigravityRPCClient.decodeJSONStep(createArtifactStepJSON, cascadeId: "cid-overview-embed", fallbackIndex: 5)
         )
         XCTAssertEqual(decodedArtifactStep.codeAction?.isArtifactFile, true)
         XCTAssertTrue(decodedArtifactStep.codeAction?.fileContent?.contains("Architecture Overview") == true)
@@ -2877,13 +2877,13 @@ final class AntigravityProtocolTests: XCTestCase {
             "type": .string("CORTEX_STEP_TYPE_TASK_BOUNDARY"),
             "status": .string("CORTEX_STEP_STATUS_IN_PROGRESS"),
             "taskBoundary": .object([
-                "taskName": .string("Running 6-layer verification"),
+                "taskName": .string("Running integration test suite"),
                 "taskStatus": .string("Executing go test -race"),
-                "taskSummary": .string("Checking SQL parity across 12 tables")
+                "taskSummary": .string("Checking API responses across test cases")
             ])
         ])
         let decodedTask = try XCTUnwrap(
-            AntigravityRPCClient.decodeJSONStep(liveTaskJSON, cascadeId: "cid-pyramid", fallbackIndex: 6)
+            AntigravityRPCClient.decodeJSONStep(liveTaskJSON, cascadeId: "cid-overview-embed", fallbackIndex: 6)
         )
         XCTAssertEqual(decodedTask.taskBoundary?.completedCount, 0)
         XCTAssertEqual(decodedTask.taskBoundary?.totalCount, 0)
