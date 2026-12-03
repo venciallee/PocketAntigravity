@@ -251,17 +251,20 @@ fun RemoteControlQrScannerDialog(
     val isCameraActive = hasCameraFeature && cameraPermissionGranted && cameraUnavailableReason == null
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.68f))
-            .clickable(onClick = onDismiss)
-            .padding(horizontal = 16.dp, vertical = 20.dp),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.68f))
+                .clickable(onClick = onDismiss),
+        )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = false, onClick = {})
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .pointerInput(Unit) { detectTapGestures {} }
                 .testTag("dialog-remote-control-link"),
             shape = RoundedCornerShape(24.dp),
             color = colors.surfaceCard,
