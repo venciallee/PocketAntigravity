@@ -3255,6 +3255,50 @@ class AndroidInteractiveE2eTest {
             col0Width < col3Width * 0.55f,
         )
     }
+
+    @Test
+    fun atc_settingsScanNewQrOpensScannerDialogAndOpticsHelpers() {
+        // Pure QR validation & zoom formatting helpers
+        assertTrue(
+            dev.antigravity.android.ui.pairing.isRecognizedAntigravityQrPayload(
+                "https://antigravity.google.com/r/11111111-2222-3333-4444-555555555555",
+            ),
+        )
+        assertTrue(
+            dev.antigravity.android.ui.pairing.isRecognizedAntigravityQrPayload(
+                "pocketagy://pair?endpoint=https%3A%2F%2F192.168.1.42%3A42100&csrf=abc",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.ui.pairing.isRecognizedAntigravityQrPayload(
+                "https://example.com/unrelated",
+            ),
+        )
+        assertFalse(dev.antigravity.android.ui.pairing.isRecognizedAntigravityQrPayload("   "))
+
+        assertEquals(2f, dev.antigravity.android.ui.pairing.nextQuickZoomRatio(1.0f, 4.0f), 0.01f)
+        assertEquals(1.6f, dev.antigravity.android.ui.pairing.nextQuickZoomRatio(1.0f, 1.6f), 0.01f)
+        assertEquals(1f, dev.antigravity.android.ui.pairing.nextQuickZoomRatio(2.0f, 4.0f), 0.01f)
+        assertEquals("1x", dev.antigravity.android.ui.pairing.formatQrZoomLabel(1.0f))
+        assertEquals("1.5x", dev.antigravity.android.ui.pairing.formatQrZoomLabel(1.5f))
+        assertEquals("2x", dev.antigravity.android.ui.pairing.formatQrZoomLabel(2.0f))
+
+        // Settings "Scan New QR" directly opens the in-app QR scanner dialog with viewfinder + Photos + Paste + Manual fallback
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SETTINGS,
+            )
+        }
+        composeRule.onNodeWithTag("btn-scan-new-qr").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("dialog-remote-control-link").assertIsDisplayed()
+        composeRule.onNodeWithTag("qr-camera-viewfinder").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-qr-pick-photo").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-paste-remote-link").assertIsDisplayed()
+        composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
+    }
 }
 
 

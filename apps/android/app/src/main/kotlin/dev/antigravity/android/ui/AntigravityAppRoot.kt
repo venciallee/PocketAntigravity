@@ -67,7 +67,7 @@ import dev.antigravity.android.ui.home.DisplayOptionsOverlayScreen
 import dev.antigravity.android.ui.liveprogress.AndroidLiveUpdatesSpecGallery
 import dev.antigravity.android.ui.liveprogress.defaultLiveProgressSpecSnapshot
 import dev.antigravity.android.ui.pairing.CloudRelaySignInScreen
-import dev.antigravity.android.ui.pairing.RemoteControlLinkDialog
+import dev.antigravity.android.ui.pairing.RemoteControlQrScannerDialog
 import dev.antigravity.android.ui.pairing.SettingsAndCustomizationsScreen
 import dev.antigravity.android.ui.pairing.WelcomeAndPairingScreen
 import dev.antigravity.android.ui.projects.CreateProjectScreen
@@ -1062,6 +1062,7 @@ fun AntigravityAppRoot(
                         SettingsAndCustomizationsScreen(
                             coordinator = coordinator,
                             onOpenPairing = { navigateTo(AppRoute.Pairing) },
+                            onScanNewQr = { showRemoteLinkDialog = true },
                             onBack = { returnToSidebarDrawer() },
                         )
                     }
@@ -1092,47 +1093,6 @@ fun AntigravityAppRoot(
                             errorText = connectionState.errorText,
                             onCancelConnecting = { coordinator.cancelPendingConnectionAttempt() },
                         )
-
-                        if (showRemoteLinkDialog) {
-                            RemoteControlLinkDialog(
-                                onSubmitLink = { rawLink ->
-                                    showRemoteLinkDialog = false
-                                    val trimmed = rawLink.trim()
-                                    val relayTarget = RemoteHostInstance.parseRemoteControlTarget(trimmed)
-                                    if (relayTarget != null) {
-                                        val existingCookie = CloudRelayCookieBridge.extractSessionCookieHeaderForHost(
-                                            relayTarget.relayOrigin.removePrefix("https://").removePrefix("http://"),
-                                        )
-                                        if (existingCookie.isNullOrBlank()) {
-                                            navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
-                                        } else {
-                                            scope.launch {
-                                                val result = runCatching {
-                                                    coordinator.connectCloudRelay(
-                                                        relayUrlString = relayTarget.canonicalRelayUrlString,
-                                                        sessionCookie = existingCookie,
-                                                        authUser = relayTarget.authUser,
-                                                    )
-                                                }
-                                                if (result.isSuccess) {
-                                                    navigateTo(AppRoute.NewConversationHome)
-                                                } else if (result.exceptionOrNull() is dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized) {
-                                                    navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        scope.launch {
-                                            runCatching {
-                                                coordinator.connectWithPairingUri(trimmed)
-                                                navigateTo(AppRoute.NewConversationHome)
-                                            }
-                                        }
-                                    }
-                                },
-                                onDismiss = { showRemoteLinkDialog = false },
-                            )
-                        }
                     }
 
                     is AppRoute.CloudRelaySignIn -> {
@@ -1281,6 +1241,47 @@ fun AntigravityAppRoot(
                                 ?: (if (coordinator.isVerificationMode) "cas-rate-limiter" else ""),
                         )
                     }
+                }
+
+                if (showRemoteLinkDialog) {
+                    RemoteControlQrScannerDialog(
+                        onSubmitLink = { rawLink ->
+                            showRemoteLinkDialog = false
+                            val trimmed = rawLink.trim()
+                            val relayTarget = RemoteHostInstance.parseRemoteControlTarget(trimmed)
+                            if (relayTarget != null) {
+                                val existingCookie = CloudRelayCookieBridge.extractSessionCookieHeaderForHost(
+                                    relayTarget.relayOrigin.removePrefix("https://").removePrefix("http://"),
+                                )
+                                if (existingCookie.isNullOrBlank()) {
+                                    navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
+                                } else {
+                                    scope.launch {
+                                        val result = runCatching {
+                                            coordinator.connectCloudRelay(
+                                                relayUrlString = relayTarget.canonicalRelayUrlString,
+                                                sessionCookie = existingCookie,
+                                                authUser = relayTarget.authUser,
+                                            )
+                                        }
+                                        if (result.isSuccess) {
+                                            navigateTo(AppRoute.NewConversationHome)
+                                        } else if (result.exceptionOrNull() is dev.antigravity.shared.protocol.AntigravityRpcError.Unauthorized) {
+                                            navigateTo(AppRoute.CloudRelaySignIn(relayTarget.canonicalRelayUrlString))
+                                        }
+                                    }
+                                }
+                            } else {
+                                scope.launch {
+                                    runCatching {
+                                        coordinator.connectWithPairingUri(trimmed)
+                                        navigateTo(AppRoute.NewConversationHome)
+                                    }
+                                }
+                            }
+                        },
+                        onDismiss = { showRemoteLinkDialog = false },
+                    )
                 }
             }
         }

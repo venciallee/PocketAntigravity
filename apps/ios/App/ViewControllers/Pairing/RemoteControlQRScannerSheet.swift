@@ -8,6 +8,9 @@ import UIKit
 import AVFoundation
 import CoreImage
 #endif
+#if canImport(Vision)
+import Vision
+#endif
 
 /// Native camera + photo library + clipboard QR code scanner for pairing directly with
 /// Antigravity Desktop's official Remote Control QR (`https://antigravity.google.com/r/<id>`).
@@ -21,6 +24,13 @@ public struct RemoteControlQRScannerSheet: View {
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
     @State private var isCameraAvailable: Bool = true
     @State private var showManualEntry: Bool = false
+    @State private var currentDisplayZoom: CGFloat = 1.0
+    @State private var maxDisplayZoom: CGFloat = 2.0
+    @State private var hasTorch: Bool = false
+    @State private var isTorchEnabled: Bool = false
+    @State private var requestedZoomTarget: CGFloat? = nil
+    @State private var requestedZoomNonce: Int = 0
+    @State private var requestedRefocusNonce: Int = 0
 
     public init(
         onScannedQR: @escaping (String) -> Void,
@@ -78,12 +88,26 @@ public struct RemoteControlQRScannerSheet: View {
                 #if canImport(UIKit) && canImport(AVFoundation)
                 if isCameraAvailable {
                     QRCameraPreviewRepresentable(
+                        requestedTorchOn: isTorchEnabled,
+                        requestedZoomDisplay: requestedZoomTarget,
+                        requestedZoomNonce: requestedZoomNonce,
+                        requestedRefocusNonce: requestedRefocusNonce,
                         onCodeDetected: { rawValue in
                             handleScannedCandidate(rawValue)
                         },
                         onCameraUnavailable: { reason in
                             isCameraAvailable = false
+                            isTorchEnabled = false
+                            hasTorch = false
                             scannerErrorMessage = reason
+                        },
+                        onCapabilitiesUpdated: { displayZoom, maxZoom, torchAvailable, torchActive in
+                            currentDisplayZoom = displayZoom
+                            maxDisplayZoom = maxZoom
+                            hasTorch = torchAvailable
+                            if isTorchEnabled != torchActive {
+                                isTorchEnabled = torchActive
+                            }
                         }
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -102,6 +126,92 @@ public struct RemoteControlQRScannerSheet: View {
                     )
                     .frame(width: 216, height: 216)
                     .allowsHitTesting(false)
+
+                // Viewfinder Controls Overlay (Zoom + Refocus + Torch)
+                if isCameraAvailable {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 10) {
+                            if maxDisplayZoom > 1.15 {
+                                Button {
+                                    toggleQuickZoom()
+                                } label: {
+                                    Text(formattedZoomLabel(currentDisplayZoom))
+                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .frame(minWidth: 46, minHeight: 34)
+                                        .background(
+                                            Capsule()
+                                                .fill(Color.black.opacity(0.58))
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-qr-zoom-toggle")
+                                .accessibilityLabel(lang.t("Toggle camera zoom", "切换相机倍率"))
+                            }
+
+                            Spacer()
+
+                            Button {
+                                requestedRefocusNonce &+= 1
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "viewfinder")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    Text(lang.t("AF", "对焦"))
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .frame(minHeight: 34)
+                                .background(
+                                    Capsule()
+                                        .fill(Color.black.opacity(0.58))
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-qr-refocus")
+                            .accessibilityLabel(lang.t("Refocus camera", "重新对焦"))
+
+                            if hasTorch {
+                                Button {
+                                    isTorchEnabled.toggle()
+                                } label: {
+                                    Image(systemName: isTorchEnabled ? "flashlight.on.fill" : "flashlight.off.fill")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(isTorchEnabled ? AntigravityTheme.inkOnPrimaryCTA : .white)
+                                        .frame(width: 34, height: 34)
+                                        .background(
+                                            Circle()
+                                                .fill(isTorchEnabled ? AntigravityTheme.accentPeriwinkle : Color.black.opacity(0.58))
+                                        )
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(
+                                                    isTorchEnabled ? Color.clear : Color.white.opacity(0.22),
+                                                    lineWidth: 0.75
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-qr-torch-toggle")
+                                .accessibilityLabel(lang.t("Toggle flashlight", "开关手电筒"))
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                    }
+                }
             }
             .frame(height: (isCameraAvailable && !showManualEntry) ? 360 : 260)
             .overlay(
@@ -111,8 +221,8 @@ public struct RemoteControlQRScannerSheet: View {
             .padding(.horizontal, 16)
 
             Text(LocalizedStringKey(lang.t(
-                "Open Antigravity on Mac/PC → click **Remote Control** and point your camera at the QR code.",
-                "在 Mac/PC 上打开 Antigravity → 点击 **远程控制**，并将相机对准二维码。"
+                "Open Antigravity on Mac/PC → **Remote Control**. Tap preview to focus or pinch to zoom.",
+                "在 Mac/PC 上打开 Antigravity → **远程控制**。轻点画面可对焦，双指可缩放。"
             )))
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(AntigravityTheme.textSecondary)
@@ -129,11 +239,12 @@ public struct RemoteControlQRScannerSheet: View {
 
             #if canImport(PhotosUI)
             // Pick QR Screenshot from Photos
+            let pickPhotoTitle = lang.t("Choose QR from Photos", "从相册选择二维码")
             PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                 HStack(spacing: 8) {
                     Image(systemName: "photo.on.rectangle")
                         .font(.system(size: 15, weight: .semibold))
-                    Text(lang.t("Choose QR from Photos", "从相册选择二维码"))
+                    Text(pickPhotoTitle)
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .foregroundStyle(AntigravityTheme.textPrimary)
@@ -209,6 +320,20 @@ public struct RemoteControlQRScannerSheet: View {
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
     }
 
+    private func toggleQuickZoom() {
+        let target: CGFloat = currentDisplayZoom < 1.75 ? min(2.0, maxDisplayZoom) : 1.0
+        requestedZoomTarget = target
+        requestedZoomNonce &+= 1
+    }
+
+    private func formattedZoomLabel(_ zoom: CGFloat) -> String {
+        let rounded = (zoom * 10).rounded() / 10
+        if abs(rounded - rounded.rounded()) < 0.05 {
+            return "\(Int(rounded.rounded()))x"
+        }
+        return String(format: "%.1fx", rounded)
+    }
+
     private var cameraFallbackPlaceholder: some View {
         VStack(spacing: 10) {
             Image(systemName: "qrcode.viewfinder")
@@ -269,18 +394,27 @@ public struct RemoteControlQRScannerSheet: View {
             scannerErrorMessage = lang.t("Could not load selected image.", "无法加载所选图片。")
             return
         }
+        var payloads: [String] = []
         #if canImport(UIKit) && canImport(CoreImage)
-        guard let ciImage = CIImage(data: imageData),
-              let detector = CIDetector(
-                  ofType: CIDetectorTypeQRCode,
-                  context: nil,
-                  options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
-              ) else {
-            scannerErrorMessage = lang.t("Could not initialize QR detector.", "无法初始化二维码识别器。")
-            return
+        if let ciImage = CIImage(data: imageData, options: [.applyOrientationProperty: true]),
+           let detector = CIDetector(
+               ofType: CIDetectorTypeQRCode,
+               context: nil,
+               options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+           ) {
+            let features = detector.features(in: ciImage).compactMap { $0 as? CIQRCodeFeature }
+            payloads.append(contentsOf: features.compactMap(\.messageString).filter { !$0.isEmpty })
         }
-        let features = detector.features(in: ciImage).compactMap { $0 as? CIQRCodeFeature }
-        let payloads = features.compactMap(\.messageString).filter { !$0.isEmpty }
+        #endif
+        #if canImport(Vision)
+        if payloads.isEmpty {
+            let visionPayloads = await Task.detached(priority: .userInitiated) {
+                Self.detectQRPayloadsWithVision(imageData: imageData)
+            }.value
+            payloads.append(contentsOf: visionPayloads)
+        }
+        #endif
+
         guard !payloads.isEmpty else {
             scannerErrorMessage = lang.t("No QR code found in the selected image.", "所选图片中未检测到二维码。")
             return
@@ -293,56 +427,683 @@ public struct RemoteControlQRScannerSheet: View {
         } else {
             _ = handleScannedCandidate(payloads[0])
         }
-        #endif
     }
+
+    #if canImport(Vision)
+    private nonisolated static func detectQRPayloadsWithVision(imageData: Data) -> [String] {
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        let handler = VNImageRequestHandler(data: imageData, options: [:])
+        do {
+            try handler.perform([request])
+            let observations = request.results ?? []
+            return observations.compactMap(\.payloadStringValue).filter { !$0.isEmpty }
+        } catch {
+            return []
+        }
+    }
+    #endif
     #endif
 }
 
 #if canImport(UIKit) && canImport(AVFoundation)
 private struct QRCameraPreviewRepresentable: UIViewControllerRepresentable {
+    let requestedTorchOn: Bool
+    let requestedZoomDisplay: CGFloat?
+    let requestedZoomNonce: Int
+    let requestedRefocusNonce: Int
     let onCodeDetected: (String) -> Bool
     let onCameraUnavailable: (String) -> Void
+    let onCapabilitiesUpdated: (CGFloat, CGFloat, Bool, Bool) -> Void
 
     func makeUIViewController(context: Context) -> QRCameraScannerViewController {
         let vc = QRCameraScannerViewController()
         vc.onCodeDetected = onCodeDetected
         vc.onCameraUnavailable = onCameraUnavailable
+        vc.onCapabilitiesUpdated = onCapabilitiesUpdated
         return vc
     }
 
     func updateUIViewController(_ uiViewController: QRCameraScannerViewController, context: Context) {
         uiViewController.onCodeDetected = onCodeDetected
         uiViewController.onCameraUnavailable = onCameraUnavailable
+        uiViewController.onCapabilitiesUpdated = onCapabilitiesUpdated
+        uiViewController.applyRequestedTorch(requestedTorchOn)
+        if let requestedZoomDisplay {
+            uiViewController.applyRequestedZoom(requestedZoomDisplay, nonce: requestedZoomNonce)
+        }
+        uiViewController.applyRequestedRefocus(nonce: requestedRefocusNonce)
     }
 }
 
-private final class QRCameraScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+/// Queue-isolated AVFoundation + Vision camera controller supporting multi-cam macro auto-switching,
+/// continuous near-range autofocus, tap-to-focus/expose, pinch-to-zoom, torch, and dual ISP + Vision QR decoding.
+private final class QRCameraSessionController: NSObject, @unchecked Sendable,
+    AVCaptureMetadataOutputObjectsDelegate,
+    AVCaptureVideoDataOutputSampleBufferDelegate
+{
+    let captureSession = AVCaptureSession()
+
+    private let sessionQueue = DispatchQueue(
+        label: "com.thousandtimes.pocketagy.qr.session",
+        qos: .userInitiated
+    )
+    private let visionQueue = DispatchQueue(
+        label: "com.thousandtimes.pocketagy.qr.vision",
+        qos: .userInitiated
+    )
+    private let detectionLock = NSLock()
+    private var isDetectionPaused = false
+    private var lastVisionScanTimestamp: TimeInterval = 0
+
+    // Accessed strictly on `sessionQueue`
+    private var videoDevice: AVCaptureDevice?
+    private var base1xZoomFactor: CGFloat = 1.0
+    private var currentDisplayZoom: CGFloat = 1.0
+    private var maxDisplayZoom: CGFloat = 2.0
+    private var isConfigured = false
+    private var subjectAreaObserver: NSObjectProtocol?
+    private var restoreContinuousAFWorkItem: DispatchWorkItem?
+    private var initialSettleAFWorkItem: DispatchWorkItem?
+
+    var onDetectedPayloads: (@Sendable ([String]) -> Void)?
+    var onCameraUnavailable: (@Sendable (String) -> Void)?
+    var onCapabilitiesChanged: (@Sendable (_ displayZoom: CGFloat, _ maxDisplayZoom: CGFloat, _ hasTorch: Bool, _ isTorchOn: Bool) -> Void)?
+
+    deinit {
+        if let subjectAreaObserver {
+            NotificationCenter.default.removeObserver(subjectAreaObserver)
+        }
+        restoreContinuousAFWorkItem?.cancel()
+        initialSettleAFWorkItem?.cancel()
+    }
+
+    func setDetectionPaused(_ paused: Bool) {
+        detectionLock.lock()
+        isDetectionPaused = paused
+        detectionLock.unlock()
+    }
+
+    private func readDetectionPaused() -> Bool {
+        detectionLock.lock()
+        let paused = isDetectionPaused
+        detectionLock.unlock()
+        return paused
+    }
+
+    func configureAndStart() {
+        sessionQueue.async { [weak self] in
+            self?.configureAndStartOnSessionQueue()
+        }
+    }
+
+    func resumeIfConfigured() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.isConfigured, !self.readDetectionPaused() else { return }
+            if !self.captureSession.isRunning {
+                self.captureSession.startRunning()
+            }
+            if let device = self.videoDevice {
+                self.configureContinuousAutofocus(on: device, restrictNear: true)
+            }
+        }
+    }
+
+    func stopRunning() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.restoreContinuousAFWorkItem?.cancel()
+            self.restoreContinuousAFWorkItem = nil
+            self.initialSettleAFWorkItem?.cancel()
+            self.initialSettleAFWorkItem = nil
+            if let device = self.videoDevice, device.hasTorch, device.torchMode != .off {
+                do {
+                    try device.lockForConfiguration()
+                    device.torchMode = .off
+                    device.unlockForConfiguration()
+                } catch {}
+            }
+            if self.captureSession.isRunning {
+                self.captureSession.stopRunning()
+            }
+        }
+    }
+
+    func setTorchEnabled(_ enabled: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.videoDevice, device.hasTorch, device.isTorchAvailable else {
+                return
+            }
+            let targetMode: AVCaptureDevice.TorchMode = enabled ? .on : .off
+            guard device.torchMode != targetMode else { return }
+            do {
+                try device.lockForConfiguration()
+                if enabled, device.isTorchModeSupported(.on) {
+                    try device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
+                } else {
+                    device.torchMode = .off
+                }
+                device.unlockForConfiguration()
+            } catch {}
+            self.publishCapabilities(for: device)
+        }
+    }
+
+    func setDisplayZoom(_ requestedDisplayZoom: CGFloat, animated: Bool = true) {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.videoDevice else { return }
+            let clampedDisplay = max(1.0, min(self.maxDisplayZoom, requestedDisplayZoom))
+            let rawZoom = max(
+                device.minAvailableVideoZoomFactor,
+                min(device.activeFormat.videoMaxZoomFactor, self.base1xZoomFactor * clampedDisplay)
+            )
+            do {
+                try device.lockForConfiguration()
+                if animated {
+                    device.ramp(toVideoZoomFactor: rawZoom, withRate: 8.0)
+                } else {
+                    device.cancelVideoZoomRamp()
+                    device.videoZoomFactor = rawZoom
+                }
+                if device.isAutoFocusRangeRestrictionSupported {
+                    // Use .near around 1x-1.7x for crisp desk/macro scans; unlock full range at >=2x for distant screens.
+                    device.autoFocusRangeRestriction = clampedDisplay >= 1.8 ? .none : .near
+                }
+                device.unlockForConfiguration()
+                self.currentDisplayZoom = rawZoom / max(self.base1xZoomFactor, 0.01)
+                self.publishCapabilities(for: device)
+            } catch {}
+        }
+    }
+
+    func currentDisplayZoomSnapshot() -> CGFloat {
+        sessionQueue.sync { currentDisplayZoom }
+    }
+
+    func focusAndExpose(at devicePoint: CGPoint, unlockRange: Bool = true) {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.videoDevice else { return }
+            self.initialSettleAFWorkItem?.cancel()
+            self.initialSettleAFWorkItem = nil
+            self.restoreContinuousAFWorkItem?.cancel()
+
+            let clampedPoint = CGPoint(
+                x: max(0.0, min(1.0, devicePoint.x)),
+                y: max(0.0, min(1.0, devicePoint.y))
+            )
+
+            do {
+                try device.lockForConfiguration()
+                if device.isAutoFocusRangeRestrictionSupported {
+                    device.autoFocusRangeRestriction = unlockRange ? .none : .near
+                }
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = clampedPoint
+                }
+                if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = clampedPoint
+                }
+                if device.isExposureModeSupported(.autoExpose) {
+                    device.exposureMode = .autoExpose
+                } else if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.isSubjectAreaChangeMonitoringEnabled = true
+                device.unlockForConfiguration()
+            } catch {}
+
+            // Automatically resume continuous AF/AE shortly after tap-to-focus so moving the phone never stays locked.
+            let restoreWork = DispatchWorkItem { [weak self] in
+                guard let self, let activeDevice = self.videoDevice else { return }
+                let restrictNear = self.currentDisplayZoom < 1.8
+                self.configureContinuousAutofocus(
+                    on: activeDevice,
+                    centerPoint: clampedPoint,
+                    restrictNear: restrictNear
+                )
+            }
+            self.restoreContinuousAFWorkItem = restoreWork
+            self.sessionQueue.asyncAfter(deadline: .now() + 2.2, execute: restoreWork)
+        }
+    }
+
+    func triggerCenterRefocus() {
+        focusAndExpose(at: CGPoint(x: 0.5, y: 0.5), unlockRange: false)
+    }
+
+    private func configureAndStartOnSessionQueue() {
+        if isConfigured {
+            if !captureSession.isRunning, !readDetectionPaused() {
+                captureSession.startRunning()
+            }
+            return
+        }
+
+        guard let videoDevice = Self.selectOptimalBackCamera(),
+              let videoInput = try? AVCaptureDeviceInput(device: videoDevice) else {
+            onCameraUnavailable?("No physical camera available on this device.")
+            return
+        }
+
+        captureSession.beginConfiguration()
+        if captureSession.canSetSessionPreset(.hd1920x1080) {
+            captureSession.sessionPreset = .hd1920x1080
+        } else if captureSession.canSetSessionPreset(.high) {
+            captureSession.sessionPreset = .high
+        }
+
+        guard captureSession.canAddInput(videoInput) else {
+            captureSession.commitConfiguration()
+            onCameraUnavailable?("Unable to attach camera input.")
+            return
+        }
+        captureSession.addInput(videoInput)
+
+        let metadataOutput = AVCaptureMetadataOutput()
+        guard captureSession.canAddOutput(metadataOutput) else {
+            captureSession.commitConfiguration()
+            onCameraUnavailable?("Unable to attach QR metadata scanner.")
+            return
+        }
+        captureSession.addOutput(metadataOutput)
+        metadataOutput.setMetadataObjectsDelegate(self, queue: visionQueue)
+        if metadataOutput.availableMetadataObjectTypes.contains(.qr) {
+            metadataOutput.metadataObjectTypes = [.qr]
+        }
+
+        #if canImport(Vision)
+        let videoDataOutput = AVCaptureVideoDataOutput()
+        videoDataOutput.alwaysDiscardsLateVideoFrames = true
+        videoDataOutput.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        ]
+        if captureSession.canAddOutput(videoDataOutput) {
+            captureSession.addOutput(videoDataOutput)
+            videoDataOutput.setSampleBufferDelegate(self, queue: visionQueue)
+        }
+        #endif
+
+        captureSession.commitConfiguration()
+
+        self.videoDevice = videoDevice
+        configureInitialOptics(on: videoDevice)
+        observeSubjectAreaChanges(for: videoDevice)
+        isConfigured = true
+        publishCapabilities(for: videoDevice)
+
+        if !readDetectionPaused() {
+            captureSession.startRunning()
+            scheduleInitialCenterAutofocus()
+        }
+    }
+
+    private func scheduleInitialCenterAutofocus() {
+        initialSettleAFWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.captureSession.isRunning, !self.readDetectionPaused() else { return }
+            self.focusAndExpose(at: CGPoint(x: 0.5, y: 0.5), unlockRange: false)
+        }
+        initialSettleAFWorkItem = work
+        sessionQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    /// Prefer virtual multi-camera devices (`.builtInTripleCamera` / `.builtInDualWideCamera`)
+    /// so iPhone Pro & iPhone 16+ models automatically switch to Ultra-Wide Macro at close range.
+    private static func selectOptimalBackCamera() -> AVCaptureDevice? {
+        let preferredTypes: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera,
+            .builtInDualWideCamera,
+            .builtInDualCamera,
+            .builtInWideAngleCamera
+        ]
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: preferredTypes,
+            mediaType: .video,
+            position: .back
+        )
+        return discovery.devices.first ?? AVCaptureDevice.default(for: .video)
+    }
+
+    private func configureInitialOptics(on device: AVCaptureDevice) {
+        let startsOnUltraWide = device.constituentDevices.first?.deviceType == .builtInUltraWideCamera
+        let switchOverToWide: CGFloat = startsOnUltraWide
+            ? CGFloat(device.virtualDeviceSwitchOverVideoZoomFactors.first?.doubleValue ?? 2.0)
+            : 1.0
+        let safeBase1x = max(
+            device.minAvailableVideoZoomFactor,
+            min(device.activeFormat.videoMaxZoomFactor, switchOverToWide)
+        )
+        base1xZoomFactor = safeBase1x
+        maxDisplayZoom = min(4.0, max(1.0, device.activeFormat.videoMaxZoomFactor / max(safeBase1x, 0.01)))
+
+        // Determine if an autofocus-capable ultra-wide macro lens is available inside the virtual device.
+        let hasMacroUltraWide = device.constituentDevices.contains { constituent in
+            constituent.deviceType == .builtInUltraWideCamera
+                && (constituent.isFocusModeSupported(.continuousAutoFocus) || constituent.isFocusModeSupported(.autoFocus))
+        }
+        let wideConstituent = device.constituentDevices.first { $0.deviceType == .builtInWideAngleCamera } ?? device
+        let wideMinFocusMm = wideConstituent.minimumFocusDistance
+
+        // WWDC21 barcode optics rule: if the phone lacks macro ultra-wide AND the Wide lens has a long
+        // minimum focus distance (>140mm), start slightly zoomed in (1.5x) so users naturally hold the phone
+        // at a sharp focusable distance while keeping the QR code large enough for instant decoding.
+        let recommendedDisplayZoom: CGFloat = (!hasMacroUltraWide && wideMinFocusMm > 140)
+            ? min(1.5, maxDisplayZoom)
+            : 1.0
+        let initialRawZoom = max(
+            device.minAvailableVideoZoomFactor,
+            min(device.activeFormat.videoMaxZoomFactor, safeBase1x * recommendedDisplayZoom)
+        )
+
+        do {
+            try device.lockForConfiguration()
+            if device.isVirtualDevice,
+               device.primaryConstituentDeviceSwitchingBehavior != .unsupported {
+                device.setPrimaryConstituentDeviceSwitchingBehavior(
+                    .auto,
+                    restrictedSwitchingBehaviorConditions: []
+                )
+            }
+            device.videoZoomFactor = initialRawZoom
+            device.unlockForConfiguration()
+        } catch {}
+
+        currentDisplayZoom = initialRawZoom / max(safeBase1x, 0.01)
+        configureContinuousAutofocus(on: device, restrictNear: true)
+    }
+
+    private func configureContinuousAutofocus(
+        on device: AVCaptureDevice,
+        centerPoint: CGPoint = CGPoint(x: 0.5, y: 0.5),
+        restrictNear: Bool
+    ) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = centerPoint
+            }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            } else if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
+            }
+            if device.isAutoFocusRangeRestrictionSupported {
+                device.autoFocusRangeRestriction = restrictNear ? .near : .none
+            }
+            if device.isSmoothAutoFocusSupported {
+                device.isSmoothAutoFocusEnabled = true
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = centerPoint
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            if device.isLowLightBoostSupported {
+                device.automaticallyEnablesLowLightBoostWhenAvailable = true
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = true
+        } catch {}
+    }
+
+    private func observeSubjectAreaChanges(for device: AVCaptureDevice) {
+        if let existing = subjectAreaObserver {
+            NotificationCenter.default.removeObserver(existing)
+        }
+        subjectAreaObserver = NotificationCenter.default.addObserver(
+            forName: AVCaptureDevice.subjectAreaDidChangeNotification,
+            object: device,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.sessionQueue.async { [weak self] in
+                guard let self, let activeDevice = self.videoDevice else { return }
+                let restrictNear = self.currentDisplayZoom < 1.8
+                self.configureContinuousAutofocus(
+                    on: activeDevice,
+                    centerPoint: CGPoint(x: 0.5, y: 0.5),
+                    restrictNear: restrictNear
+                )
+            }
+        }
+    }
+
+    private func publishCapabilities(for device: AVCaptureDevice) {
+        let zoom = currentDisplayZoom
+        let maxZoom = maxDisplayZoom
+        let hasTorch = device.hasTorch && device.isTorchAvailable
+        let isTorchOn = device.hasTorch && device.torchMode == .on
+        onCapabilitiesChanged?(zoom, maxZoom, hasTorch, isTorchOn)
+    }
+
+    // MARK: - AVCaptureMetadataOutputObjectsDelegate (Hardware ISP QR path)
+
+    func metadataOutput(
+        _ output: AVCaptureMetadataOutput,
+        didOutput metadataObjects: [AVMetadataObject],
+        from connection: AVCaptureConnection
+    ) {
+        guard !readDetectionPaused() else { return }
+        var payloads: [String] = []
+        for obj in metadataObjects {
+            guard let readable = obj as? AVMetadataMachineReadableCodeObject,
+                  readable.type == .qr,
+                  let stringValue = readable.stringValue,
+                  !stringValue.isEmpty else {
+                continue
+            }
+            payloads.append(stringValue)
+        }
+        if !payloads.isEmpty {
+            onDetectedPayloads?(payloads)
+        }
+    }
+
+    // MARK: - AVCaptureVideoDataOutputSampleBufferDelegate (Vision fallback for glare/moiré/skewed screens)
+
+    #if canImport(Vision)
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        guard !readDetectionPaused() else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastVisionScanTimestamp >= 0.25 else { return }
+        lastVisionScanTimestamp = now
+
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .right, options: [:])
+        do {
+            try handler.perform([request])
+            let payloads = (request.results ?? [])
+                .compactMap(\.payloadStringValue)
+                .filter { !$0.isEmpty }
+            if !payloads.isEmpty {
+                onDetectedPayloads?(payloads)
+            }
+        } catch {
+            // Ignore transient Vision frame decode failures
+        }
+    }
+    #endif
+}
+
+private final class QRCameraScannerViewController: UIViewController {
     var onCodeDetected: ((String) -> Bool)?
     var onCameraUnavailable: ((String) -> Void)?
+    var onCapabilitiesUpdated: ((CGFloat, CGFloat, Bool, Bool) -> Void)?
 
-    private let captureSession = AVCaptureSession()
+    private let sessionController = QRCameraSessionController()
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var focusRingView: UIView?
     private var didEmitCode = false
     private var lastRejectedValue: String?
     private var lastRejectedAt: Date = .distantPast
+    private var lastHandledZoomNonce: Int = 0
+    private var lastHandledRefocusNonce: Int = 0
+    private var pinchStartDisplayZoom: CGFloat = 1.0
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        setupPreviewLayerAndGestures()
+        wireSessionCallbacks()
         checkPermissionAndConfigure()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if !didEmitCode {
+            sessionController.resumeIfConfigured()
+        }
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
+        updatePreviewRotation()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        nonisolated(unsafe) let session = captureSession
-        DispatchQueue.global(qos: .userInitiated).async {
-            if session.isRunning {
-                session.stopRunning()
+        sessionController.stopRunning()
+    }
+
+    func applyRequestedTorch(_ enabled: Bool) {
+        sessionController.setTorchEnabled(enabled)
+    }
+
+    func applyRequestedZoom(_ displayZoom: CGFloat, nonce: Int) {
+        guard nonce != lastHandledZoomNonce else { return }
+        lastHandledZoomNonce = nonce
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        sessionController.setDisplayZoom(displayZoom, animated: true)
+    }
+
+    func applyRequestedRefocus(nonce: Int) {
+        guard nonce != lastHandledRefocusNonce else { return }
+        lastHandledRefocusNonce = nonce
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        animateFocusRing(at: center)
+        sessionController.triggerCenterRefocus()
+    }
+
+    private func setupPreviewLayerAndGestures() {
+        let layer = AVCaptureVideoPreviewLayer(session: sessionController.captureSession)
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = view.bounds
+        view.layer.addSublayer(layer)
+        self.previewLayer = layer
+
+        let ring = UIView(frame: CGRect(x: 0, y: 0, width: 68, height: 68))
+        ring.backgroundColor = .clear
+        ring.layer.borderWidth = 2.0
+        ring.layer.borderColor = UIColor(red: 0x8E / 255.0, green: 0xB4 / 255.0, blue: 1.0, alpha: 0.95).cgColor
+        ring.layer.cornerRadius = 14
+        ring.alpha = 0
+        ring.isUserInteractionEnabled = false
+        view.addSubview(ring)
+        self.focusRingView = ring
+
+        let tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTapToFocus(_:)))
+        view.addGestureRecognizer(tapGesture)
+
+        let pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinchToZoom(_:)))
+        view.addGestureRecognizer(pinchGesture)
+    }
+
+    private func wireSessionCallbacks() {
+        sessionController.onDetectedPayloads = { [weak self] payloads in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for payload in payloads {
+                    if self.didEmitCode { break }
+                    self.handleDetectedString(payload)
+                }
+            }
+        }
+        sessionController.onCameraUnavailable = { [weak self] reason in
+            Task { @MainActor [weak self] in
+                self?.onCameraUnavailable?(reason)
+            }
+        }
+        sessionController.onCapabilitiesChanged = { [weak self] displayZoom, maxZoom, hasTorch, isTorchOn in
+            Task { @MainActor [weak self] in
+                self?.onCapabilitiesUpdated?(displayZoom, maxZoom, hasTorch, isTorchOn)
+            }
+        }
+    }
+
+    private func updatePreviewRotation() {
+        guard let connection = previewLayer?.connection else { return }
+        let angle: CGFloat
+        switch view.window?.windowScene?.interfaceOrientation {
+        case .landscapeLeft:
+            angle = 180
+        case .landscapeRight:
+            angle = 0
+        case .portraitUpsideDown:
+            angle = 270
+        default:
+            angle = 90
+        }
+        if connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+        }
+    }
+
+    @objc private func handleTapToFocus(_ recognizer: UITapGestureRecognizer) {
+        guard let previewLayer else { return }
+        let locationInView = recognizer.location(in: view)
+        let devicePoint = previewLayer.captureDevicePointConverted(fromLayerPoint: locationInView)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        animateFocusRing(at: locationInView)
+        sessionController.focusAndExpose(at: devicePoint, unlockRange: true)
+    }
+
+    @objc private func handlePinchToZoom(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            pinchStartDisplayZoom = sessionController.currentDisplayZoomSnapshot()
+        case .changed:
+            let nextZoom = pinchStartDisplayZoom * recognizer.scale
+            sessionController.setDisplayZoom(nextZoom, animated: false)
+        default:
+            break
+        }
+    }
+
+    private func animateFocusRing(at point: CGPoint) {
+        guard let focusRingView else { return }
+        focusRingView.layer.removeAllAnimations()
+        focusRingView.center = point
+        focusRingView.transform = CGAffineTransform(scaleX: 1.35, y: 1.35)
+        focusRingView.alpha = 1.0
+
+        UIView.animate(
+            withDuration: 0.22,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState]
+        ) {
+            focusRingView.transform = .identity
+        } completion: { _ in
+            UIView.animate(
+                withDuration: 0.35,
+                delay: 0.75,
+                options: [.curveEaseIn, .beginFromCurrentState]
+            ) {
+                focusRingView.alpha = 0
             }
         }
     }
@@ -350,50 +1111,18 @@ private final class QRCameraScannerViewController: UIViewController, AVCaptureMe
     private func checkPermissionAndConfigure() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
-            configureSession()
+            sessionController.configureAndStart()
         case .notDetermined:
             Task { @MainActor [weak self] in
                 let granted = await AVCaptureDevice.requestAccess(for: .video)
                 if granted {
-                    self?.configureSession()
+                    self?.sessionController.configureAndStart()
                 } else {
                     self?.onCameraUnavailable?("Camera permission denied. Enable Camera in iOS Settings or scan a screenshot.")
                 }
             }
         default:
             onCameraUnavailable?("Camera access is disabled in iOS Settings.")
-        }
-    }
-
-    private func configureSession() {
-        guard let videoDevice = AVCaptureDevice.default(for: .video),
-              let videoInput = try? AVCaptureDeviceInput(device: videoDevice),
-              captureSession.canAddInput(videoInput) else {
-            onCameraUnavailable?("No physical camera available on this device.")
-            return
-        }
-        captureSession.addInput(videoInput)
-
-        let metadataOutput = AVCaptureMetadataOutput()
-        guard captureSession.canAddOutput(metadataOutput) else {
-            onCameraUnavailable?("Unable to attach QR metadata scanner.")
-            return
-        }
-        captureSession.addOutput(metadataOutput)
-        metadataOutput.setMetadataObjectsDelegate(self, queue: .main)
-        if metadataOutput.availableMetadataObjectTypes.contains(.qr) {
-            metadataOutput.metadataObjectTypes = [.qr]
-        }
-
-        let layer = AVCaptureVideoPreviewLayer(session: captureSession)
-        layer.videoGravity = .resizeAspectFill
-        layer.frame = view.bounds
-        view.layer.addSublayer(layer)
-        self.previewLayer = layer
-
-        nonisolated(unsafe) let session = captureSession
-        DispatchQueue.global(qos: .userInitiated).async {
-            session.startRunning()
         }
     }
 
@@ -407,34 +1136,11 @@ private final class QRCameraScannerViewController: UIViewController, AVCaptureMe
         let accepted = onCodeDetected?(stringValue) ?? false
         if accepted {
             didEmitCode = true
-            nonisolated(unsafe) let session = captureSession
-            DispatchQueue.global(qos: .userInitiated).async {
-                if session.isRunning {
-                    session.stopRunning()
-                }
-            }
+            sessionController.setDetectionPaused(true)
+            sessionController.stopRunning()
         } else {
             lastRejectedValue = stringValue
             lastRejectedAt = Date()
-        }
-    }
-
-    nonisolated func metadataOutput(
-        _ output: AVCaptureMetadataOutput,
-        didOutput metadataObjects: [AVMetadataObject],
-        from connection: AVCaptureConnection
-    ) {
-        // Inspect all detected QR objects in the frame rather than only the first
-        for obj in metadataObjects {
-            guard let readable = obj as? AVMetadataMachineReadableCodeObject,
-                  readable.type == .qr,
-                  let stringValue = readable.stringValue,
-                  !stringValue.isEmpty else {
-                continue
-            }
-            Task { @MainActor [weak self] in
-                self?.handleDetectedString(stringValue)
-            }
         }
     }
 }
