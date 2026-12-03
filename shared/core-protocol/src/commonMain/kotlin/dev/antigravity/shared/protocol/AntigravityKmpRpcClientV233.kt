@@ -174,12 +174,13 @@ internal object V233RpcPayloadCodec {
             entries = rawEntries,
             defaultModelId = defaultModelId,
         )
+        val resolvedQuota = quota ?: synthesizeUsageQuotaFromClientModelConfigs(configs)
 
         return DecodedModelCatalogSlice(
             models = groupedModels,
             validIds = validIds,
             defaultModelId = defaultModelId,
-            quota = quota,
+            quota = resolvedQuota,
             inlineAgents = inlineAgents,
         )
     }
@@ -277,29 +278,235 @@ internal object V233RpcPayloadCodec {
         )
     }
 
-    fun parseUsageQuota(obj: JsonObject): ModelUsageQuota {
-        val geminiWeekly = (obj.dbl("geminiWeeklyRemaining") ?: 0.85).coerceIn(0.0, 1.0)
-        val geminiFiveHour = (obj.dbl("geminiFiveHourRemaining") ?: 0.92).coerceIn(0.0, 1.0)
-        val partnerWeekly = (obj.dbl("partnerWeeklyRemaining") ?: 0.70).coerceIn(0.0, 1.0)
-        val partnerFiveHour = (obj.dbl("partnerFiveHourRemaining") ?: 0.80).coerceIn(0.0, 1.0)
+    fun parseUsageQuota(obj: JsonObject, nowEpochMs: Long = currentTimeMillis()): ModelUsageQuota {
+        val geminiObj = obj.obj("gemini") ?: obj.obj("geminiModels")
+        val partnerObj = obj.obj("partner") ?: obj.obj("claudeAndGpt") ?: obj.obj("claudeGpt")
+        val geminiWeekly = (
+            obj.dbl("geminiWeeklyRemaining")
+                ?: geminiObj?.obj("weekly")?.dbl("remainingFraction")
+                ?: 0.85
+            ).coerceIn(0.0, 1.0)
+        val geminiFiveHour = (
+            obj.dbl("geminiFiveHourRemaining")
+                ?: geminiObj?.obj("fiveHour")?.dbl("remainingFraction")
+                ?: 0.92
+            ).coerceIn(0.0, 1.0)
+        val partnerWeekly = (
+            obj.dbl("partnerWeeklyRemaining")
+                ?: obj.dbl("claudeWeeklyRemaining")
+                ?: partnerObj?.obj("weekly")?.dbl("remainingFraction")
+                ?: 0.70
+            ).coerceIn(0.0, 1.0)
+        val partnerFiveHour = (
+            obj.dbl("partnerFiveHourRemaining")
+                ?: obj.dbl("claudeFiveHourRemaining")
+                ?: partnerObj?.obj("fiveHour")?.dbl("remainingFraction")
+                ?: 0.80
+            ).coerceIn(0.0, 1.0)
         val overages = obj.bool("aiCreditOveragesEnabled") ?: obj.bool("hasExtraCredits") ?: false
         val planName = nonEmpty(obj.str("planDisplayName"))
             ?: nonEmpty(obj.str("planTier"))
             ?: "Google AI Ultra"
         val usedPct = ((1.0 - geminiWeekly) * 100.0).coerceIn(0.0, 100.0)
+        val refreshLabel = nonEmpty(obj.str("refreshCountdownLabel")) ?: ""
+        val geminiWeeklyReset = parseResetLabelField(
+            directLabel = nonEmpty(obj.str("geminiWeeklyResetLabel"))
+                ?: nonEmpty(obj.str("geminiWeeklyResetIn"))
+                ?: nonEmpty(geminiObj?.obj("weekly")?.str("resetLabel")),
+            timestampValue = obj["geminiWeeklyResetTime"]
+                ?: obj["geminiWeeklyResetAt"]
+                ?: geminiObj?.obj("weekly")?.get("resetTime"),
+            nowEpochMs = nowEpochMs,
+        )
+        val geminiFiveHourReset = parseResetLabelField(
+            directLabel = nonEmpty(obj.str("geminiFiveHourResetLabel"))
+                ?: nonEmpty(obj.str("geminiFiveHourResetIn"))
+                ?: nonEmpty(geminiObj?.obj("fiveHour")?.str("resetLabel")),
+            timestampValue = obj["geminiFiveHourResetTime"]
+                ?: obj["geminiFiveHourResetAt"]
+                ?: geminiObj?.obj("fiveHour")?.get("resetTime"),
+            nowEpochMs = nowEpochMs,
+        ).ifEmpty { refreshLabel }
+        val partnerWeeklyReset = parseResetLabelField(
+            directLabel = nonEmpty(obj.str("partnerWeeklyResetLabel"))
+                ?: nonEmpty(obj.str("partnerWeeklyResetIn"))
+                ?: nonEmpty(obj.str("claudeWeeklyResetLabel"))
+                ?: nonEmpty(partnerObj?.obj("weekly")?.str("resetLabel")),
+            timestampValue = obj["partnerWeeklyResetTime"]
+                ?: obj["partnerWeeklyResetAt"]
+                ?: obj["claudeWeeklyResetTime"]
+                ?: partnerObj?.obj("weekly")?.get("resetTime"),
+            nowEpochMs = nowEpochMs,
+        )
+        val partnerFiveHourReset = parseResetLabelField(
+            directLabel = nonEmpty(obj.str("partnerFiveHourResetLabel"))
+                ?: nonEmpty(obj.str("partnerFiveHourResetIn"))
+                ?: nonEmpty(obj.str("claudeFiveHourResetLabel"))
+                ?: nonEmpty(partnerObj?.obj("fiveHour")?.str("resetLabel")),
+            timestampValue = obj["partnerFiveHourResetTime"]
+                ?: obj["partnerFiveHourResetAt"]
+                ?: obj["claudeFiveHourResetTime"]
+                ?: partnerObj?.obj("fiveHour")?.get("resetTime"),
+            nowEpochMs = nowEpochMs,
+        )
         return ModelUsageQuota(
             planTierLabel = planName,
             usedPercent = usedPct,
-            refreshCountdownLabel = nonEmpty(obj.str("refreshCountdownLabel")) ?: "",
+            refreshCountdownLabel = refreshLabel,
             creditsRemaining = obj.int("creditsRemaining"),
             isQuotaWarning = geminiWeekly < 0.15 || geminiFiveHour < 0.15,
-            updatedAtEpochMs = currentTimeMillis(),
+            updatedAtEpochMs = nowEpochMs,
             geminiWeeklyRemaining = geminiWeekly,
             geminiFiveHourRemaining = geminiFiveHour,
             partnerWeeklyRemaining = partnerWeekly,
             partnerFiveHourRemaining = partnerFiveHour,
             aiCreditOveragesEnabled = overages,
+            geminiWeeklyResetLabel = geminiWeeklyReset,
+            geminiFiveHourResetLabel = geminiFiveHourReset,
+            partnerWeeklyResetLabel = partnerWeeklyReset,
+            partnerFiveHourResetLabel = partnerFiveHourReset,
         )
+    }
+
+    internal fun synthesizeUsageQuotaFromClientModelConfigs(
+        configs: JsonArray,
+        nowEpochMs: Long = currentTimeMillis(),
+    ): ModelUsageQuota? {
+        var geminiWeekly: Double? = null
+        var geminiFiveHour: Double? = null
+        var partnerWeekly: Double? = null
+        var partnerFiveHour: Double? = null
+        var geminiWeeklyReset = ""
+        var geminiFiveHourReset = ""
+        var partnerWeeklyReset = ""
+        var partnerFiveHourReset = ""
+        var foundAny = false
+
+        for (el in configs) {
+            val cfg = el as? JsonObject ?: continue
+            val label = nonEmpty(cfg.str("label"))?.lowercase().orEmpty()
+            val modelId = nonEmpty(cfg.obj("modelOrAlias")?.str("model"))?.lowercase().orEmpty()
+            val isPartner = label.contains("claude") ||
+                label.contains("opus") ||
+                label.contains("sonnet") ||
+                label.contains("gpt") ||
+                label.contains("openai") ||
+                modelId.contains("claude") ||
+                modelId.contains("gpt")
+            val isGemini = !isPartner && (
+                label.contains("gemini") ||
+                    label.contains("neon") ||
+                    label.contains("carbon") ||
+                    label.contains("argon") ||
+                    label.contains("hydrogen") ||
+                    modelId.contains("gemini")
+                )
+            if (!isGemini && !isPartner) continue
+
+            val quotaInfo = cfg.obj("quotaInfo")
+            val weeklyObj = cfg.obj("weeklyQuotaInfo") ?: quotaInfo?.obj("weekly")
+            val fiveHourObj = cfg.obj("fiveHourQuotaInfo") ?: quotaInfo?.obj("fiveHour")
+
+            val weeklyFrac = weeklyObj?.dbl("remainingFraction")
+            val fiveHourFrac = fiveHourObj?.dbl("remainingFraction")
+            val genericFrac = quotaInfo?.dbl("remainingFraction")
+
+            val weeklyReset = parseResetLabelField(
+                directLabel = nonEmpty(weeklyObj?.str("resetLabel")),
+                timestampValue = weeklyObj?.get("resetTime"),
+                nowEpochMs = nowEpochMs,
+            )
+            val fiveHourReset = parseResetLabelField(
+                directLabel = nonEmpty(fiveHourObj?.str("resetLabel")),
+                timestampValue = fiveHourObj?.get("resetTime"),
+                nowEpochMs = nowEpochMs,
+            )
+            val genericReset = parseResetLabelField(
+                directLabel = nonEmpty(quotaInfo?.str("resetLabel")),
+                timestampValue = quotaInfo?.get("resetTime"),
+                nowEpochMs = nowEpochMs,
+            )
+
+            if (weeklyFrac == null && fiveHourFrac == null && genericFrac == null &&
+                weeklyReset.isEmpty() && fiveHourReset.isEmpty() && genericReset.isEmpty()
+            ) {
+                continue
+            }
+            foundAny = true
+
+            if (isGemini) {
+                if (weeklyFrac != null) {
+                    geminiWeekly = geminiWeekly?.let { minOf(it, weeklyFrac) } ?: weeklyFrac
+                }
+                val effFiveHour = fiveHourFrac ?: genericFrac
+                if (effFiveHour != null) {
+                    geminiFiveHour = geminiFiveHour?.let { minOf(it, effFiveHour) } ?: effFiveHour
+                }
+                if (geminiWeeklyReset.isEmpty() && weeklyReset.isNotEmpty()) geminiWeeklyReset = weeklyReset
+                val effFiveHourReset = fiveHourReset.ifEmpty { genericReset }
+                if (geminiFiveHourReset.isEmpty() && effFiveHourReset.isNotEmpty()) {
+                    geminiFiveHourReset = effFiveHourReset
+                }
+            } else {
+                if (weeklyFrac != null) {
+                    partnerWeekly = partnerWeekly?.let { minOf(it, weeklyFrac) } ?: weeklyFrac
+                }
+                val effFiveHour = fiveHourFrac ?: genericFrac
+                if (effFiveHour != null) {
+                    partnerFiveHour = partnerFiveHour?.let { minOf(it, effFiveHour) } ?: effFiveHour
+                }
+                if (partnerWeeklyReset.isEmpty() && weeklyReset.isNotEmpty()) partnerWeeklyReset = weeklyReset
+                val effFiveHourReset = fiveHourReset.ifEmpty { genericReset }
+                if (partnerFiveHourReset.isEmpty() && effFiveHourReset.isNotEmpty()) {
+                    partnerFiveHourReset = effFiveHourReset
+                }
+            }
+        }
+
+        if (!foundAny) return null
+        val gw = (geminiWeekly ?: geminiFiveHour ?: 1.0).coerceIn(0.0, 1.0)
+        val g5 = (geminiFiveHour ?: geminiWeekly ?: 1.0).coerceIn(0.0, 1.0)
+        val pw = (partnerWeekly ?: partnerFiveHour ?: 1.0).coerceIn(0.0, 1.0)
+        val p5 = (partnerFiveHour ?: partnerWeekly ?: 1.0).coerceIn(0.0, 1.0)
+        return ModelUsageQuota(
+            planTierLabel = "Google AI",
+            usedPercent = ((1.0 - gw) * 100.0).coerceIn(0.0, 100.0),
+            refreshCountdownLabel = geminiFiveHourReset,
+            isQuotaWarning = gw < 0.15 || g5 < 0.15,
+            updatedAtEpochMs = nowEpochMs,
+            geminiWeeklyRemaining = gw,
+            geminiFiveHourRemaining = g5,
+            partnerWeeklyRemaining = pw,
+            partnerFiveHourRemaining = p5,
+            geminiWeeklyResetLabel = geminiWeeklyReset,
+            geminiFiveHourResetLabel = geminiFiveHourReset,
+            partnerWeeklyResetLabel = partnerWeeklyReset,
+            partnerFiveHourResetLabel = partnerFiveHourReset,
+        )
+    }
+
+    private fun parseResetLabelField(
+        directLabel: String?,
+        timestampValue: JsonElement?,
+        nowEpochMs: Long,
+    ): String {
+        if (!directLabel.isNullOrBlank()) return directLabel.trim()
+        when (timestampValue) {
+            is JsonPrimitive -> {
+                val raw = nonEmpty(timestampValue.contentOrNull) ?: return ""
+                ModelUsageQuota.formatResetCountdownFromIso(raw, nowEpochMs)?.let { return it }
+                return raw
+            }
+            is JsonObject -> {
+                val sec = timestampValue.str("seconds")?.toLongOrNull()
+                    ?: (timestampValue["seconds"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                if (sec != null && sec > 0L) {
+                    return ModelUsageQuota.formatResetCountdownMillis(sec * 1000L, nowEpochMs)
+                }
+            }
+            else -> Unit
+        }
+        return ""
     }
 
     fun parseCustomAgentNames(obj: JsonObject): List<String> {

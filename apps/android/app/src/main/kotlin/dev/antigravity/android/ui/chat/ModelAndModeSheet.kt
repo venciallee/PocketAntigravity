@@ -361,10 +361,7 @@ fun ModelAndModeSheetScreen(
 
                     Text(
                         text = if (showUsageDetails) {
-                            tr(
-                                "Hide Usage (${quota.planTierLabel} · Partner ${quota.partnerWeeklyPercent}%)",
-                                "收起用量（${quota.planTierLabel} · 合作模型 ${quota.partnerWeeklyPercent}%）",
-                            )
+                            tr("Hide Usage", "收起用量")
                         } else {
                             tr("View Usage", "查看用量")
                         },
@@ -378,6 +375,34 @@ fun ModelAndModeSheetScreen(
                             .padding(top = 4.dp)
                             .testTag("btn-view-usage"),
                     )
+
+                    if (showUsageDetails) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("model-usage-expanded-card"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ModelUsageBreakdownContent(quota = quota)
+                                Text(
+                                    text = tr(
+                                        "Plan: ${quota.planTierLabel}",
+                                        "套餐：${quota.planTierLabel}",
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

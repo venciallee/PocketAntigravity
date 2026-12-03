@@ -987,7 +987,11 @@ extension AntigravitySessionStore {
             partnerWeeklyRemaining: 0.72,
             partnerFiveHourRemaining: 0.84,
             aiCreditOveragesEnabled: false,
-            planDisplayName: "Google AI Pro"
+            planDisplayName: "Google AI Pro",
+            geminiWeeklyResetLabel: "6d 16h",
+            geminiFiveHourResetLabel: "2h 4m",
+            partnerWeeklyResetLabel: "6d 21h",
+            partnerFiveHourResetLabel: "2h 47m"
         )
         store.connectionStatusText = "Demo Sandbox · Offline ESDD Fixtures"
         store.composerAttachments = [

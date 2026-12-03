@@ -32,6 +32,7 @@ public struct CascadeChatViewController: View {
     @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
+    @State private var isShowingModelPopover: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -768,13 +769,15 @@ public struct CascadeChatViewController: View {
             // Pinned Composer Card
             ChatComposerView(
                 store: store,
-                isRemoteSessionOverride: isActiveSessionCloud
+                isRemoteSessionOverride: isActiveSessionCloud,
+                isModelPopoverPresented: $isShowingModelPopover
             )
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
                 .padding(.bottom, 8)
         }
         .background(AntigravityTheme.canvasObsidian)
+        .composerModelPopoverOverlay(store: store, isPresented: $isShowingModelPopover)
         .onChange(of: store.isCascadeStreaming) { _, streaming in
             if streaming {
                 isTurnStopped = false
@@ -798,6 +801,7 @@ public struct CascadeChatViewController: View {
             }
         }
         .onChange(of: store.activeCascadeId) { _, newCid in
+            isShowingModelPopover = false
             if (store.hasPairedBackend || store.isLiveBackendConnected)
                 && !newCid.isEmpty
                 && (store.stepsByCascadeId[newCid] ?? []).isEmpty
@@ -845,6 +849,7 @@ public struct CascadeChatViewController: View {
             }
         }
         .onDisappear {
+            isShowingModelPopover = false
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
             autoScrollSettleTask?.cancel()

@@ -22,11 +22,128 @@ public data class ModelUsageQuota(
     public val partnerWeeklyRemaining: Double = 1.0,
     public val partnerFiveHourRemaining: Double = 1.0,
     public val aiCreditOveragesEnabled: Boolean = false,
+    public val geminiWeeklyResetLabel: String = "",
+    public val geminiFiveHourResetLabel: String = "",
+    public val partnerWeeklyResetLabel: String = "",
+    public val partnerFiveHourResetLabel: String = "",
 ) {
     public val geminiWeeklyPercent: Int get() = (geminiWeeklyRemaining.coerceIn(0.0, 1.0) * 100.0).roundToInt()
     public val geminiFiveHourPercent: Int get() = (geminiFiveHourRemaining.coerceIn(0.0, 1.0) * 100.0).roundToInt()
     public val partnerWeeklyPercent: Int get() = (partnerWeeklyRemaining.coerceIn(0.0, 1.0) * 100.0).roundToInt()
     public val partnerFiveHourPercent: Int get() = (partnerFiveHourRemaining.coerceIn(0.0, 1.0) * 100.0).roundToInt()
+
+    public fun resolvedGeminiWeeklyResetText(language: AppLanguage): String? =
+        localizedResetLabel(geminiWeeklyResetLabel, language)
+
+    public fun resolvedGeminiFiveHourResetText(language: AppLanguage): String? =
+        localizedResetLabel(geminiFiveHourResetLabel.ifBlank { refreshCountdownLabel }, language)
+
+    public fun resolvedPartnerWeeklyResetText(language: AppLanguage): String? =
+        localizedResetLabel(partnerWeeklyResetLabel, language)
+
+    public fun resolvedPartnerFiveHourResetText(language: AppLanguage): String? =
+        localizedResetLabel(partnerFiveHourResetLabel, language)
+
+    public companion object {
+        /**
+         * Formats an ISO-8601 UTC timestamp (e.g. `2026-12-10T16:00:00Z`) or raw epoch seconds/ms
+         * into a compact duration token such as `6d 16h`, `2h 4m`, `45m`, or `<1m`.
+         */
+        public fun formatResetCountdownFromIso(isoOrRaw: String?, nowEpochMs: Long): String? {
+            val trimmed = isoOrRaw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val targetMs = parseIso8601UtcToEpochMs(trimmed)
+                ?: trimmed.toLongOrNull()?.let { raw -> if (raw > 10_000_000_000L) raw else raw * 1000L }
+                ?: return null
+            return formatResetCountdownMillis(targetEpochMs = targetMs, nowEpochMs = nowEpochMs)
+        }
+
+        public fun formatResetCountdownMillis(targetEpochMs: Long, nowEpochMs: Long): String {
+            val remainingSec = ((targetEpochMs - nowEpochMs) / 1000L).coerceAtLeast(0L)
+            if (remainingSec < 60L) return "<1m"
+            val totalMinutes = remainingSec / 60L
+            val days = totalMinutes / (60L * 24L)
+            val hours = (totalMinutes % (60L * 24L)) / 60L
+            val minutes = totalMinutes % 60L
+            return when {
+                days > 0L && hours > 0L -> "${days}d ${hours}h"
+                days > 0L -> "${days}d"
+                hours > 0L && minutes > 0L -> "${hours}h ${minutes}m"
+                hours > 0L -> "${hours}h"
+                else -> "${minutes}m"
+            }
+        }
+
+        public fun localizedResetLabel(rawLabel: String?, language: AppLanguage): String? {
+            val trimmed = rawLabel?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val lower = trimmed.lowercase()
+            val stripped = when {
+                lower.startsWith("resets in ") -> trimmed.drop("resets in ".length).trim()
+                lower.startsWith("resets ") -> trimmed.drop("resets ".length).trim()
+                else -> trimmed
+            }
+            if (stripped.isEmpty()) return null
+            val isDuration = DURATION_REGEX.matches(stripped) || stripped == "<1m"
+            return if (language == AppLanguage.ZH_HANS) {
+                if (stripped == "<1m") {
+                    "即将重置"
+                } else if (isDuration) {
+                    val zh = stripped
+                        .replace("d ", "天")
+                        .replace("d", "天")
+                        .replace("h ", "小时")
+                        .replace("h", "小时")
+                        .replace("m", "分钟")
+                    "${zh}后重置"
+                } else {
+                    "$stripped 重置"
+                }
+            } else {
+                if (isDuration) "Resets in $stripped" else "Resets $stripped"
+            }
+        }
+
+        private val DURATION_REGEX = Regex("^(\\d+d(\\s+\\d+h)?|\\d+h(\\s+\\d+m)?|\\d+m)$")
+
+        private fun parseIso8601UtcToEpochMs(iso: String): Long? {
+            // Accepts YYYY-MM-DDTHH:MM:SS(.fraction)?(Z|+00:00|-00:00)
+            val match = ISO_UTC_REGEX.matchEntire(iso) ?: return null
+            val year = match.groupValues[1].toIntOrNull() ?: return null
+            val month = match.groupValues[2].toIntOrNull() ?: return null
+            val day = match.groupValues[3].toIntOrNull() ?: return null
+            val hour = match.groupValues[4].toIntOrNull() ?: return null
+            val minute = match.groupValues[5].toIntOrNull() ?: return null
+            val second = match.groupValues[6].toIntOrNull() ?: return null
+            if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..60) {
+                return null
+            }
+            val tzSign = match.groupValues[8]
+            val tzHour = match.groupValues[9].toIntOrNull() ?: 0
+            val tzMin = match.groupValues[10].toIntOrNull() ?: 0
+            val offsetSec = when (tzSign) {
+                "+" -> (tzHour * 3600L + tzMin * 60L)
+                "-" -> -(tzHour * 3600L + tzMin * 60L)
+                else -> 0L
+            }
+            val days = daysFromCivil(year, month, day)
+            val epochSec = days * 86_400L + hour * 3600L + minute * 60L + second - offsetSec
+            return epochSec * 1000L
+        }
+
+        private val ISO_UTC_REGEX =
+            Regex("^(\\d{4})-(\\d{2})-(\\d{2})[T ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.\\d+)?(?:Z|([+-])(\\d{2}):?(\\d{2}))$")
+
+        private fun daysFromCivil(year: Int, month: Int, day: Int): Long {
+            val y = year.toLong() - if (month <= 2) 1L else 0L
+            val era = (if (y >= 0L) y else y - 399L) / 400L
+            val yoe = y - era * 400L
+            val m = month.toLong()
+            val doy = (153L * (m + if (m > 2L) -3L else 9L) + 2L) / 5L + day.toLong() - 1L
+            val doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+            return era * 146_097L + doe - 719_468L
+        }
+    }
 }
 
 @Serializable(with = PermissionRuleListKindSerializer::class)

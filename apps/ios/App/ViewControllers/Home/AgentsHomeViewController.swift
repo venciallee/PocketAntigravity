@@ -28,6 +28,7 @@ public struct AgentsHomeViewController: View {
     @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
+    @State private var isShowingModelPopover: Bool = false
 
     private enum HomeModalSheet: String, Identifiable {
         case globalSearch
@@ -442,6 +443,7 @@ public struct AgentsHomeViewController: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .composerModelPopoverOverlay(store: store, isPresented: $isShowingModelPopover)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agents-home-screen")
         .onAppear {
@@ -462,6 +464,14 @@ public struct AgentsHomeViewController: View {
             } else {
                 syncSelectedProjectWithLiveStore()
             }
+        }
+        .onChange(of: activeHomeSheet) { _, nextSheet in
+            if nextSheet != nil {
+                isShowingModelPopover = false
+            }
+        }
+        .onDisappear {
+            isShowingModelPopover = false
         }
         .sheet(item: $activeHomeSheet) { modal in
             switch modal {
@@ -840,6 +850,7 @@ public struct AgentsHomeViewController: View {
                 placeholderOverride: lang.t("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
                 isHomeComposer: true,
                 isRemoteSessionOverride: isSelectedProjectCloud,
+                isModelPopoverPresented: $isShowingModelPopover,
                 onSubmitDraft: { promptText in
                     let slug = resolvedSelectedProject?.id
                         ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")

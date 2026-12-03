@@ -195,4 +195,74 @@ class ModelCatalogGroupingTest {
         )
         assertTrue(extra.isEmpty())
     }
+
+    @Test
+    fun testUsageQuotaParsesResetTimestampsAndSynthesizesFromPerModelQuotaInfo() {
+        val nowMs = 1_764_800_000_000L // 2025-12-03T22:13:20Z
+        // 1. Direct usageQuota with ISO-8601 reset timestamps & compact countdown formatting
+        val quotaObj = json.parseToJsonElement(
+            """
+            {
+              "geminiWeeklyRemaining": 0.87,
+              "geminiFiveHourRemaining": 0.64,
+              "partnerWeeklyRemaining": 0.88,
+              "partnerFiveHourRemaining": 0.75,
+              "geminiWeeklyResetTime": "2025-12-10T14:13:20Z",
+              "geminiFiveHourResetTime": "2025-12-04T00:17:20Z",
+              "partnerWeeklyResetLabel": "6d 21h",
+              "partnerFiveHourResetLabel": "Resets in 2h 47m",
+              "planDisplayName": "Google AI Ultra"
+            }
+            """.trimIndent(),
+        ) as JsonObject
+
+        val parsed = V233RpcPayloadCodec.parseUsageQuota(quotaObj, nowEpochMs = nowMs)
+        assertEquals(87, parsed.geminiWeeklyPercent)
+        assertEquals(64, parsed.geminiFiveHourPercent)
+        assertEquals(88, parsed.partnerWeeklyPercent)
+        assertEquals(75, parsed.partnerFiveHourPercent)
+        assertEquals("6d 16h", parsed.geminiWeeklyResetLabel)
+        assertEquals("2h 4m", parsed.geminiFiveHourResetLabel)
+        assertEquals("Resets in 6d 16h", parsed.resolvedGeminiWeeklyResetText(dev.antigravity.shared.model.AppLanguage.ENGLISH))
+        assertEquals("6天16小时后重置", parsed.resolvedGeminiWeeklyResetText(dev.antigravity.shared.model.AppLanguage.ZH_HANS))
+        assertEquals("Resets in 2h 4m", parsed.resolvedGeminiFiveHourResetText(dev.antigravity.shared.model.AppLanguage.ENGLISH))
+        assertEquals("Resets in 6d 21h", parsed.resolvedPartnerWeeklyResetText(dev.antigravity.shared.model.AppLanguage.ENGLISH))
+        assertEquals("Resets in 2h 47m", parsed.resolvedPartnerFiveHourResetText(dev.antigravity.shared.model.AppLanguage.ENGLISH))
+
+        // 2. Fallback synthesis from per-model quotaInfo when top-level usageQuota is absent
+        val modelConfigsPayload = json.parseToJsonElement(
+            """
+            {
+              "clientModelConfigs": [
+                {
+                  "label": "Gemini 4 Neon",
+                  "modelOrAlias": { "model": "MODEL_GOOGLE_GEMINI_4_NEON" },
+                  "quotaInfo": { "remainingFraction": 0.64, "resetTime": "2025-12-04T00:17:20Z" },
+                  "weeklyQuotaInfo": { "remainingFraction": 0.87, "resetTime": "2025-12-10T14:13:20Z" }
+                },
+                {
+                  "label": "Claude Opus 5.5",
+                  "modelOrAlias": { "model": "MODEL_CLAUDE_5_5_OPUS_THINKING" },
+                  "quotaInfo": { "remainingFraction": 0.75, "resetLabel": "2h 47m" },
+                  "weeklyQuotaInfo": { "remainingFraction": 0.88, "resetLabel": "6d 21h" }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as JsonObject
+
+        val synthesized = V233RpcPayloadCodec.synthesizeUsageQuotaFromClientModelConfigs(
+            configs = modelConfigsPayload["clientModelConfigs"] as kotlinx.serialization.json.JsonArray,
+            nowEpochMs = nowMs,
+        )
+        assertNotNull(synthesized)
+        assertEquals(87, synthesized.geminiWeeklyPercent)
+        assertEquals(64, synthesized.geminiFiveHourPercent)
+        assertEquals(88, synthesized.partnerWeeklyPercent)
+        assertEquals(75, synthesized.partnerFiveHourPercent)
+        assertEquals("6d 16h", synthesized.geminiWeeklyResetLabel)
+        assertEquals("2h 4m", synthesized.geminiFiveHourResetLabel)
+        assertEquals("6d 21h", synthesized.partnerWeeklyResetLabel)
+        assertEquals("2h 47m", synthesized.partnerFiveHourResetLabel)
+    }
 }

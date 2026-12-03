@@ -320,7 +320,11 @@ public final class AntigravitySessionStore {
         partnerWeeklyRemaining: 0.72,
         partnerFiveHourRemaining: 0.81,
         aiCreditOveragesEnabled: false,
-        planDisplayName: "Google AI Ultra"
+        planDisplayName: "Google AI Ultra",
+        geminiWeeklyResetLabel: "6d 16h",
+        geminiFiveHourResetLabel: "2h 4m",
+        partnerWeeklyResetLabel: "6d 21h",
+        partnerFiveHourResetLabel: "2h 47m"
     )
     public var conversationPermissionPresets: [String: AgentPermissionPreset] = [:]
     public var permissionRules: [PermissionRuleEntry] = [

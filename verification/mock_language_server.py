@@ -423,6 +423,10 @@ class LiveMockServer:
                                     "partnerFiveHourRemaining": 0.77,
                                     "aiCreditOveragesEnabled": True,
                                     "planDisplayName": "Google AI Ultra",
+                                    "geminiWeeklyResetLabel": "6d 16h",
+                                    "geminiFiveHourResetLabel": "2h 4m",
+                                    "partnerWeeklyResetLabel": "6d 21h",
+                                    "partnerFiveHourResetLabel": "2h 47m",
                                 },
                             }
                         elif inner_method == "GetTurnDiff":
@@ -838,6 +842,10 @@ class LiveMockServer:
                                 "partnerFiveHourRemaining": 0.77,
                                 "aiCreditOveragesEnabled": True,
                                 "planDisplayName": "Google AI Ultra",
+                                "geminiWeeklyResetLabel": "6d 16h",
+                                "geminiFiveHourResetLabel": "2h 4m",
+                                "partnerWeeklyResetLabel": "6d 21h",
+                                "partnerFiveHourResetLabel": "2h 47m",
                             },
                         },
                     )

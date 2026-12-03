@@ -11,6 +11,24 @@ public struct ModelUsageQuota: Codable, Sendable, Equatable {
     public var aiCreditOveragesEnabled: Bool
     public var planDisplayName: String
     public var updatedAt: Date
+    public var geminiWeeklyResetLabel: String
+    public var geminiFiveHourResetLabel: String
+    public var partnerWeeklyResetLabel: String
+    public var partnerFiveHourResetLabel: String
+
+    private enum CodingKeys: String, CodingKey {
+        case geminiWeeklyRemaining
+        case geminiFiveHourRemaining
+        case partnerWeeklyRemaining
+        case partnerFiveHourRemaining
+        case aiCreditOveragesEnabled
+        case planDisplayName
+        case updatedAt
+        case geminiWeeklyResetLabel
+        case geminiFiveHourResetLabel
+        case partnerWeeklyResetLabel
+        case partnerFiveHourResetLabel
+    }
 
     public init(
         geminiWeeklyRemaining: Double = 1.0,
@@ -19,7 +37,11 @@ public struct ModelUsageQuota: Codable, Sendable, Equatable {
         partnerFiveHourRemaining: Double = 1.0,
         aiCreditOveragesEnabled: Bool = false,
         planDisplayName: String = "Google AI Pro",
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        geminiWeeklyResetLabel: String = "",
+        geminiFiveHourResetLabel: String = "",
+        partnerWeeklyResetLabel: String = "",
+        partnerFiveHourResetLabel: String = ""
     ) {
         self.geminiWeeklyRemaining = min(1.0, max(0.0, geminiWeeklyRemaining))
         self.geminiFiveHourRemaining = min(1.0, max(0.0, geminiFiveHourRemaining))
@@ -28,12 +50,117 @@ public struct ModelUsageQuota: Codable, Sendable, Equatable {
         self.aiCreditOveragesEnabled = aiCreditOveragesEnabled
         self.planDisplayName = planDisplayName
         self.updatedAt = updatedAt
+        self.geminiWeeklyResetLabel = geminiWeeklyResetLabel
+        self.geminiFiveHourResetLabel = geminiFiveHourResetLabel
+        self.partnerWeeklyResetLabel = partnerWeeklyResetLabel
+        self.partnerFiveHourResetLabel = partnerFiveHourResetLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.geminiWeeklyRemaining = min(1.0, max(0.0, (try? c.decode(Double.self, forKey: .geminiWeeklyRemaining)) ?? 1.0))
+        self.geminiFiveHourRemaining = min(1.0, max(0.0, (try? c.decode(Double.self, forKey: .geminiFiveHourRemaining)) ?? 1.0))
+        self.partnerWeeklyRemaining = min(1.0, max(0.0, (try? c.decode(Double.self, forKey: .partnerWeeklyRemaining)) ?? 1.0))
+        self.partnerFiveHourRemaining = min(1.0, max(0.0, (try? c.decode(Double.self, forKey: .partnerFiveHourRemaining)) ?? 1.0))
+        self.aiCreditOveragesEnabled = (try? c.decode(Bool.self, forKey: .aiCreditOveragesEnabled)) ?? false
+        self.planDisplayName = (try? c.decode(String.self, forKey: .planDisplayName)) ?? "Google AI Pro"
+        self.updatedAt = (try? c.decode(Date.self, forKey: .updatedAt)) ?? Date()
+        self.geminiWeeklyResetLabel = (try? c.decode(String.self, forKey: .geminiWeeklyResetLabel)) ?? ""
+        self.geminiFiveHourResetLabel = (try? c.decode(String.self, forKey: .geminiFiveHourResetLabel)) ?? ""
+        self.partnerWeeklyResetLabel = (try? c.decode(String.self, forKey: .partnerWeeklyResetLabel)) ?? ""
+        self.partnerFiveHourResetLabel = (try? c.decode(String.self, forKey: .partnerFiveHourResetLabel)) ?? ""
     }
 
     public var geminiWeeklyPercent: Int { Int((geminiWeeklyRemaining * 100.0).rounded()) }
     public var geminiFiveHourPercent: Int { Int((geminiFiveHourRemaining * 100.0).rounded()) }
     public var partnerWeeklyPercent: Int { Int((partnerWeeklyRemaining * 100.0).rounded()) }
     public var partnerFiveHourPercent: Int { Int((partnerFiveHourRemaining * 100.0).rounded()) }
+
+    public func resolvedGeminiWeeklyResetText(for language: AppLanguage) -> String? {
+        Self.localizedResetLabel(geminiWeeklyResetLabel, for: language)
+    }
+
+    public func resolvedGeminiFiveHourResetText(for language: AppLanguage) -> String? {
+        Self.localizedResetLabel(geminiFiveHourResetLabel, for: language)
+    }
+
+    public func resolvedPartnerWeeklyResetText(for language: AppLanguage) -> String? {
+        Self.localizedResetLabel(partnerWeeklyResetLabel, for: language)
+    }
+
+    public func resolvedPartnerFiveHourResetText(for language: AppLanguage) -> String? {
+        Self.localizedResetLabel(partnerFiveHourResetLabel, for: language)
+    }
+
+    /// Formats an ISO-8601 UTC timestamp or epoch seconds/millis into a compact duration token
+    /// such as `6d 16h`, `2h 4m`, `45m`, or `<1m`.
+    public static func formatResetCountdown(fromISOOrEpoch raw: String?, now: Date = Date()) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let targetDate: Date? = {
+            if let numeric = Double(trimmed) {
+                let seconds = numeric > 10_000_000_000 ? numeric / 1000.0 : numeric
+                return Date(timeIntervalSince1970: seconds)
+            }
+            let fracFormatter = ISO8601DateFormatter()
+            fracFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let parsed = fracFormatter.date(from: trimmed) {
+                return parsed
+            }
+            let basicFormatter = ISO8601DateFormatter()
+            basicFormatter.formatOptions = [.withInternetDateTime]
+            return basicFormatter.date(from: trimmed)
+        }()
+        guard let targetDate else { return nil }
+        return formatResetCountdown(targetDate: targetDate, now: now)
+    }
+
+    public static func formatResetCountdown(targetDate: Date, now: Date = Date()) -> String {
+        let remainingSeconds = max(0, Int(targetDate.timeIntervalSince(now)))
+        if remainingSeconds < 60 { return "<1m" }
+        let totalMinutes = remainingSeconds / 60
+        let days = totalMinutes / (60 * 24)
+        let hours = (totalMinutes % (60 * 24)) / 60
+        let minutes = totalMinutes % 60
+        if days > 0 && hours > 0 { return "\(days)d \(hours)h" }
+        if days > 0 { return "\(days)d" }
+        if hours > 0 && minutes > 0 { return "\(hours)h \(minutes)m" }
+        if hours > 0 { return "\(hours)h" }
+        return "\(minutes)m"
+    }
+
+    public static func localizedResetLabel(_ rawLabel: String?, for language: AppLanguage) -> String? {
+        guard let trimmed = rawLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let lower = trimmed.lowercased()
+        let stripped: String
+        if lower.hasPrefix("resets in ") {
+            stripped = String(trimmed.dropFirst("resets in ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("resets ") {
+            stripped = String(trimmed.dropFirst("resets ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            stripped = trimmed
+        }
+        guard !stripped.isEmpty else { return nil }
+        let isDuration = stripped == "<1m"
+            || stripped.range(of: #"^(\d+d(\s+\d+h)?|\d+h(\s+\d+m)?|\d+m)$"#, options: .regularExpression) != nil
+        if language == .zhHans {
+            if stripped == "<1m" { return "即将重置" }
+            if isDuration {
+                let zh = stripped
+                    .replacingOccurrences(of: "d ", with: "天")
+                    .replacingOccurrences(of: "d", with: "天")
+                    .replacingOccurrences(of: "h ", with: "小时")
+                    .replacingOccurrences(of: "h", with: "小时")
+                    .replacingOccurrences(of: "m", with: "分钟")
+                return "\(zh)后重置"
+            }
+            return "\(stripped) 重置"
+        }
+        return isDuration ? "Resets in \(stripped)" : "Resets \(stripped)"
+    }
 }
 
 // MARK: - Fine-Grained Permission Rules (v2.23 - v2.33)
