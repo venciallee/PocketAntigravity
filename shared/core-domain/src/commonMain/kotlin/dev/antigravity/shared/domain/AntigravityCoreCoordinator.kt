@@ -4156,11 +4156,12 @@ public class AntigravityCoreCoordinator(
         if (client.channel == RemoteConnectionChannel.CLOUD_RELAY) {
             val allInstances = conn.availableRelayInstances
             val reachableInstances = allInstances.filter { it.status.isReachable }
+            val activeIsSyntheticCloud = conn.activeHost?.instanceId?.startsWith("cloud-") == true
             val explicitTarget = targetInstanceUuid?.let { targetId ->
-                allInstances.firstOrNull { it.instanceUuid == targetId }
+                allInstances.firstOrNull { it.uuid == targetId }
             }
             if (explicitTarget != null) {
-                targetHostName = explicitTarget.hostname.ifBlank { targetHostName }
+                targetHostName = explicitTarget.name.ifBlank { targetHostName }
                 if (!explicitTarget.status.isReachable) {
                     settingsStore.setCustomizationsDisconnected(
                         scopeKey = scopeKey,
@@ -4172,9 +4173,9 @@ public class AntigravityCoreCoordinator(
             } else if (targetInstanceUuid == null) {
                 when (val scope = conn.selectedHostScope) {
                     is AgentsHostFilterScope.LocalHost -> {
-                        val matched = allInstances.firstOrNull { it.instanceUuid == scope.instanceId }
+                        val matched = allInstances.firstOrNull { it.uuid == scope.id }
                         if (matched != null) {
-                            targetHostName = matched.hostname.ifBlank { scope.hostname }
+                            targetHostName = matched.name.ifBlank { scope.name }
                             if (!matched.status.isReachable) {
                                 settingsStore.setCustomizationsDisconnected(
                                     scopeKey = scopeKey,
@@ -4183,27 +4184,27 @@ public class AntigravityCoreCoordinator(
                                 )
                                 return CustomizationsCatalog.empty
                             }
-                            targetInstanceUuid = matched.instanceUuid
-                        } else if (conn.isConnected && !AntigravityCloudDetector.isCloudHost(conn.activeHost)) {
-                            targetInstanceUuid = scope.instanceId
-                            targetHostName = scope.hostname
+                            targetInstanceUuid = matched.uuid
+                        } else if (conn.isConnected && !activeIsSyntheticCloud) {
+                            targetInstanceUuid = scope.id
+                            targetHostName = scope.name
                         } else {
                             settingsStore.setCustomizationsDisconnected(
                                 scopeKey = scopeKey,
-                                hostName = scope.hostname,
-                                message = "${scope.hostname} is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
+                                hostName = scope.name,
+                                message = "${scope.name} is currently offline. Bring Antigravity Desktop online to inspect installed plugins.",
                             )
                             return CustomizationsCatalog.empty
                         }
                     }
                     else -> {
                         val preferredReachable = conn.activeHost?.instanceId?.let { activeId ->
-                            reachableInstances.firstOrNull { it.instanceUuid == activeId }
+                            reachableInstances.firstOrNull { it.uuid == activeId }
                         } ?: reachableInstances.firstOrNull()
                         if (preferredReachable != null) {
-                            targetInstanceUuid = preferredReachable.instanceUuid
-                            targetHostName = preferredReachable.hostname.ifBlank { targetHostName }
-                        } else if (!conn.isConnected || AntigravityCloudDetector.isCloudHost(conn.activeHost)) {
+                            targetInstanceUuid = preferredReachable.uuid
+                            targetHostName = preferredReachable.name.ifBlank { targetHostName }
+                        } else if (!conn.isConnected || activeIsSyntheticCloud) {
                             settingsStore.setCustomizationsDisconnected(
                                 scopeKey = scopeKey,
                                 hostName = null,
