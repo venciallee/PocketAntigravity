@@ -147,6 +147,7 @@ import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.McpToolCallPayload
 import dev.antigravity.shared.model.MessageDeliveryStrategy
+import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SubagentPayload
 import dev.antigravity.shared.model.SwarmBoardPayload
@@ -313,6 +314,25 @@ fun CascadeChatScreen(
         }
     }
 
+    var isSlashPopupDismissed by remember(activeCascadeId) { mutableStateOf(false) }
+
+    fun handleChatClientSlashAction(cmd: SlashCommandItem): Boolean {
+        if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
+        coordinator.chatStore.setDraftInputText("")
+        isSlashPopupDismissed = false
+        when (cmd.command.lowercase()) {
+            "/model" -> onOpenModelAndMode()
+            "/permissions" -> onOpenPermissionsPreset()
+            "/voice" -> onOpenVoiceMode()
+            "/new" -> {
+                coordinator.workspaceStore.clearComposerChips()
+                onBack()
+            }
+            else -> return false
+        }
+        return true
+    }
+
     fun submitComposerDraft(strategyOverride: MessageDeliveryStrategy? = null) {
         voiceController.stopRecording()
         val text = chatState.draftInputText.trim()
@@ -333,10 +353,11 @@ fun CascadeChatScreen(
                 onOpenSwarmBoard()
                 return
             }
-            "/voice" -> {
-                coordinator.chatStore.setDraftInputText("")
-                onOpenVoiceMode()
-                return
+            else -> {
+                val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+                if (clientAction != null && handleChatClientSlashAction(clientAction)) {
+                    return
+                }
             }
         }
 
@@ -564,63 +585,6 @@ fun CascadeChatScreen(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                // Slash-command autocomplete strip when user types "/"
-                val trimmedDraft = chatState.draftInputText.trim()
-                if (trimmedDraft.startsWith("/")) {
-                    val slashMatches = SlashCommandItem.allCommands
-                        .filter { cmd ->
-                            (ENABLE_SIDE_QUESTION_BTW || cmd.command != "/btw") &&
-                                cmd.command.startsWith(trimmedDraft.lowercase())
-                        }
-                        .take(4)
-                    if (slashMatches.isNotEmpty()) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfacePopover,
-                            border = BorderStroke(1.dp, colors.cardBorder),
-                        ) {
-                            Column {
-                                slashMatches.forEach { cmd ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                coordinator.chatStore.setDraftInputText("")
-                                                when (cmd.command) {
-                                                    "/btw" -> if (ENABLE_SIDE_QUESTION_BTW) onOpenSideQuestion()
-                                                    "/swarm" -> onOpenSwarmBoard()
-                                                    "/voice" -> onOpenVoiceMode()
-                                                    else -> coordinator.chatStore.setDraftInputText("${cmd.command} ")
-                                                }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = cmd.command,
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontFamily = FontFamily.Monospace,
-                                            ),
-                                            color = colors.accentPeriwinkle,
-                                        )
-                                        Text(
-                                            text = cmd.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (displayItems.isNotEmpty() && !chatState.stepLoadErrorText.isNullOrBlank()) {
                     val hasFailedSend = chatState.lastFailedSendByCascadeId[activeCascadeId] != null
                     Surface(
@@ -962,6 +926,7 @@ fun CascadeChatScreen(
                     onDraftChange = { updated ->
                         voiceController.handleUserDraftChanged(updated)
                         coordinator.chatStore.setDraftInputText(updated)
+                        isSlashPopupDismissed = false
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
@@ -1837,6 +1802,43 @@ fun CascadeChatScreen(
                     modifier = Modifier.testTag(
                         if (activeFloatingPillTitle != null) activeFloatingPillTag else lastFloatingPillTag,
                     ),
+                )
+            }
+
+            val chatSlashMatches = remember(
+                chatState.draftInputText,
+                isSlashPopupDismissed,
+                resolvedIsCloud,
+                isBrandNewEmpty,
+                settingsState.customizations,
+                settingsState.hasLiveCustomizationsCatalog,
+                connectionState.hasPairedBackend,
+                connectionState.isConnected,
+            ) {
+                if (isSlashPopupDismissed) {
+                    emptyList()
+                } else {
+                    coordinator.filteredSlashCommands(
+                        draft = chatState.draftInputText,
+                        isRemoteAgent = resolvedIsCloud,
+                        isNewConversation = isBrandNewEmpty,
+                    )
+                }
+            }
+
+            if (chatSlashMatches.isNotEmpty()) {
+                SlashCommandAutocompletePopup(
+                    commands = chatSlashMatches,
+                    onSelectCommand = { cmd ->
+                        if (!handleChatClientSlashAction(cmd)) {
+                            val updated = SlashCommandItem.applySelection(cmd, chatState.draftInputText)
+                            coordinator.chatStore.setDraftInputText(updated)
+                        }
+                    },
+                    onDismiss = { isSlashPopupDismissed = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
         }

@@ -45,6 +45,58 @@ class CoreModelParityTest {
             customSkills = listOf(SkillSummary(name = "kmp-sync", description = "Sync KMP core", isEnabled = true)),
         )
         assertEquals(SemanticIcon.COMMAND_CUSTOM_SKILL, cmds.first { it.command == "/kmp-sync" }.icon)
+        // Core Antigravity 2.0 Web/App commands & built-in skills must all be registered
+        val expectedBuiltIns = listOf(
+            "/plan", "/grill-me", "/goal", "/compact", "/schedule", "/browser",
+            "/boost", "/swarm", "/teamwork", "/run-workflow", "/learn", "/automation",
+            "/plugin", "/voice", "/new", "/model", "/permissions",
+            "/generative_ui", "/agy-customizations", "/antigravity-guide",
+            "/conversations", "/mcp-app-development", "/migrate-agent-settings", "/migrate-workflows",
+        )
+        for (expected in expectedBuiltIns) {
+            assertTrue(cmds.any { it.command == expected }, "Missing official slash command $expected")
+        }
+
+        // Remote agent filters local-only commands while keeping cloud-compatible commands
+        val remoteCmds = SlashCommandItem.commands(isRemoteAgent = true)
+        assertFalse(remoteCmds.any { it.command == "/browser" })
+        assertFalse(remoteCmds.any { it.command == "/conversations" })
+        assertFalse(remoteCmds.any { it.command == "/migrate-agent-settings" })
+        assertTrue(remoteCmds.any { it.command == "/compact" })
+        assertTrue(remoteCmds.any { it.command == "/plugin" })
+
+        // New conversation (Home) filters thread-only commands (/compact, /new)
+        val homeCmds = SlashCommandItem.commands(isRemoteAgent = false, isNewConversation = true)
+        assertFalse(homeCmds.any { it.command == "/compact" })
+        assertFalse(homeCmds.any { it.command == "/new" })
+        assertTrue(homeCmds.any { it.command == "/plan" })
+        assertTrue(homeCmds.any { it.command == "/plugin" })
+
+        // Filtering: prefix ranking, alias matching, trailing-space dismissal & composable chaining
+        val compactMatches = SlashCommandItem.filterForDraft("/co", isRemoteAgent = false)
+        assertEquals("/compact", compactMatches.first().command)
+
+        val clearAliasMatches = SlashCommandItem.filterForDraft("/clear", isRemoteAgent = false)
+        assertEquals("/new", clearAliasMatches.first().command)
+        assertEquals("/new", SlashCommandItem.matchImmediateClientAction("/clear")?.command)
+        assertEquals("/model", SlashCommandItem.matchImmediateClientAction("/model")?.command)
+        assertEquals("/permissions", SlashCommandItem.matchImmediateClientAction("/permissions")?.command)
+        assertEquals("/voice", SlashCommandItem.matchImmediateClientAction("/voice")?.command)
+
+        // Trailing space & prose suppress the autocomplete popup
+        assertTrue(SlashCommandItem.filterForDraft("/plan ", isRemoteAgent = false).isEmpty())
+        assertTrue(SlashCommandItem.filterForDraft("/plan refactor auth", isRemoteAgent = false).isEmpty())
+        assertTrue(SlashCommandItem.filterForDraft("fix apps/ios/App", isRemoteAgent = false).isEmpty())
+
+        // Composable chaining (`/plan /gr` -> `/plan /grill-me `)
+        val chainedMatches = SlashCommandItem.filterForDraft("/plan /gr", isRemoteAgent = false)
+        assertEquals("/grill-me", chainedMatches.first().command)
+        assertFalse(chainedMatches.any { it.command == "/plan" })
+        assertFalse(chainedMatches.any { it.executionKind == SlashCommandExecutionKind.CLIENT_ACTION })
+        assertEquals(
+            "/plan /grill-me ",
+            SlashCommandItem.applySelection(chainedMatches.first(), "/plan /gr"),
+        )
     }
 
     @Test

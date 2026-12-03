@@ -15,6 +15,7 @@ import dev.antigravity.shared.model.ComposerAttachmentChip
 import dev.antigravity.shared.model.ConversationOverviewSnapshot
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
+import dev.antigravity.shared.model.CustomizationsCatalog
 import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.LiveModelCatalogResult
@@ -27,6 +28,8 @@ import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.QueuedMessageItem
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
+import dev.antigravity.shared.model.SkillSummary
+import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
@@ -251,6 +254,40 @@ public class AntigravityCoreCoordinator(
 
     public val chatState: StateFlow<CascadeChatState>
         get() = chatStore.state
+
+    /**
+     * Custom workspace/global/plugin skills eligible for the `/` slash command picker.
+     * Suppresses offline ESDD fixture skills on live paired hosts until real host customizations hydrate.
+     */
+    public fun effectiveCustomSkillsForSlashMenu(): List<SkillSummary> {
+        val conn = connectionStore.state.value
+        val settings = settingsStore.state.value
+        val isLive = !isVerificationMode && (conn.hasPairedBackend || conn.isConnected)
+        if (isLive && !settings.hasLiveCustomizationsCatalog) {
+            return emptyList()
+        }
+        return settings.customizations.skills
+    }
+
+    public fun filteredSlashCommands(
+        draft: String,
+        isRemoteAgent: Boolean,
+        isNewConversation: Boolean = false,
+    ): List<SlashCommandItem> = SlashCommandItem.filterForDraft(
+        draft = draft,
+        isRemoteAgent = isRemoteAgent,
+        customSkills = effectiveCustomSkillsForSlashMenu(),
+        isNewConversation = isNewConversation,
+    )
+
+    @Throws(Throwable::class)
+    public suspend fun refreshCustomizations(): CustomizationsCatalog {
+        val client = connectionStore.activeClient() ?: return settingsStore.state.value.customizations
+        if (!client.capabilityProfile().isCapabilitySupported(HostCapability.CUSTOMIZATIONS_CATALOG)) {
+            return settingsStore.state.value.customizations
+        }
+        return settingsStore.refreshCustomizations(client)
+    }
 
     public fun dismissCapabilityError() {
         _capabilityErrorBanner.value = null
@@ -4069,6 +4106,7 @@ public class AntigravityCoreCoordinator(
         knownCloudCascadeIds.value = emptySet()
         conversationSyncStore.clear()
         chatStore.clear()
+        settingsStore.resetLiveCustomizationsCatalog()
         connectionStore.disconnectAndClearCredentials()
     }
 
@@ -4674,6 +4712,17 @@ public class AntigravityCoreCoordinator(
                         throw e
                     } catch (_: Throwable) {
                         // Best-effort signed-in user profile hydration; greeting falls back cleanly without blocking handshake.
+                    }
+                }
+                if (host.channel != RemoteConnectionChannel.CLOUD_RELAY) {
+                    scope.launch {
+                        try {
+                            refreshCustomizations()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Best-effort live skills/customizations hydration on direct hosts.
+                        }
                     }
                 }
             }
