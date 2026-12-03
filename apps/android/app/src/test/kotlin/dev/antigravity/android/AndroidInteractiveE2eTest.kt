@@ -1,6 +1,9 @@
 package dev.antigravity.android
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -15,6 +18,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AgentPermissionPreset
@@ -3020,6 +3024,73 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Offline · 2.36.0", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc57_markdownTableRendersAdaptiveColumnsAndNonOverlappingMultiLineRows() {
+        val tableMarkdown = """
+        全部 6 个冲突 PR 已同步至最新提交 `8e4be30`（`./scripts/verify.py` 4/4 全绿，`0` 警告）。
+
+        | 顺序 | PR | `main` Commit | 核心冲突解决说明 |
+        | :--- | :--- | :--- | :--- |
+        | 1 | [#130](https://github.com/venciallee/PocketAntigravity/pull/130) | `85371b5` | 在 `CascadeChatViewController` 与 `AntigravityInteractiveUITests` 中保留主机在线态同步、长历史会话滚底收敛与多行富文本高度计算。 |
+        | 2 | [#135](https://github.com/venciallee/PocketAntigravity/pull/135) | `1eeedae` | 保留 `ConversationSyncStore` 远端取消置顶收敛逻辑与 `AgentsHomeViewController` 置顶排序一致性。 |
+        | 3 | [#136](https://github.com/venciallee/PocketAntigravity/pull/136) | `8e4be30` | 在 `CascadeChatScreen.kt` 与 `CascadeChatDomainStore` 中保留历史会话乐观发送气泡与发送后自动滚底。 |
+        """.trimIndent()
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .width(412.dp)
+                        .padding(horizontal = 14.dp),
+                ) {
+                    dev.antigravity.android.core.ui.components.MarkdownContentView(
+                        markdown = tableMarkdown,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val cardBounds = composeRule.onNodeWithTag("markdown-table-card").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val headerBounds = composeRule.onNodeWithTag("markdown-table-header").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row0Bounds = composeRule.onNodeWithTag("markdown-table-row-0").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row1Bounds = composeRule.onNodeWithTag("markdown-table-row-1").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val row2Bounds = composeRule.onNodeWithTag("markdown-table-row-2").assertIsDisplayed().getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Markdown table card must stay within 412dp portrait viewport (right=${cardBounds.right})",
+            cardBounds.right.value <= 413f,
+        )
+        assertTrue(
+            "Header (${headerBounds.bottom}) must not overlap row 0 (${row0Bounds.top})",
+            headerBounds.bottom.value <= row0Bounds.top.value + 1f,
+        )
+        assertTrue(
+            "Row 0 (${row0Bounds.bottom}) must not overlap row 1 (${row1Bounds.top})",
+            row0Bounds.bottom.value <= row1Bounds.top.value + 1f,
+        )
+        assertTrue(
+            "Row 1 (${row1Bounds.bottom}) must not overlap row 2 (${row2Bounds.top})",
+            row1Bounds.bottom.value <= row2Bounds.top.value + 1f,
+        )
+
+        val headerHeight = headerBounds.bottom.value - headerBounds.top.value
+        val row0Height = row0Bounds.bottom.value - row0Bounds.top.value
+        assertTrue(
+            "Multi-line description row 0 ($row0Height dp) must expand well beyond single-line header ($headerHeight dp)",
+            row0Height > headerHeight * 1.6f,
+        )
+
+        val col0Bounds = composeRule.onNodeWithTag("markdown-table-header-cell-0").getUnclippedBoundsInRoot()
+        val col3Bounds = composeRule.onNodeWithTag("markdown-table-header-cell-3").getUnclippedBoundsInRoot()
+        val col0Width = col0Bounds.right.value - col0Bounds.left.value
+        val col3Width = col3Bounds.right.value - col3Bounds.left.value
+        assertTrue(
+            "Short index column ($col0Width dp) must stay significantly narrower than description column ($col3Width dp)",
+            col0Width < col3Width * 0.55f,
+        )
     }
 }
 
