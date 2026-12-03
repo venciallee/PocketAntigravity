@@ -103,7 +103,29 @@ public final class WatchConnectivityBridge: NSObject {
             if let cascadeId = command.cascadeId, !cascadeId.isEmpty, store.activeCascadeId != cascadeId {
                 store.selectCascade(cascadeId)
             }
-            store.approveWaitingCommandWithFaceID(stepIndex: command.stepIndex)
+            let targetStepIdx = command.stepIndex ?? store.pendingWaitingStep?.stepIndex
+            let pendingCmdText = store.pendingWaitingStep?.runCommand?.proposedCommandLine
+                ?? store.pendingWaitingStep?.runCommand?.commandLine
+                ?? ""
+            let riskLevel = WatchApprovalRiskClassifier.classify(commandLine: pendingCmdText).level
+
+            // Defense-in-depth: spoken auto-approval is strictly restricted to low-risk commands.
+            if command.confirmedByVoice && !riskLevel.allowsVoiceConfirmation {
+                return
+            }
+
+            if let resolvedIdx = targetStepIdx {
+                switch command.approvalScope ?? .once {
+                case .always where riskLevel.allowsAlwaysAllow:
+                    store.resolveWaitingStep(stepIndex: resolvedIdx, decision: .alwaysAllow)
+                case .session where riskLevel != .high:
+                    store.resolveWaitingStep(stepIndex: resolvedIdx, decision: .allowInConversation)
+                case .once, .session, .always:
+                    store.approveWaitingCommandWithFaceID(stepIndex: resolvedIdx)
+                }
+            } else {
+                store.approveWaitingCommandWithFaceID(stepIndex: command.stepIndex)
+            }
 
         case .denyCommand:
             if let cascadeId = command.cascadeId, !cascadeId.isEmpty, store.activeCascadeId != cascadeId {
@@ -209,6 +231,18 @@ public final class WatchConnectivityBridge: NSObject {
 }
 
 #if canImport(WatchConnectivity) && os(iOS)
+private final class WatchReplyHandlerBox: @unchecked Sendable {
+    private let handler: ([String: Any]) -> Void
+
+    init(_ handler: @escaping ([String: Any]) -> Void) {
+        self.handler = handler
+    }
+
+    func send(_ payload: [String: Any]) {
+        handler(payload)
+    }
+}
+
 extension WatchConnectivityBridge: WCSessionDelegate {
     public nonisolated func session(
         _ session: WCSession,
@@ -241,6 +275,17 @@ extension WatchConnectivityBridge: WCSessionDelegate {
     }
 
     public nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        if let audioRequest = WatchConnectivityCodec.decodeVoiceAudioRequestPayload(message) {
+            Task {
+                let response = await WatchVoiceTranscriptionService.shared.transcribe(audioRequest)
+                guard let payload = WatchConnectivityCodec.encodeVoiceTranscriptResponsePayload(response) else { return }
+                let activeSession = WCSession.default
+                if activeSession.activationState == .activated && activeSession.isReachable {
+                    activeSession.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+                }
+            }
+            return
+        }
         guard let command = WatchConnectivityCodec.decodeCommandPayload(message) else { return }
         Task { @MainActor in
             WatchConnectivityBridge.shared.handleIncomingCommand(command)
@@ -252,6 +297,18 @@ extension WatchConnectivityBridge: WCSessionDelegate {
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
+        if let audioRequest = WatchConnectivityCodec.decodeVoiceAudioRequestPayload(message) {
+            let replyBox = WatchReplyHandlerBox(replyHandler)
+            Task {
+                let response = await WatchVoiceTranscriptionService.shared.transcribe(audioRequest)
+                if let payload = WatchConnectivityCodec.encodeVoiceTranscriptResponsePayload(response) {
+                    replyBox.send(payload)
+                } else {
+                    replyBox.send(["ack": false])
+                }
+            }
+            return
+        }
         let command = WatchConnectivityCodec.decodeCommandPayload(message)
         if let command {
             Task { @MainActor in
@@ -260,6 +317,40 @@ extension WatchConnectivityBridge: WCSessionDelegate {
             replyHandler(["ack": true])
         } else {
             replyHandler(["ack": false])
+        }
+    }
+
+    public nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        let metadata = file.metadata ?? [:]
+        guard (metadata[WatchConnectivityCodec.voiceAudioFileKindKey] as? Bool) == true else { return }
+        let sessionId = (metadata["sessionId"] as? String) ?? UUID().uuidString
+        let localeHint = metadata["localeHint"] as? String
+        let purposeRaw = (metadata["purpose"] as? String) ?? WatchVoiceCapturePurpose.dictatePrompt.rawValue
+        let purpose = WatchVoiceCapturePurpose(rawValue: purposeRaw) ?? .dictatePrompt
+
+        // Copy synchronously before returning (WatchConnectivity removes file.fileURL right after delegate returns).
+        let ext = file.fileURL.pathExtension.isEmpty ? "caf" : file.fileURL.pathExtension
+        let stagedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pocketagy-watch-rx-\(UUID().uuidString).\(ext)")
+        do {
+            try FileManager.default.copyItem(at: file.fileURL, to: stagedURL)
+        } catch {
+            return
+        }
+
+        Task {
+            defer { try? FileManager.default.removeItem(at: stagedURL) }
+            let response = await WatchVoiceTranscriptionService.shared.transcribeAudioFile(
+                at: stagedURL,
+                sessionId: sessionId,
+                localeHint: localeHint,
+                purpose: purpose
+            )
+            guard let payload = WatchConnectivityCodec.encodeVoiceTranscriptResponsePayload(response) else { return }
+            let activeSession = WCSession.default
+            if activeSession.activationState == .activated && activeSession.isReachable {
+                activeSession.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+            }
         }
     }
 

@@ -11,22 +11,49 @@ import WatchConnectivity
 
 /// Screen `W08_APPROVAL_NOTIFICATION`: Watch · 通知（待批准）
 /// Used both as the in-app pending command approval sheet and as the watchOS custom Long-Look Notification view.
+/// Supports `Show details` progressive disclosure, risk-tiered `Allow once` / `Always allow` / `Deny`,
+/// guarded low-risk spoken `Yes / No` confirmation with cancelable countdown, and `Reply by voice`.
 public struct WatchApprovalNotificationView: View {
     public let approval: WatchPendingApproval
+    public var isVoiceConfirmListening: Bool
+    public var voiceConfirmCountdownSeconds: Double
     public var onAllow: @MainActor () -> Void
+    public var onAlwaysAllow: (@MainActor () -> Void)?
     public var onDeny: @MainActor () -> Void
     public var onReplyByVoice: @MainActor () -> Void
+    public var onStartVoiceConfirm: (@MainActor () -> Void)?
+    public var onCancelVoiceCountdown: (@MainActor () -> Void)?
+
+    @State private var isShowingDetails: Bool = false
 
     public init(
         approval: WatchPendingApproval,
+        isVoiceConfirmListening: Bool = false,
+        voiceConfirmCountdownSeconds: Double = 0,
         onAllow: @MainActor @escaping () -> Void,
+        onAlwaysAllow: (@MainActor () -> Void)? = nil,
         onDeny: @MainActor @escaping () -> Void,
-        onReplyByVoice: @MainActor @escaping () -> Void
+        onReplyByVoice: @MainActor @escaping () -> Void,
+        onStartVoiceConfirm: (@MainActor () -> Void)? = nil,
+        onCancelVoiceCountdown: (@MainActor () -> Void)? = nil
     ) {
         self.approval = approval
+        self.isVoiceConfirmListening = isVoiceConfirmListening
+        self.voiceConfirmCountdownSeconds = voiceConfirmCountdownSeconds
         self.onAllow = onAllow
+        self.onAlwaysAllow = onAlwaysAllow
         self.onDeny = onDeny
         self.onReplyByVoice = onReplyByVoice
+        self.onStartVoiceConfirm = onStartVoiceConfirm
+        self.onCancelVoiceCountdown = onCancelVoiceCountdown
+    }
+
+    private var showsAlwaysAllow: Bool {
+        approval.allowsAlwaysAllow && onAlwaysAllow != nil
+    }
+
+    private var showsVoiceConfirm: Bool {
+        approval.allowsVoiceConfirmation && onStartVoiceConfirm != nil
     }
 
     public var body: some View {
@@ -54,20 +81,73 @@ public struct WatchApprovalNotificationView: View {
                     .lineLimit(1)
                     .padding(.top, 1.5)
 
-                Text(approval.commandLine)
-                    .font(.system(size: 11.2, weight: .regular, design: .monospaced))
-                    .foregroundStyle(WatchTheme.inkBody)
-                    .lineSpacing(1.4)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(WatchTheme.card)
-                    )
-                    .padding(.top, 5.5)
-                    .accessibilityIdentifier("watch.approval.command")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(approval.commandLine)
+                        .font(.system(size: 11.2, weight: .regular, design: .monospaced))
+                        .foregroundStyle(WatchTheme.inkBody)
+                        .lineSpacing(1.4)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("watch.approval.command")
+
+                    Button {
+                        WatchHaptics.click()
+                        isShowingDetails = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("Show details")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(WatchTheme.accentPeriwinkle)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(WatchTheme.accentPeriwinkle)
+                            Spacer(minLength: 0)
+                            if approval.riskLevel == .high {
+                                Text("High risk")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(WatchTheme.coralRed)
+                            } else if approval.riskLevel == .low {
+                                Text("Low risk")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(WatchTheme.emerald)
+                            }
+                        }
+                        .padding(.top, 1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("watch.approval.showDetails")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(WatchTheme.card)
+                )
+                .padding(.top, 5.5)
+
+                if voiceConfirmCountdownSeconds > 0 {
+                    Button {
+                        WatchHaptics.click()
+                        onCancelVoiceCountdown?()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12, weight: .bold))
+                            Text(String(format: "Allowing %.1fs · Cancel", voiceConfirmCountdownSeconds))
+                                .font(.system(size: 12, weight: .bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(WatchTheme.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                        .background(Capsule().fill(WatchTheme.iconTileRed))
+                        .overlay(Capsule().stroke(WatchTheme.coralRed.opacity(0.7), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("watch.approval.voiceCancelCountdown")
+                }
 
                 VStack(spacing: 5.5) {
                     Button {
@@ -76,7 +156,7 @@ public struct WatchApprovalNotificationView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "hand.tap")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("Allow")
+                            Text(showsAlwaysAllow ? "Allow once" : "Allow")
                                 .font(.system(size: 14, weight: .bold))
                         }
                         .foregroundStyle(WatchTheme.inkOnAmber)
@@ -87,6 +167,26 @@ public struct WatchApprovalNotificationView: View {
                     .buttonStyle(.plain)
                     .watchPrimaryDoubleTap()
                     .accessibilityIdentifier("watch.approval.allow")
+
+                    if showsAlwaysAllow, let onAlwaysAllow {
+                        Button {
+                            onAlwaysAllow()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "checkmark.shield")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text("Always allow")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(WatchTheme.amber)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 33)
+                            .background(Capsule().fill(WatchTheme.cardWorthALook))
+                            .overlay(Capsule().stroke(WatchTheme.amber.opacity(0.45), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("watch.approval.alwaysAllow")
+                    }
 
                     Button {
                         onDeny()
@@ -100,6 +200,31 @@ public struct WatchApprovalNotificationView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("watch.approval.deny")
+
+                    if showsVoiceConfirm, let onStartVoiceConfirm {
+                        Button {
+                            WatchHaptics.click()
+                            onStartVoiceConfirm()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isVoiceConfirmListening ? "waveform" : "mic.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(isVoiceConfirmListening ? "Listening · Yes / No" : "Say Yes / No")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isVoiceConfirmListening ? WatchTheme.inkOnPeriwinkle : WatchTheme.accentPeriwinkle)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 33)
+                            .background(
+                                Capsule().fill(
+                                    isVoiceConfirmListening ? WatchTheme.accentPeriwinkle : WatchTheme.iconTileBlue
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("watch.approval.voiceConfirm")
+                    }
 
                     Button {
                         onReplyByVoice()
@@ -123,6 +248,116 @@ public struct WatchApprovalNotificationView: View {
         .background(WatchTheme.canvas.ignoresSafeArea())
         .ignoresSafeArea(.container, edges: [.top, .bottom])
         .toolbar(.hidden, for: .automatic)
+        .sheet(isPresented: $isShowingDetails) {
+            WatchApprovalDetailsSheetView(approval: approval) {
+                isShowingDetails = false
+            }
+        }
+    }
+}
+
+/// Progressive-disclosure sheet presented from `Show details` on `W08` showing full command,
+/// working directory, risk tier explanation, and scope rules without crowding the primary buttons.
+public struct WatchApprovalDetailsSheetView: View {
+    public let approval: WatchPendingApproval
+    public var onDismiss: () -> Void
+
+    public init(approval: WatchPendingApproval, onDismiss: @escaping () -> Void) {
+        self.approval = approval
+        self.onDismiss = onDismiss
+    }
+
+    private var riskColor: Color {
+        switch approval.riskLevel {
+        case .low: return WatchTheme.emerald
+        case .standard: return WatchTheme.accentPeriwinkle
+        case .high: return WatchTheme.coralRed
+        }
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Text(approval.riskLevel.badgeTitle)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(riskColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(WatchTheme.card))
+                    Spacer(minLength: 4)
+                    WatchCircleChromeButton(
+                        systemName: "xmark",
+                        diameter: 26,
+                        iconSize: 11,
+                        accessibilityId: "watch.approval.detailsDone",
+                        action: onDismiss
+                    )
+                }
+                .padding(.top, 4)
+
+                Text(approval.riskReason)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(WatchTheme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("COMMAND")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(WatchTheme.inkMuted)
+                    Text(approval.commandLine)
+                        .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                        .foregroundStyle(WatchTheme.inkPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(WatchTheme.card)
+                )
+
+                if let cwd = approval.workingDirectory, !cwd.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("DIRECTORY")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(WatchTheme.inkMuted)
+                        Text(cwd)
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .foregroundStyle(WatchTheme.inkBody)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(WatchTheme.card)
+                    )
+                }
+
+                if let detail = approval.detailSummary, !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(WatchTheme.inkBody)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 2)
+                }
+
+                Text(
+                    approval.allowsAlwaysAllow
+                        ? "Always allow applies to this safe command across your paired workspace."
+                        : "Requires wrist-unlocked tap or Double Tap. Voice auto-approval is disabled for this risk level."
+                )
+                .font(.system(size: 10.5, weight: .regular))
+                .foregroundStyle(WatchTheme.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 2)
+                .padding(.bottom, 10)
+            }
+            .padding(.horizontal, 8)
+        }
+        .background(WatchTheme.canvas.ignoresSafeArea())
+        .accessibilityIdentifier("watch.approval.detailsSheet")
     }
 }
 
@@ -142,22 +377,26 @@ public final class WatchApprovalNotificationState {
     }
 }
 
-/// Interactive SwiftUI root hosted by `WatchApprovalNotificationController`, supporting `Allow`, `Deny`,
-/// and inline watchOS dictation/Scribble `Reply by voice` without leaving the notification scene.
+/// Interactive SwiftUI root hosted by `WatchApprovalNotificationController`, supporting `Allow` / `Allow once`,
+/// low-risk `Always allow`, `Show details`, `Deny`, and inline watchOS dictation/Scribble `Reply by voice`
+/// without leaving the notification scene.
 public struct WatchApprovalNotificationSceneView: View {
     @Bindable public var state: WatchApprovalNotificationState
     public var onAllow: @MainActor () -> Void
+    public var onAlwaysAllow: (@MainActor () -> Void)?
     public var onDeny: @MainActor () -> Void
     public var onSendVoiceReply: @MainActor (String) -> Void
 
     public init(
         state: WatchApprovalNotificationState,
         onAllow: @MainActor @escaping () -> Void,
+        onAlwaysAllow: (@MainActor () -> Void)? = nil,
         onDeny: @MainActor @escaping () -> Void,
         onSendVoiceReply: @MainActor @escaping (String) -> Void
     ) {
         self.state = state
         self.onAllow = onAllow
+        self.onAlwaysAllow = onAlwaysAllow
         self.onDeny = onDeny
         self.onSendVoiceReply = onSendVoiceReply
     }
@@ -170,6 +409,7 @@ public struct WatchApprovalNotificationSceneView: View {
                 WatchApprovalNotificationView(
                     approval: state.approval,
                     onAllow: onAllow,
+                    onAlwaysAllow: state.approval.allowsAlwaysAllow ? onAlwaysAllow : nil,
                     onDeny: onDeny,
                     onReplyByVoice: {
                         WatchHaptics.click()
@@ -316,30 +556,11 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
         WatchApprovalNotificationSceneView(
             state: state,
             onAllow: { [state] in
-                guard !state.isAuthorizing else { return }
-                state.isAuthorizing = true
-                let approval = state.approval
-                Task { @MainActor in
-                    defer { state.isAuthorizing = false }
-                    let verified = await WatchWristUnlockGuard().verifyUnlockedOnWrist(
-                        reason: "Approve \(approval.cascadeTitle) command"
-                    )
-                    guard verified else {
-                        WatchHaptics.failure()
-                        state.statusMessage = "Unlock Watch on wrist to approve"
-                        return
-                    }
-                    WatchHaptics.success()
-                    state.statusMessage = "Allowed"
-                    Self.dispatchNotificationCommand(
-                        WatchRemoteCommand(
-                            kind: .approveCommand,
-                            cascadeId: approval.cascadeId,
-                            stepIndex: approval.stepIndex,
-                            wristVerified: true
-                        )
-                    )
-                }
+                Self.performWristVerifiedApproval(state: state, scope: .once)
+            },
+            onAlwaysAllow: { [state] in
+                guard state.approval.allowsAlwaysAllow else { return }
+                Self.performWristVerifiedApproval(state: state, scope: .always)
             },
             onDeny: { [state] in
                 let approval = state.approval
@@ -370,6 +591,37 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
                 )
             }
         )
+    }
+
+    private static func performWristVerifiedApproval(
+        state: WatchApprovalNotificationState,
+        scope: WatchApprovalGrantScope
+    ) {
+        guard !state.isAuthorizing else { return }
+        state.isAuthorizing = true
+        let approval = state.approval
+        Task { @MainActor in
+            defer { state.isAuthorizing = false }
+            let verified = await WatchWristUnlockGuard().verifyUnlockedOnWrist(
+                reason: "Approve \(approval.cascadeTitle) command"
+            )
+            guard verified else {
+                WatchHaptics.failure()
+                state.statusMessage = "Unlock Watch on wrist to approve"
+                return
+            }
+            WatchHaptics.success()
+            state.statusMessage = scope == .always ? "Always allowed" : "Allowed"
+            Self.dispatchNotificationCommand(
+                WatchRemoteCommand(
+                    kind: .approveCommand,
+                    cascadeId: approval.cascadeId,
+                    stepIndex: approval.stepIndex,
+                    approvalScope: scope,
+                    wristVerified: true
+                )
+            )
+        }
     }
 
     public override func didReceive(_ notification: UNNotification) {

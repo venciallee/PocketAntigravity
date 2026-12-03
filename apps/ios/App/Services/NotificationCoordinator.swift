@@ -98,6 +98,13 @@ public final class NotificationCoordinator: NSObject {
             info["commandLine"] = waitingStep?.runCommand?.proposedCommandLine
                 ?? waitingStep?.runCommand?.commandLine
                 ?? event.body
+            if let cwd = waitingStep?.runCommand?.cwd.trimmingCharacters(in: .whitespacesAndNewlines), !cwd.isEmpty {
+                info["workingDirectory"] = cwd
+            }
+            if let detail = waitingStep?.effectiveRequestedInteraction?.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !detail.isEmpty {
+                info["detailSummary"] = detail
+            }
         }
         content.userInfo = info
 
