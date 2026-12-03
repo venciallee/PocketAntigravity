@@ -1100,10 +1100,8 @@ extension AntigravityRPCClient {
         ]
         let rawProjectId = projectIdCandidates
             .compactMap(Self.nonEmptyString)
-            .first(where: {
-                !AntigravityCloudDetector.isNoProjectSlug($0)
-                    && $0.caseInsensitiveCompare(DirectOnePlatformCodec.standaloneProjectId) != .orderedSame
-            })
+            .compactMap(AntigravityCloudDetector.nonSentinelCloudProjectId)
+            .first
         let explicitCloudBool = (obj["cloud"]?.boolValue == true)
             || (obj["isCloud"]?.boolValue == true)
             || (trajMeta?["isCloud"]?.boolValue == true)

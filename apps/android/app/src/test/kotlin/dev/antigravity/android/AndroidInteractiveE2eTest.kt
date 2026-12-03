@@ -1198,7 +1198,7 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("chat-offline-status-pill").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("Ready for Prompt", substring = true, useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("Conversations · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Recents · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. When host goes offline with 1 queued message, header shows Offline prefix and canvas shows only a compact pill
         coordinator.connectionStore.markInstanceOffline(
@@ -1224,7 +1224,7 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("chat-offline-status-pill").assertIsDisplayed()
         composeRule.onNodeWithText("Host offline · 1 queued", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Conversations · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Recents · Offline · $hostUuid", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unassigned conversation", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
 
@@ -2215,72 +2215,109 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
-    fun atc42_outsideOfProjectAndNoProjectUnifyUnderConversationsHeaderInSidebarDrawer() {
+    fun atc42_sidebarUnifiesOutsideOfProjectAndNoProjectUnderSingleRecentsSection() {
         val coordinator = AntigravityCoreCoordinator(
             autoPreloadConversations = false,
             enableForegroundHeartbeatLoop = false,
         )
-        val cloudHost = dev.antigravity.shared.model.RemoteHostInstance(
-            instanceId = "mac-mini-1",
-            hostname = "Mac Mini",
-            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
-            endpointUrl = "https://antigravity.google.com/r/mac-mini-1",
-            isOnline = true,
+        val namedProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "PocketAntigravity",
+            name = "PocketAntigravity",
+            pathDisplay = "cloud://venciallee/PocketAntigravity",
+            workspaceUri = "cloud://venciallee/PocketAntigravity",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity",
+            cloudProjectId = "proj-pocket",
         )
-        coordinator.connectionStore.seedVerificationConnection(
-            activeHost = cloudHost,
-            knownHosts = listOf(cloudHost),
-            statusText = "Connected · Cloud",
+        val bogusOutsideProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "outside-of-project",
+            name = "outside-of-project",
+            pathDisplay = "cloud://outside-of-project",
+            workspaceUri = "cloud://outside-of-project",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity",
+            cloudProjectId = "outside-of-project",
         )
-        coordinator.connectionStore.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud)
-        kotlinx.coroutines.runBlocking {
-            coordinator.conversationSyncStore.applyHandshake(
-                host = cloudHost,
-                handshake = dev.antigravity.shared.protocol.BackendHandshakeResult(
-                    latencyMs = 30,
-                    workspaces = emptyList(),
-                    summaries = listOf(
-                        dev.antigravity.shared.model.CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-outside",
-                            title = "AI Providers Connection Issues",
-                            projectSlug = "outside-of-project",
-                            workspaceUri = "cloud://outside-of-project",
-                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
-                            stepCount = 4,
-                            isCloud = true,
-                            cloudProjectId = "outside-of-project",
-                            originHostName = "Antigravity",
-                        ),
-                        dev.antigravity.shared.model.CascadeSummary(
-                            cascadeId = "v1/default/jetski_remote_agents_3p_devbox/cas-noproj",
-                            title = "Autojump Installation And Zsh Configuration",
-                            projectSlug = "No Project",
-                            workspaceUri = "",
-                            status = dev.antigravity.shared.model.CortexStepStatus.DONE,
-                            stepCount = 3,
-                            isCloud = true,
-                            originHostName = "Antigravity",
-                        ),
-                    ),
-                    cloudProjects = listOf(
-                        dev.antigravity.shared.model.ProjectWorkspace(
-                            id = "outside-of-project",
-                            name = "outside-of-project",
-                            pathDisplay = "cloud://outside-of-project",
-                            workspaceUri = "cloud://outside-of-project",
-                            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
-                            hostName = "Antigravity",
-                            cloudProjectId = "outside-of-project",
-                        ),
-                    ),
-                    resolvedHostname = "Mac Mini",
-                    resolvedInstanceUuid = "mac-mini-1",
-                    isSelectedHostOnline = true,
-                    succeededInstanceUuids = listOf("mac-mini-1"),
-                    initialSyncCompleted = true,
-                ),
-            )
-        }
+        val localNoProj = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "No Project",
+            name = "No Project",
+            pathDisplay = "Unassigned · MacBook Pro",
+            workspaceUri = "",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "MacBook Pro",
+        )
+        val cloudNoProj = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:Conversations",
+            name = "Conversations",
+            pathDisplay = "Antigravity Cloud",
+            workspaceUri = "",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity",
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = listOf(namedProject, bogusOutsideProject, localNoProj, cloudNoProj),
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "v1/default/jetski_remote_agents_3p/named-pocket",
+                title = "Named PocketAntigravity chat",
+                projectSlug = "PocketAntigravity",
+                workspaceUri = "cloud://venciallee/PocketAntigravity",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 4,
+                updatedAtEpochMs = 4000L,
+                isCloud = true,
+                cloudProjectId = "proj-pocket",
+                originHostName = "Antigravity",
+                hasResolvedTitle = true,
+            ),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "v1/default/jetski_remote_agents_3p/outside-chat",
+                title = "Cloud outside-of-project chat",
+                projectSlug = "outside-of-project",
+                workspaceUri = "cloud://outside-of-project",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 3,
+                updatedAtEpochMs = 3000L,
+                isCloud = true,
+                cloudProjectId = "outside-of-project",
+                originHostName = "Antigravity",
+                hasResolvedTitle = true,
+            ),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "v1/default/jetski_remote_agents_3p/cloud-noproj-chat",
+                title = "Cloud unassigned chat",
+                projectSlug = "cloud:No Project",
+                workspaceUri = "",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 2,
+                updatedAtEpochMs = 2000L,
+                isCloud = true,
+                originHostName = "Antigravity",
+                hasResolvedTitle = true,
+            ),
+        )
+        coordinator.conversationSyncStore.upsertSummary(
+            dev.antigravity.shared.model.CascadeSummary(
+                cascadeId = "local-noproj-chat",
+                title = "Local standalone chat",
+                projectSlug = "No Project",
+                workspaceUri = "",
+                status = dev.antigravity.shared.model.CortexStepStatus.DONE,
+                stepCount = 2,
+                updatedAtEpochMs = 1500L,
+                isCloud = false,
+                originHostName = "MacBook Pro",
+                hasResolvedTitle = true,
+            ),
+        )
 
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {
@@ -2294,17 +2331,25 @@ class AndroidInteractiveE2eTest {
                     onOpenConversation = {},
                     onLongPressConversation = {},
                     onOpenSettings = {},
+                    activeHighlightCascadeId = "",
                 )
             }
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag("project-header-Conversations").assertIsDisplayed()
-        composeRule.onNodeWithText("Conversations", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("outside-of-project", useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("No Project", useUnmergedTree = true).assertDoesNotExist()
-        composeRule.onNodeWithText("AI Providers Connection Issues", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Autojump Installation And Zsh Configuration", useUnmergedTree = true).assertIsDisplayed()
+        // Named project renders cleanly; bogus outside-of-project, No Project & Conversations headers MUST NOT appear
+        composeRule.onNodeWithText("PocketAntigravity", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("outside-of-project", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("out-of-project", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("No Project", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("Conversations", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Exactly ONE unified Recents header displays with ALL 3 standalone chats beneath it
+        assertEquals(1, composeRule.onAllNodesWithText("Recents", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("project-header-Recents").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud outside-of-project chat", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud unassigned chat", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Local standalone chat", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -2910,5 +2955,6 @@ class AndroidInteractiveE2eTest {
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 }
+
 
 

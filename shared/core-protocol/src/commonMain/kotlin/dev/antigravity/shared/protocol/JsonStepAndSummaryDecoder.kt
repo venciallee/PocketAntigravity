@@ -173,12 +173,7 @@ public object JsonStepAndSummaryDecoder {
             annotations?.str("projectId"),
             obj.obj("projectEnvConfig")?.str("projectId"),
             obj.obj("metadata")?.str("projectId"),
-        ).firstNotNullOfOrNull { candidate ->
-            nonEmpty(candidate)?.takeIf {
-                !AntigravityCloudDetector.isNoProjectSlug(it) &&
-                    !it.equals(DirectOnePlatformCodec.STANDALONE_PROJECT_ID, ignoreCase = true)
-            }
-        }
+        ).firstNotNullOfOrNull { AntigravityCloudDetector.nonSentinelCloudProjectId(nonEmpty(it)) }
 
         val explicitCloudBool = (obj.bool("cloud") == true) ||
             (obj.bool("isCloud") == true) ||
