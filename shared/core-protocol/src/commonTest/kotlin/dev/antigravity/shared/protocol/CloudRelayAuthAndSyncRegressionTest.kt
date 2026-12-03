@@ -1729,4 +1729,184 @@ class CloudRelayAuthAndSyncRegressionTest {
             client.close()
         }
     }
+
+    @Test
+    fun testProgressiveDeadCooldownFreshTimestampBypassAndExplicitVerifyRecovery() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyCOOLDOWNTEST000000000000000000000"
+            val hostUuid = "mbp01a2b3c-dark-ray"
+            var instanceUpdatedSec = 1740000000L
+            var proxyAlive = false
+            var proxyProbeCount = 0
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$hostUuid",["mbp01a2b3c-dark-ray","2.36.0",true],1,[$instanceUpdatedSec,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    path.endsWith("/ProxyCommand") -> {
+                        proxyProbeCount += 1
+                        if (proxyAlive) {
+                            val payload = """{"workspaceInfos":[]}"""
+                            val b64 = okio.ByteString.of(*payload.encodeToByteArray()).base64()
+                            respond(
+                                content = """["$b64",[["content-type","application/json"]]]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        } else {
+                            respond(
+                                content = """[9,"instance not registered"]""",
+                                status = HttpStatusCode.BadRequest,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                            )
+                        }
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "mbp01a2b3c-dark-ray",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.allowCloudDesktopRelayFallback = false
+
+            // 1. Seed initial ListInstances + mark disconnected (enters strike-1 8s cooldown with observed ts)
+            val initial = client.resolveCloudRelayInstance(preferredIdentifier = hostUuid, allowCrossHostFallback = false)
+            assertEquals(RelayInstanceStatus.CONNECTED, initial.selected.status)
+            client.markRelayInstancesDisconnected(setOf(hostUuid))
+            assertEquals(
+                RelayInstanceStatus.DISCONNECTED,
+                client.currentCachedRelayInstances().first().status,
+            )
+
+            // 2. Desktop tunnel re-registers with a NEWER updatedAt timestamp -> federated sync must NOT suppress it!
+            instanceUpdatedSec = 1740000120L
+            proxyAlive = true
+            val synced = client.fetchFederatedWorkspacesAndSummaries(
+                skipRelayListRefresh = false,
+                targetInstanceUuid = null,
+                includeLocal = true,
+                includeCloud = false,
+            )
+            assertTrue(
+                synced.succeededInstanceUuids.contains(hostUuid),
+                "Newer ListInstances updatedAt must bypass stale dead cooldown immediately; succeeded=${synced.succeededInstanceUuids}",
+            )
+
+            // 3. Even if updatedAt stays identical, explicit verifyEndToEnd=true probe must bypass dead cooldown & heal!
+            client.markRelayInstancesDisconnected(setOf(hostUuid))
+            val probeCallsBefore = proxyProbeCount
+            val verifiedProbe = client.probeHostReachability(
+                allowCrossHostFallback = false,
+                verifyEndToEnd = true,
+            )
+            assertTrue(verifiedProbe.isSelectedHostOnline, "Explicit verifyEndToEnd probe must re-test & recover host")
+            assertTrue(proxyProbeCount > probeCallsBefore, "Explicit probe must issue live ProxyCommand check")
+            client.close()
+        }
+    }
+
+    @Test
+    fun testSetTargetRelayInstanceUpdatesMutableHostNameForSameHostFamilyRotation() = runTest {
+        withContext(Dispatchers.Default) {
+            val validKey = "AI" + "zaSyFAMILYROTATE000000000000000000000"
+            val oldUuid = "uuid-devmac-old-v2"
+            val newUuid = "uuid-devmac-new-v2"
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> {
+                        respond(
+                            content = """[[["$oldUuid",["devmac01a2-dark-ray","2.36.0",true],2,[1740000000,0]],["$newUuid",["devmac01a2-bright-sky","2.36.0",true],1,[1740000090,0]]],5]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            // Initial host had a generic placeholder hostname ("Antigravity Desktop")
+            val host = RemoteHostInstance(
+                instanceId = "auto",
+                hostname = "Antigravity Desktop",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/auto",
+            )
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+            )
+            client.setTargetRelayInstance(oldUuid, "devmac01a2-dark-ray")
+            val resolved = client.resolveCloudRelayInstance(
+                preferredIdentifier = oldUuid,
+                allowCrossHostFallback = false,
+            )
+            assertEquals(newUuid, resolved.selected.uuid, "Must resolve rotated same-host-family online UUID")
+            assertEquals("devmac01a2-bright-sky", resolved.selected.name)
+            assertEquals(RelayInstanceStatus.CONNECTED, resolved.selected.status)
+            client.close()
+        }
+    }
+
+    @Test
+    fun testConciseOfflineReasonAndRetryCountdownFormatting() {
+        assertEquals(
+            "No internet connection",
+            ConnectionPowerPolicy.formatConciseOfflineReason(
+                isDeviceNetworkReachable = false,
+                requiresCloudSignIn = false,
+                errorText = null,
+                isChinese = false,
+            ),
+        )
+        assertEquals(
+            "Google 登录已过期，需重新登录",
+            ConnectionPowerPolicy.formatConciseOfflineReason(
+                isDeviceNetworkReachable = true,
+                requiresCloudSignIn = true,
+                errorText = "HTTP 401",
+                isChinese = true,
+            ),
+        )
+        assertEquals(
+            "Desktop offline or tunnel disconnected",
+            ConnectionPowerPolicy.formatConciseOfflineReason(
+                isDeviceNetworkReachable = true,
+                requiresCloudSignIn = false,
+                errorText = "HTTP 400: instance not registered",
+                isChinese = false,
+            ),
+        )
+        assertEquals(
+            "Connection timed out",
+            ConnectionPowerPolicy.formatConciseOfflineReason(
+                isDeviceNetworkReachable = true,
+                requiresCloudSignIn = false,
+                errorText = "Cloud Relay handshake timed out after 28s",
+                isChinese = false,
+            ),
+        )
+        assertEquals("Auto-retrying in 12s", ConnectionPowerPolicy.formatRetryCountdownLabel(12, isChinese = false))
+        assertEquals("12 秒后自动重连", ConnectionPowerPolicy.formatRetryCountdownLabel(12, isChinese = true))
+        assertEquals("Retrying now…", ConnectionPowerPolicy.formatRetryCountdownLabel(0, isChinese = false))
+    }
 }

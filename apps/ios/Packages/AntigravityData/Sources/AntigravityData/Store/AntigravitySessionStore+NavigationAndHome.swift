@@ -370,20 +370,57 @@ extension AntigravitySessionStore {
 
     internal func reconcileSelectedHostScopeWithHosts() {
         guard case .localHost(let selectedId, let selectedName) = selectedHostScope else { return }
+        let selectedNameTrimmed = selectedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selectedNameLower = selectedNameTrimmed.lowercased()
+
+        func rotatedOnlineFamilyReplacement(for referenceName: String, excludingUuid: String) -> RelayInstanceInfo? {
+            let refTrimmed = referenceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let refLower = refTrimmed.lowercased()
+            guard !refTrimmed.isEmpty else { return nil }
+            return availableRelayInstances.first(where: { inst in
+                inst.uuid != excludingUuid
+                    && inst.status.isReachable
+                    && inst.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != refLower
+                    && inst.sameHostFamily(as: refTrimmed)
+            })
+        }
+
         if let exact = hosts.first(where: { $0.instanceId == selectedId }) {
+            let exactOnline = exact.isOnline
+                && (availableRelayInstances.isEmpty
+                    || availableRelayInstances.contains(where: { $0.uuid == exact.instanceId && $0.status.isReachable }))
+            if !exactOnline {
+                if let rotated = rotatedOnlineFamilyReplacement(for: exact.hostname, excludingUuid: exact.instanceId)
+                    ?? rotatedOnlineFamilyReplacement(for: selectedNameTrimmed, excludingUuid: exact.instanceId) {
+                    selectedHostScope = .localHost(id: rotated.uuid, name: rotated.name)
+                    persistSelectedHostScope()
+                    return
+                }
+            }
             if exact.hostname != selectedName {
                 selectedHostScope = .localHost(id: exact.instanceId, name: exact.hostname)
             }
             return
         }
         if let byName = hosts.first(where: { $0.hostname == selectedName }) {
+            let byNameOnline = byName.isOnline
+                && (availableRelayInstances.isEmpty
+                    || availableRelayInstances.contains(where: { $0.uuid == byName.instanceId && $0.status.isReachable }))
+            if !byNameOnline,
+               let rotated = rotatedOnlineFamilyReplacement(for: byName.hostname, excludingUuid: byName.instanceId) {
+                selectedHostScope = .localHost(id: rotated.uuid, name: rotated.name)
+                persistSelectedHostScope()
+                return
+            }
             selectedHostScope = .localHost(id: byName.instanceId, name: byName.hostname)
             return
         }
-        if let familyOnline = availableRelayInstances.first(where: {
-            $0.status.isReachable && $0.sameHostFamily(as: selectedName)
-        }) {
+        if !selectedNameLower.isEmpty,
+           let familyOnline = availableRelayInstances.first(where: {
+               $0.status.isReachable && $0.sameHostFamily(as: selectedNameTrimmed)
+           }) {
             selectedHostScope = .localHost(id: familyOnline.uuid, name: familyOnline.name)
+            persistSelectedHostScope()
         }
     }
 
@@ -1486,7 +1523,7 @@ extension AntigravitySessionStore {
                             authUser: savedCreds.authUser ?? activeAuthUser,
                             resolvedInstanceUuid: host.instanceId,
                             relayApiKey: savedCreds.relayApiKey
-                        ).sanitizedForCloudRelayStorage(stripSessionCookie: liveCookieReader != nil)
+                        ).sanitizedForCloudRelayStorage(stripSessionCookie: false)
                     )
                 }
                 guard self.hostSwitchGeneration == generation else { return false }
@@ -1512,7 +1549,7 @@ extension AntigravitySessionStore {
                             authUser: savedCreds.authUser ?? activeAuthUser,
                             resolvedInstanceUuid: activeHost.instanceId,
                             relayApiKey: savedCreds.relayApiKey
-                        ).sanitizedForCloudRelayStorage(stripSessionCookie: liveCookieReader != nil)
+                        ).sanitizedForCloudRelayStorage(stripSessionCookie: false)
                     )
                 }
 

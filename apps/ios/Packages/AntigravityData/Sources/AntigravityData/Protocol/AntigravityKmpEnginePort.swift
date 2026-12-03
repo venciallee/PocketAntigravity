@@ -274,6 +274,11 @@ public protocol AntigravityKmpEnginePort: Sendable {
     /// Authoritative liveness of KMP's underlying `JetboxSubscribeToSummaries` push stream.
     var isSummaryStreamHealthy: Bool { get }
 
+    /// Indicates whether the KMP `ConnectionDomainStore` currently holds an initialized transport client.
+    /// When `false` after an interrupted/timed-out handshake, iOS recovery paths must re-establish via
+    /// `restoreSavedBackendSession()` instead of probing a nil KMP client.
+    var hasActiveBackendClient: Bool { get }
+
     func onBackground()
     func onForeground() async
     func disconnectAndClearCredentials() async
@@ -497,6 +502,7 @@ public extension AntigravityKmpEnginePort {
     }
 
     var isSummaryStreamHealthy: Bool { false }
+    var hasActiveBackendClient: Bool { true }
 
     func preloadSteps(
         cascadeId: String,

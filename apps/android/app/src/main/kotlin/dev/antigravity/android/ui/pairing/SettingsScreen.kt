@@ -86,7 +86,11 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.protocol.ConnectionLifecyclePhase
+import dev.antigravity.shared.protocol.ConnectionPowerPolicy
+import dev.antigravity.shared.protocol.currentTimeMillis
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -373,6 +377,29 @@ fun SettingsAndCustomizationsScreen(
                         }
                         val latencyMs = connectionState.lastPingLatencyMs ?: activeHost?.latencyMs ?: 42
                         val sessionCount = if (coordinator.isVerificationMode) 12 else syncState.summaries.size
+                        var countdownRemainingSec by remember(connectionState.nextReconnectAtEpochMs, isOnlineConnected) {
+                            mutableStateOf(
+                                connectionState.nextReconnectAtEpochMs?.let { nextAt ->
+                                    ceil((nextAt - currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+                                },
+                            )
+                        }
+                        LaunchedEffect(
+                            coordinator.isVerificationMode,
+                            connectionState.nextReconnectAtEpochMs,
+                            isOnlineConnected,
+                        ) {
+                            if (coordinator.isVerificationMode || isOnlineConnected) return@LaunchedEffect
+                            val targetAt = connectionState.nextReconnectAtEpochMs ?: return@LaunchedEffect
+                            var rem = ceil((targetAt - currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+                            countdownRemainingSec = rem
+                            while (rem > 0) {
+                                delay(1_000L)
+                                val wallRem = ceil((targetAt - currentTimeMillis()).coerceAtLeast(0L) / 1000.0).toInt()
+                                rem = minOf(rem - 1, wallRem).coerceAtLeast(0)
+                                countdownRemainingSec = rem
+                            }
+                        }
                         val heroSubtitle = when {
                             isOnlineConnected -> tr(
                                 "$channelLabel · ${latencyMs}ms · $sessionCount sessions",
@@ -393,16 +420,37 @@ fun SettingsAndCustomizationsScreen(
                                 "Sign in with Google again to restore sync",
                                 "请重新登录 Google 以恢复同步",
                             )
-                            else -> tr(
-                                "Power-saving backoff reconnect · Tap Reconnect or scan QR",
-                                "节能退避重连中 · 点击重连或重新扫码",
-                            )
+                            else -> {
+                                val isZh = (lang == AppLanguage.ZH_HANS)
+                                val reason = ConnectionPowerPolicy.formatConciseOfflineReason(
+                                    isDeviceNetworkReachable = connectionState.isDeviceNetworkReachable,
+                                    requiresCloudSignIn = connectionState.requiresCloudSignIn,
+                                    errorText = connectionState.errorText,
+                                    isChinese = isZh,
+                                )
+                                val remSec = if (!coordinator.isVerificationMode) {
+                                    countdownRemainingSec
+                                        ?: (connectionState.lifecyclePhase as? ConnectionLifecyclePhase.OfflineBackoff)?.let { phase ->
+                                            ceil(phase.nextRetrySeconds).toInt()
+                                        }
+                                } else {
+                                    null
+                                }
+                                if (remSec != null) {
+                                    "$reason · ${ConnectionPowerPolicy.formatRetryCountdownLabel(remSec, isChinese = isZh)}"
+                                } else {
+                                    tr(
+                                        "$reason · Tap Reconnect or scan QR",
+                                        "$reason · 点击重连或重新扫码",
+                                    )
+                                }
+                            }
                         }
                         Text(
                             text = heroSubtitle,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                             color = colors.inkSecondary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

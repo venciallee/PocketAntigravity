@@ -178,10 +178,15 @@ extension AntigravityRPCClient {
     public func setTargetRelayInstance(uuid: String, name: String) {
         let trimmedUuid = uuid.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty && !Self.isWildcardRelayIdentifier(trimmedName) {
+            self.targetHostName = trimmedName
+        }
         if !trimmedUuid.isEmpty && !Self.isWildcardRelayIdentifier(trimmedUuid) {
             self.resolvedInstanceUuid = trimmedUuid
             self.targetInstanceIdentifier = trimmedUuid
             self.deadInstanceUntilByUuid.removeValue(forKey: trimmedUuid)
+            self.deadInstanceStrikesByUuid.removeValue(forKey: trimmedUuid)
+            self.deadInstanceObservedUpdatedAtByUuid.removeValue(forKey: trimmedUuid)
             self.timedOutInstanceUntilByUuid.removeValue(forKey: trimmedUuid)
         } else if !trimmedName.isEmpty {
             self.targetInstanceIdentifier = trimmedName
@@ -229,7 +234,8 @@ extension AntigravityRPCClient {
         let rawTarget = (preferredIdentifier ?? targetInstanceIdentifier).trimmingCharacters(in: .whitespacesAndNewlines)
         let isWildcardTarget = Self.isWildcardRelayIdentifier(rawTarget)
         let fallbackFamilyName: String? = {
-            let trimmed = initialHostName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = (targetHostName.isEmpty ? initialHostName : targetHostName)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
                   trimmed.caseInsensitiveCompare("Antigravity Desktop") != .orderedSame,
                   trimmed.caseInsensitiveCompare("MacBook Pro") != .orderedSame,
@@ -1055,6 +1061,12 @@ extension AntigravityRPCClient {
             }
             for key in Array(consecutiveTransientProbeFailuresByUuid.keys) where !reachableNowIds.contains(key) {
                 consecutiveTransientProbeFailuresByUuid.removeValue(forKey: key)
+            }
+            if verifyEndToEnd {
+                for uuid in reachableNowIds {
+                    deadInstanceUntilByUuid.removeValue(forKey: uuid)
+                    timedOutInstanceUntilByUuid.removeValue(forKey: uuid)
+                }
             }
             let recentlyVerifiedIds = Set(
                 reachableNowIds.filter { isRelayInstanceRecentlyVerified($0, now: start) }
