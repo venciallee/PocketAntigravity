@@ -97,6 +97,7 @@ import kotlinx.coroutines.launch
 fun SettingsAndCustomizationsScreen(
     coordinator: AntigravityCoreCoordinator,
     onOpenPairing: () -> Unit,
+    onScanNewQr: () -> Unit = onOpenPairing,
     onBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -453,7 +454,7 @@ fun SettingsAndCustomizationsScreen(
                             )
                         }
                         FilledTonalButton(
-                            onClick = onOpenPairing,
+                            onClick = onScanNewQr,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp)
@@ -482,7 +483,7 @@ fun SettingsAndCustomizationsScreen(
                     }
                 } else {
                     FilledTonalButton(
-                        onClick = onOpenPairing,
+                        onClick = onScanNewQr,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
