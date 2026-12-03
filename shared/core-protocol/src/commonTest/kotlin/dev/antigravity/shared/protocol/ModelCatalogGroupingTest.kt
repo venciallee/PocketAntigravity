@@ -425,7 +425,8 @@ class ModelCatalogGroupingTest {
         assertTrue(liveResult.isFromLiveServer)
         assertEquals("Antigravity Starter", liveResult.accountPlanDisplayName)
         assertTrue(liveResult.isStarterOrFreeTier)
-        assertEquals(listOf("Gemini 4 Hydrogen", "Gemini 4 Carbon"), liveResult.models.map { it.displayName })
+        assertEquals(listOf("Gemini 4 Hydrogen High", "Gemini 4 Carbon"), liveResult.models.map { it.displayName })
+        assertTrue(liveResult.models.first().supportedEfforts.isEmpty())
         assertTrue(liveResult.models.last().isDisabled)
         assertTrue("GetUserStatus" in requestedMethods)
 
