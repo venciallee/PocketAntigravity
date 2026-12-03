@@ -1,0 +1,482 @@
+import SwiftUI
+import AntigravityData
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Lightweight single-file Diff & Content preview sheet opened when tapping an edited or viewed file
+/// inside chat steps or Conversation Overview. Keeps chrome minimal (single top bar + full code area)
+/// while offering one-tap escalation to the multi-file `TurnDiffReviewViewController` when needed.
+public struct SingleFileDiffSheetView: View {
+    private enum DisplayMode: String, CaseIterable {
+        case diff
+        case content
+    }
+
+    @Bindable public var store: AntigravitySessionStore
+    public let filePath: String
+    public let stepIndex: Int?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var displayMode: DisplayMode = .diff
+    @State private var remoteContent: String? = nil
+    @State private var isLoadingRemote: Bool = false
+    @State private var didCopy: Bool = false
+
+    public init(store: AntigravitySessionStore, filePath: String, stepIndex: Int? = nil) {
+        self.store = store
+        self.filePath = filePath
+        self.stepIndex = stepIndex
+    }
+
+    private var lang: AppLanguage { store.appearancePreferences.language }
+
+    private var displayPath: String {
+        FilePatchDiff.cleanDisplayFilePath(filePath)
+    }
+
+    private var fileName: String {
+        let base = (displayPath as NSString).lastPathComponent
+        return base.isEmpty ? displayPath : base
+    }
+
+    private var matchedStep: CascadeStep? {
+        if let idx = stepIndex,
+           let exact = store.activeSteps.first(where: { $0.stepIndex == idx }) {
+            return exact
+        }
+        return store.activeSteps.last(where: { step in
+            if let ca = step.codeAction, FilePatchDiff.matchesFilePath(ca.targetFileUri, filePath) {
+                return true
+            }
+            if let vf = step.viewFile, FilePatchDiff.matchesFilePath(vf.fileUri, filePath) {
+                return true
+            }
+            return false
+        })
+    }
+
+    private var matchedCodeAction: CodeActionPayload? {
+        if let ca = matchedStep?.codeAction {
+            return ca
+        }
+        return store.activeSteps.reversed().compactMap(\.codeAction).first(where: {
+            FilePatchDiff.matchesFilePath($0.targetFileUri, filePath)
+        })
+    }
+
+    private var matchedViewFile: ViewFilePayload? {
+        if let vf = matchedStep?.viewFile {
+            return vf
+        }
+        return store.activeSteps.reversed().compactMap(\.viewFile).first(where: {
+            FilePatchDiff.matchesFilePath($0.fileUri, filePath)
+        })
+    }
+
+    private var matchedLivePatch: FilePatchDiff? {
+        let candidates = store.isVerificationMode ? store.activeTurnDiffs : store.effectiveLiveTurnDiffs
+        return candidates.first(where: { FilePatchDiff.matchesFilePath($0.filePath, filePath) })
+    }
+
+    private var stepParsedDiffLines: [DiffLine] {
+        guard let ca = matchedCodeAction, !ca.diffPreviewLines.isEmpty else { return [] }
+        return FilePatchDiff.parseUnifiedDiffLines(ca.diffPreviewLines, startLineHint: ca.startLine)
+    }
+
+    private var resolvedDiffLines: [DiffLine] {
+        if !stepParsedDiffLines.isEmpty {
+            return stepParsedDiffLines
+        }
+        if let patch = matchedLivePatch, !patch.lines.isEmpty {
+            return patch.lines
+        }
+        return []
+    }
+
+    private var resolvedTextContent: String? {
+        if let content = matchedCodeAction?.fileContent, !content.isEmpty {
+            return content
+        }
+        if let content = matchedViewFile?.fileContent, !content.isEmpty {
+            return content
+        }
+        if let cached = store.cachedEmbedResource(for: filePath)?.textContent, !cached.isEmpty {
+            return cached
+        }
+        if let remoteContent, !remoteContent.isEmpty {
+            return remoteContent
+        }
+        return nil
+    }
+
+    private var additionsCount: Int {
+        if let ca = matchedCodeAction, ca.additions > 0 || ca.deletions > 0 {
+            return ca.additions
+        }
+        if let patch = matchedLivePatch {
+            return patch.additions
+        }
+        return resolvedDiffLines.filter { $0.kind == .addition }.count
+    }
+
+    private var deletionsCount: Int {
+        if let ca = matchedCodeAction, ca.additions > 0 || ca.deletions > 0 {
+            return ca.deletions
+        }
+        if let patch = matchedLivePatch {
+            return patch.deletions
+        }
+        return resolvedDiffLines.filter { $0.kind == .deletion }.count
+    }
+
+    private var totalChangedFilesCount: Int {
+        store.isVerificationMode ? store.activeTurnDiffs.count : store.effectiveLiveTurnDiffs.count
+    }
+
+    private var canToggleDiffAndContent: Bool {
+        !resolvedDiffLines.isEmpty && resolvedTextContent != nil
+    }
+
+    private var effectiveMode: DisplayMode {
+        if !resolvedDiffLines.isEmpty && (displayMode == .diff || resolvedTextContent == nil) {
+            return .diff
+        }
+        if resolvedTextContent != nil {
+            return .content
+        }
+        return .diff
+    }
+
+    private var copyablePayload: String {
+        if effectiveMode == .diff, !resolvedDiffLines.isEmpty {
+            return resolvedDiffLines.map { line in
+                switch line.kind {
+                case .addition: return "+\(line.text)"
+                case .deletion: return "-\(line.text)"
+                case .hunkHeader: return line.text
+                case .context: return " \(line.text)"
+                }
+            }.joined(separator: "\n")
+        }
+        if let text = resolvedTextContent, !text.isEmpty {
+            return text
+        }
+        return displayPath
+    }
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                compactPathStrip
+
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+
+                contentBody
+
+                if totalChangedFilesCount > 1 {
+                    Divider()
+                        .overlay(AntigravityTheme.subtleDivider)
+                    openFullReviewFooter
+                }
+            }
+            .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+            .navigationTitle(fileName)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        copyText(copyablePayload)
+                        withAnimation(.easeInOut(duration: 0.16)) { didCopy = true }
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            withAnimation(.easeInOut(duration: 0.16)) { didCopy = false }
+                        }
+                    } label: {
+                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(didCopy ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
+                    }
+                    .accessibilityLabel(lang.t("Copy", "复制"))
+                    .accessibilityIdentifier("btn-single-file-copy")
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(lang.t("Done", "完成")) {
+                        store.presentedSheet = nil
+                        dismiss()
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    .accessibilityIdentifier("btn-single-file-done")
+                }
+            }
+            .task(id: filePath) {
+                guard !store.isVerificationMode else { return }
+                if resolvedDiffLines.isEmpty && store.activeTurnDiffs.isEmpty {
+                    isLoadingRemote = true
+                    await store.loadLiveArtifactsAndDiffs()
+                    isLoadingRemote = false
+                }
+                if resolvedDiffLines.isEmpty && resolvedTextContent == nil {
+                    isLoadingRemote = true
+                    if let fetched = await store.resolveEmbedResource(uri: filePath),
+                       let text = fetched.textContent, !text.isEmpty {
+                        remoteContent = text
+                    }
+                    isLoadingRemote = false
+                }
+            }
+        }
+        .accessibilityIdentifier("sheet-single-file-diff")
+    }
+
+    private var compactPathStrip: some View {
+        HStack(spacing: 8) {
+            Text(displayPath)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(AntigravityTheme.inkSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 6)
+
+            if additionsCount > 0 || deletionsCount > 0 {
+                HStack(spacing: 4) {
+                    if additionsCount > 0 {
+                        Text("+\(additionsCount)")
+                            .foregroundStyle(AntigravityTheme.statusDone)
+                    }
+                    if deletionsCount > 0 {
+                        Text("-\(deletionsCount)")
+                            .foregroundStyle(AntigravityTheme.statusError)
+                    }
+                }
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            } else if let vf = matchedViewFile {
+                Text("L\(vf.startLine)–\(vf.endLine)")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+
+            if canToggleDiffAndContent {
+                Picker("", selection: $displayMode) {
+                    Text(lang.t("Diff", "变更")).tag(DisplayMode.diff)
+                    Text(lang.t("File", "全文")).tag(DisplayMode.content)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 116)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(AntigravityTheme.surfaceCodeBlock)
+    }
+
+    @ViewBuilder
+    private var contentBody: some View {
+        if effectiveMode == .diff && !resolvedDiffLines.isEmpty {
+            GeometryReader { geo in
+                ScrollView(.vertical) {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(resolvedDiffLines) { line in
+                                diffLineRow(line)
+                            }
+                        }
+                        .frame(minWidth: geo.size.width, alignment: .leading)
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+        } else if effectiveMode == .content, let text = resolvedTextContent {
+            let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+            let startLineOffset = max(1, matchedViewFile?.startLine ?? 1)
+            GeometryReader { geo in
+                ScrollView(.vertical) {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { idx, lineText in
+                                plainCodeLineRow(lineNumber: startLineOffset + idx, text: lineText)
+                            }
+                        }
+                        .frame(minWidth: geo.size.width, alignment: .leading)
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+        } else if isLoadingRemote || store.isLoadingTurnDiffs {
+            VStack(spacing: 12) {
+                ProgressView()
+                    .tint(AntigravityTheme.accentPeriwinkle)
+                Text(lang.t("Loading file changes…", "正在加载文件变更…"))
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            emptyDetailView
+        }
+    }
+
+    private func diffLineRow(_ line: DiffLine) -> some View {
+        Group {
+            if line.kind == .hunkHeader {
+                HStack(spacing: 6) {
+                    Text(line.text)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(AntigravityTheme.surfaceCodeBlock)
+            } else {
+                let isAdd = line.kind == .addition
+                let isDel = line.kind == .deletion
+                let lineNum = line.displayLineNumber.map(String.init) ?? ""
+                HStack(spacing: 8) {
+                    Text(lineNum)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(
+                            isDel
+                                ? AntigravityTheme.statusError.opacity(0.85)
+                                : (isAdd ? AntigravityTheme.statusDone.opacity(0.85) : AntigravityTheme.inkMuted)
+                        )
+                        .frame(width: 34, alignment: .trailing)
+
+                    Text(isAdd ? "+" : (isDel ? "-" : " "))
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(
+                            isAdd
+                                ? AntigravityTheme.statusDone
+                                : (isDel ? AntigravityTheme.statusError : .clear)
+                        )
+                        .frame(width: 10)
+
+                    Text(line.text.isEmpty ? " " : line.text)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Spacer(minLength: 12)
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 22)
+                .background(
+                    isAdd
+                        ? AntigravityTheme.surfaceDiffAdd
+                        : (isDel ? AntigravityTheme.surfaceDiffRemove : Color.clear)
+                )
+            }
+        }
+    }
+
+    private func plainCodeLineRow(lineNumber: Int, text: String) -> some View {
+        HStack(spacing: 10) {
+            Text("\(lineNumber)")
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+                .frame(width: 36, alignment: .trailing)
+
+            Text(text.isEmpty ? " " : text)
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundStyle(AntigravityTheme.inkReading)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Spacer(minLength: 12)
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 21)
+    }
+
+    private var emptyDetailView: some View {
+        VStack(spacing: 14) {
+            Image(systemName: matchedViewFile != nil && matchedCodeAction == nil ? "doc.text" : "doc.badge.gearshape")
+                .font(.system(size: 28))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+
+            Text(fileName)
+                .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                .foregroundStyle(AntigravityTheme.inkReading)
+
+            if let desc = matchedCodeAction?.description, !desc.isEmpty {
+                Text(desc)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+
+            Text(
+                lang.t(
+                    "Line-by-line patch content was not included by this host for this step.",
+                    "当前主机未返回此步骤的逐行变更内容。"
+                )
+            )
+            .font(.system(size: 12.5))
+            .foregroundStyle(AntigravityTheme.inkMuted)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 28)
+
+            Button {
+                copyText(displayPath)
+                withAnimation(.easeInOut(duration: 0.16)) { didCopy = true }
+            } label: {
+                Label(
+                    didCopy ? lang.t("Copied path", "已复制路径") : lang.t("Copy file path", "复制文件路径"),
+                    systemImage: didCopy ? "checkmark" : "doc.on.doc"
+                )
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(AntigravityTheme.inkReading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(AntigravityTheme.surfacePill, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
+    }
+
+    private var openFullReviewFooter: some View {
+        Button {
+            store.selectedDiffFilePath = displayPath
+            store.presentedSheet = nil
+            dismiss()
+            store.currentRoute = .turnDiffReview
+        } label: {
+            HStack {
+                Image(systemName: "rectangle.stack")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                Text(
+                    lang.t(
+                        "Review all \(totalChangedFilesCount) changed files",
+                        "审查全部 \(totalChangedFilesCount) 个变更文件"
+                    )
+                )
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(AntigravityTheme.inkReading)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(AntigravityTheme.surfaceCard)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("btn-single-file-open-full-review")
+    }
+
+    private func copyText(_ text: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #endif
+    }
+}

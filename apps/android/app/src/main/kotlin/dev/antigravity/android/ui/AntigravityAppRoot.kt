@@ -73,6 +73,7 @@ import dev.antigravity.android.ui.pairing.WelcomeAndPairingScreen
 import dev.antigravity.android.ui.projects.CreateProjectScreen
 import dev.antigravity.android.ui.projects.ProjectRulesAndSkillsScreen
 import dev.antigravity.android.ui.review.ImplementationPlanReviewScreen
+import dev.antigravity.android.ui.review.SingleFileDiffSheet
 import dev.antigravity.android.ui.review.TurnDiffReviewScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.domain.EsddVerificationFixtures
@@ -177,6 +178,7 @@ fun AntigravityAppRoot(
     var previousRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var chatOriginRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var activeChatOverlay by remember(initialVerifyScene) { mutableStateOf(ChatOverlaySheet.NONE) }
+    var previewFileDiffTarget by remember(initialVerifyScene) { mutableStateOf<Pair<String, Int?>?>(null) }
     var isDrawerOpen by remember(initialVerifyScene) { mutableStateOf(startsWithSidebarOpen) }
     val drawerProgress = remember(initialVerifyScene) { Animatable(if (startsWithSidebarOpen) 1f else 0f) }
     var dragDrawerProgress by remember(initialVerifyScene) { mutableStateOf<Float?>(null) }
@@ -500,6 +502,7 @@ fun AntigravityAppRoot(
         }
         previousRoute = currentRoute
         activeChatOverlay = ChatOverlaySheet.NONE
+        previewFileDiffTarget = null
         if (!keepDrawerOpen && (isDrawerOpen || drawerProgress.value > 0.001f)) {
             closeDrawer(immediate = true)
         }
@@ -558,6 +561,11 @@ fun AntigravityAppRoot(
         val shouldPreMarkLoading = !coordinator.isVerificationMode &&
             canLoadOverNetwork &&
             connectionState.isDeviceNetworkReachable
+        val didChangeCascade = cascadeId != chatState.activeCascadeId
+        if (didChangeCascade && !coordinator.isVerificationMode) {
+            coordinator.reviewStore.resetForConversation()
+        }
+        previewFileDiffTarget = null
         coordinator.chatStore.setActiveCascade(cascadeId, markLoadingIfEmpty = shouldPreMarkLoading)
         if (coordinator.isVerificationMode && cascadeId == "cas-audit-log-admin") {
             navigateTo(AppRoute.StructuredQuestion)
@@ -569,6 +577,10 @@ fun AntigravityAppRoot(
     fun navigateBack() {
         if (isDrawerOpen) {
             closeDrawer()
+            return
+        }
+        if (previewFileDiffTarget != null) {
+            previewFileDiffTarget = null
             return
         }
         if (activeChatOverlay != ChatOverlaySheet.NONE) {
@@ -608,7 +620,12 @@ fun AntigravityAppRoot(
         }
     }
 
-    BackHandler(enabled = isDrawerOpen || currentRoute != AppRoute.NewConversationHome || activeChatOverlay != ChatOverlaySheet.NONE) {
+    BackHandler(
+        enabled = isDrawerOpen ||
+            currentRoute != AppRoute.NewConversationHome ||
+            activeChatOverlay != ChatOverlaySheet.NONE ||
+            previewFileDiffTarget != null,
+    ) {
         navigateBack()
     }
 
@@ -840,6 +857,10 @@ fun AntigravityAppRoot(
                                 onBack = { navigateBack() },
                                 onOpenDiffReview = { navigateTo(AppRoute.TurnDiffReview) },
                                 onOpenPlanReview = { navigateTo(AppRoute.PlanReview) },
+                                onOpenFileDiff = { path, stepIndex ->
+                                    dismissKeyboard()
+                                    previewFileDiffTarget = path to stepIndex
+                                },
                                 onOpenAddContext = {
                                     dismissKeyboard()
                                     activeChatOverlay = ChatOverlaySheet.ADD_CONTEXT
@@ -918,6 +939,9 @@ fun AntigravityAppRoot(
                                         onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
                                         onOpenDiffReview = { navigateTo(AppRoute.TurnDiffReview) },
                                         onOpenPlanReview = { navigateTo(AppRoute.PlanReview) },
+                                        onOpenFileDiff = { path ->
+                                            previewFileDiffTarget = path to null
+                                        },
                                     )
                                 }
 
@@ -941,6 +965,19 @@ fun AntigravityAppRoot(
                                         onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
                                     )
                                 }
+                            }
+
+                            previewFileDiffTarget?.let { (targetPath, targetStepIndex) ->
+                                SingleFileDiffSheet(
+                                    coordinator = coordinator,
+                                    filePath = targetPath,
+                                    stepIndex = targetStepIndex,
+                                    onDismiss = { previewFileDiffTarget = null },
+                                    onOpenFullReview = {
+                                        previewFileDiffTarget = null
+                                        navigateTo(AppRoute.TurnDiffReview)
+                                    },
+                                )
                             }
                         }
                     }

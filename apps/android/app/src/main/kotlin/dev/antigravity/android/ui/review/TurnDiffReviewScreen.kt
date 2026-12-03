@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
@@ -38,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +87,7 @@ import dev.antigravity.shared.model.ArtifactKind
 import dev.antigravity.shared.model.ArtifactSnapshot
 import dev.antigravity.shared.model.DiffCompareMode
 import dev.antigravity.shared.model.DiffLine
+import dev.antigravity.shared.model.FilePatchDiff
 import dev.antigravity.shared.model.JupyterCellKind
 import dev.antigravity.shared.model.JupyterNotebookDocument
 import kotlinx.coroutines.CoroutineStart
@@ -92,7 +96,7 @@ import kotlinx.coroutines.launch
 /**
  * UE12_TURN_DIFF_REVIEW: Native Material 3 Turn Diff Line-Level Review & Git VCS Workbench
  * (`Review changes`), with turn/compare-mode chips, file pager card, hunk revert, syntax-highlighted
- * monospace diff lines, inline Line 29 comment composer (`Add to review` / `Send to agent`),
+ * monospace diff lines, inline comment composer (`Add to review` / `Send to agent`),
  * and docked `Viewed` + `Revert file` + `Accept file` footer.
  */
 @Composable
@@ -105,16 +109,68 @@ fun TurnDiffReviewScreen(
     val lang = LocalAppLanguage.current
     val reviewState by coordinator.reviewStore.state.collectAsState()
     val chatState by coordinator.chatState.collectAsState()
+    val syncState by coordinator.syncState.collectAsState()
     val scope = rememberCoroutineScope()
 
-    val activeCascadeId = chatState.activeCascadeId.ifBlank { "cas-rate-limiter" }
-    val diffs = reviewState.diffs
+    val isVerify = coordinator.isVerificationMode
+    val activeCascadeId = chatState.activeCascadeId.ifBlank { if (isVerify) "cas-rate-limiter" else "" }
+    val activeSummary = remember(syncState.summaries, activeCascadeId) {
+        syncState.summaries.firstOrNull {
+            it.cascadeId == activeCascadeId ||
+                dev.antigravity.shared.model.AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, activeCascadeId)
+        }
+    }
+    val headerSubtitle = if (isVerify) {
+        "Add rate limiter to /transfers"
+    } else {
+        activeSummary?.title?.trim()?.takeIf { it.isNotEmpty() } ?: tr("Changed files", "变更文件")
+    }
+
+    var isLoadingDiffs by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeCascadeId, reviewState.compareMode) {
+        if (!isVerify && activeCascadeId.isNotBlank()) {
+            coordinator.reviewStore.hydrateFromStepsIfEmpty(chatState.activeSteps)
+            isLoadingDiffs = true
+            runCatching {
+                val client = coordinator.connectionStore.activeClient()
+                coordinator.reviewStore.refreshTurnDiff(
+                    client = client,
+                    cascadeId = activeCascadeId,
+                    turnNumber = reviewState.selectedDiffTurn.takeIf { it > 0 },
+                    mode = reviewState.compareMode,
+                    fallbackSteps = chatState.activeSteps,
+                )
+            }
+            isLoadingDiffs = false
+        }
+    }
+
+    val allDiffs = remember(reviewState.diffs, chatState.activeSteps, isVerify) {
+        if (reviewState.diffs.isNotEmpty() || isVerify) {
+            reviewState.diffs
+        } else {
+            FilePatchDiff.synthesizeFromSteps(chatState.activeSteps)
+        }
+    }
+    val availableLiveTurns = remember(allDiffs, isVerify) {
+        if (isVerify) emptyList() else allDiffs.map { it.turnNumber }.distinct().sorted()
+    }
+    val diffs = remember(allDiffs, reviewState.selectedDiffTurn, availableLiveTurns, isVerify) {
+        if (isVerify || availableLiveTurns.size <= 1 || reviewState.selectedDiffTurn <= 0) {
+            allDiffs
+        } else {
+            allDiffs.filter { it.turnNumber == reviewState.selectedDiffTurn }.ifEmpty { allDiffs }
+        }
+    }
     val fileIndex = reviewState.selectedDiffFileIndex.coerceIn(0, (diffs.size - 1).coerceAtLeast(0))
     val activeDiff = diffs.getOrNull(fileIndex)
 
     var showCompareModeBar by remember { mutableStateOf(false) }
-    var isLineCommentOpen by remember { mutableStateOf(true) }
-    var lineCommentDraft by remember { mutableStateOf(EsddVerificationFixtures.INITIAL_LINE_COMMENT_DRAFT) }
+    var isLineCommentOpen by remember(isVerify) { mutableStateOf(isVerify) }
+    var lineCommentDraft by remember(isVerify) {
+        mutableStateOf(if (isVerify) EsddVerificationFixtures.INITIAL_LINE_COMMENT_DRAFT else "")
+    }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -161,7 +217,7 @@ fun TurnDiffReviewScreen(
                         maxLines = 1,
                     )
                     Text(
-                        text = "Add rate limiter to /transfers",
+                        text = headerSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                         maxLines = 1,
@@ -169,27 +225,29 @@ fun TurnDiffReviewScreen(
                     )
                 }
 
-                Surface(
-                    onClick = {
-                        coordinator.reviewStore.acceptAllDiffs()
-                        feedbackBanner = lang.t("Accepted all ${diffs.size} files", "已接受全部 ${diffs.size} 个文件")
-                    },
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 86.dp, minHeight = 44.dp)
-                        .testTag("btn-accept-all-diffs"),
-                    shape = RoundedCornerShape(100.dp),
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
+                if (isVerify || diffs.isNotEmpty()) {
+                    Surface(
+                        onClick = {
+                            coordinator.reviewStore.acceptAllDiffs()
+                            feedbackBanner = lang.t("Accepted all ${diffs.size} files", "已接受全部 ${diffs.size} 个文件")
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 86.dp, minHeight = 44.dp)
+                            .testTag("btn-accept-all-diffs"),
+                        shape = RoundedCornerShape(100.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.cardBorder),
                     ) {
-                        Text(
-                            text = tr("Accept all", "全部接受"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkReading,
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tr("Accept all", "全部接受"),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkReading,
+                            )
+                        }
                     }
                 }
 
@@ -211,112 +269,114 @@ fun TurnDiffReviewScreen(
             }
         },
         bottomBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.canvasObsidian)
-                    .navigationBarsPadding()
-                    .imePadding(),
-            ) {
-                HorizontalDivider(color = colors.subtleDivider)
-                Row(
+            if (isVerify || activeDiff != null) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .background(colors.canvasObsidian)
+                        .navigationBarsPadding()
+                        .imePadding(),
                 ) {
-                    // Viewed M3 Checkbox
+                    HorizontalDivider(color = colors.subtleDivider)
                     Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                            .clickable(role = Role.Checkbox) {
-                                activeDiff?.let { coordinator.reviewStore.toggleFileReviewed(it.filePath) }
-                            }
-                            .padding(end = 6.dp)
-                            .testTag("checkbox-viewed"),
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Checkbox(
-                            checked = activeDiff?.isReviewed == true,
-                            onCheckedChange = null,
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = colors.pillActiveBackground,
-                                uncheckedColor = colors.inkMuted,
-                                checkmarkColor = colors.pillActiveForeground,
+                        // Viewed M3 Checkbox
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                                .clickable(role = Role.Checkbox) {
+                                    activeDiff?.let { coordinator.reviewStore.toggleFileReviewed(it.filePath) }
+                                }
+                                .padding(end = 6.dp)
+                                .testTag("checkbox-viewed"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Checkbox(
+                                checked = activeDiff?.isReviewed == true,
+                                onCheckedChange = null,
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = colors.pillActiveBackground,
+                                    uncheckedColor = colors.inkMuted,
+                                    checkmarkColor = colors.pillActiveForeground,
+                                ),
+                            )
+                            Text(
+                                text = tr("Viewed", "已查看"),
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                                color = colors.inkReading,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        FilledTonalButton(
+                            onClick = {
+                                activeDiff?.let { diff ->
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        val client = coordinator.connectionStore.activeClient()
+                                        coordinator.reviewStore.discardFile(
+                                            client = client,
+                                            cascadeId = activeCascadeId,
+                                            filePath = diff.filePath,
+                                        )
+                                    }
+                                    feedbackBanner = lang.t("Reverted ${diff.filePath}", "已还原 ${diff.filePath}")
+                                }
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                                .testTag("btn-revert-file"),
+                            shape = RoundedCornerShape(100.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.surfaceElevated,
+                                contentColor = colors.inkReading,
                             ),
-                        )
-                        Text(
-                            text = tr("Viewed", "已查看"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
-                            color = colors.inkReading,
-                        )
-                    }
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = tr("Revert file", "还原文件"),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
 
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    FilledTonalButton(
-                        onClick = {
-                            activeDiff?.let { diff ->
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    val client = coordinator.connectionStore.activeClient()
-                                    coordinator.reviewStore.discardFile(
-                                        client = client,
-                                        cascadeId = activeCascadeId,
-                                        filePath = diff.filePath,
-                                    )
+                        Button(
+                            onClick = {
+                                activeDiff?.let { diff ->
+                                    if (!diff.isReviewed) {
+                                        coordinator.reviewStore.toggleFileReviewed(diff.filePath)
+                                    }
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        val client = coordinator.connectionStore.activeClient()
+                                        coordinator.reviewStore.stageFile(
+                                            client = client,
+                                            cascadeId = activeCascadeId,
+                                            filePath = diff.filePath,
+                                        )
+                                    }
+                                    feedbackBanner = lang.t("Accepted ${diff.filePath}", "已接受 ${diff.filePath}")
                                 }
-                                feedbackBanner = lang.t("Reverted ${diff.filePath}", "已还原 ${diff.filePath}")
-                            }
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                            .testTag("btn-revert-file"),
-                        shape = RoundedCornerShape(100.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = colors.surfaceElevated,
-                            contentColor = colors.inkReading,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            text = tr("Revert file", "还原文件"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            activeDiff?.let { diff ->
-                                if (!diff.isReviewed) {
-                                    coordinator.reviewStore.toggleFileReviewed(diff.filePath)
-                                }
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    val client = coordinator.connectionStore.activeClient()
-                                    coordinator.reviewStore.stageFile(
-                                        client = client,
-                                        cascadeId = activeCascadeId,
-                                        filePath = diff.filePath,
-                                    )
-                                }
-                                feedbackBanner = lang.t("Accepted ${diff.filePath}", "已接受 ${diff.filePath}")
-                            }
-                        },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                            .testTag("btn-accept-file"),
-                        shape = RoundedCornerShape(100.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accentPeriwinkle,
-                            contentColor = colors.inkOnPrimaryCta,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            text = tr("Accept file", "接受文件"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        )
+                            },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
+                                .testTag("btn-accept-file"),
+                            shape = RoundedCornerShape(100.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentPeriwinkle,
+                                contentColor = colors.inkOnPrimaryCta,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                        ) {
+                            Text(
+                                text = tr("Accept file", "接受文件"),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            )
+                        }
                     }
                 }
             }
@@ -327,38 +387,67 @@ fun TurnDiffReviewScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            // Turn Selector Strip (`Turn 1`, `Turn 2`, `Turn 3 · latest`, `All`)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TurnChip(
-                    label = tr("Turn 1", "第 1 轮"),
-                    selected = reviewState.selectedDiffTurn == 1,
-                    onClick = { coordinator.reviewStore.selectDiffTurn(1) },
-                    modifier = Modifier.testTag("turn-pill-1"),
-                )
-                TurnChip(
-                    label = tr("Turn 2", "第 2 轮"),
-                    selected = reviewState.selectedDiffTurn == 2,
-                    onClick = { coordinator.reviewStore.selectDiffTurn(2) },
-                    modifier = Modifier.testTag("turn-pill-2"),
-                )
-                TurnChip(
-                    label = tr("Turn 3 · latest", "第 3 轮 · 最新"),
-                    selected = reviewState.selectedDiffTurn == 3,
-                    onClick = { coordinator.reviewStore.selectDiffTurn(3) },
-                    modifier = Modifier.testTag("turn-pill-3-latest"),
-                )
-                TurnChip(
-                    label = tr("All", "全部"),
-                    selected = reviewState.selectedDiffTurn == 0,
-                    onClick = { coordinator.reviewStore.selectDiffTurn(0) },
-                    modifier = Modifier.testTag("turn-pill-all"),
-                )
+            // Turn Selector Strip (always shown in verification mode; only shown in live mode when > 1 turn)
+            if (isVerify) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TurnChip(
+                        label = tr("Turn 1", "第 1 轮"),
+                        selected = reviewState.selectedDiffTurn == 1,
+                        onClick = { coordinator.reviewStore.selectDiffTurn(1) },
+                        modifier = Modifier.testTag("turn-pill-1"),
+                    )
+                    TurnChip(
+                        label = tr("Turn 2", "第 2 轮"),
+                        selected = reviewState.selectedDiffTurn == 2,
+                        onClick = { coordinator.reviewStore.selectDiffTurn(2) },
+                        modifier = Modifier.testTag("turn-pill-2"),
+                    )
+                    TurnChip(
+                        label = tr("Turn 3 · latest", "第 3 轮 · 最新"),
+                        selected = reviewState.selectedDiffTurn == 3,
+                        onClick = { coordinator.reviewStore.selectDiffTurn(3) },
+                        modifier = Modifier.testTag("turn-pill-3-latest"),
+                    )
+                    TurnChip(
+                        label = tr("All", "全部"),
+                        selected = reviewState.selectedDiffTurn == 0,
+                        onClick = { coordinator.reviewStore.selectDiffTurn(0) },
+                        modifier = Modifier.testTag("turn-pill-all"),
+                    )
+                }
+            } else if (availableLiveTurns.size > 1) {
+                val latestTurn = availableLiveTurns.last()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    availableLiveTurns.forEach { turn ->
+                        val label = if (turn == latestTurn) {
+                            lang.t("Turn $turn · latest", "第 $turn 轮 · 最新")
+                        } else {
+                            lang.t("Turn $turn", "第 $turn 轮")
+                        }
+                        TurnChip(
+                            label = label,
+                            selected = reviewState.selectedDiffTurn == turn,
+                            onClick = { coordinator.reviewStore.selectDiffTurn(turn) },
+                        )
+                    }
+                    TurnChip(
+                        label = tr("All", "全部"),
+                        selected = reviewState.selectedDiffTurn == 0,
+                        onClick = { coordinator.reviewStore.selectDiffTurn(0) },
+                    )
+                }
             }
 
             if (showCompareModeBar) {
@@ -381,6 +470,7 @@ fun TurnDiffReviewScreen(
 
             // File Pager Card (`< middleware/ratelimit.go  File 1 of 4 · +96 -4 >`)
             if (activeDiff != null) {
+                val canPageFiles = diffs.size > 1
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -398,17 +488,19 @@ fun TurnDiffReviewScreen(
                     ) {
                         IconButton(
                             onClick = {
-                                if (diffs.isNotEmpty()) {
+                                if (canPageFiles) {
                                     val prevIdx = if (fileIndex > 0) fileIndex - 1 else diffs.lastIndex
                                     coordinator.reviewStore.selectDiffFile(prevIdx)
+                                    if (!isVerify) isLineCommentOpen = false
                                 }
                             },
+                            enabled = canPageFiles,
                             modifier = Modifier.size(38.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.ChevronLeft,
                                 contentDescription = tr("Previous file", "上一个文件"),
-                                tint = colors.inkSecondary,
+                                tint = if (canPageFiles) colors.inkSecondary else colors.inkMuted.copy(alpha = 0.35f),
                             )
                         }
 
@@ -453,130 +545,164 @@ fun TurnDiffReviewScreen(
 
                         IconButton(
                             onClick = {
-                                if (diffs.isNotEmpty()) {
+                                if (canPageFiles) {
                                     val nextIdx = (fileIndex + 1) % diffs.size
                                     coordinator.reviewStore.selectDiffFile(nextIdx)
+                                    if (!isVerify) isLineCommentOpen = false
                                 }
                             },
+                            enabled = canPageFiles,
                             modifier = Modifier.size(38.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.ChevronRight,
                                 contentDescription = tr("Next file", "下一个文件"),
-                                tint = colors.inkSecondary,
+                                tint = if (canPageFiles) colors.inkSecondary else colors.inkMuted.copy(alpha = 0.35f),
                             )
                         }
                     }
                 }
 
-                // Hunk Header Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colors.surfaceObsidian)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = activeDiff.hunkHeader,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                        ),
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = tr("Revert hunk", "还原代码块"),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.inkReading,
+                // Hunk Header Bar (only shown in verification mode or when hunk header is present)
+                if (isVerify || activeDiff.hunkHeader.isNotBlank()) {
+                    Row(
                         modifier = Modifier
-                            .clickable {
-                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                    val client = coordinator.connectionStore.activeClient()
-                                    coordinator.reviewStore.revertHunk(
-                                        client = client,
-                                        cascadeId = activeCascadeId,
-                                        filePath = activeDiff.filePath,
-                                        hunkHeader = activeDiff.hunkHeader,
+                            .fillMaxWidth()
+                            .background(colors.surfaceObsidian)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = activeDiff.hunkHeader,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                            ),
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = tr("Revert hunk", "还原代码块"),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkReading,
+                            modifier = Modifier
+                                .clickable {
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        val client = coordinator.connectionStore.activeClient()
+                                        coordinator.reviewStore.revertHunk(
+                                            client = client,
+                                            cascadeId = activeCascadeId,
+                                            filePath = activeDiff.filePath,
+                                            hunkHeader = activeDiff.hunkHeader,
+                                        )
+                                    }
+                                    feedbackBanner = lang.t(
+                                        "Reverted hunk in ${activeDiff.filePath}",
+                                        "已还原 ${activeDiff.filePath} 中的代码块",
                                     )
                                 }
-                                feedbackBanner = lang.t(
-                                    "Reverted hunk in ${activeDiff.filePath}",
-                                    "已还原 ${activeDiff.filePath} 中的代码块",
-                                )
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                            .testTag("btn-revert-hunk"),
-                    )
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("btn-revert-hunk"),
+                        )
+                    }
+
+                    HorizontalDivider(color = colors.subtleDivider)
                 }
 
-                HorizontalDivider(color = colors.subtleDivider)
-
-                // Scrollable Diff Lines + Inline Line 29 Comment Composer
+                // Scrollable Diff Lines + Inline Comment Composer
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    activeDiff.lines
-                        .filter { it.kind != DiffLine.Kind.HUNK_HEADER }
-                        .forEach { line ->
-                            val lineNum = line.displayLineNumber
-                            val isSelectedLine29 = lineNum == reviewState.selectedDiffLineNumber
-                            DiffCodeLineRow(
-                                line = line,
-                                isSelected = isSelectedLine29,
-                                onClick = {
-                                    if (lineNum != null) {
+                    val renderableLines = activeDiff.lines.filter { it.kind != DiffLine.Kind.HUNK_HEADER }
+                    if (renderableLines.isEmpty() && !isVerify) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 40.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tr(
+                                    "Patch lines were not returned by this host for ${activeDiff.filePath}.",
+                                    "当前主机未返回 ${activeDiff.filePath} 的逐行变更内容。",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    }
+                    renderableLines.forEach { line ->
+                        val lineNum = line.displayLineNumber
+                        val isSelectedLine = lineNum != null && lineNum == reviewState.selectedDiffLineNumber
+                        DiffCodeLineRow(
+                            line = line,
+                            isSelected = isSelectedLine && (isVerify || isLineCommentOpen),
+                            onClick = {
+                                if (lineNum != null) {
+                                    if (!isVerify && isSelectedLine && isLineCommentOpen) {
+                                        isLineCommentOpen = false
+                                    } else {
                                         coordinator.reviewStore.selectDiffLine(lineNum)
+                                        if (!isVerify) lineCommentDraft = ""
                                         isLineCommentOpen = true
                                     }
-                                },
-                                modifier = if (lineNum == 29) Modifier.testTag("diff-line-29") else Modifier,
-                            )
+                                }
+                            },
+                            modifier = if (lineNum == 29) Modifier.testTag("diff-line-29") else Modifier,
+                        )
 
-                            if (isSelectedLine29 && isLineCommentOpen) {
-                                InlineLineCommentComposerCard(
-                                    lineNumber = lineNum ?: 29,
-                                    draftText = lineCommentDraft,
-                                    onDraftChange = { lineCommentDraft = it },
-                                    onAddToReview = {
-                                        coordinator.reviewStore.addDiffLineComment(
-                                            filePath = activeDiff.filePath,
-                                            lineNumber = lineNum ?: 29,
-                                            body = lineCommentDraft,
+                        if (isSelectedLine && isLineCommentOpen) {
+                            InlineLineCommentComposerCard(
+                                lineNumber = lineNum ?: 29,
+                                draftText = lineCommentDraft,
+                                onDraftChange = { lineCommentDraft = it },
+                                onDismiss = if (isVerify) null else { { isLineCommentOpen = false } },
+                                onAddToReview = {
+                                    coordinator.reviewStore.addDiffLineComment(
+                                        filePath = activeDiff.filePath,
+                                        lineNumber = lineNum ?: 29,
+                                        body = lineCommentDraft,
+                                    )
+                                    feedbackBanner = lang.t(
+                                        "Added comment on line ${lineNum ?: 29}",
+                                        "已在第 ${lineNum ?: 29} 行添加评论",
+                                    )
+                                    if (!isVerify) {
+                                        lineCommentDraft = ""
+                                        isLineCommentOpen = false
+                                    }
+                                },
+                                onSendToAgent = {
+                                    coordinator.reviewStore.addDiffLineComment(
+                                        filePath = activeDiff.filePath,
+                                        lineNumber = lineNum ?: 29,
+                                        body = lineCommentDraft,
+                                    )
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        val client = coordinator.connectionStore.activeClient()
+                                        coordinator.reviewStore.sendDiffLineComments(
+                                            client = client,
+                                            cascadeId = activeCascadeId,
                                         )
-                                        feedbackBanner = lang.t(
-                                            "Added comment on line ${lineNum ?: 29}",
-                                            "已在第 ${lineNum ?: 29} 行添加评论",
-                                        )
-                                    },
-                                    onSendToAgent = {
-                                        coordinator.reviewStore.addDiffLineComment(
-                                            filePath = activeDiff.filePath,
-                                            lineNumber = lineNum ?: 29,
-                                            body = lineCommentDraft,
-                                        )
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                            val client = coordinator.connectionStore.activeClient()
-                                            coordinator.reviewStore.sendDiffLineComments(
-                                                client = client,
-                                                cascadeId = activeCascadeId,
-                                            )
-                                        }
-                                        feedbackBanner = lang.t(
-                                            "Sent line ${lineNum ?: 29} comment to agent",
-                                            "已将第 ${lineNum ?: 29} 行的评论发送给智能体",
-                                        )
-                                    },
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                )
-                            }
+                                    }
+                                    feedbackBanner = lang.t(
+                                        "Sent line ${lineNum ?: 29} comment to agent",
+                                        "已将第 ${lineNum ?: 29} 行的评论发送给智能体",
+                                    )
+                                    if (!isVerify) {
+                                        lineCommentDraft = ""
+                                        isLineCommentOpen = false
+                                    }
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
                         }
+                    }
 
                     if (feedbackBanner != null) {
                         Surface(
@@ -596,15 +722,39 @@ fun TurnDiffReviewScreen(
                         }
                     }
                 }
-            } else {
+            } else if (isLoadingDiffs) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.accentPeriwinkle,
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                        Text(
+                            text = tr("Loading file changes…", "正在加载文件变更…"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("diff-empty-state"),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        text = tr("No file changes in this diff scope.", "当前差异范围内没有文件变更。"),
+                        text = tr("No file changes to review.", "当前对话暂无可审查的文件变更。"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkSecondary,
                     )
@@ -740,6 +890,7 @@ private fun InlineLineCommentComposerCard(
     lineNumber: Int,
     draftText: String,
     onDraftChange: (String) -> Unit,
+    onDismiss: (() -> Unit)? = null,
     onAddToReview: () -> Unit,
     onSendToAgent: () -> Unit,
     modifier: Modifier = Modifier,
@@ -754,11 +905,30 @@ private fun InlineLineCommentComposerCard(
         cornerRadius = 18.dp,
         contentPadding = PaddingValues(13.dp),
     ) {
-        Text(
-            text = tr("Comment on line $lineNumber", "评论第 $lineNumber 行"),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.inkSecondary,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = tr("Comment on line $lineNumber", "评论第 $lineNumber 行"),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.inkSecondary,
+            )
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(24.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("Close", "关闭"),
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(6.dp))
         BasicTextField(
             value = draftText,

@@ -598,53 +598,8 @@ internal object V233RpcPayloadCodec {
         }
     }
 
-    fun parseUnifiedDiffText(unifiedDiff: String): List<DiffLine> {
-        val result = mutableListOf<DiffLine>()
-        var oldNum = 1
-        var newNum = 1
-        unifiedDiff.split('\n').forEachIndexed { idx, rawLine ->
-            when {
-                rawLine.startsWith("@@") -> {
-                    result.add(DiffLine(id = idx, kind = DiffLine.Kind.HUNK_HEADER, text = rawLine))
-                }
-                rawLine.startsWith("+") && !rawLine.startsWith("+++") -> {
-                    result.add(
-                        DiffLine(
-                            id = idx,
-                            kind = DiffLine.Kind.ADDITION,
-                            oldLineNumber = null,
-                            newLineNumber = newNum++,
-                            text = rawLine.drop(1),
-                        )
-                    )
-                }
-                rawLine.startsWith("-") && !rawLine.startsWith("---") -> {
-                    result.add(
-                        DiffLine(
-                            id = idx,
-                            kind = DiffLine.Kind.DELETION,
-                            oldLineNumber = oldNum++,
-                            newLineNumber = null,
-                            text = rawLine.drop(1),
-                        )
-                    )
-                }
-                !rawLine.startsWith("---") && !rawLine.startsWith("+++") -> {
-                    val content = if (rawLine.startsWith(" ")) rawLine.drop(1) else rawLine
-                    result.add(
-                        DiffLine(
-                            id = idx,
-                            kind = DiffLine.Kind.CONTEXT,
-                            oldLineNumber = oldNum++,
-                            newLineNumber = newNum++,
-                            text = content,
-                        )
-                    )
-                }
-            }
-        }
-        return result
-    }
+    fun parseUnifiedDiffText(unifiedDiff: String): List<DiffLine> =
+        FilePatchDiff.parseUnifiedDiffText(unifiedDiff)
 
     private fun parseDiffLineKind(raw: String?): DiffLine.Kind = when (raw?.trim()?.lowercase()) {
         "addition", "add", "+" -> DiffLine.Kind.ADDITION

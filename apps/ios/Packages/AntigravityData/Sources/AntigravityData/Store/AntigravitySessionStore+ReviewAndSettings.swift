@@ -597,10 +597,45 @@ extension AntigravitySessionStore {
 
     // MARK: - Live Artifacts, Diff Hydration & Git VCS (Stage / Unstage / Discard / Commit / Push / Quote)
 
+    public var effectiveLiveTurnDiffs: [FilePatchDiff] {
+        if !activeTurnDiffs.isEmpty {
+            return activeTurnDiffs
+        }
+        guard !isVerificationMode else { return [] }
+        return FilePatchDiff.synthesizeFromSteps(activeSteps)
+    }
+
+    public func hydrateLiveTurnDiffsFromStepsIfEmpty(for cascadeId: String? = nil) {
+        guard !isVerificationMode, activeTurnDiffs.isEmpty else { return }
+        let cid = cascadeId ?? activeCascadeId
+        let steps = cid.isEmpty ? activeSteps : (stepsByCascadeId[cid] ?? activeSteps)
+        let synthesized = FilePatchDiff.synthesizeFromSteps(steps)
+        guard !synthesized.isEmpty else { return }
+        activeTurnDiffs = synthesized
+        applyPendingSelectedDiffFileSelection()
+    }
+
+    private func applyPendingSelectedDiffFileSelection() {
+        if let requested = pendingSelectedDiffFilePath,
+           let matched = activeTurnDiffs.firstIndex(where: { FilePatchDiff.matchesFilePath($0.filePath, requested) }) {
+            selectedDiffFileIndex = matched
+            pendingSelectedDiffFilePath = nil
+        } else {
+            selectedDiffFileIndex = min(max(0, selectedDiffFileIndex), max(0, activeTurnDiffs.count - 1))
+        }
+    }
+
     public func loadLiveArtifactsAndDiffs(for cascadeId: String? = nil) async {
-        guard !isVerificationMode, let client = rpcClient else { return }
+        guard !isVerificationMode else { return }
         let cid = cascadeId ?? activeCascadeId
         guard !cid.isEmpty else { return }
+        guard let client = rpcClient else {
+            hydrateLiveTurnDiffsFromStepsIfEmpty(for: cid)
+            return
+        }
+
+        isLoadingTurnDiffs = true
+        defer { isLoadingTurnDiffs = false }
 
         if let snapshots = try? await client.getArtifactSnapshots(cascadeId: cid), !snapshots.isEmpty {
             activeArtifacts = snapshots
@@ -608,18 +643,31 @@ extension AntigravitySessionStore {
                 selectedArtifactPath = snapshots[0].artifactPath
             }
         }
+        let fallbackSteps = stepsByCascadeId[cid] ?? activeSteps
         do {
             let diffs = try await client.getTurnDiff(
                 cascadeId: cid,
-                turnNumber: diffCompareMode == .turn ? selectedDiffTurn : nil,
+                turnNumber: diffCompareMode == .turn && selectedDiffTurn > 0 ? selectedDiffTurn : nil,
                 compareMode: diffCompareMode
             )
-            if !diffs.isEmpty || (hasPairedBackend || isLiveBackendConnected) {
+            if !diffs.isEmpty {
                 activeTurnDiffs = diffs
-                selectedDiffFileIndex = min(selectedDiffFileIndex, max(0, diffs.count - 1))
+            } else {
+                let synthesized = FilePatchDiff.synthesizeFromSteps(fallbackSteps)
+                if !synthesized.isEmpty || (hasPairedBackend || isLiveBackendConnected) {
+                    activeTurnDiffs = synthesized
+                }
             }
+            applyPendingSelectedDiffFileSelection()
             await refreshHostCapabilitiesFromClient()
         } catch {
+            if activeTurnDiffs.isEmpty {
+                let synthesized = FilePatchDiff.synthesizeFromSteps(fallbackSteps)
+                if !synthesized.isEmpty {
+                    activeTurnDiffs = synthesized
+                }
+            }
+            applyPendingSelectedDiffFileSelection()
             await refreshHostCapabilitiesFromClient()
         }
     }
