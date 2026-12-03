@@ -1330,6 +1330,69 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun testCompactTerminalErrorCardHidesVerboseDiagnosticsUntilExpanded() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = "a1b2c3d4-0001-4000-8000-000000000001",
+                    stepIndex = 301,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "hi",
+                ),
+                CascadeStep(
+                    cascadeId = "a1b2c3d4-0001-4000-8000-000000000001",
+                    stepIndex = 302,
+                    type = CortexStepType.ERROR_MESSAGE,
+                    status = CortexStepStatus.ERROR,
+                    errorMessage = dev.antigravity.shared.model.ErrorMessagePayload(
+                        message = "Agent execution terminated due to error. · FAILED_PRECONDITION (code 400): User location is not supported for the API use. · HTTP 400 Bad Request\nSherlog:\nTraceID: 0x0000000000000001\nHeaders: {\"Alt-Svc\":[\"h3=\\\":443\\\"]}",
+                    ),
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-302"))
+        }
+
+        // Default compact terminal error card shows headline, concise 1-line reason, inferred HTTP 400 badge, Copy & Retry
+        composeRule.onNodeWithTag("step-error-302").assertIsDisplayed()
+        composeRule.onNodeWithText("Agent execution terminated due to error.", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("User location is not supported for the API use.", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("HTTP 400", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-step-error-copy-302", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-step-error-retry-302", useUnmergedTree = true).assertIsDisplayed()
+
+        // Verbose Sherlog / TraceID / Headers / Error ID stay collapsed until tapped
+        assertEquals(0, composeRule.onAllNodesWithTag("panel-step-error-details-302", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Sherlog:", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("TraceID:", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
+        // Tapping header disclosure expands Error ID and full diagnostic details
+        composeRule.onNodeWithTag("btn-step-error-toggle-302", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-302"))
+        }
+        composeRule.onNodeWithTag("panel-step-error-details-302", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Error ID: a1b2c3d4-0001-4000-8000-000000000001-302", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("TraceID: 0x0000000000000001", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun testTransientRetriedErrorCollapsesAndStreamingThinkingDefaultsCollapsed() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         coordinator.chatStore.injectDebugSteps(

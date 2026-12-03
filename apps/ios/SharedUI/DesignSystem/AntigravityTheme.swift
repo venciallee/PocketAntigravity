@@ -86,6 +86,18 @@ public enum AntigravityTheme {
     public static let accentPeriwinkle = dynamicColor(dark: RGB(0x8DB8FF), light: RGB(0x2F66E8))
     public static let accentPrimary = accentPeriwinkle
     public static let accentSecondary = dynamicColor(dark: RGB(0x7DA7FF), light: RGB(0x3B71EE))
+    /// Deep rich cobalt CTA fill (`#2B63D9` dark / `#2558C9` light) for crisp white-label action pills
+    /// (such as error card `Retry`) on tinted alert surfaces where bright periwinkle looks too pale.
+    public static let accentCobaltCTA = dynamicColor(dark: RGB(0x2B63D9), light: RGB(0x2558C9))
+    /// Subtle coral surface wash & border for compact terminal error cards (red accent without heavy muddiness).
+    public static let surfaceErrorCardTint = dynamicColor(
+        dark: RGB(0xF07167, alpha: 0.085),
+        light: RGB(0xCF372E, alpha: 0.055)
+    )
+    public static let borderErrorCard = dynamicColor(
+        dark: RGB(0xF07167, alpha: 0.28),
+        light: RGB(0xCF372E, alpha: 0.24)
+    )
     /// High-contrast ink inside filled primary buttons (`#0A0E17` on bright dark-mode periwinkle, `#FFFFFF` on rich light-mode cobalt).
     public static let inkOnPrimaryCTA = dynamicColor(dark: RGB(0x0A0E17), light: RGB(0xFFFFFF))
     /// High-contrast ink inside filled Amber approval CTA buttons.
