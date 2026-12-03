@@ -46,6 +46,7 @@ public struct UserPromptContextBubbleView: View {
     public let stepIndex: Int?
     public let showFooterActions: Bool
     public let isAnimatedRelativeTime: Bool
+    public let onRequestRevert: (() -> Void)?
     @Environment(\.appLanguage) private var lang
     @State private var didCopyPrompt: Bool = false
     @State private var isConfirmingRevert: Bool = false
@@ -60,7 +61,8 @@ public struct UserPromptContextBubbleView: View {
         createdAt: Date? = nil,
         stepIndex: Int? = nil,
         showFooterActions: Bool = false,
-        isAnimatedRelativeTime: Bool = true
+        isAnimatedRelativeTime: Bool = true,
+        onRequestRevert: (() -> Void)? = nil
     ) {
         self.promptText = promptText
         self.contextChips = contextChips
@@ -72,6 +74,7 @@ public struct UserPromptContextBubbleView: View {
         self.stepIndex = stepIndex
         self.showFooterActions = showFooterActions
         self.isAnimatedRelativeTime = isAnimatedRelativeTime
+        self.onRequestRevert = onRequestRevert
     }
 
     private var copyablePromptText: String {
@@ -158,17 +161,16 @@ public struct UserPromptContextBubbleView: View {
                 }
             }
         }
-        .confirmationDialog(
+        .alert(
             lang.t("Revert conversation to this message?", "回退对话到此消息？"),
-            isPresented: $isConfirmingRevert,
-            titleVisibility: .visible
+            isPresented: $isConfirmingRevert
         ) {
+            Button(lang.t("Cancel", "取消"), role: .cancel) {}
             Button(lang.t("Revert", "回退"), role: .destructive) {
                 if let stepIndex {
                     store?.revertConversationToStep(stepIndex)
                 }
             }
-            Button(lang.t("Cancel", "取消"), role: .cancel) {}
         } message: {
             Text(lang.t(
                 "Steps after this message will be removed.",
@@ -180,7 +182,7 @@ public struct UserPromptContextBubbleView: View {
     @ViewBuilder
     private var userBubbleFooterRow: some View {
         let canCopy = !copyablePromptText.isEmpty
-        let canRevert = (stepIndex != nil && store != nil)
+        let canRevert = (stepIndex != nil && (onRequestRevert != nil || store != nil))
         let hasTimestamp = createdAt.map { $0.timeIntervalSince1970 > 1_000_000_000 } ?? false
         if hasTimestamp || canCopy || canRevert {
             HStack(spacing: 10) {
@@ -222,7 +224,11 @@ public struct UserPromptContextBubbleView: View {
 
                 if canRevert {
                     Button {
-                        isConfirmingRevert = true
+                        if let onRequestRevert {
+                            onRequestRevert()
+                        } else {
+                            isConfirmingRevert = true
+                        }
                     } label: {
                         Image(systemName: "arrow.uturn.backward")
                             .font(.system(size: 12.5, weight: .regular))
@@ -1018,12 +1024,19 @@ public struct CascadeStepCellView: View {
     @Bindable public var store: AntigravitySessionStore
     public let step: CascadeStep
     public let isTargetHostOnline: Bool?
+    public let onRequestRevert: (() -> Void)?
     @State private var previewArtifactURI: String? = nil
 
-    public init(store: AntigravitySessionStore, step: CascadeStep, isTargetHostOnline: Bool? = nil) {
+    public init(
+        store: AntigravitySessionStore,
+        step: CascadeStep,
+        isTargetHostOnline: Bool? = nil,
+        onRequestRevert: (() -> Void)? = nil
+    ) {
         self.store = store
         self.step = step
         self.isTargetHostOnline = isTargetHostOnline
+        self.onRequestRevert = onRequestRevert
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -1047,7 +1060,8 @@ public struct CascadeStepCellView: View {
                     createdAt: step.createdAt,
                     stepIndex: step.stepIndex,
                     showFooterActions: shouldAnimateLive,
-                    isAnimatedRelativeTime: shouldAnimateLive
+                    isAnimatedRelativeTime: shouldAnimateLive,
+                    onRequestRevert: onRequestRevert
                 )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("step-user-\(step.stepIndex)")

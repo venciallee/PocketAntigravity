@@ -32,6 +32,7 @@ public struct CascadeChatViewController: View {
     @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
+    @State private var pendingRevertStep: CascadeStep? = nil
 
     public init(
         store: AntigravitySessionStore,
@@ -456,7 +457,10 @@ public struct CascadeChatViewController: View {
                                                             step: step,
                                                             isTargetHostOnline: store.isDeviceNetworkReachable
                                                                 && isActiveSessionHostOnline
-                                                                && (isActiveSessionCloud || store.isLiveBackendConnected)
+                                                                && (isActiveSessionCloud || store.isLiveBackendConnected),
+                                                            onRequestRevert: {
+                                                                pendingRevertStep = step
+                                                            }
                                                         )
                                                             .contextMenu {
                                                                 if let text = step.plannerResponse?.response ?? step.userInput, !text.isEmpty {
@@ -467,7 +471,7 @@ public struct CascadeChatViewController: View {
                                                                     }
                                                                 }
                                                                 Button(role: .destructive) {
-                                                                    store.revertConversationToStep(step.stepIndex)
+                                                                    pendingRevertStep = step
                                                                 } label: {
                                                                     Label(lang.t("Revert to This Step", "回退到此步骤"), systemImage: "arrow.uturn.backward")
                                                                 }
@@ -809,6 +813,7 @@ public struct CascadeChatViewController: View {
         }
         .task(id: store.activeCascadeId) {
             isTurnStopped = false
+            pendingRevertStep = nil
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
             autoScrollSettleTask?.cancel()
@@ -845,6 +850,7 @@ public struct CascadeChatViewController: View {
             }
         }
         .onDisappear {
+            pendingRevertStep = nil
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
             autoScrollSettleTask?.cancel()
@@ -860,6 +866,30 @@ public struct CascadeChatViewController: View {
             latestScrollLayoutSnapshot = .empty
             isUserScrolling = false
             store.stopLiveChatStream()
+        }
+        .alert(
+            pendingRevertStep?.type == .userInput
+                ? lang.t("Revert conversation to this message?", "回退对话到此消息？")
+                : lang.t("Revert conversation to this step?", "回退对话到此步骤？"),
+            isPresented: Binding(
+                get: { pendingRevertStep != nil },
+                set: { if !$0 { pendingRevertStep = nil } }
+            ),
+            presenting: pendingRevertStep
+        ) { target in
+            Button(lang.t("Cancel", "取消"), role: .cancel) {
+                pendingRevertStep = nil
+            }
+            Button(lang.t("Revert", "回退"), role: .destructive) {
+                store.revertConversationToStep(target.stepIndex)
+                pendingRevertStep = nil
+            }
+        } message: { target in
+            Text(
+                target.type == .userInput
+                    ? lang.t("Steps after this message will be removed.", "此消息之后的步骤将被移除。")
+                    : lang.t("Steps after this step will be removed.", "此步骤之后的内容将被移除。")
+            )
         }
     }
 
