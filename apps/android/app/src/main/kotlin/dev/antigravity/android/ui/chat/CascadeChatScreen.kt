@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -35,7 +36,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -3225,7 +3229,9 @@ private fun GenericFallbackInteractionCard(
  * (including legacy offline-cached steps decoded before explicit `errorMessage` support).
  *
  * - Terminal errors (`isTerminalError == true`, the latest renderable step in the trajectory) render
- *   as a prominent red card with `Copy debug info` and `Retry` CTA.
+ *   as a compact coral-tinted collapsible disclosure card inspired by Antigravity Desktop: concise
+ *   headline + optional 1-line cause by default, expanding on tap to reveal `Error ID` and full
+ *   diagnostic details, paired with `Copy debug info` and a rich cobalt `Retry` CTA.
  * - Non-terminal / recovered / auto-retried errors (e.g. `API error (attempt 1)` followed by a
  *   subsequent retry step or newer turn) collapse into a subtle single-line gray disclosure row
  *   that expands on tap to show full details and `Copy debug info`.
@@ -3244,31 +3250,19 @@ private fun ErrorMessageStepCard(
     var isDetailExpanded by remember(step.id) { mutableStateOf(false) }
     var didCopyDebugInfo by remember(step.id) { mutableStateOf(false) }
 
-    val primaryMessage = remember(step.errorMessage, step.fallbackSummary, step.plannerResponse) {
-        listOf(
-            step.errorMessage?.message,
-            step.fallbackSummary,
-            step.plannerResponse?.response,
-        ).firstNotNullOfOrNull { candidate ->
-            val cleaned = candidate
-                ?.trim()
-                ?.removePrefix("⚠️")
-                ?.trim()
-            cleaned?.takeIf { it.isNotEmpty() }
-        }
+    val presentation = remember(step.cascadeId, step.stepIndex, step.errorMessage, step.fallbackSummary, step.plannerResponse) {
+        step.resolveErrorPresentation()
     }
-
-    val detailText = remember(step.errorMessage, primaryMessage) {
-        step.errorMessage?.detail
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && it != primaryMessage }
-    }
-
-    val rawErrorCode = step.errorMessage?.errorCode
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-
-    val badgeLabel = rawErrorCode ?: tr("ERROR", "错误")
+    val primaryMessage = presentation.headline
+    val fallbackErrorText = tr(
+        "Antigravity Desktop encountered an error while processing this turn.",
+        "Antigravity 桌面端在处理本轮请求时遇到错误。",
+    )
+    val displayHeadline = primaryMessage ?: fallbackErrorText
+    val shortReason = presentation.shortReason
+    val detailText = presentation.detail
+    val rawErrorCode = presentation.errorCode
+    val errorIdLabel = presentation.errorId
 
     val fallbackRecoveredLabel = tr("Transient error (retried)", "已重试的瞬时错误")
     val collapsedSummaryLine = remember(primaryMessage, rawErrorCode, fallbackRecoveredLabel) {
@@ -3352,20 +3346,17 @@ private fun ErrorMessageStepCard(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (primaryMessage != null) {
+                        Text(
+                            text = displayHeadline,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                            color = colors.inkSecondary,
+                        )
+
+                        if (shortReason != null) {
                             Text(
-                                text = primaryMessage,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
-                                color = colors.inkSecondary,
-                            )
-                        } else {
-                            Text(
-                                text = tr(
-                                    "Antigravity Desktop encountered an error while processing this turn.",
-                                    "Antigravity 桌面端在处理本轮请求时遇到错误。",
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
+                                text = shortReason,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                color = colors.inkMuted,
                             )
                         }
 
@@ -3389,76 +3380,163 @@ private fun ErrorMessageStepCard(
         return
     }
 
+    val canExpand = presentation.hasExpandableContent
+    val cardBackground = colors.surfaceErrorCardTint.compositeOver(colors.surfaceCard)
+
     AntigravitySurfaceCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("step-error-${step.stepIndex}"),
-        containerColor = colors.surfaceCard,
-        borderColor = colors.statusError.copy(alpha = 0.35f),
-        cornerRadius = 14.dp,
-        contentPadding = PaddingValues(12.dp),
+        containerColor = cardBackground,
+        borderColor = colors.borderErrorCard,
+        cornerRadius = 12.dp,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .then(
+                    if (canExpand) {
+                        Modifier.clickable { isDetailExpanded = !isDetailExpanded }
+                    } else {
+                        Modifier
+                    }
+                )
+                .testTag("btn-step-error-toggle-${step.stepIndex}"),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Warning,
-                contentDescription = null,
-                tint = colors.statusError,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = tr("Error", "出错了"),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.statusError,
-                modifier = Modifier.weight(1f),
-            )
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = colors.statusError.copy(alpha = 0.14f),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = colors.statusError,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(14.dp),
+                )
                 Text(
-                    text = badgeLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
+                    text = displayHeadline,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        lineHeight = 18.5.sp,
+                        fontWeight = FontWeight.Medium,
                     ),
-                    color = colors.statusError,
-                    maxLines = 1,
+                    color = colors.inkReading,
+                    maxLines = if (isDetailExpanded) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(top = 1.dp),
+                ) {
+                    if (rawErrorCode != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.statusError.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                text = rawErrorCode,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                ),
+                                color = colors.statusError,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (canExpand) {
+                        Icon(
+                            imageVector = if (isDetailExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+
+            if (shortReason != null) {
+                Text(
+                    text = shortReason,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                    ),
+                    color = colors.inkSecondary,
+                    maxLines = if (isDetailExpanded) Int.MAX_VALUE else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 21.dp),
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (primaryMessage != null) {
-            MarkdownContentView(markdown = primaryMessage)
-        } else {
-            Text(
-                text = tr(
-                    "Antigravity Desktop encountered an error while processing this turn.",
-                    "Antigravity 桌面端在处理本轮请求时遇到错误。",
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.inkSecondary,
-            )
-        }
-
-        if (detailText != null) {
+        if (isDetailExpanded) {
             Spacer(modifier = Modifier.height(8.dp))
-            ErrorDetailDisclosureSection(
-                detailText = detailText,
-                isExpanded = isDetailExpanded,
-                onToggle = { isDetailExpanded = !isDetailExpanded },
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("panel-step-error-details-${step.stepIndex}"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = colors.subtleDivider,
+                )
+
+                if (errorIdLabel != null) {
+                    SelectionContainer {
+                        Text(
+                            text = "Error ID: $errorIdLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                            ),
+                            color = colors.inkMuted,
+                        )
+                    }
+                }
+
+                if (detailText != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.surfaceCodeBlock,
+                        border = BorderStroke(0.75.dp, colors.cardBorder),
+                    ) {
+                        val detailScrollState = rememberScrollState()
+                        SelectionContainer {
+                            Text(
+                                text = detailText,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                ),
+                                color = colors.inkSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp)
+                                    .verticalScroll(detailScrollState)
+                                    .padding(8.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3476,14 +3554,15 @@ private fun ErrorMessageStepCard(
             if (canRetry) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = colors.accentPeriwinkle,
+                    color = colors.accentCobaltCta,
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onRetry)
                         .testTag("btn-step-error-retry-${step.stepIndex}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -3491,11 +3570,14 @@ private fun ErrorMessageStepCard(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(13.5.dp),
                         )
                         Text(
                             text = tr("Retry", "重试"),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
                             color = Color.White,
                         )
                     }
@@ -3542,18 +3624,26 @@ private fun ErrorDetailDisclosureSection(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(8.dp),
-                color = colors.surfaceSubtleBox,
+                color = colors.surfaceCodeBlock,
+                border = BorderStroke(0.75.dp, colors.cardBorder),
             ) {
-                Text(
-                    text = detailText,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                    ),
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(8.dp),
-                )
+                val detailScrollState = rememberScrollState()
+                SelectionContainer {
+                    Text(
+                        text = detailText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                        ),
+                        color = colors.inkSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(detailScrollState)
+                            .padding(8.dp),
+                    )
+                }
             }
         }
     }
@@ -3569,21 +3659,22 @@ private fun ErrorCopyDebugInfoPill(
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = colors.surfaceSubtleBox,
+        border = BorderStroke(0.75.dp, colors.cardBorder),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .testTag("btn-step-error-copy-$stepIndex"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = if (didCopy) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                 contentDescription = null,
                 tint = colors.inkSecondary,
-                modifier = Modifier.size(13.dp),
+                modifier = Modifier.size(12.dp),
             )
             Text(
                 text = if (didCopy) {
@@ -3591,7 +3682,7 @@ private fun ErrorCopyDebugInfoPill(
                 } else {
                     tr("Copy debug info", "复制调试信息")
                 },
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
                 color = colors.inkSecondary,
             )
         }

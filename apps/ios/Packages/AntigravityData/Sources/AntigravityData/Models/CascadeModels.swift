@@ -388,6 +388,40 @@ public struct ErrorMessagePayload: Codable, Sendable, Equatable {
     }
 }
 
+/// Structured, compact UI presentation derived from a `CascadeStep` error payload.
+///
+/// Splits legacy ` · `-concatenated protobuf dumps and verbose multi-line diagnostic blocks
+/// (`Sherlog:`, `TraceID:`, `Headers:`, HTTP/gRPC stack traces) into a concise 1–2 line summary
+/// plus an expandable full diagnostic body, keeping collapsed mobile error cards compact like Desktop.
+public struct ErrorMessagePresentation: Sendable, Equatable {
+    public let headline: String?
+    public let shortReason: String?
+    public let detail: String?
+    public let errorCode: String?
+    public let errorId: String?
+
+    public init(
+        headline: String? = nil,
+        shortReason: String? = nil,
+        detail: String? = nil,
+        errorCode: String? = nil,
+        errorId: String? = nil
+    ) {
+        self.headline = headline
+        self.shortReason = shortReason
+        self.detail = detail
+        self.errorCode = errorCode
+        self.errorId = errorId
+    }
+
+    public var hasExpandableContent: Bool {
+        if let detail, !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if let errorId, !errorId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if let shortReason, !shortReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return (headline?.count ?? 0) > 88
+    }
+}
+
 /// Represents a single step in a Cascade trajectory (`gemini_coder.Step`).
 public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(cascadeId)-\(stepIndex)" }
@@ -721,37 +755,288 @@ public struct CascadeStep: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
+    public func resolveErrorPresentation() -> ErrorMessagePresentation {
+        let primaryCandidates: [String?] = [errorMessage?.message, fallbackSummary, plannerResponse?.response]
+        var rawPrimary: String? = nil
+        for candidate in primaryCandidates {
+            guard var cleaned = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty else {
+                continue
+            }
+            if cleaned.hasPrefix("⚠️") {
+                cleaned = String(cleaned.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !cleaned.isEmpty {
+                rawPrimary = cleaned
+                break
+            }
+        }
+        let rawDetail: String? = {
+            guard let trimmed = errorMessage?.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }()
+        let explicitCode: String? = {
+            guard let raw = errorMessage?.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            let upper = raw.uppercased()
+            guard raw != "0", upper != "OK", upper != "ERROR", upper != "UNKNOWN", !upper.hasSuffix("_UNSPECIFIED") else {
+                return nil
+            }
+            return raw
+        }()
+
+        var headline: String? = rawPrimary
+        var detailSections: [String] = []
+
+        if let current = headline {
+            let dotSegments = current
+                .components(separatedBy: " · ")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let shouldSplitDotDump = dotSegments.count >= 2 && (
+                dotSegments.count >= 3
+                    || dotSegments.dropFirst().contains(where: { Self.isDiagnosticErrorChunk($0) })
+            )
+            if shouldSplitDotDump {
+                headline = dotSegments.first
+                detailSections.append(contentsOf: dotSegments.dropFirst())
+            }
+
+            if let updated = headline, updated.contains("\n") {
+                let normalized = updated.replacingOccurrences(of: "\r\n", with: "\n")
+                let lines = normalized.components(separatedBy: "\n")
+                var diagnosticStartIdx: Int? = nil
+                if lines.count > 1 {
+                    for idx in 1..<lines.count {
+                        let trimmedLine = lines[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmedLine.isEmpty && Self.isDiagnosticBoundaryLine(trimmedLine) {
+                            diagnosticStartIdx = idx
+                            break
+                        }
+                    }
+                }
+                if let splitIdx = diagnosticStartIdx {
+                    let headPart = lines[0..<splitIdx].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let tailPart = lines[splitIdx...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !headPart.isEmpty && !tailPart.isEmpty {
+                        headline = headPart
+                        detailSections.insert(tailPart, at: 0)
+                    }
+                } else {
+                    let nonEmptyLines = lines
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    if nonEmptyLines.count >= 3 || (nonEmptyLines.count >= 2 && updated.count > 160) {
+                        headline = nonEmptyLines.first
+                        let rest = lines
+                            .drop(while: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                            .dropFirst()
+                            .joined(separator: "\n")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !rest.isEmpty {
+                            detailSections.insert(rest, at: 0)
+                        }
+                    }
+                }
+            }
+        }
+
+        if let rawDetail, rawDetail != headline {
+            let alreadyPresent = detailSections.contains { $0 == rawDetail || $0.contains(rawDetail) }
+            if !alreadyPresent {
+                detailSections.append(rawDetail)
+            }
+        }
+
+        var seenDetails: Set<String> = []
+        let dedupedDetails = detailSections
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != headline && seenDetails.insert($0).inserted }
+        let mergedDetail: String? = dedupedDetails.isEmpty ? nil : dedupedDetails.joined(separator: "\n\n")
+
+        let resolvedCode = explicitCode
+            ?? Self.extractConciseStatusCode(from: headline)
+            ?? Self.extractConciseStatusCode(from: mergedDetail)
+
+        var shortReason: String? = nil
+        if let headline, Self.isGenericErrorHeadline(headline), let mergedDetail {
+            let candidateLine = mergedDetail
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty && !Self.isPureNoiseDiagnosticLine($0) })
+            if let candidateLine,
+               let cleaned = Self.cleanHumanReadableErrorReason(candidateLine),
+               cleaned.caseInsensitiveCompare(headline) != .orderedSame {
+                shortReason = cleaned
+            }
+        }
+
+        let trimmedCid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let errorId = trimmedCid.isEmpty ? nil : "\(trimmedCid)-\(stepIndex)"
+
+        return ErrorMessagePresentation(
+            headline: headline,
+            shortReason: shortReason,
+            detail: mergedDetail,
+            errorCode: resolvedCode,
+            errorId: errorId
+        )
+    }
+
     public func formatErrorDebugInfo() -> String {
+        let presentation = resolveErrorPresentation()
         var lines: [String] = []
         if !cascadeId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lines.append("Trajectory ID: \(cascadeId)")
             lines.append("Error ID: \(cascadeId)-\(stepIndex)")
         }
-        if let code = errorMessage?.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+        if let code = presentation.errorCode {
             lines.append("Error Code: \(code)")
         }
-        let primaryCandidates: [String?] = [errorMessage?.message, fallbackSummary, plannerResponse?.response]
-        var primary: String? = nil
-        for candidate in primaryCandidates {
-            guard var cleaned = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty else { continue }
-            if cleaned.hasPrefix("⚠️") {
-                cleaned = String(cleaned.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if !cleaned.isEmpty {
-                primary = cleaned
-                break
-            }
-        }
-        if let primary {
+        if let primary = presentation.headline {
             lines.append("Message: \(primary)")
         }
-        if let detail = errorMessage?.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !detail.isEmpty,
-           detail != primary {
+        if let detail = presentation.detail, detail != presentation.headline {
             lines.append("")
             lines.append(detail)
         }
         return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func firstRegexCapture(
+        pattern: String,
+        in text: String,
+        caseInsensitive: Bool = false
+    ) -> String? {
+        let options: NSRegularExpression.Options = caseInsensitive ? [.caseInsensitive] : []
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        let nsText = text as NSString
+        let range = NSRange(location: 0, length: nsText.length)
+        guard let match = regex.firstMatch(in: text, options: [], range: range),
+              match.numberOfRanges > 1 else {
+            return nil
+        }
+        let captureRange = match.range(at: 1)
+        guard captureRange.location != NSNotFound else { return nil }
+        return nsText.substring(with: captureRange)
+    }
+
+    private static func regexMatches(
+        pattern: String,
+        in text: String,
+        caseInsensitive: Bool = false
+    ) -> Bool {
+        let options: NSRegularExpression.Options = caseInsensitive ? [.caseInsensitive] : []
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return false }
+        let nsText = text as NSString
+        let range = NSRange(location: 0, length: nsText.length)
+        return regex.firstMatch(in: text, options: [], range: range) != nil
+    }
+
+    private static func isDiagnosticErrorChunk(_ chunk: String) -> Bool {
+        let trimmed = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.contains("\n") { return true }
+        return isDiagnosticBoundaryLine(trimmed)
+            || regexMatches(pattern: #"^[A-Z][A-Z0-9_]{2,}(?:\s*\([^)]*\))?:\s*(.+)$"#, in: trimmed)
+            || regexMatches(pattern: #"\(\s*code\s+([45]\d{2})\s*\)"#, in: trimmed, caseInsensitive: true)
+    }
+
+    private static func isDiagnosticBoundaryLine(_ trimmedLine: String) -> Bool {
+        let lower = trimmedLine.lowercased()
+        return lower.hasPrefix("sherlog:")
+            || lower.hasPrefix("traceid:")
+            || lower.hasPrefix("trace id:")
+            || lower.hasPrefix("headers:")
+            || lower.hasPrefix("rpc error:")
+            || lower.hasPrefix("stack trace:")
+            || lower.hasPrefix("stacktrace:")
+            || lower.hasPrefix("traceback")
+            || lower.hasPrefix("caused by:")
+            || lower.hasPrefix("request id:")
+            || lower.hasPrefix("{")
+            || regexMatches(pattern: #"\bHTTP\s+([45]\d{2})\b"#, in: trimmedLine, caseInsensitive: true)
+    }
+
+    private static func isPureNoiseDiagnosticLine(_ trimmedLine: String) -> Bool {
+        let lower = trimmedLine.lowercased()
+        if lower.hasPrefix("sherlog:")
+            || lower.hasPrefix("traceid:")
+            || lower.hasPrefix("trace id:")
+            || lower.hasPrefix("headers:")
+            || lower.hasPrefix("stack trace:")
+            || lower.hasPrefix("stacktrace:")
+            || lower.hasPrefix("traceback")
+            || lower.hasPrefix("request id:")
+            || lower.hasPrefix("{")
+            || lower.hasPrefix("[")
+            || regexMatches(pattern: #"^HTTP\s+\d{3}(?:\s+[A-Za-z][A-Za-z\s-]{1,32})?$"#, in: trimmedLine, caseInsensitive: true) {
+            return true
+        }
+        if lower.hasPrefix("rpc error:"),
+           !regexMatches(pattern: #"\bdesc\s*=\s*(.+)$"#, in: trimmedLine, caseInsensitive: true) {
+            return true
+        }
+        return false
+    }
+
+    private static func isGenericErrorHeadline(_ headline: String) -> Bool {
+        let normalized = headline
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!。！"))
+            .lowercased()
+        return normalized == "agent execution terminated due to error"
+            || normalized.hasPrefix("agent execution terminated")
+            || normalized == "an error occurred"
+            || normalized == "an unknown error occurred"
+            || normalized == "unknown error"
+            || normalized == "error"
+            || normalized == "internal error"
+            || normalized == "execution failed"
+            || normalized == "request failed"
+            || normalized == "turn failed"
+    }
+
+    private static func cleanHumanReadableErrorReason(_ line: String) -> String? {
+        var cleaned = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.lowercased().hasPrefix("rpc error:") {
+            cleaned = firstRegexCapture(pattern: #"\bdesc\s*=\s*(.+)$"#, in: cleaned, caseInsensitive: true)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        } else {
+            if let strippedGrpc = firstRegexCapture(
+                pattern: #"^[A-Z][A-Z0-9_]{2,}(?:\s*\([^)]*\))?:\s*(.+)$"#,
+                in: cleaned
+            )?.trimmingCharacters(in: .whitespacesAndNewlines), !strippedGrpc.isEmpty {
+                cleaned = strippedGrpc
+            }
+            if let strippedHttp = firstRegexCapture(
+                pattern: #"^HTTP\s+\d{3}[^:]*:\s*(.+)$"#,
+                in: cleaned,
+                caseInsensitive: true
+            )?.trimmingCharacters(in: .whitespacesAndNewlines), !strippedHttp.isEmpty {
+                cleaned = strippedHttp
+            }
+        }
+        guard !cleaned.isEmpty, !isPureNoiseDiagnosticLine(cleaned) else { return nil }
+        return cleaned
+    }
+
+    private static func extractConciseStatusCode(from text: String?) -> String? {
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if let httpCode = firstRegexCapture(pattern: #"\bHTTP\s+([45]\d{2})\b"#, in: text, caseInsensitive: true) {
+            return "HTTP \(httpCode)"
+        }
+        if let parenCode = firstRegexCapture(pattern: #"\(\s*code\s+([45]\d{2})\s*\)"#, in: text, caseInsensitive: true) {
+            return "HTTP \(parenCode)"
+        }
+        if let keyCode = firstRegexCapture(pattern: #"\bcode\s*=\s*([45]\d{2})\b"#, in: text, caseInsensitive: true) {
+            return "HTTP \(keyCode)"
+        }
+        return nil
     }
 
     /// Self-heals legacy disk-cached steps that were mis-decoded before field 133 / binary string
