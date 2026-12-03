@@ -168,7 +168,7 @@ public object AntigravityCloudDetector {
         "codespace://",
     )
 
-    public const val NO_PROJECT_DISPLAY_NAME: String = "Conversations"
+    public const val NO_PROJECT_DISPLAY_NAME: String = "Recents"
     public const val STANDALONE_PROJECT_ID: String = "outside-of-project"
 
     public val genericContainerRoots: Set<String> = setOf(
@@ -198,7 +198,10 @@ public object AntigravityCloudDetector {
         val lower = rawId?.trim()?.removePrefix("projects/")?.lowercase().orEmpty()
         return lower == STANDALONE_PROJECT_ID ||
             lower == "outside of project" ||
-            lower == "outside_of_project"
+            lower == "outside_of_project" ||
+            lower == "out-of-project" ||
+            lower == "out of project" ||
+            lower == "out_of_project"
     }
 
     public fun isNoProjectSlug(rawSlug: String): Boolean {
@@ -208,21 +211,21 @@ public object AntigravityCloudDetector {
             lower = lower.removePrefix("projects/").trim()
         }
         return lower.isEmpty() ||
-            lower == "conversations" ||
             lower == "recents" ||
             lower == "recent" ||
+            lower == "conversations" ||
+            lower == "no project" ||
+            lower == "no-project" ||
+            lower == "no_project" ||
+            lower == "noproject" ||
             lower == STANDALONE_PROJECT_ID ||
-            lower == "outside of project" ||
             lower == "outside_of_project" ||
+            lower == "outside of project" ||
             lower == "outsideofproject" ||
             lower == "out-of-project" ||
             lower == "out_of_project" ||
             lower == "out of project" ||
             lower == "outofproject" ||
-            lower == "no project" ||
-            lower == "no-project" ||
-            lower == "no_project" ||
-            lower == "noproject" ||
             lower == "unassigned" ||
             lower == "workspace" ||
             lower == "antigravity" ||
@@ -331,7 +334,7 @@ public object AntigravityCloudDetector {
             if (tail.endsWith(".git")) tail = tail.dropLast(4)
             val parts = tail.split('/').filter { it.isNotEmpty() }
             if (parts.size >= 2) return "cloud://${parts[0]}/${parts[1]}"
-            return if (tail.isEmpty()) "" else "cloud://$tail"
+            return if (tail.isEmpty() || isNoProjectSlug(tail)) "" else "cloud://$tail"
         }
 
         if (lower.startsWith("vscode-vfs://")) {
@@ -347,9 +350,12 @@ public object AntigravityCloudDetector {
         if (decoded == "file:///home/antigravity" || decoded.startsWith("file:///home/antigravity/")) {
             val suffix = decoded.drop("file:///home/antigravity".length).trim('/')
             val parts = suffix.split('/').filter { it.isNotEmpty() }
-            if (parts.size >= 2) return "cloud://${parts[0]}/${parts[1]}"
+            if (parts.size >= 2) {
+                if (isNoProjectSlug(parts[0])) return ""
+                return "cloud://${parts[0]}/${parts[1]}"
+            }
             val first = parts.firstOrNull()
-            return if (!first.isNullOrEmpty()) "cloud://$first" else ""
+            return if (!first.isNullOrEmpty() && !isNoProjectSlug(first)) "cloud://$first" else ""
         }
 
         if (isCloud && decoded.startsWith("file://")) {
@@ -527,7 +533,7 @@ public data class RemoteHostInstance(
         public fun isDirectLanPairingUri(rawInput: String): Boolean {
             val parsed = SimpleUriParts.parse(rawInput.trim()) ?: return false
             val scheme = parsed.scheme.lowercase()
-            if (scheme != "agpocket" && scheme != "antigravity" && scheme != "agy" && scheme != "google-antigravity") return false
+            if (scheme != "pocketagy" && scheme != "antigravity" && scheme != "agy" && scheme != "google-antigravity") return false
             val targetUrl = parsed.queryParams.firstOrNull { it.first == "url" }?.second
             if (targetUrl.isNullOrEmpty()) return false
             if (parsed.host.lowercase() == "pair") return true
@@ -640,9 +646,9 @@ public data class RemoteHostInstance(
             val scheme = uri.scheme.lowercase()
 
             // 3. Custom Pocket AGY / Antigravity deep-link schemes
-            if (scheme == "agpocket" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity") {
+            if (scheme == "pocketagy" || scheme == "antigravity" || scheme == "agy" || scheme == "google-antigravity") {
                 val hostLower = uri.host.lowercase()
-                if ((scheme == "agpocket" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share")) return null
+                if ((scheme == "pocketagy" || scheme == "antigravity") && (hostLower == "verify" || hostLower == "share")) return null
                 unwrapRedirectQueryParameter(uri, depth)?.let { return it }
                 val parts = uri.pathSegments
                 var meta = extractMetadata(parts, uri.queryParams, uri.fragment)

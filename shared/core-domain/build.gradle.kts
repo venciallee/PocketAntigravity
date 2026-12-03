@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.testing.AbstractTestTask
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -28,5 +30,14 @@ kotlin {
             implementation(libs.okio)
             implementation("io.ktor:ktor-client-mock:${libs.versions.ktor.get()}")
         }
+    }
+}
+
+tasks.withType<AbstractTestTask>().configureEach {
+    testLogging {
+        exceptionFormat = TestExceptionFormat.FULL
+        showExceptions = true
+        showCauses = true
+        showStackTraces = true
     }
 }

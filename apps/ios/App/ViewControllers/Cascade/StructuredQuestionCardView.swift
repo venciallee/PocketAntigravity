@@ -162,7 +162,7 @@ public struct StructuredQuestionCardView: View {
         let rawProject = store.activeSummary?.projectSlug ?? ""
         let projectLabel = AntigravityCloudDetector.displayProjectLabel(
             rawProject,
-            fallback: AntigravityCloudDetector.noProjectDisplayName
+            fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
         )
         let navSub = !store.isVerificationMode
             ? "\(projectLabel) · \(lang.t("/plan interview", "/plan 需求确认")) · \(store.selectedModelConfig.displayName)"

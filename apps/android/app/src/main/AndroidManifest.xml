@@ -37,12 +37,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- ESDD & Deep Link Routing: agpocket://verify/<case>, agpocket://cascade/<id>, agpocket://pair?... -->
+            <!-- ESDD & Deep Link Routing: pocketagy://verify/<case>, pocketagy://cascade/<id>, pocketagy://pair?... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="agpocket" />
+                <data android:scheme="pocketagy" />
             </intent-filter>
             <!-- Remote Control QR deep link handoff from system camera (`https://antigravity.google.com/r/<uuid>`) -->
             <intent-filter>

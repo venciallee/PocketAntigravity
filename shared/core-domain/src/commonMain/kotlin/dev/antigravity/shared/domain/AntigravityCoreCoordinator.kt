@@ -142,6 +142,7 @@ public class AntigravityCoreCoordinator(
     private var summaryStreamEnabled: Boolean = true
     private var lastBackendActivityAtMs: Long = 0L
     private var lastRelayTopologyProbeAtMs: Long = 0L
+    private val relayTopologyEpoch = MutableStateFlow(0L)
     private var lastFullSyncAtMs: Long = 0L
     private var consecutiveSyncFailures: Int = 0
     private var lastStreamErrorProbeAtMs: Long = 0L
@@ -394,34 +395,34 @@ public class AntigravityCoreCoordinator(
                 ?: allProjects.firstOrNull()?.id
                 ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         }
-        val isStandaloneDraft = (matchedProject?.isNoProject == true) ||
+        val isUnassigned = (matchedProject?.isNoProject == true) ||
             (matchedProject == null && AntigravityCloudDetector.isNoProjectSlug(rawResolvedProject))
-        val resolvedProject = when {
-            matchedProject != null -> matchedProject.id
-            isStandaloneDraft && rawResolvedProject.lowercase().startsWith("cloud:") ->
+        val canonicalProject = when {
+            isUnassigned && rawResolvedProject.lowercase().startsWith("cloud:") ->
                 "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
-            isStandaloneDraft -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+            isUnassigned -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+            matchedProject != null -> matchedProject.id
             else -> rawResolvedProject
         }
-        val resolvedWorkspace = if (isStandaloneDraft) {
+        val resolvedWorkspace = if (isUnassigned) {
             ""
         } else {
             trimmedWorkspace.ifBlank {
                 matchedProject?.workspaceUri
-                    ?: allProjects.firstOrNull { it.id == resolvedProject }?.workspaceUri.orEmpty()
+                    ?: allProjects.firstOrNull { it.id == canonicalProject }?.workspaceUri.orEmpty()
             }
         }
         val resolvedIsCloud = isCloud
             ?: ((matchedProject?.runtime == ProjectRuntimeTarget.CLOUD)
                 || AntigravityCloudDetector.isCloudWorkspaceUri(resolvedWorkspace)
-                || resolvedProject.lowercase().startsWith("cloud:"))
-        val resolvedCloudProjectId = if (isStandaloneDraft) {
+                || canonicalProject.lowercase().startsWith("cloud:"))
+        val resolvedCloudProjectId = if (isUnassigned) {
             null
         } else {
-            cloudProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
-                ?: matchedProject?.cloudProjectId
+            AntigravityCloudDetector.nonSentinelCloudProjectId(cloudProjectId)
+                ?: AntigravityCloudDetector.nonSentinelCloudProjectId(matchedProject?.cloudProjectId)
         }
-        val resolvedLocalProjectId = if (isStandaloneDraft || resolvedIsCloud) {
+        val resolvedLocalProjectId = if (isUnassigned || resolvedIsCloud) {
             null
         } else {
             localProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
@@ -440,7 +441,7 @@ public class AntigravityCoreCoordinator(
                 matchedProject?.hostName?.takeIf { it.isNotBlank() && it != "Cloud" }
                     ?: activeHost?.hostname
             }
-        val resolvedBranch = if (isStandaloneDraft) {
+        val resolvedBranch = if (isUnassigned) {
             ""
         } else {
             branchName?.takeIf { it.isNotBlank() }
@@ -452,7 +453,7 @@ public class AntigravityCoreCoordinator(
             CascadeSummary(
                 cascadeId = draftId,
                 title = title,
-                projectSlug = resolvedProject,
+                projectSlug = canonicalProject,
                 workspaceUri = resolvedWorkspace,
                 branchName = resolvedBranch,
                 status = CortexStepStatus.UNSPECIFIED,
@@ -550,6 +551,7 @@ public class AntigravityCoreCoordinator(
         allowCrossHostFallback: Boolean = true,
         verifyEndToEnd: Boolean = false,
     ): HostReachabilityProbeResult {
+        relayTopologyEpoch.update { it + 1L }
         val result = connectionStore.probeHostReachability(
             allowCrossHostFallback = allowCrossHostFallback,
             verifyEndToEnd = verifyEndToEnd,
@@ -557,6 +559,7 @@ public class AntigravityCoreCoordinator(
         val nowMs = currentTimeMillis()
         if (result.availableRelayInstances.isNotEmpty()) {
             lastRelayTopologyProbeAtMs = nowMs
+            relayTopologyEpoch.update { it + 1L }
         }
         if (result.isSelectedHostOnline) {
             consecutiveSyncFailures = 0
@@ -738,6 +741,7 @@ public class AntigravityCoreCoordinator(
             }
             else -> activeHost
         }
+        val topologyEpochAtStart = relayTopologyEpoch.value
         val result = try {
             conversationSyncStore.refreshWorkspacesAndSummaries(
                 client = client,
@@ -772,16 +776,28 @@ public class AntigravityCoreCoordinator(
 
         if (effectiveHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
             if (result.availableRelayInstances.isNotEmpty() || result.cloudSucceeded) {
-                if (result.availableRelayInstances.isNotEmpty()) {
+                val shouldSyncRelayList = !skipRelayListRefresh || relayTopologyEpoch.value == topologyEpochAtStart
+                if (!skipRelayListRefresh && result.availableRelayInstances.isNotEmpty()) {
                     lastRelayTopologyProbeAtMs = currentTimeMillis()
+                    relayTopologyEpoch.update { it + 1L }
                 }
-                connectionStore.syncRelayInstances(
-                    instances = result.availableRelayInstances,
-                    latencyMs = result.latencyMs,
-                    succeededInstanceUuids = result.succeededInstanceUuids,
-                    allowCrossHostPromotion = effectiveScope !is AgentsHostFilterScope.LocalHost,
-                    cloudSucceeded = result.cloudSucceeded,
-                )
+                if (shouldSyncRelayList) {
+                    connectionStore.syncRelayInstances(
+                        instances = result.availableRelayInstances,
+                        latencyMs = result.latencyMs,
+                        succeededInstanceUuids = result.succeededInstanceUuids,
+                        allowCrossHostPromotion = effectiveScope !is AgentsHostFilterScope.LocalHost,
+                        cloudSucceeded = result.cloudSucceeded,
+                    )
+                } else if (result.cloudSucceeded) {
+                    connectionStore.syncRelayInstances(
+                        instances = emptyList(),
+                        latencyMs = result.latencyMs,
+                        succeededInstanceUuids = result.succeededInstanceUuids,
+                        allowCrossHostPromotion = effectiveScope !is AgentsHostFilterScope.LocalHost,
+                        cloudSucceeded = true,
+                    )
+                }
             }
             if (effectiveScope is AgentsHostFilterScope.LocalHost && result.succeededInstanceUuids.isEmpty()) {
                 val relayStillReachable = result.availableRelayInstances.any {
@@ -1495,6 +1511,12 @@ public class AntigravityCoreCoordinator(
         suspendedLiveChatTarget = null
     }
 
+    internal suspend fun stopAndJoinLiveChatStream() {
+        val activeJob = liveChatStreamJob
+        stopLiveChatStream()
+        activeJob?.cancelAndJoin()
+    }
+
     private fun hasTerminalTurnOutcomeAfterLastUser(steps: List<CascadeStep>): Boolean =
         CascadeStep.hasTerminalTurnOutcome(steps)
 
@@ -1600,6 +1622,70 @@ public class AntigravityCoreCoordinator(
             it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
         }
         val resolvedCloud = isCloud || isSummaryCloudRuntime(cascadeId, summary)
+        if (!resolvedCloud && summary != null) {
+            var connNow = connectionStore.state.value
+            if (connNow.hasPairedBackend && !isSummaryHostReachable(summary, connNow)) {
+                val cached = chatStore.loadCachedSteps(cascadeId)
+                if (cached.isNotEmpty() && !forceRefresh) {
+                    conversationSyncStore.applyHydratedStepsMetadata(
+                        host = connNow.activeHost,
+                        cascadeId = cascadeId,
+                        steps = cached,
+                        persist = false,
+                    )
+                    chatStore.setLoadingSteps(cascadeId, false)
+                    chatStore.clearStepLoadError()
+                    return cached
+                }
+                // Before short-circuiting a locally cached "offline" peer Mac on Cloud Relay,
+                // run a lightweight `ListInstances` probe (throttled when automatic, immediate on explicit retry)
+                // so a recently woken/reconnected Mac heals seamlessly instead of staying trapped offline.
+                if (client.channel == RemoteConnectionChannel.CLOUD_RELAY &&
+                    connNow.isDeviceNetworkReachable &&
+                    !isVerificationMode
+                ) {
+                    runCatching {
+                        refreshAvailableRelayHostsIfStale(
+                            minIntervalMs = if (forceRefresh) 0L else OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS,
+                            verifyEndToEnd = false,
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                    }
+                    connNow = connectionStore.state.value
+                }
+                if (!isSummaryHostReachable(summary, connNow)) {
+                    if (cached.isNotEmpty()) {
+                        conversationSyncStore.applyHydratedStepsMetadata(
+                            host = connNow.activeHost,
+                            cascadeId = cascadeId,
+                            steps = cached,
+                            persist = false,
+                        )
+                        chatStore.setLoadingSteps(cascadeId, false)
+                        chatStore.clearStepLoadError()
+                        return cached
+                    }
+                    val isBrandNewEmpty = cascadeId.startsWith("cascade-new-") ||
+                        (summary.stepCount == 0 && summary.needsTitleHydration)
+                    if (!isBrandNewEmpty) {
+                        val offlineMsg = if (!connNow.isDeviceNetworkReachable) {
+                            "No internet connection and this conversation has not been cached on this device yet."
+                        } else {
+                            val hostLabel = summary.originHostName?.takeIf { it.isNotBlank() }
+                                ?: connNow.activeHost?.hostname
+                                ?: "Antigravity Desktop"
+                            "$hostLabel is currently offline and this conversation has not been cached on this device yet."
+                        }
+                        chatStore.setLoadingSteps(cascadeId, false)
+                        chatStore.setStepLoadError(offlineMsg)
+                        throw AntigravityRpcError.HttpError(503, offlineMsg)
+                    }
+                    chatStore.setLoadingSteps(cascadeId, false)
+                    return emptyList()
+                }
+            }
+        }
         if (resolvedCloud) {
             knownCloudCascadeIds.update {
                 it + cascadeId + AntigravityCloudDetector.bareCascadeIdentifier(cascadeId)
@@ -1830,10 +1916,12 @@ public class AntigravityCoreCoordinator(
         val conn = connectionStore.state.value
         val summary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId } ?: return
         if (conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            if (isSummaryCloud(summary) || !isSummaryHostReachable(summary, conn)) return
+            val canWarmRelayLocalSteps = !powerStateProvider.isLowPowerModeEnabled &&
+                !conn.isNetworkExpensiveOrConstrained
             val activeUuid = conn.activeHost?.instanceId
-            val isActiveHostLocal = !isSummaryCloud(summary) &&
-                (summary.originInstanceUuid == null || summary.originInstanceUuid == activeUuid)
-            if (!summary.needsTitleHydration || !isActiveHostLocal) return
+            val isActiveHostLocal = summary.originInstanceUuid == null || summary.originInstanceUuid == activeUuid
+            if (!canWarmRelayLocalSteps && (!summary.needsTitleHydration || !isActiveHostLocal)) return
         }
         val hasCachedSteps = !chatStore.state.value.stepsByCascadeId[cascadeId].isNullOrEmpty()
         if (!summary.needsTitleHydration && hasCachedSteps) return
@@ -1842,7 +1930,7 @@ public class AntigravityCoreCoordinator(
 
     /**
      * Schedules bounded-concurrency background preloading of unhydrated conversation titles and
-     * top recent conversations' steps so both sidebar titles and conversation entry load fast.
+     * top recent conversations' steps so both sidebar titles and offline history browsing work cleanly.
      */
     public fun scheduleConversationPreload(priorityCascadeIds: List<String> = emptyList()) {
         if (!autoPreloadConversations || isVerificationMode) return
@@ -1851,16 +1939,25 @@ public class AntigravityCoreCoordinator(
 
         val isCloudRelay = conn.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
         val activeHostUuid = conn.activeHost?.instanceId
+        val canWarmRelayLocalSteps = !powerStateProvider.isLowPowerModeEnabled &&
+            !conn.isNetworkExpensiveOrConstrained
         val maxHydrateCount = if (isCloudRelay) 4 else MAX_BACKGROUND_HYDRATE_COUNT
-        val maxRecentCount = if (isCloudRelay) 0 else MAX_RECENT_STEP_PRELOAD_COUNT
+        val maxRecentCount = when {
+            !isCloudRelay -> MAX_RECENT_STEP_PRELOAD_COUNT
+            canWarmRelayLocalSteps -> MAX_CLOUD_RELAY_RECENT_STEP_PRELOAD_COUNT
+            else -> 0
+        }
         val collapsedIds = workspaceStore.state.value.collapsedProjectIds
         val sync = conversationSyncStore.state.value
         val existingStepsById = chatStore.state.value.stepsByCascadeId
         fun isRelayPreloadEligible(s: CascadeSummary): Boolean {
             if (!isCloudRelay) return true
-            // Match Chrome Remote Control on Cloud Relay: never open speculative background Cloud
-            // streams (`StreamAgentStateUpdates`) or hit secondary/peer tunnels for unopened chats.
-            if (isSummaryCloud(s) || !s.needsTitleHydration) return false
+            // Never open speculative background Cloud streams (`StreamAgentStateUpdates`): Cloud
+            // conversations hydrate directly via 1-hop `aicode.clients6.google.com/GetConversation`
+            // even when all paired Desktop Macs are offline.
+            if (isSummaryCloud(s) || !isSummaryHostReachable(s, conn)) return false
+            if (canWarmRelayLocalSteps) return true
+            if (!s.needsTitleHydration) return false
             return s.originInstanceUuid == null || s.originInstanceUuid == activeHostUuid
         }
 
@@ -1876,16 +1973,31 @@ public class AntigravityCoreCoordinator(
                 }
             }
             for (cid in priorityCascadeIds) addIfEligible(cid)
-            // 1. Prioritize recent conversations in expanded projects on Direct LAN ONLY
+            // 1. Warm recent local Desktop conversations on Direct LAN and on Cloud Relay (Wi-Fi + normal power)
+            //    so recent histories remain readable offline if the paired Mac sleeps or disconnects later.
             if (maxRecentCount > 0) {
-                val recentToWarm = sync.summaries.filter { s ->
+                val recentExpanded = sync.summaries.filter { s ->
                     !s.isArchived &&
                         s.projectSlug !in collapsedIds &&
                         existingStepsById[s.cascadeId].isNullOrEmpty() &&
-                        isSummaryHostReachable(s, conn)
-                }
-                for (s in recentToWarm.take(maxRecentCount)) {
+                        isSummaryHostReachable(s, conn) &&
+                        isRelayPreloadEligible(s)
+                }.sortedByDescending { it.updatedAtEpochMs }
+                for (s in recentExpanded.take(maxRecentCount)) {
                     addIfEligible(s.cascadeId)
+                }
+                if (isCloudRelay && recentExpanded.size < maxRecentCount) {
+                    val remaining = maxRecentCount - recentExpanded.size
+                    val recentCollapsed = sync.summaries.filter { s ->
+                        !s.isArchived &&
+                            s.projectSlug in collapsedIds &&
+                            existingStepsById[s.cascadeId].isNullOrEmpty() &&
+                            isSummaryHostReachable(s, conn) &&
+                            isRelayPreloadEligible(s)
+                    }.sortedByDescending { it.updatedAtEpochMs }
+                    for (s in recentCollapsed.take(remaining)) {
+                        addIfEligible(s.cascadeId)
+                    }
                 }
             }
             // 2. Hydrate remaining unresolved-title conversations in expanded projects
@@ -3139,6 +3251,10 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    internal suspend fun awaitPendingHostScopeJobs() {
+        awaitBackgroundSyncJobsForTesting()
+    }
+
     private fun reconcileSelectedProjectForScope(targetScope: AgentsHostFilterScope) {
         val connState = connectionStore.state.value
         val combined = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
@@ -3883,6 +3999,8 @@ public class AntigravityCoreCoordinator(
     @Throws(Throwable::class)
     public suspend fun disconnectAndClearCredentials() {
         hostSwitchGeneration += 1L
+        lastRelayTopologyProbeAtMs = 0L
+        relayTopologyEpoch.update { it + 1L }
         outboxAutoReplayJob?.cancel()
         outboxAutoReplayJob = null
         val activePostConnect = postConnectSyncJob
@@ -4044,11 +4162,17 @@ public class AntigravityCoreCoordinator(
         lastStreamErrorProbeAtMs = nowMs
 
         val generation = hostSwitchGeneration
+        val isUnregistered = ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)
+        if (isUnregistered) {
+            relayTopologyEpoch.update { it + 1L }
+            relayOfflineEpoch.update { it + 1L }
+        }
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = scope.launch {
             try {
-                if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(error)) {
+                if (isUnregistered) {
                     if (hostSwitchGeneration != generation) return@launch
+                    relayTopologyEpoch.update { it + 1L }
                     relayOfflineEpoch.update { it + 1L }
                     val pendingPostSync = postConnectSyncJob
                     postConnectSyncJob = null
@@ -4347,6 +4471,7 @@ public class AntigravityCoreCoordinator(
         consecutiveSyncFailures = 0
         if (handshake.availableRelayInstances.isNotEmpty()) {
             lastRelayTopologyProbeAtMs = nowMs
+            relayTopologyEpoch.update { it + 1L }
         }
         if (hasAnyReachableBackend) {
             lastBackendActivityAtMs = nowMs
@@ -4384,6 +4509,7 @@ public class AntigravityCoreCoordinator(
                     AgentsHostFilterScope.AntigravityCloud
                 }
                 val generation = hostSwitchGeneration
+                val topologyEpochAtLaunch = relayTopologyEpoch.value
                 val offlineEpoch = relayOfflineEpoch.value
                 postConnectSyncJob?.cancel()
                 postConnectSyncJob = scope.launch {
@@ -4399,32 +4525,42 @@ public class AntigravityCoreCoordinator(
                         val liveScope = connectionStore.state.value.selectedHostScope
                         val latestRelayInstances = client.currentCachedRelayInstances().ifEmpty { synced.availableRelayInstances }
                         if (!isActive || hostSwitchGeneration != generation || relayOfflineEpoch.value != offlineEpoch) return@launch
-                        if (latestRelayInstances.isNotEmpty() || synced.cloudSucceeded) {
+                        if (relayTopologyEpoch.value == topologyEpochAtLaunch) {
+                            if (latestRelayInstances.isNotEmpty() || synced.cloudSucceeded) {
+                                connectionStore.syncRelayInstances(
+                                    instances = latestRelayInstances,
+                                    latencyMs = synced.latencyMs,
+                                    succeededInstanceUuids = synced.succeededInstanceUuids,
+                                    allowCrossHostPromotion = liveScope !is AgentsHostFilterScope.LocalHost,
+                                    cloudSucceeded = synced.cloudSucceeded,
+                                )
+                            }
+                            if (activeScope is AgentsHostFilterScope.LocalHost && synced.succeededInstanceUuids.isEmpty()) {
+                                val relayStillReachable = latestRelayInstances.any {
+                                    (it.uuid == host.instanceId || it.name == host.hostname) && it.status.isReachable
+                                }
+                                if (!relayStillReachable) {
+                                    connectionStore.markInstanceOffline(
+                                        instanceUuid = host.instanceId,
+                                        errorMessage = "${host.hostname} is currently offline.",
+                                    )
+                                }
+                            } else if (synced.succeededInstanceUuids.isEmpty() &&
+                                !synced.cloudSucceeded &&
+                                latestRelayInstances.isNotEmpty() &&
+                                latestRelayInstances.all { !it.status.isReachable }
+                            ) {
+                                connectionStore.markAllChannelHostsOffline(
+                                    errorMessage = "No reachable Antigravity Desktop instances online",
+                                )
+                            }
+                        } else if (synced.cloudSucceeded) {
                             connectionStore.syncRelayInstances(
-                                instances = latestRelayInstances,
+                                instances = emptyList(),
                                 latencyMs = synced.latencyMs,
                                 succeededInstanceUuids = synced.succeededInstanceUuids,
                                 allowCrossHostPromotion = liveScope !is AgentsHostFilterScope.LocalHost,
-                                cloudSucceeded = synced.cloudSucceeded,
-                            )
-                        }
-                        if (activeScope is AgentsHostFilterScope.LocalHost && synced.succeededInstanceUuids.isEmpty()) {
-                            val relayStillReachable = latestRelayInstances.any {
-                                (it.uuid == host.instanceId || it.name == host.hostname) && it.status.isReachable
-                            }
-                            if (!relayStillReachable) {
-                                connectionStore.markInstanceOffline(
-                                    instanceUuid = host.instanceId,
-                                    errorMessage = "${host.hostname} is currently offline.",
-                                )
-                            }
-                        } else if (synced.succeededInstanceUuids.isEmpty() &&
-                            !synced.cloudSucceeded &&
-                            latestRelayInstances.isNotEmpty() &&
-                            latestRelayInstances.all { !it.status.isReachable }
-                        ) {
-                            connectionStore.markAllChannelHostsOffline(
-                                errorMessage = "No reachable Antigravity Desktop instances online",
+                                cloudSucceeded = true,
                             )
                         }
                         reconcileSelectedProjectForScope(connectionStore.state.value.selectedHostScope)
@@ -4432,7 +4568,10 @@ public class AntigravityCoreCoordinator(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        if (ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)) {
+                        if (hostSwitchGeneration == generation &&
+                            relayTopologyEpoch.value == topologyEpochAtLaunch &&
+                            ProtocolCompatibilityEngine.isInstanceNotRegisteredError(e)
+                        ) {
                             if (host.instanceId.isNotBlank()) {
                                 client.markRelayInstancesDisconnected(setOf(host.instanceId))
                             }
@@ -4503,7 +4642,9 @@ public class AntigravityCoreCoordinator(
     public companion object {
         private const val MAX_BACKGROUND_HYDRATE_COUNT: Int = 32
         private const val MAX_RECENT_STEP_PRELOAD_COUNT: Int = 8
+        private const val MAX_CLOUD_RELAY_RECENT_STEP_PRELOAD_COUNT: Int = 12
         private const val PRELOAD_RETRY_COOLDOWN_MS: Long = 30_000L
+        private const val OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS: Long = 5_000L
 
         public fun createEsddVerificationCoordinator(): AntigravityCoreCoordinator =
             EsddVerificationFixtures.createVerificationCoordinator()

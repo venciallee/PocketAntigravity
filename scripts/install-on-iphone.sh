@@ -4,7 +4,7 @@
 # Usage on your Mac (with iPhone connected via USB or same Wi-Fi):
 #   bash scripts/install-on-iphone.sh
 # Optional overrides:
-#   TEAM_ID=ABCDE12345 BUNDLE_PREFIX=com.thousandtimes.agpocket bash scripts/install-on-iphone.sh
+#   TEAM_ID=ABCDE12345 BUNDLE_PREFIX=com.thousandtimes.pocketagy bash scripts/install-on-iphone.sh
 # ==============================================================================
 set -euo pipefail
 
@@ -170,7 +170,7 @@ if not hw_seed:
     hw_seed = f"{socket.gethostname()}:{os.path.expanduser('~')}"
 
 mac_hash = hashlib.sha256(hw_seed.encode("utf-8")).hexdigest()[:8]
-default_prefix = env_prefix or saved_prefix or f"com.thousandtimes.agpocket.dev{mac_hash}"
+default_prefix = env_prefix or saved_prefix or f"com.thousandtimes.pocketagy.dev{mac_hash}"
 
 if env_team and env_prefix:
     print(f"{env_team}|{env_prefix}|explicit TEAM_ID & BUNDLE_PREFIX")
@@ -375,7 +375,7 @@ for tid, pl in parsed_profiles:
     elif pattern.endswith(".*"):
         ns = pattern[:-2]
         if not env_prefix:
-            cand_prefix = f"{ns}.agpocket{mac_hash[:6]}"
+            cand_prefix = f"{ns}.pocketagy{mac_hash[:6]}"
             wildcard_plans_by_team.setdefault(tid, []).append((1, cand_prefix, f"cached '{ns}.*' wildcard profile"))
         elif env_prefix.startswith(ns + "."):
             wildcard_plans_by_team.setdefault(tid, []).append((1, env_prefix, f"cached '{ns}.*' wildcard profile"))
@@ -420,10 +420,10 @@ def enqueue_team_plans(tid: str, tier_label: str):
 
 # Priority 0: Saved machine-local signing in local.signing.xcconfig (if not overridden by conflicting env TEAM_ID)
 if saved_team and (not env_team or env_team == saved_team):
-    saved_first_prefix = env_prefix or saved_prefix or "com.thousandtimes.agpocket"
+    saved_first_prefix = env_prefix or saved_prefix or "com.thousandtimes.pocketagy"
     add_plan(saved_team, saved_first_prefix, describe_team(saved_team, "Saved local.signing.xcconfig"))
-    if not env_prefix and saved_first_prefix == "com.thousandtimes.agpocket":
-        add_plan(saved_team, f"com.thousandtimes.agpocket.dev{mac_hash}", describe_team(saved_team, "Saved Team · per-Mac Bundle ID"))
+    if not env_prefix and saved_first_prefix == "com.thousandtimes.pocketagy":
+        add_plan(saved_team, f"com.thousandtimes.pocketagy.dev{mac_hash}", describe_team(saved_team, "Saved Team · per-Mac Bundle ID"))
 
 # Priority 1: Signed-in Xcode Personal Teams (auto-read from Xcode Accounts — avoids corporate Keychain collisions!)
 for tid in xcode_personal_teams:
@@ -462,7 +462,7 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_PREFIX = "com.thousandtimes.agpocket"
+DEFAULT_PREFIX = "com.thousandtimes.pocketagy"
 xcconfig_path = Path(sys.argv[1])
 team_id = sys.argv[2].strip().upper()
 bundle_prefix = sys.argv[3].strip()
@@ -610,7 +610,7 @@ if [[ "$BUILD_SUCCEEDED" -ne 1 ]]; then
   if grep -qE "maximum number of App IDs|App ID limit|cannot be registered to your development team" "$BUILD_LOG"; then
     echo "[!] 免费 Personal Team 的 7 天 App ID 配额受限或 Bundle ID 冲突。"
     echo "    请换一个未占用的自定义前缀重试，例如："
-    echo "      BUNDLE_PREFIX=com.thousandtimes.agpocket.personal1 bash scripts/install-on-iphone.sh"
+    echo "      BUNDLE_PREFIX=com.thousandtimes.pocketagy.personal1 bash scripts/install-on-iphone.sh"
     exit 1
   fi
 

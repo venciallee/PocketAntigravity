@@ -350,9 +350,14 @@ class AndroidPreferencesStore(
  */
 class AndroidProjectionStorage(
     context: Context,
+    private val maxPersistedStepFiles: Int = DEFAULT_MAX_PERSISTED_STEP_FILES,
+    private val maxPersistedStepsBytes: Long = DEFAULT_MAX_PERSISTED_STEPS_BYTES,
 ) : ProjectionStoragePort {
     private val projectionsDir: File = File(context.applicationContext.filesDir, "projections")
+    private val effectiveMaxPersistedStepFiles: Int = maxPersistedStepFiles.coerceAtLeast(4)
+    private val effectiveMaxPersistedStepsBytes: Long = maxPersistedStepsBytes.coerceAtLeast(64L * 1024L)
     private val fileLocks = ConcurrentHashMap<String, Mutex>()
+    private val stepsPruneLock = Mutex()
     private val stepsCacheLock = Any()
     private val stepsMemoryCache = object : LinkedHashMap<String, List<CascadeStep>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<CascadeStep>>?): Boolean =
@@ -448,6 +453,7 @@ class AndroidProjectionStorage(
                     synchronized(stepsCacheLock) {
                         stepsMemoryCache[cascadeId] = decoded
                     }
+                    runCatching { resolveFile(fileName).setLastModified(System.currentTimeMillis()) }
                 }
                 decoded
             }
@@ -462,6 +468,34 @@ class AndroidProjectionStorage(
         withContext(Dispatchers.IO) {
             lockFor(fileName).withLock {
                 writeText(fileName, PlatformJson.encodeToString(steps))
+            }
+            prunePersistedStepFilesIfNeeded(protectingFileName = fileName)
+        }
+    }
+
+    private suspend fun prunePersistedStepFilesIfNeeded(protectingFileName: String) {
+        stepsPruneLock.withLock {
+            val files = projectionsDir.listFiles { file ->
+                file.isFile && file.name.startsWith("steps_") && file.name.endsWith(".json")
+            } ?: return@withLock
+            var totalBytes = files.sumOf { it.length() }
+            var remainingCount = files.size
+            if (remainingCount <= effectiveMaxPersistedStepFiles && totalBytes <= effectiveMaxPersistedStepsBytes) {
+                return@withLock
+            }
+            val sortedOldestFirst = files.sortedWith(
+                compareBy<File> { it.lastModified() }.thenBy { it.name },
+            )
+            for (file in sortedOldestFirst) {
+                if (remainingCount <= effectiveMaxPersistedStepFiles && totalBytes <= effectiveMaxPersistedStepsBytes) {
+                    break
+                }
+                if (file.name == protectingFileName) continue
+                val fileBytes = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    remainingCount -= 1
+                    totalBytes = (totalBytes - fileBytes).coerceAtLeast(0L)
+                }
             }
         }
     }
@@ -536,6 +570,8 @@ class AndroidProjectionStorage(
         private const val FILE_KNOWN_HOSTS = "known_hosts.json"
         private const val FILE_PENDING_OUTBOX = "pending_outbox.json"
         private const val MAX_CACHED_CONVERSATIONS = 48
+        const val DEFAULT_MAX_PERSISTED_STEP_FILES = 80
+        const val DEFAULT_MAX_PERSISTED_STEPS_BYTES = 40L * 1024L * 1024L
     }
 }
 

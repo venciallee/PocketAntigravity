@@ -244,7 +244,7 @@ public struct AntigravityApp: App {
             return
         }
         if let scheme = url.scheme?.lowercased(),
-           (scheme == "agpocket" || scheme == "antigravity"),
+           (scheme == "pocketagy" || scheme == "antigravity"),
            let host = url.host?.lowercased() {
             let pathId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             switch host {

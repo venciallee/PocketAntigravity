@@ -687,10 +687,14 @@ final class AntigravityInteractiveUITests: XCTestCase {
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
         )
-        let conversationsHeader = app.buttons["project-header-Conversations"]
+        let recentsHeader = app.buttons["project-header-Recents"]
         XCTAssertTrue(
-            conversationsHeader.waitForExistence(timeout: 5),
-            "Standalone outside-of-project and No Project sessions must unify under 'Conversations' header"
+            recentsHeader.waitForExistence(timeout: 5),
+            "Standalone outside-of-project and No Project sessions must unify under 'Recents' section"
+        )
+        XCTAssertFalse(
+            app.buttons["project-header-Conversations"].exists,
+            "Legacy 'Conversations' project folder header must not appear in Sidebar Drawer"
         )
         XCTAssertFalse(
             app.buttons["project-header-outside-of-project"].exists,
@@ -1163,12 +1167,18 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Host switcher menu must not display 'Host & Pairing Settings' once a backend is already paired"
         )
         allHostsOption.tap()
+        _ = waitForNonExistence(allHostsOption, timeout: 3)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
 
         // 2. Open Sidebar -> Settings (`UE15`) -> verify Copyright / Trademark attribution & Language switcher
         let sidebarButton = app.buttons["btn-sidebar"]
         XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5))
-        sidebarButton.tap()
         let settingsNav = app.buttons["drawer-nav-settings"]
+        for _ in 0..<2 {
+            sidebarButton.tap()
+            if settingsNav.waitForExistence(timeout: 4) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
         XCTAssertTrue(settingsNav.waitForExistence(timeout: 5))
         settingsNav.tap()
 

@@ -744,7 +744,18 @@ def parse_local_project_entry(p_obj: dict, is_live_darwin: bool | None = None) -
     if not isinstance(p_obj, dict):
         return None
     proj_id = str(p_obj.get("id") or p_obj.get("projectId") or "").strip()
-    if proj_id.lower() in ("outside-of-project", "outside of project", "outside_of_project"):
+    if proj_id.lower() in {
+        "outside-of-project",
+        "outside of project",
+        "out-of-project",
+        "out of project",
+        "outside_of_project",
+        "out_of_project",
+        "no-project",
+        "no project",
+        "recents",
+        "conversations",
+    }:
         return None
     name = str(p_obj.get("name") or p_obj.get("displayName") or p_obj.get("title") or "").strip()
     folder_uri = ""
@@ -1598,7 +1609,15 @@ class UpstreamFederationManager:
             return False
 
     def resolve_project_by_id(self, backend: dict, project_id: str) -> dict | None:
-        if not project_id or project_id == "outside-of-project":
+        if not project_id or project_id.strip().lower() in {
+            "outside-of-project",
+            "out-of-project",
+            "outside_of_project",
+            "out_of_project",
+            "no-project",
+            "no project",
+            "recents",
+        }:
             return None
         with self.state.lock:
             if project_id in self.state.projects_by_id:
@@ -1981,7 +2000,7 @@ def create_bridge_server(
                 endpoint = f"http://{host_hdr}"
                 hostname = socket.gethostname()
                 pair_uri = (
-                    f"agpocket://pair?"
+                    f"pocketagy://pair?"
                     f"url={urllib.parse.quote(endpoint, safe='')}"
                     f"&csrf={urllib.parse.quote(bridge_csrf, safe='')}"
                     f"&name={urllib.parse.quote(hostname, safe='')}"
@@ -3333,7 +3352,7 @@ def main():
     endpoint = f"http://{lan_ip}:{args.port}"
     hostname = socket.gethostname()
     pair_uri = (
-        f"agpocket://pair?"
+        f"pocketagy://pair?"
         f"url={urllib.parse.quote(endpoint, safe='')}"
         f"&csrf={urllib.parse.quote(bridge_csrf, safe='')}"
         f"&name={urllib.parse.quote(hostname, safe='')}"

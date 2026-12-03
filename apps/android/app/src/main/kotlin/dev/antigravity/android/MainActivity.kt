@@ -152,7 +152,7 @@ class MainActivity : FragmentActivity() {
         }
 
         if (dataUri != null &&
-            (dataUri.scheme.equals("agpocket", ignoreCase = true) ||
+            (dataUri.scheme.equals("pocketagy", ignoreCase = true) ||
                 dataUri.scheme.equals("antigravity", ignoreCase = true))
         ) {
             val host = dataUri.host.orEmpty().lowercase()
@@ -181,7 +181,7 @@ class MainActivity : FragmentActivity() {
     companion object {
         fun resolveVerifySceneFromUri(uri: Uri?): EsddVerifySceneCase? {
             if (uri == null) return null
-            if (!uri.scheme.equals("agpocket", ignoreCase = true) &&
+            if (!uri.scheme.equals("pocketagy", ignoreCase = true) &&
                 !uri.scheme.equals("antigravity", ignoreCase = true)
             ) {
                 return null
