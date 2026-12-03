@@ -166,6 +166,15 @@ public enum CortexStepType: Int, Codable, Sendable, CaseIterable {
     }
 }
 
+/// Thumbs up / thumbs down sentiment rating for an assistant response step,
+/// matching Antigravity Browser's `FeedbackKind` (`"positive"` / `"negative"`).
+public enum MessageFeedbackKind: String, ResilientStringEnum, Hashable, CaseIterable {
+    case positive = "positive"
+    case negative = "negative"
+
+    public static var unknownFallback: MessageFeedbackKind { .positive }
+}
+
 // MARK: - 7-Segment Task Progress & Checklist (UE07, UE13)
 
 /// Status of an individual checklist item inside a `TaskBoundaryPayload` (`UE07`).

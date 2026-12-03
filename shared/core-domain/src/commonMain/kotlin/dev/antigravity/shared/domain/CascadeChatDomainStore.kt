@@ -13,6 +13,7 @@ import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.MessageDeliveryStrategy
+import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.StructuredQuestionStepItem
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
@@ -75,6 +76,7 @@ public data class CascadeChatState(
     public val draftInputText: String = "",
     public val lastFailedSendByCascadeId: Map<String, FailedSendRequest> = emptyMap(),
     public val inFlightForegroundSyncCascadeIds: Set<String> = emptySet(),
+    public val stepFeedbackByStepId: Map<String, MessageFeedbackKind> = emptyMap(),
 ) {
     public val activeSteps: List<CascadeStep>
         get() = stepsByCascadeId[activeCascadeId].orEmpty()
@@ -87,6 +89,9 @@ public data class CascadeChatState(
 
     public val activeFailedSend: FailedSendRequest?
         get() = lastFailedSendByCascadeId[activeCascadeId]
+
+    public fun feedbackForStep(stepId: String): MessageFeedbackKind? =
+        stepFeedbackByStepId[stepId]
 }
 
 public data class SendMessageOutcome(
@@ -356,7 +361,14 @@ public class CascadeChatDomainStore(
         val previousPending = pendingOptimisticTurnsByCascadeId.value[targetCascadeId]
         pendingOptimisticTurnsByCascadeId.update { it - targetCascadeId }
         val previousSteps = _state.value.stepsByCascadeId[targetCascadeId].orEmpty()
+        val previousFeedback = _state.value.stepFeedbackByStepId
         val truncated = previousSteps.filter { it.stepIndex <= stepIndex }
+        val removedIds = previousSteps.filter { it.stepIndex > stepIndex }.map { it.id }.toSet()
+        if (removedIds.isNotEmpty()) {
+            _state.update { prev ->
+                prev.copy(stepFeedbackByStepId = prev.stepFeedbackByStepId - removedIds)
+            }
+        }
         putSteps(targetCascadeId, truncated)
         performLiveCapabilityWrite(
             client = client,
@@ -369,6 +381,7 @@ public class CascadeChatDomainStore(
                 if (!previousPending.isNullOrEmpty()) {
                     pendingOptimisticTurnsByCascadeId.update { it + (targetCascadeId to previousPending) }
                 }
+                _state.update { it.copy(stepFeedbackByStepId = previousFeedback) }
                 putSteps(targetCascadeId, previousSteps)
             },
         ) { rpc ->
@@ -377,6 +390,102 @@ public class CascadeChatDomainStore(
                 stepIndex = stepIndex,
                 instanceUuidOverride = instanceUuidOverride,
             )
+        }
+    }
+
+    /**
+     * Toggles thumbs-up / thumbs-down feedback for an assistant step (`null -> kind`,
+     * `kind -> null`, or `other -> kind`), matching Antigravity Browser's `useTurnFeedback`.
+     *
+     * When newly selected on a live non-Cloud Desktop host, dispatches best-effort
+     * `LanguageServerService/RecordAnalyticsEvent` (`agent_response_feedback_submitted`).
+     * Un-toggling clears the local rating without sending a redundant RPC.
+     */
+    @Throws(Throwable::class)
+    public suspend fun submitStepFeedback(
+        client: AntigravityKmpRpcClient?,
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind,
+        modelName: String = "",
+        executionId: String = "",
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ): MessageFeedbackKind? {
+        val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
+        val stepId = "$targetCascadeId-$stepIndex"
+        var resulting: MessageFeedbackKind? = null
+        _state.update { prev ->
+            val current = prev.stepFeedbackByStepId[stepId]
+            if (current == feedback) {
+                resulting = null
+                prev.copy(stepFeedbackByStepId = prev.stepFeedbackByStepId - stepId)
+            } else {
+                resulting = feedback
+                prev.copy(stepFeedbackByStepId = prev.stepFeedbackByStepId + (stepId to feedback))
+            }
+        }
+        val activeRating = resulting ?: return null
+        if (!isVerificationMode && !isCloud && client != null) {
+            try {
+                client.recordResponseFeedback(
+                    cascadeId = targetCascadeId,
+                    stepIndex = stepIndex,
+                    feedback = activeRating,
+                    modelName = modelName,
+                    executionId = executionId,
+                    instanceUuidOverride = instanceUuidOverride,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal best-effort analytics telemetry (matches Antigravity Browser `fireEvent`).
+                // Per-host 404/501 negative caching is handled automatically inside `callUnaryJson`.
+            }
+        }
+        return activeRating
+    }
+
+    /**
+     * Explicitly sets (or clears when [feedback] is `null`) assistant feedback for a step and,
+     * when non-null on a live non-Cloud Desktop host, dispatches best-effort `RecordAnalyticsEvent`.
+     * Used by bridged clients (such as iOS `AntigravitySessionStore`) that already applied the toggle.
+     */
+    @Throws(Throwable::class)
+    public suspend fun setStepFeedback(
+        client: AntigravityKmpRpcClient?,
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind?,
+        modelName: String = "",
+        executionId: String = "",
+        isCloud: Boolean = false,
+        instanceUuidOverride: String? = null,
+    ) {
+        val targetCascadeId = cascadeId.ifBlank { _state.value.activeCascadeId }
+        val stepId = "$targetCascadeId-$stepIndex"
+        _state.update { prev ->
+            if (feedback == null) {
+                prev.copy(stepFeedbackByStepId = prev.stepFeedbackByStepId - stepId)
+            } else {
+                prev.copy(stepFeedbackByStepId = prev.stepFeedbackByStepId + (stepId to feedback))
+            }
+        }
+        if (feedback != null && !isVerificationMode && !isCloud && client != null) {
+            try {
+                client.recordResponseFeedback(
+                    cascadeId = targetCascadeId,
+                    stepIndex = stepIndex,
+                    feedback = feedback,
+                    modelName = modelName,
+                    executionId = executionId,
+                    instanceUuidOverride = instanceUuidOverride,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal best-effort analytics telemetry.
+            }
         }
     }
 

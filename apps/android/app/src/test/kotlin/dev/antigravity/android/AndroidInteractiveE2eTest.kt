@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -37,6 +39,7 @@ import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
+import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
@@ -2690,12 +2693,35 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-pill-permissions").assertIsDisplayed()
         composeRule.onNodeWithTag("composer-btn-stop").assertIsDisplayed()
 
-        // 3. User bubble displays attached chip + Copy/Revert footer, completed assistant displays Copy footer
+        // 3. User bubble displays attached chip + Copy/Revert footer, completed assistant displays Copy + Thumbs Up/Down footer
         composeRule.onNodeWithText("photo-1.jpg", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-user-copy-0").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-user-revert-0").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-assistant-copy-1").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-assistant-thumbs-up-1").assertIsDisplayed().assertIsNotSelected()
+        composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").assertIsDisplayed().assertIsNotSelected()
         composeRule.onNodeWithText("just now", useUnmergedTree = true).assertIsDisplayed()
+
+        // 3b. Thumbs Up -> selects positive + shows confirmation toast; Thumbs Down -> switches; repeat -> clears
+        composeRule.onNodeWithTag("btn-assistant-thumbs-up-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(MessageFeedbackKind.POSITIVE, coordinator.feedbackForStep(cascadeId, 1))
+        composeRule.onNodeWithTag("btn-assistant-thumbs-up-1").assertIsSelected()
+        composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").assertIsNotSelected()
+        composeRule.onNodeWithTag("toast-assistant-feedback-1").assertIsDisplayed()
+        composeRule.onNodeWithText("Thanks for your feedback!", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(MessageFeedbackKind.NEGATIVE, coordinator.feedbackForStep(cascadeId, 1))
+        composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").assertIsSelected()
+        composeRule.onNodeWithTag("btn-assistant-thumbs-up-1").assertIsNotSelected()
+
+        composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(null, coordinator.feedbackForStep(cascadeId, 1))
+        composeRule.onNodeWithTag("btn-assistant-thumbs-down-1").assertIsNotSelected()
+        composeRule.onNodeWithTag("toast-assistant-feedback-1").assertDoesNotExist()
 
         // 4. Typing text while streaming flips primary action from Stop -> Send, clearing restores Stop
         composeRule.onNodeWithTag("composer-text-input").performTextInput("followup")
