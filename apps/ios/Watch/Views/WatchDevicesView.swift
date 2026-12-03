@@ -37,7 +37,11 @@ public struct WatchDevicesView: View {
                         Text(store.hasSyncedFromPhone ? "No paired devices" : "Waiting for iPhone")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(WatchTheme.inkPrimary)
-                        Text("Open Pocket AGY on iPhone to sync paired hosts and Cloud.")
+                        Text(
+                            store.hasSyncedFromPhone
+                                ? "Sign in or pair a desktop host in Pocket AGY on iPhone."
+                                : "Open Pocket AGY on iPhone to sync paired hosts and Cloud."
+                        )
                             .font(.system(size: 11.5))
                             .foregroundStyle(WatchTheme.inkSecondary)
                         Button {

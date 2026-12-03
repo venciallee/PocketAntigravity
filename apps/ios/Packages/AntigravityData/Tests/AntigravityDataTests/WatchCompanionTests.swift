@@ -316,4 +316,87 @@ final class WatchCompanionTests: XCTestCase {
         XCTAssertEqual(decoded.sessions.count, 0)
         XCTAssertFalse(decoded.activeDeviceOnline)
     }
+
+    @MainActor
+    func testUnpairedLiveStoreProjectsCleanUnpairedSnapshotWithoutFakeOnlineCloud() {
+        let store = AntigravitySessionStore.makeLiveStore()
+        XCTAssertFalse(store.isVerificationMode)
+        XCTAssertFalse(store.hasPairedBackend)
+        XCTAssertFalse(store.isLiveBackendConnected)
+
+        let projected = WatchCompanionProjector.project(from: store)
+        XCTAssertTrue(projected.devices.isEmpty)
+        XCTAssertTrue(projected.sessions.isEmpty)
+        XCTAssertFalse(projected.activeDeviceOnline)
+        XCTAssertEqual(projected.activeDeviceId, "unpaired")
+        XCTAssertEqual(projected.activeDeviceName, "Not paired")
+        XCTAssertNil(projected.activeApproval)
+    }
+
+    @MainActor
+    func testProjectorTracksSecondaryHostOnlineOfflineAndContentEquals() {
+        let store = AntigravitySessionStore.makeLiveStore()
+        let macHost = RemoteHostInstance(
+            instanceId: "mac-uuid-1",
+            hostname: "MacBook Pro",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/mac-uuid-1")!,
+            isOnline: true,
+            latencyMs: 32
+        )
+        let imacHost = RemoteHostInstance(
+            instanceId: "imac-uuid-2",
+            hostname: "Office iMac",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/imac-uuid-2")!,
+            isOnline: false,
+            latencyMs: 0
+        )
+        store.hosts = [macHost, imacHost]
+        store.activeHost = macHost
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isCloudOnline = true
+        store.isCloudReauthRequired = false
+        store.isDeviceNetworkReachable = true
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "mac-uuid-1", name: "MacBook Pro", status: .connected),
+            RelayInstanceInfo(uuid: "imac-uuid-2", name: "Office iMac", status: .disconnected)
+        ]
+
+        let before = WatchCompanionProjector.project(from: store)
+        let beforeAgain = WatchCompanionProjector.project(from: store)
+        XCTAssertTrue(before.contentEquals(beforeAgain))
+        XCTAssertEqual(before.devices.first(where: { $0.id == "mac-uuid-1" })?.isOnline, true)
+        XCTAssertEqual(before.devices.first(where: { $0.id == "imac-uuid-2" })?.isOnline, false)
+        XCTAssertEqual(before.devices.first(where: { $0.id == "cloud" })?.isOnline, true)
+
+        // Secondary host comes online on Cloud Relay -> projected snapshot immediately reflects online status
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "mac-uuid-1", name: "MacBook Pro", status: .connected),
+            RelayInstanceInfo(uuid: "imac-uuid-2", name: "Office iMac", status: .connected)
+        ]
+        let afterPeerOnline = WatchCompanionProjector.project(from: store)
+        XCTAssertFalse(before.contentEquals(afterPeerOnline))
+        XCTAssertEqual(afterPeerOnline.devices.first(where: { $0.id == "imac-uuid-2" })?.isOnline, true)
+
+        // Local Mac Relay disconnects while Cloud stays online (decoupled Cloud status) -> Cloud stays online
+        store.isLiveBackendConnected = false
+        let afterLocalDropCloudStillOnline = WatchCompanionProjector.project(from: store)
+        XCTAssertEqual(afterLocalDropCloudStillOnline.devices.first(where: { $0.id == "cloud" })?.isOnline, true)
+
+        // Cloud itself drops -> Cloud immediately transitions to offline
+        store.isCloudOnline = false
+        let afterCloudDisconnect = WatchCompanionProjector.project(from: store)
+        XCTAssertFalse(afterPeerOnline.contentEquals(afterCloudDisconnect))
+        XCTAssertEqual(afterCloudDisconnect.devices.first(where: { $0.id == "cloud" })?.isOnline, false)
+
+        // Cloud online again but reauth required -> Cloud stays offline
+        store.isCloudOnline = true
+        store.isCloudReauthRequired = true
+        let afterCloudReauthRequired = WatchCompanionProjector.project(from: store)
+        XCTAssertEqual(afterCloudReauthRequired.devices.first(where: { $0.id == "cloud" })?.isOnline, false)
+    }
 }
