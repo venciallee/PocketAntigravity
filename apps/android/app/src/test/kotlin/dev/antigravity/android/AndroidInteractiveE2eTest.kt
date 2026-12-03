@@ -8,9 +8,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -3415,6 +3417,164 @@ class AndroidInteractiveE2eTest {
             substring = true,
             useUnmergedTree = true,
         ).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc59_chatHeaderLeadingIconBadgeDistinguishesCloudAndLocalSameProject() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHostId = "local-dev-host-001"
+        val localHost = RemoteHostInstance(
+            instanceId = localHostId,
+            hostname = "devstation-mac-mini-long-relay-slug",
+            version = "2.36.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$localHostId",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            statusText = "Connected · devstation-mac-mini-long-relay-slug",
+            isCloudOnline = true,
+        )
+        val localProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "demo-service",
+            name = "demo-service",
+            pathDisplay = "~/workspace/demo-service",
+            workspaceUri = "file:///Users/dev/workspace/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = localHost.hostname,
+            activeBranch = "main",
+            originInstanceUuid = localHostId,
+        )
+        val cloudProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:demo-service",
+            name = "demo-service",
+            pathDisplay = "cloud://demo-org/demo-service",
+            workspaceUri = "cloud://demo-org/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            activeBranch = "main",
+            cloudProjectId = "cp-demo-service",
+        )
+        val localCid = "cid-demo-local-01"
+        val cloudCid = "cid-demo-cloud-01"
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(localProject, cloudProject),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = localCid,
+                    title = "Build core loop locally with a very long conversation title",
+                    projectSlug = localProject.id,
+                    workspaceUri = localProject.workspaceUri,
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = localHostId,
+                    originHostName = localHost.hostname,
+                    hasResolvedTitle = true,
+                ),
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cloudCid,
+                    title = "Build core loop in cloud with a very long conversation title",
+                    projectSlug = cloudProject.id,
+                    workspaceUri = cloudProject.workspaceUri,
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_100_000L,
+                    isCloud = true,
+                    cloudProjectId = "cp-demo-service",
+                    originHostName = "Antigravity",
+                    hasResolvedTitle = true,
+                ),
+            ),
+        )
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(
+                localCid to listOf(
+                    CascadeStep(cascadeId = localCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Local run"),
+                ),
+                cloudCid to listOf(
+                    CascadeStep(cascadeId = cloudCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Cloud run"),
+                ),
+            ),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(localCid)
+        coordinator.isVerificationMode = false
+
+        var reconnectClicks = 0
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    onRetryLoadSteps = { reconnectClicks += 1 },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Local session of shared project name -> icon-only leading badge with "local" semantics
+        composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("local"))
+        val localBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Local environment icon badge should stay compact without text label (got ${localBadgeBounds.right - localBadgeBounds.left})",
+            (localBadgeBounds.right - localBadgeBounds.left) in 20.dp..36.dp,
+        )
+
+        // 2. Switch to Cloud session of the exact same project name -> badge switches to "cloud"
+        coordinator.chatStore.setActiveCascade(cloudCid)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("cloud"))
+        val cloudBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Cloud environment icon badge should stay compact without text label (got ${cloudBadgeBounds.right - cloudBadgeBounds.left})",
+            (cloudBadgeBounds.right - cloudBadgeBounds.left) in 20.dp..36.dp,
+        )
+
+        // 3. When host goes offline, badge stays visible & tapping it triggers reconnect alongside subtitle button
+        coordinator.chatStore.setActiveCascade(localCid)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost.copy(isOnline = false),
+            knownHosts = listOf(localHost.copy(isOnline = false)),
+            statusText = "Offline · devstation-mac-mini-long-relay-slug",
+            isCloudOnline = true,
+        )
+        coordinator.connectionStore.markInstanceOffline(
+            instanceUuid = localHostId,
+            errorMessage = "devstation-mac-mini-long-relay-slug is offline",
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("local"))
+            .performClick()
+        assertEquals(1, reconnectClicks)
+        composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
+        assertEquals(2, reconnectClicks)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
