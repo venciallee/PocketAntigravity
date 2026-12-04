@@ -143,6 +143,7 @@ fun AntigravityAppRoot(
     initialVerifyScene: EsddVerifySceneCase? = null,
     darkThemeOverride: Boolean? = null,
     themePresetOverride: AppThemePreset? = null,
+    onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
 ) {
     // Synchronously configure coordinator for deterministic ESDD verification scenes before Frame 0
@@ -168,6 +169,9 @@ fun AntigravityAppRoot(
         AppAppearanceMode.DARK -> true
         AppAppearanceMode.LIGHT -> false
         AppAppearanceMode.SYSTEM -> isSystemInDarkTheme()
+    }
+    LaunchedEffect(resolvedDark) {
+        onResolvedDarkThemeChanged(resolvedDark)
     }
 
     val startsWithSidebarOpen = initialVerifyScene == EsddVerifySceneCase.SIDEBAR_DRAWER
@@ -529,9 +533,7 @@ fun AntigravityAppRoot(
     fun openNewConversation(projectId: String = "") {
         val matchedProject = if (projectId.isNotBlank()) {
             coordinator.workspaceStore.selectProject(projectId)
-            (workspaceState.projects + syncState.projects).firstOrNull {
-                it.id == projectId || it.name == projectId
-            }
+            coordinator.resolveTargetProjectForDraft(projectSlug = projectId)
         } else {
             null
         }

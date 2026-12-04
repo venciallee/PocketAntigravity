@@ -164,15 +164,18 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_stages"] = [1]
         return res
 
-    # 4b-android. Android CI/release workflows & verification harnesses -> Android JVM/Roborazzi only (zero macOS/iOS impact)
+    # 4b-android. Android CI/release workflows & verification harnesses -> Android JVM/Roborazzi/Emulator only (zero macOS/iOS impact)
     if norm in {
         ".github/workflows/android-verify.yml",
         ".github/workflows/android-release.yml",
         "scripts/verify-android-16kb.py",
         "verification/android_visual_compare.py",
+        "verification/android-emulator-screenshots.py",
     }:
-        res = _empty_impact("android-ci-visual", "Android CI workflow or Roborazzi visual comparison harness changed (zero macOS/iOS impact)")
+        res = _empty_impact("android-ci-visual", "Android CI workflow or emulator/visual comparison harness changed (zero macOS/iOS impact)")
         res["android_unit_and_roborazzi"] = True
+        if norm == "verification/android-emulator-screenshots.py":
+            res["android_emulator_e2e"] = True
         return res
 
     # 4c. Client + Security/Compliance CR Agent (run-gemini-cli), AI Doc Hygiene & CI workflow security audit
@@ -241,7 +244,9 @@ def classify_file(path: str) -> dict[str, Any]:
             "scripts/mac-real-env-verify.sh",
             "scripts/sync-xcode.sh",
             "scripts/render-brand-icons.py",
+            "scripts/update-visual-showcase.py",
             "scripts/verify.py",
+            ".github/workflows/visual-showcase-release.yml",
         }
         or norm.startswith("scripts/assets/")
         or norm.startswith(".githooks/")
@@ -576,7 +581,6 @@ def classify_file(path: str) -> dict[str, Any]:
 
     if norm in {
         "apps/ios/App/Views/Composer/ChatComposerView.swift",
-        "apps/ios/App/Views/Composer/ComposerModelPopoverView.swift",
         "apps/ios/App/Views/Composer/PermissionsSheetView.swift",
         "apps/ios/App/Views/Composer/SlashCommandAutocompletePopupView.swift",
     }:

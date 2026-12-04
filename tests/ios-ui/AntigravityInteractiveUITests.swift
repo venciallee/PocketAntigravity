@@ -1608,33 +1608,52 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Composer permissions pill must remain visible after closing local Permissions sheet"
         )
 
-        // 2b. Verify Antigravity browser-style floating Model & View Usage popovers directly above composer
+        // 2b. Verify Claude-style native Model bottom sheet & in-sheet Usage sub-page drill-down
         let modelPill = app.buttons["composer-pill-model"]
         XCTAssertTrue(modelPill.waitForExistence(timeout: 5))
         modelPill.tap()
-        let modelPopover = app.descendants(matching: .any)["composer-model-popover"].firstMatch
+        let modelSheet = app.descendants(matching: .any)["model-picker-sheet"].firstMatch
         XCTAssertTrue(
-            modelPopover.waitForExistence(timeout: 5),
-            "Tapping composer-pill-model must open the anchored floating browser-style Model popover"
+            modelSheet.waitForExistence(timeout: 5),
+            "Tapping composer-pill-model must open the Claude-style native Model bottom sheet"
         )
-        let viewUsageButton = app.buttons["composer-btn-view-usage"].firstMatch
-        XCTAssertTrue(viewUsageButton.waitForExistence(timeout: 5), "Model popover must show View Usage trigger")
+        attachScreenshot(named: "04a1_Live_Model_Sheet_Claude_Style")
+
+        let viewUsageButton = app.buttons["btn-view-usage"].firstMatch
+        XCTAssertTrue(viewUsageButton.waitForExistence(timeout: 5), "Model sheet must show View Usage trigger")
+        if !viewUsageButton.isHittable {
+            modelSheet.swipeUp()
+        }
         viewUsageButton.tap()
-        let usagePopover = app.descendants(matching: .any)["composer-usage-popover"].firstMatch
+        let usagePage = app.descendants(matching: .any)["model-usage-page"].firstMatch
         XCTAssertTrue(
-            usagePopover.waitForExistence(timeout: 5),
-            "Tapping View Usage must open the cascading Usage popover with Gemini and Claude/GPT quota pools"
+            usagePage.waitForExistence(timeout: 5),
+            "Tapping View Usage must drill into the spacious in-sheet Usage page with Gemini and Claude/GPT pools"
         )
-        attachScreenshot(named: "04a2_Live_Composer_Model_And_Usage_Popover")
-        let closeUsageButton = app.buttons["composer-btn-close-usage"].firstMatch
-        XCTAssertTrue(closeUsageButton.waitForExistence(timeout: 5))
-        closeUsageButton.tap()
-        let highEffortChip = app.buttons["composer-effort-chip-high"].firstMatch
+        XCTAssertTrue(app.descendants(matching: .any)["usage-gemini-weekly"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["usage-gemini-5h"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["usage-partner-weekly"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.descendants(matching: .any)["usage-partner-5h"].firstMatch.waitForExistence(timeout: 4))
+        attachScreenshot(named: "04a2_Live_Model_Usage_Subpage")
+
+        let usageBackButton = app.buttons["btn-usage-back"].firstMatch
+        XCTAssertTrue(usageBackButton.waitForExistence(timeout: 5))
+        usageBackButton.tap()
+        XCTAssertTrue(
+            waitForNonExistence(usagePage, timeout: 4),
+            "Tapping < Model must return cleanly from Usage sub-page to the Model list"
+        )
+
+        let highEffortChip = app.buttons["effort-chip-high"].firstMatch
         XCTAssertTrue(highEffortChip.waitForExistence(timeout: 5))
         highEffortChip.tap()
+
+        let modelDoneButton = app.buttons["btn-model-done"].firstMatch
+        XCTAssertTrue(modelDoneButton.waitForExistence(timeout: 5))
+        modelDoneButton.tap()
         XCTAssertTrue(
-            waitForNonExistence(modelPopover, timeout: 4),
-            "Selecting an effort tier inside the floating Model popover must dismiss it cleanly"
+            waitForNonExistence(modelSheet, timeout: 4),
+            "Tapping Done on the Model bottom sheet must dismiss it cleanly"
         )
 
         attachScreenshot(named: "04a_Live_Composer_Idle_Claude_Style")

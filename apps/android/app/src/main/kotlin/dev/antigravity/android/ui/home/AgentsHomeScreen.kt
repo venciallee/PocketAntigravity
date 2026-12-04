@@ -79,7 +79,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -114,7 +113,6 @@ import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
-import dev.antigravity.android.ui.chat.ComposerModelPopoverPopup
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
@@ -326,7 +324,6 @@ fun AgentsHomeScreen(
     val voiceController = rememberVoiceDictationController()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    var showModelPopover by remember { mutableStateOf(false) }
     val modelPillParts = formatComposerModelPillParts(
         model = settingsState.selectedModel,
         selectedEffort = settingsState.selectedEffort,
@@ -374,7 +371,6 @@ fun AgentsHomeScreen(
     }
 
     fun submitHomePrompt() {
-        showModelPopover = false
         voiceController.stopRecording()
         val text = draftText.trim()
         val attachments = workspaceState.attachedComposerChips
@@ -405,14 +401,33 @@ fun AgentsHomeScreen(
             return
         }
         val titleCandidate = text.take(48).ifBlank { attachments.firstOrNull()?.label ?: "New Conversation" }
+        val targetProjectSlug = selectedProject?.id ?: if (isSelectedProjectCloud) {
+            "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+        } else {
+            AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        }
+        val targetOriginUuid = if (isSelectedProjectCloud) {
+            selectedProject?.originInstanceUuid
+        } else {
+            selectedProject?.originInstanceUuid
+                ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.id?.takeIf { it.isNotBlank() && it != "unpaired" && it != "auto" }
+                ?: connectionState.activeHost?.instanceId?.takeIf { it.isNotBlank() && it != "unpaired" && it != "auto" }
+        }
+        val targetOriginHostName = if (isSelectedProjectCloud) {
+            "Antigravity"
+        } else {
+            selectedProject?.hostName?.takeIf { it.isNotBlank() && it != "Cloud" }
+                ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.name?.takeIf { it.isNotBlank() }
+                ?: connectionState.activeHost?.hostname
+        }
         val draftId = coordinator.createLocalDraftConversation(
             workspaceUri = selectedProject?.workspaceUri.orEmpty(),
-            projectSlug = selectedProject?.id.orEmpty(),
+            projectSlug = targetProjectSlug,
             title = titleCandidate,
             isCloud = isSelectedProjectCloud,
             cloudProjectId = selectedProject?.cloudProjectId,
-            originInstanceUuid = selectedProject?.originInstanceUuid,
-            originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
+            originInstanceUuid = targetOriginUuid,
+            originHostName = targetOriginHostName,
             branchName = selectedProject?.activeBranch,
             localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
@@ -430,7 +445,7 @@ fun AgentsHomeScreen(
                     isCloud = isSelectedProjectCloud,
                     cloudProjectId = selectedProject?.cloudProjectId,
                     permissionPreset = activePermissionPreset,
-                    instanceUuidOverride = selectedProject?.originInstanceUuid,
+                    instanceUuidOverride = targetOriginUuid,
                     isOptimisticDraft = true,
                     localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
@@ -941,9 +956,9 @@ fun AgentsHomeScreen(
                                     text = heroGreetingText,
                                     style = MaterialTheme.typography.headlineMedium.copy(
                                         fontSize = 30.sp,
-                                        lineHeight = 38.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        letterSpacing = (-0.4).sp,
+                                        lineHeight = 36.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.5).sp,
                                     ),
                                     color = colors.inkReading,
                                     textAlign = TextAlign.Center,
@@ -1306,13 +1321,14 @@ fun AgentsHomeScreen(
                             }
                         }
 
-                        // Inner text input + bottom toolbar container
+                        // Inner text input + bottom toolbar container (aligned with iOS ChatComposerView)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.surfaceElevated,
+                            shape = RoundedCornerShape(20.dp),
+                            color = colors.surfaceElevated.copy(alpha = if (colors.isDark) 0.65f else 0.55f),
+                            border = BorderStroke(1.dp, colors.cardBorder),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1378,10 +1394,7 @@ fun AgentsHomeScreen(
                                 ) {
                                     // Add context (+) button
                                     Surface(
-                                        onClick = {
-                                            showModelPopover = false
-                                            onOpenAddContext()
-                                        },
+                                        onClick = onOpenAddContext,
                                         modifier = Modifier
                                             .size(34.dp)
                                             .testTag("btn-add-context"),
@@ -1398,98 +1411,67 @@ fun AgentsHomeScreen(
                                         }
                                     }
 
-                                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) with anchored browser-style popover
-                                    Box(
-                                        modifier = Modifier.weight(1f),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (showModelPopover) colors.surfaceElevated else Color.Transparent)
-                                                .clickable {
-                                                    keyboardController?.hide()
-                                                    focusManager.clearFocus()
-                                                    showModelPopover = !showModelPopover
-                                                }
-                                                .padding(horizontal = if (showModelPopover) 6.dp else 4.dp, vertical = 6.dp)
-                                                .testTag("btn-model-picker"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Text(
-                                                text = modelPillParts.name,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (!modelPillParts.effort.isNullOrBlank()) {
-                                                Text(
-                                                    text = modelPillParts.effort,
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.Normal,
-                                                    ),
-                                                    color = colors.inkSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
+                                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) opening Claude-style native Model & Usage bottom sheet
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus()
+                                                onOpenModelPicker()
                                             }
-                                            Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Select model", "选择模型"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier
-                                                    .size(15.dp)
-                                                    .rotate(if (showModelPopover) 180f else 0f),
-                                            )
-                                        }
-
-                                        ComposerModelPopoverPopup(
-                                            coordinator = coordinator,
-                                            expanded = showModelPopover,
-                                            onDismiss = { showModelPopover = false },
-                                        )
-                                    }
-
-                                    // Permissions preset pill (`🛡 Auto ⌄` / `🛡 Default ⌄`)
-                                    Surface(
-                                        onClick = {
-                                            showModelPopover = false
-                                            onOpenPermissionsPreset(isSelectedProjectCloud)
-                                        },
-                                        modifier = Modifier.testTag("btn-permissions-preset"),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
+                                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                                            .testTag("btn-model-picker"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Shield,
-                                                contentDescription = null,
-                                                tint = colors.inkLabel,
-                                                modifier = Modifier.size(14.dp),
-                                            )
+                                        Text(
+                                            text = modelPillParts.name,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = colors.inkReading,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (!modelPillParts.effort.isNullOrBlank()) {
                                             Text(
-                                                text = permissionLabel,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                                                color = colors.inkReading,
+                                                text = modelPillParts.effort,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                ),
+                                                color = colors.inkSecondary,
                                                 maxLines = 1,
                                                 softWrap = false,
                                             )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = tr("Select model", "选择模型"),
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+
+                                    // Compact Permissions Preset shield trigger (`🛡`, aligned with iOS & CascadeChatScreen)
+                                    Surface(
+                                        onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("btn-permissions-preset"),
+                                        shape = CircleShape,
+                                        color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Permissions", "权限"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier.size(14.dp),
+                                                imageVector = Icons.Rounded.Shield,
+                                                contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
+                                                tint = if (highlightPermissionsPill) colors.accentPeriwinkle else colors.inkSecondary,
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }
@@ -1560,13 +1542,21 @@ fun AgentsHomeScreen(
                                             .size(36.dp)
                                             .testTag("btn-home-send"),
                                         shape = CircleShape,
-                                        color = if (canSend) colors.accentPeriwinkle else Color(0xFF2E2E35),
+                                        color = if (canSend) {
+                                            colors.accentPeriwinkle
+                                        } else {
+                                            colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
+                                        },
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                                 contentDescription = tr("Send", "发送"),
-                                                tint = if (canSend) colors.inkOnPrimaryCta else colors.inkSecondary,
+                                                tint = if (canSend) {
+                                                    colors.inkOnPrimaryCta
+                                                } else {
+                                                    colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
+                                                },
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
@@ -1579,7 +1569,7 @@ fun AgentsHomeScreen(
                     }
 
                     // Floating `/` Slash Command & Skill Autocomplete directly above home-composer-card
-                    if (homeSlashMatches.isNotEmpty() && !showModelPopover) {
+                    if (homeSlashMatches.isNotEmpty()) {
                         val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
                         SlashCommandAutocompletePopup(
                             commands = homeSlashMatches,
