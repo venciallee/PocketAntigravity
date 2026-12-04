@@ -2809,6 +2809,18 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-assistant-copy-1").assertIsDisplayed()
         composeRule.onNodeWithText("just now", useUnmergedTree = true).assertIsDisplayed()
 
+        // 3b. Tapping Revert presents the hoisted centered confirmation dialog with Cancel & Revert actions
+        composeRule.onNodeWithTag("btn-user-revert-0").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog-confirm-user-revert").assertIsDisplayed()
+        composeRule.onNodeWithText("Revert conversation to this message?", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Steps after this message will be removed.", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-confirm-user-revert").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-user-revert").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-user-revert").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog-confirm-user-revert").assertDoesNotExist()
+
         // 4. Typing text while streaming flips primary action from Stop -> Send, clearing restores Stop
         composeRule.onNodeWithTag("composer-text-input").performTextInput("followup")
         composeRule.waitForIdle()

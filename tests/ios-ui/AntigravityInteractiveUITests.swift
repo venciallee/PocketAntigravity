@@ -1525,8 +1525,9 @@ final class AntigravityInteractiveUITests: XCTestCase {
             app.buttons["btn-user-copy-0"].waitForExistence(timeout: 5),
             "Live user prompt bubble must render Remote Control Copy footer action"
         )
+        let revertButton = app.buttons["btn-user-revert-0"]
         XCTAssertTrue(
-            app.buttons["btn-user-revert-0"].waitForExistence(timeout: 5),
+            revertButton.waitForExistence(timeout: 5),
             "Live user prompt bubble must render Remote Control Revert footer action"
         )
         XCTAssertTrue(
@@ -1534,6 +1535,29 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Completed assistant reply must render Remote Control Copy footer action"
         )
         attachScreenshot(named: "04_Live_Composed_And_Streamed_Reply")
+
+        // Verify tapping Revert presents a centered system modal Alert (not an anchored popover/confirmationDialog)
+        // with explicit Cancel and destructive Revert actions.
+        revertButton.tap()
+        let revertAlert = app.alerts.firstMatch
+        XCTAssertTrue(
+            revertAlert.waitForExistence(timeout: 5),
+            "Tapping Revert must present a centered system modal alert rather than an anchored popover/action sheet"
+        )
+        let revertConfirmBtn = revertAlert.buttons["Revert"].exists
+            ? revertAlert.buttons["Revert"]
+            : revertAlert.buttons["回退"]
+        let revertCancelBtn = revertAlert.buttons["Cancel"].exists
+            ? revertAlert.buttons["Cancel"]
+            : revertAlert.buttons["取消"]
+        XCTAssertTrue(revertConfirmBtn.exists, "Revert alert must include destructive Revert action")
+        XCTAssertTrue(revertCancelBtn.exists, "Revert alert must include Cancel action")
+        attachScreenshot(named: "04c_Live_Revert_Confirmation_Alert")
+        revertCancelBtn.tap()
+        XCTAssertTrue(
+            waitForNonExistence(revertAlert, timeout: 5),
+            "Tapping Cancel must dismiss the Revert confirmation alert"
+        )
     }
 
     /// Domain: Flattened Settings (`UE15`: Appearance `System`/`Dark`/`Light`, Default Permissions 4 presets,
