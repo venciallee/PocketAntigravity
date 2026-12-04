@@ -2380,7 +2380,7 @@ private fun LazyListScope.drawerProjectGroupItems(
     activeHighlightCascadeId: String,
     coordinator: AntigravityCoreCoordinator,
     onSelectProject: (String) -> Unit,
-    onNewConversation: (String?) -> Unit,
+    onNewConversation: (String) -> Unit,
     onOpenProjectCustomizations: (projectId: String, projectName: String) -> Unit,
     onRevealProjectInFinder: (projectId: String) -> Unit,
     onOpenConversation: (String) -> Unit,
