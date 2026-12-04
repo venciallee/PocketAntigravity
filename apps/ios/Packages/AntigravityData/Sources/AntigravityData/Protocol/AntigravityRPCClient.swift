@@ -399,9 +399,13 @@ public actor AntigravityRPCClient {
         }
         return nil
     }
-    internal let urlSession: URLSession
-    internal let streamingURLSession: URLSession
-    internal let interactiveStreamURLSession: URLSession
+    internal let pinnedFingerprintSHA256: String?
+    internal let allowLocalSelfSignedTOFU: Bool
+    internal var urlSession: URLSession
+    internal var streamingURLSession: URLSession
+    internal var interactiveStreamURLSession: URLSession
+    internal var lastTransportPoolResetAt: Date = .distantPast
+    public private(set) var transportPoolResetCount: Int = 0
     internal let handshakeDiagBox: HandshakeDiagnosticBox
 
     internal final class HandshakeDiagnosticBox: @unchecked Sendable {
@@ -493,6 +497,19 @@ public actor AntigravityRPCClient {
         "ReadArtifactFile"
     ]
 
+    /// Background cosmetic/metadata RPCs whose transient transport timeouts (`-1001` / `504`)
+    /// must never poison an online host into `.disconnected` cooldown (explicit `instance not registered`
+    /// errors from Google Relay still mark the instance dead immediately).
+    internal static let nonCriticalMetadataRpcMethods: Set<String> = [
+        "GetUserStatus",
+        "GetCascadeModelConfigs",
+        "GetCascadeModelConfigData",
+        "GetAvailableModels",
+        "GetAllCustomAgentConfigs",
+        "GetCommandModelConfigs",
+        "GetUnleashData"
+    ]
+
     public init(
         host: RemoteHostInstance,
         csrfToken: String? = nil,
@@ -529,6 +546,8 @@ public actor AntigravityRPCClient {
         }()
         self.sessionCookie = normalizedInitialCookie
         self.onSetCookieReceived = onSetCookieReceived
+        self.pinnedFingerprintSHA256 = pinnedFingerprintSHA256
+        self.allowLocalSelfSignedTOFU = (host.channel == .directHost)
         self.handshakeDiagBox = HandshakeDiagnosticBox(
             originHost: originURL.host ?? originURL.absoluteString,
             cookieHeader: normalizedInitialCookie ?? "",
@@ -601,6 +620,8 @@ public actor AntigravityRPCClient {
         }()
         self.sessionCookie = normalizedInitialCookie
         self.onSetCookieReceived = onSetCookieReceived
+        self.pinnedFingerprintSHA256 = pinnedFingerprintSHA256
+        self.allowLocalSelfSignedTOFU = true
         self.handshakeDiagBox = HandshakeDiagnosticBox(
             originHost: originURL.host ?? originURL.absoluteString,
             cookieHeader: normalizedInitialCookie ?? "",
@@ -667,6 +688,48 @@ public actor AntigravityRPCClient {
             allowLocalSelfSignedTOFU: allowLocalSelfSignedTOFU
         )
         return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }
+
+    /// Gracefully retires stale HTTP/2 + TLS 1.3 connection pools after iOS background suspension,
+    /// explicit `Reconnect Now`, or core RPC `-1001` transport timeouts so follow-up probes never
+    /// stall on half-open zombie TCP sockets.
+    public func resetTransportConnectionPool(reason: String = "reconnect", force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastTransportPoolResetAt) < 3.0 {
+            return
+        }
+        lastTransportPoolResetAt = now
+        transportPoolResetCount += 1
+        Self.logStepSyncDiagnostic(
+            "Transport pool reset reason=\(reason) custom=\(hasCustomURLSessionOverride) count=\(transportPoolResetCount)"
+        )
+        guard !hasCustomURLSessionOverride else { return }
+
+        let oldUnary = urlSession
+        let oldStreaming = streamingURLSession
+        let freshUnary = Self.makeDefaultURLSession(
+            for: endpointURL,
+            pinnedFingerprintSHA256: pinnedFingerprintSHA256,
+            allowLocalSelfSignedTOFU: allowLocalSelfSignedTOFU,
+            requestTimeout: 95,
+            resourceTimeout: 300,
+            maxConnectionsPerHost: 16
+        )
+        let freshStreaming = Self.makeDefaultURLSession(
+            for: endpointURL,
+            pinnedFingerprintSHA256: pinnedFingerprintSHA256,
+            allowLocalSelfSignedTOFU: allowLocalSelfSignedTOFU,
+            requestTimeout: 300,
+            resourceTimeout: 3600,
+            maxConnectionsPerHost: 12
+        )
+        self.urlSession = freshUnary
+        self.streamingURLSession = freshStreaming
+        self.interactiveStreamURLSession = freshUnary
+        oldUnary.finishTasksAndInvalidate()
+        if oldStreaming !== oldUnary {
+            oldStreaming.finishTasksAndInvalidate()
+        }
     }
 
     // MARK: - Cloud Relay Public Web API Key Runtime Discovery
@@ -1658,17 +1721,25 @@ public actor AntigravityRPCClient {
                 return false
             }()
             let isHeavyInteractiveWrite = (method == "SendUserCascadeMessage" || method == "StartCascade")
+            let isNonCriticalMetadataRpc = Self.nonCriticalMetadataRpcMethods.contains(method)
             if isInstanceUnregistered {
                 self.markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered: true)
-            } else if isTransportTimeout && !ignoreCachedOfflineStatus && !isHeavyInteractiveWrite {
+            } else if isTransportTimeout && !ignoreCachedOfflineStatus && !isHeavyInteractiveWrite && !isNonCriticalMetadataRpc {
                 self.markRelayInstanceDead(initialTargetUuid, reasonIsUnregistered: false)
-            } else if isTransportTimeout || error is URLError {
+            } else if !isNonCriticalMetadataRpc && (isTransportTimeout || error is URLError) {
                 self.lastEndToEndVerifiedAtByUuid.removeValue(forKey: initialTargetUuid)
-            } else if case let AntigravityRPCError.httpError(code, _) = error,
+            } else if !isNonCriticalMetadataRpc,
+                      case let AntigravityRPCError.httpError(code, _) = error,
                       code == 502 || code == 503 || code == 504 {
                 self.lastEndToEndVerifiedAtByUuid.removeValue(forKey: initialTargetUuid)
             }
+            if isTransportTimeout && !isNonCriticalMetadataRpc {
+                self.resetTransportConnectionPool(reason: "proxy_timeout_\(method)", force: false)
+            }
             if ignoreCachedOfflineStatus {
+                throw error
+            }
+            if isNonCriticalMetadataRpc && isTransportTimeout {
                 throw error
             }
             let isShortBoundedProbe = (timeoutInterval ?? 0) > 0 && (timeoutInterval ?? 0) <= 10.0

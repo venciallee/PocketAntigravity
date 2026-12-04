@@ -46,6 +46,8 @@ public struct ChatComposerView: View {
     public var isHomeComposer: Bool
     public var isRemoteSessionOverride: Bool?
     public var isModelPopoverPresented: Binding<Bool>?
+    public var externalDraftText: Binding<String>?
+    public var presentsInlineSlashPopup: Bool
     public var onSubmitDraft: ((String) -> Void)?
     @FocusState private var isInputFocused: Bool
 
@@ -67,6 +69,8 @@ public struct ChatComposerView: View {
         isHomeComposer: Bool = false,
         isRemoteSessionOverride: Bool? = nil,
         isModelPopoverPresented: Binding<Bool>? = nil,
+        externalDraftText: Binding<String>? = nil,
+        presentsInlineSlashPopup: Bool = true,
         onSubmitDraft: ((String) -> Void)? = nil
     ) {
         self.store = store
@@ -74,13 +78,31 @@ public struct ChatComposerView: View {
         self.isHomeComposer = isHomeComposer
         self.isRemoteSessionOverride = isRemoteSessionOverride
         self.isModelPopoverPresented = isModelPopoverPresented
+        self.externalDraftText = externalDraftText
+        self.presentsInlineSlashPopup = presentsInlineSlashPopup
         self.onSubmitDraft = onSubmitDraft
         if isHomeComposer || !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
             self._attachedChipLabels = State(initialValue: isHomeComposer ? [] : store.composerAttachments.map(\.label))
-            self._draftMessageText = State(initialValue: isHomeComposer ? "" : store.composerDraftText)
+            self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? (isHomeComposer ? "" : store.composerDraftText))
         } else {
             self._attachedChipLabels = State(initialValue: ["@ratelimit.go"])
-            self._draftMessageText = State(initialValue: "Use 1000/s instead — staging is smaller than prod.")
+            self._draftMessageText = State(initialValue: externalDraftText?.wrappedValue ?? "Use 1000/s instead — staging is smaller than prod.")
+        }
+    }
+
+    private var currentDraftText: String {
+        externalDraftText?.wrappedValue ?? draftMessageText
+    }
+
+    private func setCurrentDraftText(_ newValue: String) {
+        let previous = currentDraftText
+        draftMessageText = newValue
+        if let externalDraftText, externalDraftText.wrappedValue != newValue {
+            externalDraftText.wrappedValue = newValue
+        }
+        if newValue != previous {
+            voiceManager.handleDraftTextChanged(newValue)
+            store.isSlashPopupDismissedManually = false
         }
     }
 
@@ -88,7 +110,7 @@ public struct ChatComposerView: View {
 
     private var voiceContextHint: String? {
         var parts: [String] = []
-        let trimmedDraft = draftMessageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDraft = currentDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedDraft.isEmpty {
             parts.append(trimmedDraft)
         }
@@ -114,7 +136,7 @@ public struct ChatComposerView: View {
     }
 
     private var activeMentionQuery: String? {
-        guard let lastToken = draftMessageText.split(whereSeparator: \.isWhitespace).last,
+        guard let lastToken = currentDraftText.split(whereSeparator: \.isWhitespace).last,
               lastToken.hasPrefix("@"),
               lastToken.count >= 2 else {
             return nil
@@ -123,8 +145,12 @@ public struct ChatComposerView: View {
     }
 
     private var activeSlashCommands: [SlashCommandItem] {
-        guard !store.isSlashPopupDismissedManually else { return [] }
-        return store.filteredSlashCommands(for: draftMessageText)
+        guard presentsInlineSlashPopup, !store.isSlashPopupDismissedManually else { return [] }
+        return store.filteredSlashCommands(
+            for: currentDraftText,
+            isRemoteOverride: resolvedIsRemoteSession,
+            isNewConversation: isHomeComposer
+        )
     }
 
     private var activeQueuedMessages: [QueuedMessageItem] {
@@ -141,7 +167,7 @@ public struct ChatComposerView: View {
     }
 
     private var canSendDraft: Bool {
-        let hasText = !draftMessageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !currentDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasAttachments = !attachedChipLabels.isEmpty || !store.composerAttachments.isEmpty
         let hasWorkflow = !(store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         return hasText || hasAttachments || hasWorkflow
@@ -301,47 +327,20 @@ public struct ChatComposerView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Contextual Slash Command Popup (`/plan`, `/compact`, `/new`, `/swarm`, `/run-workflow`, etc.)
+            // Contextual Slash Command Popup (fallback when embedded standalone without a parent floating host)
             if !activeSlashCommands.isEmpty {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(activeSlashCommands.prefix(6)) { cmd in
-                            Button {
-                                draftMessageText = "\(cmd.command) "
-                                store.isSlashPopupDismissedManually = true
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: cmd.icon.sfSymbolName)
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                        .frame(width: 20)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(cmd.command)
-                                            .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.inkReading)
-                                        Text(cmd.summary)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(AntigravityTheme.surfaceSubtleBox, in: RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                SlashCommandAutocompletePopupView(
+                    commands: activeSlashCommands,
+                    language: lang,
+                    maxHeight: 280,
+                    onSelect: { cmd in
+                        handleSlashCommandSelection(cmd)
+                    },
+                    onDismiss: {
+                        store.isSlashPopupDismissedManually = true
                     }
-                }
-                .frame(maxHeight: 200)
-                .padding(6)
-                .background(AntigravityTheme.surfacePopover, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
                 )
-                .accessibilityIdentifier("composer-slash-popup")
+                .layoutPriority(2)
             }
 
             // Typo-Tolerant @Mention Autocomplete Popup
@@ -356,8 +355,10 @@ public struct ChatComposerView: View {
                                     if !attachedChipLabels.contains(chipLabel) {
                                         attachedChipLabels.append(chipLabel)
                                     }
-                                    if let range = draftMessageText.range(of: "@[^\\s]*$", options: .regularExpression) {
-                                        draftMessageText.removeSubrange(range)
+                                    var updated = currentDraftText
+                                    if let range = updated.range(of: "@[^\\s]*$", options: .regularExpression) {
+                                        updated.removeSubrange(range)
+                                        setCurrentDraftText(updated)
                                     }
                                 } label: {
                                     HStack(spacing: 5) {
@@ -626,13 +627,9 @@ public struct ChatComposerView: View {
                 TextField(
                     resolvedPlaceholder,
                     text: Binding(
-                        get: { draftMessageText },
+                        get: { currentDraftText },
                         set: { newValue in
-                            let previous = draftMessageText
-                            draftMessageText = newValue
-                            if newValue != previous {
-                                voiceManager.handleDraftTextChanged(newValue)
-                            }
+                            setCurrentDraftText(newValue)
                         }
                     ),
                     axis: .vertical
@@ -646,10 +643,10 @@ public struct ChatComposerView: View {
                         isModelPopoverPresented?.wrappedValue = false
                     }
                 }
-                .onChange(of: draftMessageText) { _, newValue in
+                .onChange(of: currentDraftText) { _, newValue in
                     voiceManager.handleDraftTextChanged(newValue)
-                    if !newValue.hasPrefix("/") {
-                        store.isSlashPopupDismissedManually = false
+                    if !isHomeComposer && store.composerDraftText != newValue {
+                        store.composerDraftText = newValue
                     }
                 }
                 .onSubmit {
@@ -680,8 +677,8 @@ public struct ChatComposerView: View {
             }
         }
         .onAppear {
-            if !isHomeComposer && !store.composerDraftText.isEmpty {
-                draftMessageText = store.composerDraftText
+            if !isHomeComposer && !store.composerDraftText.isEmpty && currentDraftText.isEmpty {
+                setCurrentDraftText(store.composerDraftText)
             }
             if !store.composerAttachments.isEmpty {
                 attachedChipLabels = store.composerAttachments.map(\.label)
@@ -693,8 +690,11 @@ public struct ChatComposerView: View {
             }
         }
         .onChange(of: store.composerDraftText) { _, newValue in
-            if !isHomeComposer && draftMessageText != newValue {
+            if !isHomeComposer && currentDraftText != newValue {
                 draftMessageText = newValue
+                if let externalDraftText, externalDraftText.wrappedValue != newValue {
+                    externalDraftText.wrappedValue = newValue
+                }
             }
         }
         .onChange(of: store.composerAttachments.count) { _, _ in
@@ -1029,11 +1029,11 @@ public struct ChatComposerView: View {
             // 4. Speech-to-Text Dictation Button (`mic`, long-press to override language)
             Button {
                 voiceManager.toggleRecording(
-                    existingDraft: draftMessageText,
+                    existingDraft: currentDraftText,
                     appLanguage: lang,
                     contextTextHint: voiceContextHint
                 ) { updatedDraft in
-                    draftMessageText = updatedDraft
+                    setCurrentDraftText(updatedDraft)
                 }
             } label: {
                 Image(systemName: voiceManager.isRecording ? "stop.fill" : "mic")
@@ -1054,11 +1054,11 @@ public struct ChatComposerView: View {
                         Button {
                             voiceManager.selectLanguage(
                                 option,
-                                existingDraft: draftMessageText,
+                                existingDraft: currentDraftText,
                                 appLanguage: lang,
                                 contextTextHint: voiceContextHint
                             ) { updatedDraft in
-                                draftMessageText = updatedDraft
+                                setCurrentDraftText(updatedDraft)
                             }
                         } label: {
                             if voiceManager.preferredLanguage == option {
@@ -1409,6 +1409,36 @@ public struct ChatComposerView: View {
 
     // MARK: - Actions
 
+    private func handleSlashCommandSelection(_ cmd: SlashCommandItem) {
+        if cmd.executionKind == .clientAction {
+            setCurrentDraftText("")
+            handleImmediateClientAction(cmd)
+            return
+        }
+        let updated = SlashCommandItem.applySelection(cmd, toDraft: currentDraftText)
+        setCurrentDraftText(updated)
+    }
+
+    private func handleImmediateClientAction(_ cmd: SlashCommandItem) {
+        dismissComposerKeyboard()
+        switch cmd.command.lowercased() {
+        case "/model":
+            openComposerSheet(.modelAndMode)
+        case "/permissions":
+            openComposerSheet(.permissions)
+        case "/voice":
+            store.startVoiceMode()
+        case "/new":
+            attachedChipLabels.removeAll()
+            store.composerAttachments.removeAll()
+            if !isHomeComposer {
+                _ = store.executeImmediateSlashClientAction(cmd)
+            }
+        default:
+            _ = store.executeImmediateSlashClientAction(cmd)
+        }
+    }
+
     private func handlePrimaryAction() {
         switch primaryActionMode {
         case .disabledSend:
@@ -1424,9 +1454,21 @@ public struct ChatComposerView: View {
     private func submitMessage(deliveryStrategyOverride: MessageDeliveryStrategy? = nil) {
         voiceManager.stopRecording()
         mediaErrorMessage = nil
-        let trimmed = draftMessageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = currentDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasWorkflow = !(store.composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         guard !trimmed.isEmpty || !attachedChipLabels.isEmpty || !store.composerAttachments.isEmpty || hasWorkflow else { return }
+
+        if !hasWorkflow, let clientCmd = SlashCommandItem.matchImmediateClientAction(for: trimmed) {
+            setCurrentDraftText("")
+            if trimmed.lowercased() == "/mode" {
+                if !store.selectedModelConfig.isOrchestrator {
+                    store.selectedModelConfig.mode = (store.selectedModelConfig.mode == .planning) ? .fast : .planning
+                }
+            } else {
+                handleImmediateClientAction(clientCmd)
+            }
+            return
+        }
 
         let existingByLabel = Dictionary(
             store.composerAttachments.map { ($0.label, $0) },
@@ -1464,7 +1506,7 @@ public struct ChatComposerView: View {
                 deliveryStrategyOverride: deliveryStrategyOverride
             )
         }
-        draftMessageText = ""
+        setCurrentDraftText("")
         attachedChipLabels.removeAll()
     }
 }

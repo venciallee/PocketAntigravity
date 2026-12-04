@@ -281,6 +281,7 @@ public protocol AntigravityKmpEnginePort: Sendable {
 
     func onBackground()
     func onForeground() async
+    func resetTransportConnectionPool(reason: String, force: Bool) async
     func disconnectAndClearCredentials() async
 
     /// Fetches the real signed-in user's greeting display name via KMP `GetUserStatus` (`refreshUserProfile`).
@@ -503,6 +504,7 @@ public extension AntigravityKmpEnginePort {
 
     var isSummaryStreamHealthy: Bool { false }
     var hasActiveBackendClient: Bool { true }
+    func resetTransportConnectionPool(reason: String, force: Bool) async {}
 
     func preloadSteps(
         cascadeId: String,

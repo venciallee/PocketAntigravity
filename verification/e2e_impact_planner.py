@@ -570,6 +570,7 @@ def classify_file(path: str) -> dict[str, Any]:
         "apps/ios/App/Views/Composer/ChatComposerView.swift",
         "apps/ios/App/Views/Composer/ComposerModelPopoverView.swift",
         "apps/ios/App/Views/Composer/PermissionsSheetView.swift",
+        "apps/ios/App/Views/Composer/SlashCommandAutocompletePopupView.swift",
     }:
         res = _empty_impact("ui-composer", "Chat Composer or Permissions sheet (UE07) changed")
         res["gate3_ios_build"] = True

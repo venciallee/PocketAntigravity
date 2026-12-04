@@ -61,7 +61,24 @@ public expect fun platformTransportEngineName(): String
 
 internal expect fun logProtocolDiagnostic(message: String)
 
-internal expect fun createPlatformHttpClient(
+internal class ManagedPlatformHttpClient(
+    public val client: HttpClient,
+    private val onEvictIdleConnections: (() -> Unit)? = null,
+) {
+    public val canEvictInPlace: Boolean
+        get() = onEvictIdleConnections != null
+
+    public fun evictIdleConnections() {
+        onEvictIdleConnections?.invoke()
+    }
+}
+
+internal expect fun createManagedPlatformHttpClient(
     endpointHost: String,
     config: TlsEngineConfig,
-): HttpClient
+): ManagedPlatformHttpClient
+
+internal fun createPlatformHttpClient(
+    endpointHost: String,
+    config: TlsEngineConfig,
+): HttpClient = createManagedPlatformHttpClient(endpointHost, config).client

@@ -171,7 +171,16 @@ extension AntigravityRPCClient {
             ?? ""
 
         let detail: String? = {
-            if let fullErr, fullErr != primary { return fullErr }
+            if let fullErr, fullErr != primary {
+                if let shortErr,
+                   shortErr != primary,
+                   userMsg != nil,
+                   shortErr.contains(" "),
+                   !fullErr.localizedCaseInsensitiveContains(shortErr) {
+                    return "\(shortErr)\n\n\(fullErr)"
+                }
+                return fullErr
+            }
             if let shortErr, shortErr != primary, userMsg != nil { return shortErr }
             return nil
         }()

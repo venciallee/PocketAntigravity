@@ -480,6 +480,53 @@ final class AntigravityCompatibilityTests: XCTestCase {
         XCTAssertEqual(decodedProto[0].errorMessage?.message, "Upstream model timed out")
         XCTAssertEqual(decodedProto[0].errorMessage?.detail, "DEADLINE_EXCEEDED after 60s")
 
+        // 4b. Deeply nested Protobuf CortexStepErrorMessage (nested submessage / field > 12) keeps concise
+        //     primary message and preserves FULL untruncated diagnostic details without " · " joining or 240-char slicing
+        let longHeadersTail = "HTTP 400 Bad Request\nSherlog:\nTraceID: 0x0000000000000001\nHeaders: {\"Alt-Svc\":[\"h3=\\\":443\\\"; ma=2592000\"],\"X-Request-Id\":\"req-demo-0001\",\"Content-Type\":\"application/json\"}"
+        var deepErrorLeaf = Data()
+        deepErrorLeaf.append(encodeStringField(1, string: "Agent execution terminated due to error."))
+        deepErrorLeaf.append(encodeStringField(14, string: "FAILED_PRECONDITION (code 400): User location is not supported for the API use."))
+        deepErrorLeaf.append(encodeStringField(15, string: longHeadersTail))
+        let wrappedErrSubmsg = encodeLengthField(1, payload: encodeLengthField(2, payload: deepErrorLeaf))
+        var deepProtoStepBytes = Data()
+        deepProtoStepBytes.append(encodeVarintField(1, value: 17))
+        deepProtoStepBytes.append(encodeVarintField(4, value: 3))
+        deepProtoStepBytes.append(encodeLengthField(24, payload: wrappedErrSubmsg))
+        let deepDecoded = ProtobufStepCodec.decodeStepsResponse(
+            encodeLengthField(1, payload: deepProtoStepBytes),
+            cascadeId: "a1b2c3d4-0001-4000-8000-000000000001",
+            startingIndex: 9
+        )
+        XCTAssertEqual(deepDecoded.count, 1)
+        XCTAssertEqual(deepDecoded[0].errorMessage?.message, "Agent execution terminated due to error.")
+        let deepDetail = try XCTUnwrap(deepDecoded[0].errorMessage?.detail)
+        XCTAssertTrue(deepDetail.contains("FAILED_PRECONDITION (code 400): User location is not supported for the API use."))
+        XCTAssertTrue(deepDetail.contains("\"Content-Type\":\"application/json\""), "Full diagnostic tail must not be truncated at 240 chars")
+
+        let deepPresentation = deepDecoded[0].resolveErrorPresentation()
+        XCTAssertEqual(deepPresentation.headline, "Agent execution terminated due to error.")
+        XCTAssertEqual(deepPresentation.shortReason, "User location is not supported for the API use.")
+        XCTAssertEqual(deepPresentation.errorCode, "HTTP 400")
+        XCTAssertEqual(deepPresentation.errorId, "a1b2c3d4-0001-4000-8000-000000000001-9")
+        XCTAssertTrue(deepPresentation.hasExpandableContent)
+
+        // 4c. Legacy disk-cached step flattened with " · " still resolves into compact headline + shortReason + detail
+        let legacyFlattenedStep = CascadeStep(
+            cascadeId: "a1b2c3d4-0001-4000-8000-000000000001",
+            stepIndex: 10,
+            type: .errorMessage,
+            status: .error,
+            errorMessage: ErrorMessagePayload(
+                message: "Agent execution terminated due to error. · FAILED_PRECONDITION (code 400): User location is not supported for the API use. · HTTP 400 Bad Request\nSherlog:\nTraceID: 0x0000000000000001\nHeaders: {\"Alt-Svc\":[\"h3=\\\":443\\\"]}"
+            )
+        )
+        let legacyPresentation = legacyFlattenedStep.resolveErrorPresentation()
+        XCTAssertEqual(legacyPresentation.headline, "Agent execution terminated due to error.")
+        XCTAssertEqual(legacyPresentation.shortReason, "User location is not supported for the API use.")
+        XCTAssertEqual(legacyPresentation.errorCode, "HTTP 400")
+        XCTAssertTrue(legacyPresentation.detail?.contains("Sherlog:") == true)
+        XCTAssertTrue(legacyPresentation.detail?.contains("TraceID: 0x0000000000000001") == true)
+
         // 5. Summary streaming reconciliation terminates cleanly to .error when last step is ERROR_MESSAGE
         let userStep = CascadeStep(cascadeId: "cas-err", stepIndex: 0, type: .userInput, status: .done, userInput: "hi")
         let reconciled = AntigravitySessionStore.reconcileSummaryStreamingStatus(
