@@ -32,6 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
@@ -77,16 +80,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -640,6 +649,7 @@ fun AgentsHomeScreen(
                                 )
                                 HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.6f))
                             }
+                            val isAllHostsSelected = hostScope is AgentsHostFilterScope.AllHosts
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -648,19 +658,21 @@ fun AgentsHomeScreen(
                                     )
                                 },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.Hub, contentDescription = null, tint = colors.accentPeriwinkle)
-                                },
-                                trailingIcon = {
-                                    if (hostScope is AgentsHostFilterScope.AllHosts) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
-                                    }
+                                    Icon(
+                                        imageVector = if (isAllHostsSelected) Icons.Rounded.Layers else Icons.Outlined.Layers,
+                                        contentDescription = null,
+                                        tint = if (isAllHostsSelected) colors.inkReading else colors.inkSecondary,
+                                    )
                                 },
                                 onClick = {
                                     hostMenuExpanded = false
                                     coordinator.selectHostScope(AgentsHostFilterScope.AllHosts)
                                 },
-                                modifier = Modifier.testTag("host-option-all"),
+                                modifier = Modifier
+                                    .testTag("host-option-all")
+                                    .semantics { selected = isAllHostsSelected },
                             )
+                            val isCloudSelected = hostScope is AgentsHostFilterScope.AntigravityCloud
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -669,18 +681,19 @@ fun AgentsHomeScreen(
                                     )
                                 },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.Cloud, contentDescription = null, tint = colors.accentPeriwinkle)
-                                },
-                                trailingIcon = {
-                                    if (hostScope is AgentsHostFilterScope.AntigravityCloud) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
-                                    }
+                                    Icon(
+                                        imageVector = if (isCloudSelected) Icons.Rounded.Cloud else Icons.Outlined.Cloud,
+                                        contentDescription = null,
+                                        tint = if (isCloudSelected) colors.inkReading else colors.inkSecondary,
+                                    )
                                 },
                                 onClick = {
                                     hostMenuExpanded = false
                                     coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
                                 },
-                                modifier = Modifier.testTag("host-option-cloud"),
+                                modifier = Modifier
+                                    .testTag("host-option-cloud")
+                                    .semantics { selected = isCloudSelected },
                             )
                             pairedLocalHosts.forEach { host ->
                                 val isSelectedHost = hostScope is AgentsHostFilterScope.LocalHost &&
@@ -704,16 +717,10 @@ fun AgentsHomeScreen(
                                         }
                                     },
                                     leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Computer,
-                                            contentDescription = null,
-                                            tint = if (hostOnline) colors.inkSecondary else colors.inkMuted,
+                                        HostDeviceMenuIcon(
+                                            isOnline = hostOnline,
+                                            isSelected = isSelectedHost,
                                         )
-                                    },
-                                    trailingIcon = {
-                                        if (isSelectedHost) {
-                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
-                                        }
                                     },
                                     onClick = {
                                         hostMenuExpanded = false
@@ -721,7 +728,9 @@ fun AgentsHomeScreen(
                                             AgentsHostFilterScope.LocalHost(host.instanceId, host.hostname),
                                         )
                                     },
-                                    modifier = Modifier.testTag("host-option-${host.instanceId}"),
+                                    modifier = Modifier
+                                        .testTag("host-option-${host.instanceId}")
+                                        .semantics { selected = isSelectedHost },
                                 )
                             }
                         }
@@ -2741,5 +2750,85 @@ internal fun MiniProgressRing(
             useCenter = false,
             style = stroke,
         )
+    }
+}
+
+@Composable
+private fun HostDeviceMenuIcon(
+    isOnline: Boolean,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val glyphAlpha = if (isOnline) {
+        if (isSelected) 0.96f else 0.90f
+    } else {
+        if (isSelected) 0.80f else 0.48f
+    }
+    val glyphColor = colors.inkReading.copy(alpha = glyphAlpha)
+    val statusColor = if (isOnline) colors.statusDone else colors.statusError
+
+    Canvas(
+        modifier = modifier
+            .size(width = 24.dp, height = 20.dp)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        val strokeWidth = 1.6.dp.toPx()
+        val screenLeft = 3.2.dp.toPx()
+        val screenTop = 4.6.dp.toPx()
+        val screenWidth = 15.1.dp.toPx()
+        val screenHeight = 9.8.dp.toPx()
+        val screenCorner = CornerRadius(1.8.dp.toPx(), 1.8.dp.toPx())
+
+        if (isSelected) {
+            drawRoundRect(
+                color = glyphColor,
+                topLeft = Offset(screenLeft, screenTop),
+                size = Size(screenWidth, screenHeight),
+                cornerRadius = screenCorner,
+            )
+        } else {
+            drawRoundRect(
+                color = glyphColor,
+                topLeft = Offset(screenLeft + strokeWidth / 2f, screenTop + strokeWidth / 2f),
+                size = Size(screenWidth - strokeWidth, screenHeight - strokeWidth),
+                cornerRadius = screenCorner,
+                style = Stroke(width = strokeWidth),
+            )
+        }
+
+        val baseHeight = 1.8.dp.toPx()
+        val baseLeft = 1.2.dp.toPx()
+        val baseWidth = 19.1.dp.toPx()
+        val baseTop = screenTop + screenHeight + 0.5.dp.toPx()
+        drawRoundRect(
+            color = glyphColor,
+            topLeft = Offset(baseLeft, baseTop),
+            size = Size(baseWidth, baseHeight),
+            cornerRadius = CornerRadius(baseHeight / 2f, baseHeight / 2f),
+        )
+
+        val dotCenter = Offset(19.5.dp.toPx(), 4.8.dp.toPx())
+        drawCircle(
+            color = Color.Transparent,
+            radius = 4.2.dp.toPx(),
+            center = dotCenter,
+            blendMode = BlendMode.Clear,
+        )
+        if (isOnline) {
+            drawCircle(
+                color = statusColor,
+                radius = 3.0.dp.toPx(),
+                center = dotCenter,
+            )
+        } else {
+            val ringStroke = 1.5.dp.toPx()
+            drawCircle(
+                color = statusColor,
+                radius = 3.0.dp.toPx() - ringStroke / 2f,
+                center = dotCenter,
+                style = Stroke(width = ringStroke),
+            )
+        }
     }
 }
