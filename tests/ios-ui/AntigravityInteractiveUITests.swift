@@ -1795,11 +1795,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Tapping appearance-mode-light must switch back to Light Mode"
         )
 
-        // 6. Close Settings -> Open Sidebar -> Open Cascade Chat in Light Mode and verify Permissions sync
-        let closeSettingsBtn = app.buttons["btn-settings-close"]
-        scrollUntilHittable(closeSettingsBtn, in: app, maxSwipes: 6)
-        XCTAssertTrue(closeSettingsBtn.waitForExistence(timeout: 5))
-        closeSettingsBtn.tap()
+        // 6. Navigate back from Settings via top-left Liquid Glass Back button (never X close) -> Open Sidebar -> Open Cascade Chat in Light Mode and verify Permissions sync
+        let settingsBackBtn = app.buttons["btn-settings-back"]
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Pushed Settings screen must render floating top-left Liquid Glass back button (btn-settings-back)"
+        )
+        XCTAssertFalse(
+            app.buttons["btn-settings-close"].exists,
+            "Settings must use a secondary Back button rather than a top-right X close button"
+        )
+        XCTAssertTrue(
+            settingsBackBtn.isHittable,
+            "Pinned Liquid Glass back button in Settings must remain hittable without scrolling back to top"
+        )
+        settingsBackBtn.tap()
 
         XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5))
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
@@ -1859,6 +1869,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             waitForAppearanceOptionSelected(systemButton, timeout: 4),
             "Restoring System appearance mode must mark appearance-mode-system as selected"
+        )
+
+        // 9. Verify native iOS left-edge interactive swipe-back pops pushed Settings back to Home
+        performEdgeSwipeBack(in: app)
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 5),
+            "Left-edge interactive swipe-back on pushed Settings must pop cleanly back to Agents Home"
         )
     }
 

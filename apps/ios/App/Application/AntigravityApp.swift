@@ -21,7 +21,7 @@ public struct AntigravityApp: App {
             initialStore.configureForVerifyScene(launchCase)
         } else if isSettingsVerify {
             initialStore = AntigravitySessionStore.makeESDDVerificationStore()
-            initialStore.selectedTab = .settings
+            initialStore.selectedTab = .agents
             initialStore.activeRoute = .pairingSettings
             initialStore.isInitialSessionCheckComplete = true
         } else {

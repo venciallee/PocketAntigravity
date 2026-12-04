@@ -169,17 +169,15 @@ public struct StructuredQuestionCardView: View {
             : "ledger-svc · /plan interview · Gemini 4 Neon"
 
         return HStack(spacing: 8) {
-            Button {
+            AntigravityBackButton(
+                diameter: 38,
+                iconSize: 15.5,
+                accessibilityLabel: lang.t("Back", "返回"),
+                accessibilityIdentifier: "btn-back-from-question"
+            ) {
                 store.presentedSheet = nil
                 store.currentRoute = .chatAndComposer
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-back-from-question")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(navTitle)
@@ -205,8 +203,9 @@ public struct StructuredQuestionCardView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
     }
 
     // MARK: - Interactive Question Wizard Card
