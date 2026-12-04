@@ -10,6 +10,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -50,6 +52,7 @@ import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -4256,9 +4259,9 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled()
 
         // Selecting Drive hides GitHub search & repo rows and shows only Drive URL input
-        composeRule.onNodeWithTag("source-drive").performClick()
+        composeRule.onNodeWithTag("source-drive").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("input-drive-url").assertIsDisplayed()
+        composeRule.onNodeWithTag("input-drive-url").performScrollTo().assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("input-repo-search").fetchSemanticsNodes().size)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
@@ -4350,7 +4353,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Linux-DevBox").assertIsDisplayed()
 
         // Typing only a folder path enables Create and derives the project name cleanly
-        composeRule.onNodeWithTag("input-local-folder-path").performTextInput("/Users/dev/code/sample-svc")
+        composeRule.onNodeWithTag("input-local-folder-path").performScrollTo().performTextInput("/Users/dev/code/sample-svc")
         composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled().performClick()
         composeRule.waitForIdle()
 
