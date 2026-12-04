@@ -2111,9 +2111,18 @@ def create_bridge_server(
             if method == "CreateProjectWorkspace":
                 req_obj = self._parse_json(raw_body)
                 name = req_obj.get("name") or "new-project"
-                runtime = req_obj.get("runtime") or "Local"
+                runtime = str(req_obj.get("runtime") or "local").strip().lower()
                 repo = req_obj.get("repository") or name
-                ws_uri = f"cloud://{repo}" if runtime == "Cloud" else f"file://{Path(state.workspace_root).parent / name}"
+                folder_path = str(req_obj.get("folderPath") or "").strip()
+                if runtime == "cloud":
+                    ws_uri = f"cloud://{repo}"
+                elif folder_path:
+                    normalized = folder_path.replace("\\", "/")
+                    ws_uri = normalized if normalized.startswith("file://") else (
+                        f"file://{normalized}" if normalized.startswith("/") else f"file:///{normalized}"
+                    )
+                else:
+                    ws_uri = f"file://{Path(state.workspace_root).parent / name}"
                 with state.lock:
                     state.workspaces.append(
                         {

@@ -770,6 +770,7 @@ fun AutomationDetailScreen(
 ) {
     val colors = MaterialTheme.antigravityColors
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     val automation = remember(workspaceState.automations, automationId) {
@@ -989,11 +990,23 @@ fun AutomationDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    val runsOnHostLabel = remember(automation, connectionState) {
+                        val originUuid = automation.originInstanceUuid?.trim().orEmpty()
+                        val resolved = if (originUuid.isNotEmpty()) {
+                            connectionState.availableRelayInstances
+                                .firstOrNull { it.uuid == originUuid }?.name?.takeIf { it.isNotBlank() }
+                                ?: connectionState.knownHosts
+                                    .firstOrNull { it.instanceId == originUuid }?.hostname?.takeIf { it.isNotBlank() }
+                        } else null
+                        resolved
+                            ?: connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() }
+                            ?: "Desktop"
+                    }
                     Icon(Icons.Rounded.Computer, contentDescription = null, tint = colors.inkLabel, modifier = Modifier.size(21.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(tr("Runs on", "运行主机"), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp), color = colors.inkReading)
                         Text(
-                            text = tr("MacBook Pro · new conversation per run", "MacBook Pro · 每次运行新建对话"),
+                            text = tr("$runsOnHostLabel · new conversation per run", "$runsOnHostLabel · 每次运行新建对话"),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                             color = colors.inkSecondary,
                         )

@@ -119,7 +119,7 @@ public struct AgentsHomeViewController: View {
                 }
                 return pairedLocalHosts.count > 1 ? lang.t("All Hosts", "全部主机") : store.activeHost.hostname
             }
-            return "MacBook Pro"
+            return store.isVerificationMode ? store.activeHost.hostname : lang.t("Desktop", "桌面设备")
         }
     }
 
@@ -184,7 +184,7 @@ public struct AgentsHomeViewController: View {
                     ? store.activeHost.hostname
                     : lang.t("\(store.activeHost.hostname) · Offline", "\(store.activeHost.hostname) · 离线")
             }
-            return "MacBook Pro"
+            return store.isVerificationMode ? store.activeHost.hostname : lang.t("Desktop", "桌面设备")
         }
     }
 
@@ -735,18 +735,21 @@ public struct AgentsHomeViewController: View {
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     } else {
-                        let mbpTarget = HostFilterTarget.localHost(id: "host-mbp-m4", name: "MacBook Pro")
-                        let selected = isHostSelected(mbpTarget)
+                        let fallbackHostName = store.isVerificationMode
+                            ? store.activeHost.hostname
+                            : lang.t("Desktop", "桌面设备")
+                        let fallbackTarget = HostFilterTarget.localHost(id: store.activeHost.instanceId, name: fallbackHostName)
+                        let selected = isHostSelected(fallbackTarget)
                         Button {
-                            store.selectHostScope(mbpTarget)
+                            store.selectHostScope(fallbackTarget)
                         } label: {
                             Label {
-                                Text("MacBook Pro")
+                                Text(fallbackHostName)
                             } icon: {
                                 deviceStatusMenuIcon(isOnline: true, isSelected: selected)
                             }
                         }
-                        .accessibilityLabel(lang.t("MacBook Pro, Online", "MacBook Pro，在线"))
+                        .accessibilityLabel("\(fallbackHostName), \(lang.t("Online", "在线"))")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }

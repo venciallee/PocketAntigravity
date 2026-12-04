@@ -94,7 +94,7 @@ fun AddContextSheetScreen(
     val scope = rememberCoroutineScope()
     val workspaceState by coordinator.workspaceStore.state.collectAsState()
     val connectionState by coordinator.connectionState.collectAsState()
-    val hostName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: "MacBook Pro"
+    val hostName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: lang.t("Desktop", "桌面设备")
 
     var drilldownCategory by remember { mutableStateOf<ContextCandidateCategory?>(null) }
     var searchQuery by remember { mutableStateOf("") }

@@ -1,6 +1,9 @@
 package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.AgentsHostFilterScope
+import dev.antigravity.shared.model.NewProjectOnlineHost
+import dev.antigravity.shared.model.NewProjectTargetResolution
+import dev.antigravity.shared.model.NewProjectTargetResolver
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.UserGreetingFormatter
@@ -190,6 +193,83 @@ public data class ConnectionState(
                 }
             }
         }
+    }
+
+    /**
+     * Online paired desktop hosts (excluding Cloud placeholders and unpaired entries),
+     * resolved with their authoritative live display names from `availableRelayInstances` when present.
+     */
+    public fun onlineLocalHostsForProjectCreation(isVerificationMode: Boolean = false): List<NewProjectOnlineHost> {
+        if (!hasPairedBackend) {
+            if (isVerificationMode) {
+                val fixtureHost = activeHost?.takeIf {
+                    it.instanceId != "unpaired" &&
+                        it.instanceId != "antigravity-cloud" &&
+                        !it.hostname.equals("cloud", ignoreCase = true)
+                }
+                if (fixtureHost != null) {
+                    return listOf(
+                        NewProjectOnlineHost(
+                            instanceId = fixtureHost.instanceId,
+                            displayName = fixtureHost.hostname.trim().ifBlank { "Desktop" },
+                        )
+                    )
+                }
+            }
+            return emptyList()
+        }
+        if (!isDeviceNetworkReachable) return emptyList()
+
+        if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && availableRelayInstances.isNotEmpty()) {
+            return availableRelayInstances
+                .filter { it.status.isReachable }
+                .mapNotNull { inst ->
+                    val resolvedName = inst.name.trim().ifEmpty {
+                        knownHosts.firstOrNull { it.instanceId == inst.uuid }?.hostname?.trim().orEmpty()
+                    }
+                    if (inst.uuid.isBlank() || resolvedName.isBlank()) {
+                        null
+                    } else {
+                        NewProjectOnlineHost(instanceId = inst.uuid, displayName = resolvedName)
+                    }
+                }
+                .distinctBy { it.instanceId }
+        }
+
+        val localHosts = knownHosts.filter {
+            it.instanceId != "unpaired" &&
+                it.instanceId != "antigravity-cloud" &&
+                !it.hostname.equals("cloud", ignoreCase = true)
+        }.distinctBy { it.instanceId }
+
+        return localHosts
+            .filter { isLocalHostOnline(it.instanceId, it.hostname) }
+            .map { host ->
+                NewProjectOnlineHost(
+                    instanceId = host.instanceId,
+                    displayName = host.hostname.trim().ifBlank { "Desktop" },
+                )
+            }
+    }
+
+    /**
+     * Resolves available run targets and default selection for New Project:
+     * - 0 online devices -> Cloud only (if available), never a fake "MacBook Pro"
+     * - 1 online device  -> Selected by default (unless scoped to Cloud), showing real device name
+     * - N online devices -> Default one selected (honoring active scope), switchable among online devices & Cloud
+     */
+    public fun resolveNewProjectTargets(isVerificationMode: Boolean = false): NewProjectTargetResolution {
+        val onlineHosts = onlineLocalHostsForProjectCreation(isVerificationMode = isVerificationMode)
+        val cloudAvailable = if (!hasPairedBackend) {
+            isVerificationMode
+        } else {
+            isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+        }
+        return NewProjectTargetResolver.resolve(
+            onlineHosts = onlineHosts,
+            isCloudAvailable = cloudAvailable,
+            preferredHostScope = selectedHostScope,
+        )
     }
 }
 
@@ -425,7 +505,7 @@ public class ConnectionDomainStore(
         endpointUrlString: String,
         csrfToken: String,
         certSha256: String? = null,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         isRestoringSavedSession: Boolean = false,
     ): BackendHandshakeResult {
         val trimmed = endpointUrlString.trim()
@@ -793,7 +873,7 @@ public class ConnectionDomainStore(
             val targetUrl = params["url"] ?: throw AntigravityRpcError.InvalidEndpoint(trimmed)
             val csrf = params["csrf"].orEmpty()
             val sha256 = params["sha256"]
-            val name = params["name"]?.takeIf { it.isNotBlank() } ?: "MacBook Pro"
+            val name = params["name"]?.takeIf { it.isNotBlank() } ?: "Desktop"
             return connectDirectLan(
                 endpointUrlString = targetUrl,
                 csrfToken = csrf,
