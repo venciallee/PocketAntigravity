@@ -225,15 +225,7 @@ public struct ConversationContextPreviewMenu: View {
             }
         }
         .frame(width: 260)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(AntigravityTheme.surfacePopover)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
-        )
-        .shadow(color: AntigravityTheme.glassShadow, radius: 22, x: 0, y: 10)
+        .antigravityLiquidGlassPopover(cornerRadius: 20)
     }
 
     private func menuRowButton(

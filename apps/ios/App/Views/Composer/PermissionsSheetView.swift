@@ -8,6 +8,7 @@ public struct PermissionsPresetListCard: View {
     public var isRemoteOverride: Bool?
     public var accessibilityIdPrefix: String
     public var footerTextOverride: String?
+    public var isInsideGlassSheet: Bool
     public var onSelectPreset: ((AgentPermissionPreset) -> Void)?
 
     public init(
@@ -15,12 +16,14 @@ public struct PermissionsPresetListCard: View {
         isRemoteOverride: Bool? = nil,
         accessibilityIdPrefix: String = "permission-row",
         footerTextOverride: String? = nil,
+        isInsideGlassSheet: Bool = false,
         onSelectPreset: ((AgentPermissionPreset) -> Void)? = nil
     ) {
         self.store = store
         self.isRemoteOverride = isRemoteOverride
         self.accessibilityIdPrefix = accessibilityIdPrefix
         self.footerTextOverride = footerTextOverride
+        self.isInsideGlassSheet = isInsideGlassSheet
         self.onSelectPreset = onSelectPreset
     }
 
@@ -44,22 +47,21 @@ public struct PermissionsPresetListCard: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            VStack(spacing: 0) {
-                ForEach(Array(presets.enumerated()), id: \.element.id) { idx, preset in
-                    presetRow(preset)
-                    if idx < presets.count - 1 {
-                        Divider()
-                            .overlay(AntigravityTheme.subtleDivider)
-                            .padding(.leading, 56)
-                    }
+            Group {
+                if isInsideGlassSheet {
+                    presetListStack
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .antigravityGlassSheetCard(cornerRadius: 20)
+                } else {
+                    presetListStack
+                        .background(AntigravityTheme.surfaceSheetGroup)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                        )
                 }
             }
-            .background(AntigravityTheme.surfaceSheetGroup)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-            )
 
             HStack(alignment: .top, spacing: 5) {
                 Image(systemName: "info.circle")
@@ -78,6 +80,19 @@ public struct PermissionsPresetListCard: View {
             .foregroundStyle(AntigravityTheme.inkMuted)
             .padding(.leading, 4)
             .padding(.top, 2)
+        }
+    }
+
+    private var presetListStack: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(presets.enumerated()), id: \.element.id) { idx, preset in
+                presetRow(preset)
+                if idx < presets.count - 1 {
+                    Divider()
+                        .overlay(AntigravityTheme.subtleDivider)
+                        .padding(.leading, 56)
+                }
+            }
         }
     }
 
@@ -188,57 +203,40 @@ public struct PermissionsSheetView: View {
         VStack(spacing: 0) {
             ZStack {
                 Text(headerTitle)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 17.5, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
 
                 HStack {
                     Spacer()
-                    Button {
+                    AntigravityGlassCapsuleButton(
+                        title: lang.t("Done", "完成"),
+                        foregroundColor: AntigravityTheme.accentPeriwinkle,
+                        accessibilityIdentifier: "btn-permissions-done"
+                    ) {
                         onDismiss?()
-                    } label: {
-                        Text(lang.t("Done", "完成"))
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            .padding(.horizontal, 14)
-                            .frame(height: 32)
-                            .background(AntigravityTheme.accentPeriwinkle.opacity(0.14))
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.28), lineWidth: 1)
-                            )
-                            .clipShape(Capsule())
-                            .frame(
-                                minWidth: AntigravityTheme.minTouchTargetPt,
-                                minHeight: AntigravityTheme.minTouchTargetPt,
-                                alignment: .trailing
-                            )
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("btn-permissions-done")
                 }
             }
             .frame(height: 44)
             .padding(.horizontal, 16)
-            .padding(.top, 14)
+            .padding(.top, 16)
             .padding(.bottom, 8)
-
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
 
             ScrollView(.vertical, showsIndicators: false) {
                 PermissionsPresetListCard(
                     store: store,
-                    isRemoteOverride: resolvedIsRemote
+                    isRemoteOverride: resolvedIsRemote,
+                    isInsideGlassSheet: true
                 )
                     .padding(.horizontal, 16)
-                    .padding(.top, 16)
+                    .padding(.top, 8)
                     .padding(.bottom, 24)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .antigravitySoftVerticalScrollEdges()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Self.sheetSurfaceColor.ignoresSafeArea())
+        .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
         .sensoryFeedback(.selection, trigger: store.permissionPreset(isRemote: resolvedIsRemote))
     }
 }
@@ -395,15 +393,7 @@ public struct PermissionsPresetPopoverView: View {
                     .accessibilityIdentifier("preset-settings-footer")
                 }
                 .frame(maxWidth: 324)
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(AntigravityTheme.surfacePopover)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-                .shadow(color: AntigravityTheme.glassShadow, radius: 20, x: 0, y: 10)
+                .antigravityLiquidGlassPopover(cornerRadius: 24)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.horizontal, 14)
                 .accessibilityElement(children: .contain)
@@ -515,14 +505,7 @@ public struct SlashCommandMenuOverlayView: View {
                         .frame(maxHeight: 460)
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(AntigravityTheme.surfaceCard)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
+                .antigravityLiquidGlassPopover(cornerRadius: 24)
                 .padding(.horizontal, 14)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("slash-menu-card")

@@ -796,10 +796,7 @@ public struct ChatComposerView: View {
                         activeModalSheet = nil
                     }
                 )
-                .presentationDetents([.fraction(0.86), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-                .presentationBackground(AntigravityTheme.surfaceSheet)
+                .antigravityLiquidGlassSheet(detents: [.fraction(0.86), .large], dragIndicator: .visible)
 
             case .modelAndMode:
                 ModelAndModeSheetView(
@@ -809,10 +806,7 @@ public struct ChatComposerView: View {
                         activeModalSheet = nil
                     }
                 )
-                .presentationDetents([.fraction(0.80), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-                .presentationBackground(ModelAndModeSheetView.sheetSurfaceColor)
+                .antigravityLiquidGlassSheet(detents: [.fraction(0.80), .large], dragIndicator: .visible)
 
             case .permissions:
                 PermissionsSheetView(
@@ -822,10 +816,10 @@ public struct ChatComposerView: View {
                         activeModalSheet = nil
                     }
                 )
-                .presentationDetents([.height(resolvedIsRemoteSession ? 356 : 428), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-                .presentationBackground(PermissionsSheetView.sheetSurfaceColor)
+                .antigravityLiquidGlassSheet(
+                    detents: [.height(resolvedIsRemoteSession ? 364 : 436), .large],
+                    dragIndicator: .visible
+                )
             }
         }
     }

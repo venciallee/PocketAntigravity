@@ -1210,6 +1210,25 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Host pill (\(hostPill.frame)) must not overlap right search button (\(searchButton.frame))"
         )
 
+        // Tap top-right global search trigger -> Liquid Glass search sheet opens & dismisses cleanly
+        searchButton.tap()
+        let globalSearchInput = app.descendants(matching: .any)["global-search-input"].firstMatch
+        XCTAssertTrue(
+            globalSearchInput.waitForExistence(timeout: 5),
+            "Tapping btn-global-search must present the Liquid Glass Global Search sheet"
+        )
+        attachScreenshot(named: "01b_Live_Global_Search_Liquid_Glass")
+        let closeSearchButton = app.buttons["btn-close-global-search"].firstMatch
+        XCTAssertTrue(
+            closeSearchButton.waitForExistence(timeout: 5),
+            "Global Search sheet must surface circular Liquid Glass close button"
+        )
+        closeSearchButton.tap()
+        XCTAssertTrue(
+            waitForNonExistence(globalSearchInput, timeout: 5),
+            "Tapping Liquid Glass close button must dismiss the Global Search sheet cleanly"
+        )
+
         // Tap top-left sidebar trigger -> must animate open Sidebar Drawer; tap scrim -> must close cleanly
         let drawerPanel = app.descendants(matching: .any)["sidebar-drawer-panel"].firstMatch
         sidebarButton.tap()

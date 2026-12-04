@@ -85,19 +85,19 @@ public struct SlashCommandAutocompletePopupView: View {
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .frame(width: 26, height: 26)
-                        .background(AntigravityTheme.surfaceElevated.opacity(0.8), in: Circle())
+                        .frame(width: 28, height: 28)
+                        .antigravityLiquidGlass(in: Circle(), isInteractive: true)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(language.t("Dismiss slash commands", "关闭快捷指令列表"))
                 .accessibilityIdentifier("composer-slash-dismiss")
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 9)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 7)
 
             Divider()
                 .overlay(AntigravityTheme.subtleDivider)
@@ -133,16 +133,9 @@ public struct SlashCommandAutocompletePopupView: View {
                 }
             }
             .frame(height: resolvedScrollHeight)
+            .antigravitySoftVerticalScrollEdges()
         }
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(AntigravityTheme.surfacePopover)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-        )
-        .shadow(color: AntigravityTheme.glassShadow, radius: 22, x: 0, y: 10)
+        .antigravityLiquidGlassPopover(cornerRadius: 24)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-slash-popup")
     }

@@ -1,6 +1,6 @@
 package dev.antigravity.android.ui.chat
 
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.antigravity.android.core.ui.components.AntigravityMaterialElevatedPopupSurface
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -74,9 +75,12 @@ fun PermissionsPresetOverlayScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
+    val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val activePreset = settingsState.permissionPresetFor(isRemote = isRemote)
+
+    BackHandler(onBack = onDismiss)
 
     val presets = AgentPermissionPreset.availablePresets(isRemote = isRemote).map { preset ->
         Triple(
@@ -107,21 +111,18 @@ fun PermissionsPresetOverlayScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.14f))
+                .background(Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.18f))
                 .clickable(onClick = onDismiss),
         )
 
-        Surface(
+        AntigravityMaterialElevatedPopupSurface(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 140.dp)
-                .width(292.dp)
+                .padding(end = 16.dp, bottom = 140.dp)
+                .width(304.dp)
                 .testTag("permissions-preset-popover"),
-            shape = RoundedCornerShape(18.dp),
-            color = colors.surfacePopover,
-            border = BorderStroke(1.dp, colors.cardBorder),
-            shadowElevation = 12.dp,
+            cornerRadius = 24.dp,
         ) {
             Column(
                 modifier = Modifier
@@ -135,16 +136,18 @@ fun PermissionsPresetOverlayScreen(
                         tr("Permissions for this conversation", "当前会话权限")
                     },
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                    color = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
 
-                presets.forEachIndexed { idx, (preset, title, subtitle) ->
+                presets.forEach { (preset, title, subtitle) ->
                     val selected = activePreset == preset
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (selected) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (selected) colorScheme.secondaryContainer.copy(alpha = 0.72f) else Color.Transparent)
                             .clickable {
                                 coordinator.settingsStore.selectPermissionPreset(
                                     preset = preset,
@@ -152,53 +155,53 @@ fun PermissionsPresetOverlayScreen(
                                 )
                                 onDismiss()
                             }
-                            .padding(horizontal = 18.dp, vertical = 11.dp)
+                            .padding(horizontal = 12.dp, vertical = 11.dp)
                             .testTag("preset-option-${preset.name.lowercase()}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = title,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                                color = colors.inkReading,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurface,
                             )
                             Text(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                                color = colors.inkSecondary,
+                                color = if (selected) colorScheme.onSecondaryContainer.copy(alpha = 0.82f) else colorScheme.onSurfaceVariant,
                             )
                         }
                         if (selected) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = tr("Selected", "已选"),
-                                tint = colors.accentPeriwinkle,
+                                tint = colorScheme.primary,
                                 modifier = Modifier.size(19.dp),
                             )
                         }
                     }
-                    if (idx == 0) {
-                        HorizontalDivider(color = colors.subtleDivider)
-                    }
                 }
 
                 HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 6.dp),
-                    color = colors.subtleDivider,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    color = colorScheme.outlineVariant,
                 )
 
                 Text(
                     text = tr("Default for new turns: Settings > Permissions", "新轮次默认策略：设置 > 权限"),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
-                    color = colors.inkSecondary,
+                    color = colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
                             onDismiss()
                             onOpenSettings()
                         }
-                        .padding(horizontal = 18.dp, vertical = 8.dp)
+                        .padding(horizontal = 20.dp, vertical = 10.dp)
                         .testTag("preset-settings-footer"),
                 )
             }
@@ -278,17 +281,14 @@ fun SlashMenuOverlayScreen(
                 .clickable(onClick = onDismiss),
         )
 
-        Surface(
+        AntigravityMaterialElevatedPopupSurface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(start = 14.dp, end = 14.dp, bottom = 196.dp)
                 .fillMaxWidth()
                 .testTag("slash-menu-card"),
-            shape = RoundedCornerShape(20.dp),
-            color = colors.surfacePopover,
-            border = BorderStroke(1.dp, colors.cardBorder),
-            shadowElevation = 12.dp,
+            cornerRadius = 24.dp,
         ) {
             Column(
                 modifier = Modifier
@@ -400,14 +400,11 @@ fun SlashCommandAutocompletePopup(
     val skillCommands = remember(commands) { commands.filter { it.isSkillSection } }
     val firstCommandId = actionCommands.firstOrNull()?.id ?: skillCommands.firstOrNull()?.id
 
-    Surface(
+    AntigravityMaterialElevatedPopupSurface(
         modifier = modifier
             .fillMaxWidth()
             .testTag("composer-slash-popup"),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfacePopover,
-        border = BorderStroke(1.dp, colors.cardBorder),
-        shadowElevation = 12.dp,
+        cornerRadius = 24.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Compact header bar with match count and dismiss button

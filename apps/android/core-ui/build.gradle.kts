@@ -32,6 +32,7 @@ dependencies {
     api(project(":shared:core-markdown"))
 
     api(platform(libs.androidx.compose.bom))
+    api(libs.androidx.activity.compose)
     api(libs.androidx.compose.ui)
     api(libs.androidx.compose.ui.graphics)
     api(libs.androidx.compose.ui.tooling.preview)

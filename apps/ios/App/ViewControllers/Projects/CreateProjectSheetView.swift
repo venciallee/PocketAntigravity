@@ -5,6 +5,7 @@ import AntigravityData
 /// Matches `/home/antigravity/iOS_·_Create_New_Project.png` 1:1.
 public struct CreateProjectSheetView: View {
     @Bindable public var store: AntigravitySessionStore
+    public var isPresentedAsNativeSheet: Bool
     public var onDismiss: (() -> Void)?
 
     public enum RuntimeTarget: String, CaseIterable, Identifiable {
@@ -104,9 +105,11 @@ public struct CreateProjectSheetView: View {
 
     public init(
         store: AntigravitySessionStore,
+        isPresentedAsNativeSheet: Bool = false,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
+        self.isPresentedAsNativeSheet = isPresentedAsNativeSheet
         self.onDismiss = onDismiss
         if store.isVerificationMode {
             self._selectedRepoId = State(initialValue: "acme/ledger-svc")
@@ -119,86 +122,121 @@ public struct CreateProjectSheetView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
-            AntigravityTheme.canvasObsidian.ignoresSafeArea()
-            AntigravityTheme.scrimOverlay.ignoresSafeArea()
+        Group {
+            if isPresentedAsNativeSheet {
+                VStack(spacing: 0) {
+                    headerBar
+                        .padding(.top, 16)
+                        .padding(.bottom, 6)
 
-            VStack(spacing: 0) {
-                Capsule()
-                    .fill(AntigravityTheme.sheetHandle)
-                    .frame(width: 38, height: 5)
-                    .padding(.top, 9)
-
-                headerBar
-
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        runsOnSection
-                        sourceSection
-                        repositorySearchBar
-                        repositoryListCard
-                        githubConfigureButton
-                        worktreeAndNameCard
-                        submitButton
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            runsOnSection
+                            sourceSection
+                            repositorySearchBar
+                            repositoryListCard
+                            githubConfigureButton
+                            worktreeAndNameCard
+                            submitButton
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                        .padding(.bottom, 24)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .padding(.bottom, 18)
+                    .antigravitySoftVerticalScrollEdges()
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
+            } else {
+                ZStack(alignment: .bottom) {
+                    AntigravityTheme.canvasObsidian.ignoresSafeArea()
+                    AntigravityTheme.scrimOverlay.ignoresSafeArea()
+
+                    VStack(spacing: 0) {
+                        Capsule()
+                            .fill(AntigravityTheme.sheetHandle)
+                            .frame(width: 38, height: 5)
+                            .padding(.top, 9)
+
+                        headerBar
+
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                runsOnSection
+                                sourceSection
+                                repositorySearchBar
+                                repositoryListCard
+                                githubConfigureButton
+                                worktreeAndNameCard
+                                submitButton
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 6)
+                            .padding(.bottom, 18)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 28,
+                            bottomLeadingRadius: 0,
+                            bottomTrailingRadius: 0,
+                            topTrailingRadius: 28,
+                            style: .continuous
+                        )
+                        .fill(AntigravityTheme.surfaceSheet)
+                    )
+                    .overlay(
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 28,
+                            bottomLeadingRadius: 0,
+                            bottomTrailingRadius: 0,
+                            topTrailingRadius: 28,
+                            style: .continuous
+                        )
+                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                    )
+                    .padding(.top, 14)
+                }
+                .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
             }
-            .frame(maxWidth: .infinity)
-            .background(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 28,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 28,
-                    style: .continuous
-                )
-                .fill(AntigravityTheme.surfaceSheet)
-            )
-            .overlay(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 28,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 28,
-                    style: .continuous
-                )
-                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-            )
-            .padding(.top, 14)
         }
-        .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
     }
 
     // MARK: - 1. Header Bar (Cancel / New Project)
 
     private var headerBar: some View {
-        HStack {
-            Button {
-                onDismiss?()
-            } label: {
-                Text(lang.t("Cancel", "取消"))
-                    .font(.system(size: 16.5, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                    .frame(minWidth: 64, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-cancel-project")
-
-            Spacer()
-
+        ZStack {
             Text(lang.t("New Project", "新建项目"))
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 17.5, weight: .semibold))
                 .foregroundStyle(AntigravityTheme.textPrimary)
 
-            Spacer()
+            HStack {
+                if isPresentedAsNativeSheet {
+                    AntigravityGlassCapsuleButton(
+                        title: lang.t("Cancel", "取消"),
+                        foregroundColor: AntigravityTheme.textSecondary,
+                        accessibilityIdentifier: "btn-cancel-project"
+                    ) {
+                        onDismiss?()
+                    }
+                } else {
+                    Button {
+                        onDismiss?()
+                    } label: {
+                        Text(lang.t("Cancel", "取消"))
+                            .font(.system(size: 16.5, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            .frame(minWidth: 64, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-cancel-project")
+                }
 
-            Color.clear
-                .frame(width: 64, height: AntigravityTheme.minTouchTargetPt)
+                Spacer()
+            }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
     }
 
     // MARK: - 2. RUNS ON Segmented Picker
