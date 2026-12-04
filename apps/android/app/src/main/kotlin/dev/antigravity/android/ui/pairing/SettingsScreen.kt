@@ -625,18 +625,18 @@ fun SettingsAndCustomizationsScreen(
                         onClick = onScanNewQr,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .height(if (isUnpaired) 46.dp else 44.dp)
                             .testTag("btn-scan-new-qr"),
                         shape = RoundedCornerShape(100.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = colors.surfaceSelectionTint,
-                            contentColor = colors.inkReading,
+                            containerColor = if (isUnpaired) colors.accentPeriwinkle else colors.surfaceSelectionTint,
+                            contentColor = if (isUnpaired) colors.inkOnPrimaryCta else colors.inkReading,
                         ),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.QrCodeScanner,
                             contentDescription = null,
-                            tint = colors.inkReading,
+                            tint = if (isUnpaired) colors.inkOnPrimaryCta else colors.inkReading,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))

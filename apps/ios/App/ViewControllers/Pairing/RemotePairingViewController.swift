@@ -70,135 +70,115 @@ public struct RemotePairingViewController: View {
             && (store.connectionStatusText.contains("Expired")
                 || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false))
 
+        let isUnpaired = !store.isVerificationMode
+            && !isDemoMode
+            && !store.hasPairedBackend
+            && !isOnlineConnected
+            && !isCloudOnlyOnline
+            && !isOfflinePaired
+        let heroTint: Color = {
+            if isDemoMode || isUnpaired || isCloudOnlyOnline || store.isConnectingToBackend || store.isSwitchingHost {
+                return AntigravityTheme.accentPeriwinkle
+            }
+            if isOnlineConnected {
+                return AntigravityTheme.statusDone
+            }
+            if isGoogleAuthExpired {
+                return AntigravityTheme.statusWaiting
+            }
+            return AntigravityTheme.statusError
+        }()
+
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .center) {
-                        Text(lang.t("Settings", "设置"))
-                            .font(.system(size: 32, weight: .bold))
-                            .tracking(-0.5)
-                            .foregroundStyle(AntigravityTheme.textPrimary)
-                        Spacer()
-                        Button {
-                            if let onDismiss {
-                                onDismiss()
-                            } else {
-                                store.activeRoute = .tabRoot
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.textPrimary)
-                                .frame(width: 34, height: 34)
-                                .background(Circle().fill(AntigravityTheme.surfaceElevated))
-                                .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                // Top-left circular Back button + clean Settings title (no redundant subtitle)
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        if let onDismiss {
+                            onDismiss()
+                        } else {
+                            store.activeRoute = .tabRoot
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("btn-settings-close")
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .flipsForRightToLeftLayoutDirection(true)
+                            .offset(x: -0.5)
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(AntigravityTheme.surfaceCard))
+                            .overlay(Circle().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                            .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
                     }
-                    Text(lang.t(
-                        "Scan Antigravity Desktop's Remote Control QR code — works over Wi-Fi & 5G",
-                        "扫描 Antigravity 桌面端的远程控制二维码 — 支持 Wi-Fi 与 5G"
-                    ))
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Back", "返回"))
+                    .accessibilityIdentifier("btn-settings-close")
+
+                    Text(lang.t("Settings", "设置"))
+                        .font(.system(size: 32, weight: .bold))
+                        .tracking(-0.5)
+                        .foregroundStyle(AntigravityTheme.textPrimary)
                 }
 
-                // 1. Primary Connection Hero Card (`ios-settings.png`)
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(AntigravityTheme.surfaceCard)
-                    .frame(minHeight: 176)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .strokeBorder(
-                                isOnlineConnected
-                                    ? AntigravityTheme.statusDone.opacity(0.45)
-                                    : (isCloudOnlyOnline
-                                        ? AntigravityTheme.accentPeriwinkle.opacity(0.45)
-                                        : (isOfflinePaired
-                                            ? (isGoogleAuthExpired ? AntigravityTheme.statusWaiting.opacity(0.55) : AntigravityTheme.statusError.opacity(0.50))
-                                            : AntigravityTheme.cardBorder)),
-                                lineWidth: 1
-                            )
-                    )
-                    .overlay(
-                        VStack(spacing: 10) {
+                // 1. Unified Compact Horizontal Connection Hero Card (iOS & Android parity)
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .center, spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(heroTint.opacity(0.14))
+                                .frame(width: 44, height: 44)
+
                             if store.isConnectingToBackend || store.isSwitchingHost {
                                 ProgressView()
-                                    .controlSize(.large)
+                                    .controlSize(.small)
                                     .tint(AntigravityTheme.accentPeriwinkle)
-                                    .padding(.bottom, 4)
-
-                                Text(store.isSwitchingHost
-                                    ? lang.t("Switching Host...", "正在切换主机...")
-                                    : lang.t("Connecting to Antigravity...", "正在连接 Antigravity..."))
-                                    .font(.system(size: 16.5, weight: .semibold))
-                                    .foregroundStyle(AntigravityTheme.textPrimary)
-
-                                Text(AppLocalizationFormatter.localizeConnectionStatus(store.connectionStatusText, language: lang))
-                                    .font(.system(size: 12.5, weight: .regular))
-                                    .foregroundStyle(AntigravityTheme.textSecondary)
-                                    .multilineTextAlignment(.center)
-                                    .lineLimit(2)
-
-                                Button {
-                                    store.cancelPendingConnectionAttempt()
-                                } label: {
-                                    Text(lang.t("Cancel", "取消"))
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.textSecondary)
-                                        .padding(.horizontal, 16)
-                                        .frame(minHeight: 34)
-                                        .background(Capsule().fill(AntigravityTheme.surfacePill))
-                                        .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                                .padding(.top, 2)
-                                .accessibilityIdentifier("btn-cancel-connecting")
                             } else {
                                 Image(
                                     systemName: isDemoMode
                                         ? "play.circle.fill"
                                         : (isOnlineConnected
-                                            ? "checkmark.shield"
+                                            ? "laptopcomputer"
                                             : (isCloudOnlyOnline
                                                 ? "checkmark.icloud"
                                                 : (isOfflinePaired
                                                     ? (isGoogleAuthExpired ? "person.crop.circle.badge.exclamationmark" : "wifi.slash")
-                                                    : "qrcode.viewfinder")))
+                                                    : "qrcode")))
                                 )
-                                .font(.system(size: 32, weight: .medium))
-                                .foregroundStyle(
-                                    isDemoMode
-                                        ? AntigravityTheme.accentPeriwinkle
-                                        : (isOnlineConnected
-                                            ? AntigravityTheme.statusDone
-                                            : (isCloudOnlyOnline
-                                                ? AntigravityTheme.accentPeriwinkle
-                                                : (isOfflinePaired
-                                                    ? (isGoogleAuthExpired ? AntigravityTheme.statusWaiting : AntigravityTheme.statusError)
-                                                    : AntigravityTheme.accentPeriwinkle)))
-                                )
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(heroTint)
+                            }
+                        }
 
-                                Text(
-                                    isDemoMode
-                                        ? lang.t("Offline Demo Mode", "离线演示模式")
-                                        : (isOnlineConnected
-                                            ? lang.t("Connected: \(store.activeHost.hostname)", "已连接：\(store.activeHost.hostname)")
-                                            : (isCloudOnlyOnline
-                                                ? lang.t("Connected: Antigravity Cloud", "已连接：Antigravity Cloud")
-                                                : (isNoInternet
-                                                    ? lang.t("No Internet Connection", "无网络连接")
-                                                    : (isOfflinePaired
-                                                        ? (isGoogleAuthExpired
-                                                            ? lang.t("Google Sign-In Expired", "Google 登录已过期")
-                                                            : lang.t("Host Offline: \(store.activeHost.hostname)", "主机离线：\(store.activeHost.hostname)"))
-                                                        : lang.t("Tap to Scan Remote Control QR", "轻点扫描远程控制二维码")))))
-                                )
-                                .font(.system(size: 17.5, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.textPrimary)
-                                .multilineTextAlignment(.center)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(
+                                store.isSwitchingHost
+                                    ? lang.t("Switching Host...", "正在切换主机...")
+                                    : (store.isConnectingToBackend
+                                        ? lang.t("Connecting to Antigravity...", "正在连接 Antigravity...")
+                                        : (isDemoMode
+                                            ? lang.t("Offline Demo Mode", "离线演示模式")
+                                            : (isOnlineConnected
+                                                ? lang.t("Connected: \(store.activeHost.hostname)", "已连接：\(store.activeHost.hostname)")
+                                                : (isCloudOnlyOnline
+                                                    ? lang.t("Connected: Antigravity Cloud", "已连接：Antigravity Cloud")
+                                                    : (isNoInternet
+                                                        ? lang.t("No Internet Connection", "无网络连接")
+                                                        : (isOfflinePaired
+                                                            ? (isGoogleAuthExpired
+                                                                ? lang.t("Google Sign-In Expired", "Google 登录已过期")
+                                                                : lang.t("Host Offline: \(store.activeHost.hostname)", "主机离线：\(store.activeHost.hostname)"))
+                                                            : lang.t("Not Connected", "未连接")))))))
+                            )
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.textPrimary)
+                            .lineLimit(1)
 
+                            if store.isConnectingToBackend || store.isSwitchingHost {
+                                Text(AppLocalizationFormatter.localizeConnectionStatus(store.connectionStatusText, language: lang))
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                                    .lineLimit(2)
+                            } else {
                                 let visibleSessionCount = store.isVerificationMode
                                     ? 12
                                     : store.summaries.filter { store.summaryMatchesHostScope($0) }.count
@@ -238,9 +218,8 @@ public struct RemotePairingViewController: View {
                                             )
                                         }()
                                         Text(subtitleText)
-                                            .font(.system(size: 13.5, weight: .regular))
+                                            .font(.system(size: 13, weight: .regular))
                                             .foregroundStyle(AntigravityTheme.textSecondary)
-                                            .multilineTextAlignment(.center)
                                             .lineLimit(2)
                                     }
                                 } else {
@@ -265,156 +244,191 @@ public struct RemotePairingViewController: View {
                                                         : (isOfflinePaired
                                                             ? (isGoogleAuthExpired
                                                                 ? lang.t(
-                                                                    "Sign in with Google again to restore Cloud Relay sync",
-                                                                    "请重新登录 Google 以恢复云端中继同步"
+                                                                    "Sign in with Google again to restore sync",
+                                                                    "请重新登录 Google 以恢复同步"
                                                                 )
                                                                 : lang.t(
-                                                                    "Power-saving backoff reconnect · Tap below to retry or scan QR",
-                                                                    "节能退避重连中 · 点击下方重试或重新扫码"
+                                                                    "Power-saving backoff reconnect · Tap below to retry",
+                                                                    "节能退避重连中 · 点击下方重试"
                                                                 ))
                                                             : lang.t(
-                                                                "Open Antigravity on Mac/PC → Remote Control",
-                                                                "在 Mac/PC 上打开 Antigravity → 远程控制"
+                                                                "Open Antigravity → Remote Control",
+                                                                "打开电脑端 Antigravity → 远程控制"
                                                             )))))
                                     )
-                                    .font(.system(size: 13.5, weight: .regular))
+                                    .font(.system(size: 13, weight: .regular))
                                     .foregroundStyle(AntigravityTheme.textSecondary)
-                                    .multilineTextAlignment(.center)
                                     .lineLimit(2)
-                                }
-
-                                if isDemoMode {
-                                    HStack(spacing: 10) {
-                                        Button {
-                                            Task {
-                                                await store.exitInteractiveDemoMode()
-                                            }
-                                        } label: {
-                                            Text(lang.t("Exit Demo & Pair", "退出演示并配对"))
-                                                .font(.system(size: 13.5, weight: .semibold))
-                                                .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
-                                                .padding(.horizontal, 16)
-                                                .frame(minHeight: 38)
-                                                .background(Capsule().fill(AntigravityTheme.accentPeriwinkle))
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityIdentifier("btn-settings-exit-demo")
-
-                                        Button {
-                                            isShowingQRScanner = true
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: "qrcode.viewfinder")
-                                                    .font(.system(size: 13, weight: .semibold))
-                                                Text(lang.t("Scan QR", "扫描二维码"))
-                                                    .font(.system(size: 13.5, weight: .semibold))
-                                            }
-                                            .foregroundStyle(AntigravityTheme.textPrimary)
-                                            .padding(.horizontal, 16)
-                                            .frame(minHeight: 38)
-                                            .background(Capsule().fill(AntigravityTheme.surfaceElevated))
-                                            .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityIdentifier("btn-scan-new-qr")
-                                    }
-                                    .padding(.top, 4)
-                                } else if isOfflinePaired || isCloudOnlyOnline {
-                                    HStack(spacing: 10) {
-                                        if isOfflinePaired && isGoogleAuthExpired {
-                                            Button {
-                                                let targetURL = store.lastScannedRelayURL.isEmpty
-                                                    ? store.activeHost.endpointURL.absoluteString
-                                                    : store.lastScannedRelayURL
-                                                pendingRelayURL = targetURL
-                                                isShowingGoogleSignIn = true
-                                            } label: {
-                                                HStack(spacing: 6) {
-                                                    Image(systemName: "person.crop.circle.badge.checkmark")
-                                                        .font(.system(size: 12.5, weight: .semibold))
-                                                    Text(lang.t("Sign in with Google", "使用 Google 登录"))
-                                                        .font(.system(size: 13, weight: .semibold))
-                                                }
-                                                .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
-                                                .padding(.horizontal, 14)
-                                                .frame(minHeight: 36)
-                                                .background(Capsule().fill(AntigravityTheme.accentPeriwinkle))
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityIdentifier("btn-settings-google-reauth")
-                                        } else {
-                                            Button {
-                                                Task {
-                                                    await store.reconnectNow(userInitiated: true)
-                                                }
-                                            } label: {
-                                                HStack(spacing: 6) {
-                                                    Image(systemName: "arrow.clockwise")
-                                                        .font(.system(size: 12.5, weight: .semibold))
-                                                    Text(isCloudOnlyOnline
-                                                        ? lang.t("Reconnect Local", "重连本地主机")
-                                                        : lang.t("Reconnect Now", "立即重连"))
-                                                        .font(.system(size: 13, weight: .semibold))
-                                                }
-                                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                                .padding(.horizontal, 14)
-                                                .frame(minHeight: 36)
-                                                .background(Capsule().fill(AntigravityTheme.surfacePill))
-                                                .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityIdentifier("btn-retry-connection")
-                                        }
-
-                                        Button {
-                                            isShowingQRScanner = true
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: "qrcode.viewfinder")
-                                                    .font(.system(size: 12.5, weight: .semibold))
-                                                Text(lang.t("Scan QR", "扫描二维码"))
-                                                    .font(.system(size: 13, weight: .semibold))
-                                            }
-                                            .foregroundStyle(AntigravityTheme.textPrimary)
-                                            .padding(.horizontal, 14)
-                                            .frame(minHeight: 36)
-                                            .background(Capsule().fill(AntigravityTheme.surfacePill))
-                                            .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    .padding(.top, 2)
-                                } else if isOnlineConnected {
-                                    Button {
-                                        isShowingQRScanner = true
-                                    } label: {
-                                        HStack(spacing: 7) {
-                                            Image(systemName: "qrcode.viewfinder")
-                                                .font(.system(size: 13.5, weight: .semibold))
-                                            Text(lang.t("Scan New QR", "扫描新二维码"))
-                                                .font(.system(size: 14, weight: .semibold))
-                                        }
-                                        .foregroundStyle(AntigravityTheme.textPrimary)
-                                        .padding(.horizontal, 18)
-                                        .frame(minHeight: 38)
-                                        .background(Capsule().fill(AntigravityTheme.surfaceElevated))
-                                        .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.top, 4)
-                                    .accessibilityIdentifier("btn-scan-new-qr")
                                 }
                             }
                         }
-                        .padding(20)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .onTapGesture {
-                        if !store.isConnectingToBackend && !store.isSwitchingHost && !isDemoMode && !isOnlineConnected && !isCloudOnlyOnline && !isOfflinePaired {
-                            isShowingQRScanner = true
-                        }
+
+                        Spacer(minLength: 0)
                     }
-                    .accessibilityIdentifier("qr-viewfinder")
+
+                    // Pure Capsule CTA Row inside Connection Card
+                    if store.isConnectingToBackend || store.isSwitchingHost {
+                        Button {
+                            store.cancelPendingConnectionAttempt()
+                        } label: {
+                            Text(lang.t("Cancel", "取消"))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(Capsule().fill(AntigravityTheme.surfaceElevated))
+                                .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("btn-cancel-connecting")
+                    } else if isDemoMode {
+                        HStack(spacing: 10) {
+                            Button {
+                                Task {
+                                    await store.exitInteractiveDemoMode()
+                                }
+                            } label: {
+                                Text(lang.t("Exit Demo & Pair", "退出演示并配对"))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Capsule().fill(AntigravityTheme.accentPeriwinkle))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-settings-exit-demo")
+
+                            Button {
+                                isShowingQRScanner = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "qrcode")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    Text(lang.t("Scan QR", "扫描二维码"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                }
+                                .foregroundStyle(AntigravityTheme.textPrimary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(Capsule().fill(AntigravityTheme.surfaceElevated))
+                                .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-scan-new-qr")
+                        }
+                    } else if isOfflinePaired || isCloudOnlyOnline {
+                        HStack(spacing: 10) {
+                            if isOfflinePaired && isGoogleAuthExpired {
+                                Button {
+                                    let targetURL = store.lastScannedRelayURL.isEmpty
+                                        ? store.activeHost.endpointURL.absoluteString
+                                        : store.lastScannedRelayURL
+                                    pendingRelayURL = targetURL
+                                    isShowingGoogleSignIn = true
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "person.crop.circle.badge.checkmark")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                        Text(lang.t("Sign in with Google", "使用 Google 登录"))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Capsule().fill(AntigravityTheme.accentPeriwinkle))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-settings-google-reauth")
+                            } else {
+                                Button {
+                                    Task {
+                                        await store.reconnectNow(userInitiated: true)
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.system(size: 13, weight: .semibold))
+                                        Text(isCloudOnlyOnline
+                                            ? lang.t("Reconnect Local", "重连本地主机")
+                                            : lang.t("Reconnect", "立即重连"))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Capsule().fill(AntigravityTheme.accentPeriwinkle.opacity(0.14)))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("btn-retry-connection")
+                            }
+
+                            Button {
+                                isShowingQRScanner = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "qrcode")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    Text(lang.t("Scan QR", "扫描二维码"))
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(AntigravityTheme.textPrimary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(Capsule().fill(AntigravityTheme.surfaceElevated))
+                                .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("btn-scan-new-qr")
+                        }
+                    } else if isUnpaired {
+                        Button {
+                            isShowingQRScanner = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "qrcode")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Text(lang.t("Pair via QR Code", "扫描二维码配对"))
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                            .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                            .background(Capsule().fill(AntigravityTheme.accentPeriwinkle))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("btn-scan-new-qr")
+                    } else {
+                        Button {
+                            isShowingQRScanner = true
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "qrcode")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(lang.t("Scan New QR", "扫描新二维码"))
+                                    .font(.system(size: 14.5, weight: .semibold))
+                            }
+                            .foregroundStyle(AntigravityTheme.textPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Capsule().fill(AntigravityTheme.surfaceElevated))
+                            .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("btn-scan-new-qr")
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(AntigravityTheme.surfaceCard)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(
+                            (isOnlineConnected || isUnpaired)
+                                ? AntigravityTheme.cardBorder
+                                : heroTint.opacity(0.45),
+                            lineWidth: 1
+                        )
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("qr-viewfinder")
 
                 if let errorText = store.connectionErrorText, !errorText.isEmpty {
                     HStack(spacing: 8) {
@@ -581,7 +595,7 @@ public struct RemotePairingViewController: View {
                             .foregroundStyle(AntigravityTheme.statusError)
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                Capsule()
                                     .fill(AntigravityTheme.statusError.opacity(0.12))
                             )
                     }

@@ -30,20 +30,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -68,7 +72,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.antigravity.android.core.platform.CloudRelayCookieBridge
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
-import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
@@ -114,20 +117,23 @@ fun CloudRelaySignInScreen(
     var currentUrl by remember { mutableStateOf(normalizedUrl) }
     var isLoading by remember { mutableStateOf(true) }
     var loadErrorText by remember { mutableStateOf<String?>(null) }
-    val defaultStatusHint = tr(
-        "Sign in with your Google account to pair Antigravity Cloud Relay.",
-        "登录你的 Google 账号以配对 Antigravity 云中继。",
-    )
-    var statusHint by remember(defaultStatusHint) { mutableStateOf(defaultStatusHint) }
+    var transientStatusHint by remember { mutableStateOf<String?>(null) }
+    var overflowMenuExpanded by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val stateHolder = remember(targetHost) {
         CloudRelayWebCaptureState(
             targetHost = targetHost,
-            onStatus = { statusHint = it },
+            onStatus = { transientStatusHint = it },
             onAuthenticated = onAuthenticated,
         )
+    }
+    val displayHost = remember(currentUrl, targetHost) {
+        runCatching { Uri.parse(currentUrl).host }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: targetHost
     }
 
     DisposableEffect(stateHolder) {
@@ -147,95 +153,171 @@ fun CloudRelaySignInScreen(
             .navigationBarsPadding()
             .testTag("cloud-relay-signin-screen"),
     ) {
-        // Top Bar
+        // Minimal Browser-Sheet Top Bar: Circular Close · Title + Verified Host · Overflow Menu
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .background(colors.surfaceCard)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(
+            Surface(
                 onClick = {
                     stateHolder.cancelPendingTimers(mainHandler)
                     onCancel()
                 },
+                shape = CircleShape,
+                color = colors.surfaceElevated,
+                border = BorderStroke(1.dp, colors.cardBorder),
                 modifier = Modifier
-                    .defaultMinSize(
-                        minWidth = AntigravityDesignTokens.MinTouchTarget,
-                        minHeight = AntigravityDesignTokens.MinTouchTarget,
-                    )
+                    .size(38.dp)
                     .testTag("btn-relay-signin-cancel"),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = tr("Cancel sign in", "取消登录"),
-                    tint = colors.inkReading,
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("Cancel sign in", "取消登录"),
+                        tint = colors.inkReading,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = tr("Sign in with Google", "登录 Google"),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = colors.inkReading,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = colors.accentPeriwinkle,
-                        modifier = Modifier.size(14.dp),
+                        tint = colors.statusDone,
+                        modifier = Modifier.size(12.dp),
                     )
                     Text(
-                        text = tr("Google Cloud Relay Sign-In", "Google 云中继登录"),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.inkReading,
+                        text = displayHost,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = currentUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
 
-            IconButton(
-                onClick = {
-                    loadErrorText = null
-                    isLoading = true
-                    webViewRef?.reload()
-                },
-                modifier = Modifier.testTag("btn-relay-signin-reload"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = tr("Reload page", "重新加载页面"),
-                    tint = colors.inkLabel,
-                )
-            }
-
-            IconButton(
-                onClick = {
-                    statusHint = lang.t("Clearing Google cookies...", "正在清除 Google Cookie…")
-                    loadErrorText = null
-                    CloudRelayCookieBridge.clearGoogleCookies {
-                        mainHandler.post {
-                            stateHolder.resetForRetry()
-                            statusHint = lang.t("Cookies cleared. Sign in again.", "Cookie 已清除，请重新登录。")
-                            webViewRef?.loadUrl(normalizedUrl)
-                        }
+            Box {
+                Surface(
+                    onClick = { overflowMenuExpanded = true },
+                    shape = CircleShape,
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("btn-relay-signin-menu"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = tr("More options", "更多选项"),
+                            tint = colors.inkReading,
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
-                },
-                modifier = Modifier.testTag("btn-relay-signin-clear-cookies"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = tr("Clear Google cookies", "清除 Google Cookie"),
-                    tint = colors.inkSecondary,
-                )
+                }
+
+                DropdownMenu(
+                    expanded = overflowMenuExpanded,
+                    onDismissRequest = { overflowMenuExpanded = false },
+                    containerColor = colors.surfacePopover,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(tr("Reload Page", "刷新页面"), color = colors.inkReading) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = colors.inkLabel,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            overflowMenuExpanded = false
+                            loadErrorText = null
+                            isLoading = true
+                            webViewRef?.reload()
+                        },
+                        modifier = Modifier.testTag("btn-relay-signin-reload"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr("Use Current Session", "使用当前会话"), color = colors.inkReading) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = colors.accentPeriwinkle,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            overflowMenuExpanded = false
+                            stateHolder.updateLatestUrl(currentUrl)
+                            val liveHost = runCatching { Uri.parse(currentUrl).host }
+                                .getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: targetHost
+                            val captured = stateHolder.attemptManualCapture(
+                                liveHost = liveHost,
+                                webView = webViewRef,
+                                handler = mainHandler,
+                            )
+                            if (!captured) {
+                                transientStatusHint = lang.t(
+                                    "Complete Google Sign-In first.",
+                                    "请先完成 Google 登录。",
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("btn-relay-use-session"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr("Reset Cookies", "重置 Cookie"), color = colors.statusError) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = colors.statusError,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            overflowMenuExpanded = false
+                            transientStatusHint = lang.t("Clearing Google cookies...", "正在清除 Google Cookie…")
+                            loadErrorText = null
+                            CloudRelayCookieBridge.clearGoogleCookies {
+                                mainHandler.post {
+                                    stateHolder.resetForRetry()
+                                    transientStatusHint = lang.t("Cookies cleared. Sign in again.", "Cookie 已清除，请重新登录。")
+                                    webViewRef?.loadUrl(normalizedUrl)
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("btn-relay-signin-clear-cookies"),
+                    )
+                }
             }
         }
 
@@ -412,56 +494,22 @@ fun CloudRelaySignInScreen(
             )
         }
 
-        HorizontalDivider(color = colors.subtleDivider)
-
-        // Bottom status + manual "Use Current Session" action
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surfaceObsidian)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = statusHint,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                onClick = {
-                    stateHolder.updateLatestUrl(currentUrl)
-                    val liveHost = runCatching { Uri.parse(currentUrl).host }
-                        .getOrNull()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: targetHost
-                    val captured = stateHolder.attemptManualCapture(
-                        liveHost = liveHost,
-                        webView = webViewRef,
-                        handler = mainHandler,
-                    )
-                    if (!captured) {
-                        statusHint = lang.t(
-                            "Complete Google Sign-In first (waiting for SAPISID auth cookies).",
-                            "请先完成 Google 登录（正在等待 SAPISID 认证 Cookie）。",
-                        )
-                    }
-                },
+        // Transient status strip only when actively capturing or clearing cookies
+        if (!transientStatusHint.isNullOrBlank()) {
+            HorizontalDivider(color = colors.subtleDivider)
+            Row(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 40.dp)
-                    .testTag("btn-relay-use-session"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accentPeriwinkle,
-                    contentColor = colors.inkOnPrimaryCta,
-                ),
+                    .fillMaxWidth()
+                    .background(colors.surfaceCard)
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = tr("Use Session", "使用当前会话"),
-                    style = MaterialTheme.typography.labelLarge,
+                    text = transientStatusHint.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
