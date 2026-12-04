@@ -32,11 +32,11 @@ import kotlin.test.assertTrue
 class AutomationDeleteAndCloud403CoordinatorTest {
 
     private fun pbVarint(field: Int, value: Long): ByteArray =
-        ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toLong()) + ProtobufStepCodec.encodeVarint(value)
+        ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) + ProtobufStepCodec.encodeVarint(value.toULong())
 
     private fun pbLen(field: Int, payload: ByteArray): ByteArray =
-        ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toLong()) +
-            ProtobufStepCodec.encodeVarint(payload.size.toLong()) + payload
+        ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+            ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
 
     private fun pbStr(field: Int, text: String): ByteArray =
         pbLen(field, text.encodeToByteArray())
@@ -95,7 +95,7 @@ class AutomationDeleteAndCloud403CoordinatorTest {
             ),
         )
 
-        val syncStore = ConversationSyncStore(projectionStorage = storage)
+        val syncStore = ConversationSyncStore(scope = this, projectionStorage = storage)
         syncStore.hydrateFromCache()
 
         val healed = syncStore.state.value.summaries.firstOrNull { it.cascadeId == "local-poisoned-01" }

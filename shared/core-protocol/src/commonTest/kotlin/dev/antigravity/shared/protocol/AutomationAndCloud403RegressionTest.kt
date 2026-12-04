@@ -27,11 +27,11 @@ import kotlin.test.assertTrue
 class AutomationAndCloud403RegressionTest {
 
     private fun pbVarint(field: Int, value: Long): ByteArray =
-        ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toLong()) + ProtobufStepCodec.encodeVarint(value)
+        ProtobufStepCodec.encodeVarint(((field shl 3) or 0).toULong()) + ProtobufStepCodec.encodeVarint(value.toULong())
 
     private fun pbLen(field: Int, payload: ByteArray): ByteArray =
-        ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toLong()) +
-            ProtobufStepCodec.encodeVarint(payload.size.toLong()) + payload
+        ProtobufStepCodec.encodeVarint(((field shl 3) or 2).toULong()) +
+            ProtobufStepCodec.encodeVarint(payload.size.toULong()) + payload
 
     private fun pbStr(field: Int, text: String): ByteArray =
         pbLen(field, text.encodeToByteArray())
