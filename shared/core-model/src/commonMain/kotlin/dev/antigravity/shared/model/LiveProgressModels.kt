@@ -54,4 +54,27 @@ public data class LiveProgressSnapshot(
     public val waitingTaskCount: Int = 0,
     public val completedTaskCount: Int = 0,
     public val startedAtEpochMs: Long = 0L,
-)
+    public val isStale: Boolean = false,
+    public val lastUpdatedAtEpochMs: Long = 0L,
+    public val actionFeedback: String? = null,
+) {
+    /**
+     * Returns true when this active snapshot has explicitly been flagged stale or has exceeded
+     * [maxAgeMs] since [lastUpdatedAtEpochMs] without a fresh sync update. Completed snapshots
+     * never transition to stale because their final state is already settled.
+     */
+    public fun isStaleAt(
+        nowEpochMs: Long,
+        maxAgeMs: Long = DEFAULT_STALE_TIMEOUT_MS,
+    ): Boolean {
+        if (phase == LiveProgressPhase.COMPLETED) return false
+        if (isStale) return true
+        if (lastUpdatedAtEpochMs <= 0L || maxAgeMs <= 0L) return false
+        return (nowEpochMs - lastUpdatedAtEpochMs) >= maxAgeMs
+    }
+
+    public companion object {
+        /** Default 5-minute freshness window before local background live progress pauses its timer. */
+        public const val DEFAULT_STALE_TIMEOUT_MS: Long = 300_000L
+    }
+}

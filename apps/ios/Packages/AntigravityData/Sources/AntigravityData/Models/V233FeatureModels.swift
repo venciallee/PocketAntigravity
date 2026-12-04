@@ -2131,8 +2131,21 @@ public struct ConversationTurnSummary: Codable, Sendable, Equatable, Identifiabl
     }
 }
 
-/// Evaluates whether a conversation status transition should emit a proactive push/local notification.
+/// Evaluates whether a conversation status transition should emit a proactive push/local notification,
+/// and provides surgical per-conversation notification cleanup filtering (never clearing sibling tasks).
 public enum NotificationPolicy: Sendable {
+    public struct DeliveredNotificationMeta: Sendable, Equatable {
+        public let identifier: String
+        public let threadIdentifier: String
+        public let userInfoCascadeId: String?
+
+        public init(identifier: String, threadIdentifier: String, userInfoCascadeId: String?) {
+            self.identifier = identifier
+            self.threadIdentifier = threadIdentifier
+            self.userInfoCascadeId = userInfoCascadeId
+        }
+    }
+
     public static func shouldNotify(
         previousStatus: CortexStepStatus,
         newStatus: CortexStepStatus,
@@ -2146,6 +2159,27 @@ public enum NotificationPolicy: Sendable {
         if previousStatus == newStatus {
             return false
         }
-        return newStatus == .waiting || newStatus == .done || newStatus == .error
+        let settledFromActiveRun = (previousStatus == .inProgress || previousStatus == .pending)
+            && newStatus == .unspecified
+        return newStatus == .waiting
+            || newStatus == .blocked
+            || newStatus == .done
+            || newStatus == .error
+            || settledFromActiveRun
+    }
+
+    /// Returns ONLY the delivered notification identifiers belonging to `cascadeId`, ensuring
+    /// interacting with or opening one task never dismisses notifications for other tasks.
+    public static func matchingIdentifiersToClear(
+        forCascadeId cascadeId: String,
+        delivered: [DeliveredNotificationMeta]
+    ) -> [String] {
+        let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return delivered.compactMap { item in
+            let matchesUserInfo = item.userInfoCascadeId == trimmed
+            let matchesThread = item.threadIdentifier == trimmed
+            return (matchesUserInfo || matchesThread) ? item.identifier : nil
+        }
     }
 }

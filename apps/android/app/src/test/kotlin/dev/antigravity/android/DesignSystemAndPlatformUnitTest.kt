@@ -152,6 +152,30 @@ class DesignSystemAndPlatformUnitTest {
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
 
+        // Stale snapshot pauses timer/actions and shows neutral sync-paused text (EN + ZH)
+        val staleRunning = running.copy(
+            startedAtEpochMs = 1_700_000_000_000L,
+            lastUpdatedAtEpochMs = 1_700_000_000_000L,
+        )
+        val staleSpecEn = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning,
+            isChinese = false,
+            nowEpochMs = 1_700_000_000_000L + LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS,
+        )
+        assertTrue(staleSpecEn.isStale)
+        assertEquals("Paused", staleSpecEn.shortCriticalText)
+        assertFalse(staleSpecEn.hasStopAction)
+        assertFalse(staleSpecEn.requestPromotedOngoing)
+
+        val staleSpecZh = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning.copy(isStale = true),
+            isChinese = true,
+        )
+        assertTrue(staleSpecZh.isStale)
+        assertEquals("未同步", staleSpecZh.shortCriticalText)
+        assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
+        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
+
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts
         val dismissTracker = LiveUpdateDismissTracker()
         assertFalse(dismissTracker.isSuppressed("cas-rate-limiter", stepIndex = 4))

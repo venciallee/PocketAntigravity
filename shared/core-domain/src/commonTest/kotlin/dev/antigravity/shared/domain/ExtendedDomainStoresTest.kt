@@ -528,6 +528,19 @@ class ExtendedDomainStoresTest {
         val afterAckSnapshot = assertNotNull(coordinator.liveProgressSnapshot())
         assertEquals(1, afterAckSnapshot.runningTaskCount)
         assertEquals(0, afterAckSnapshot.completedTaskCount)
+        assertTrue(afterAckSnapshot.lastUpdatedAtEpochMs > 0L)
+        assertFalse(afterAckSnapshot.isStaleAt(afterAckSnapshot.lastUpdatedAtEpochMs + 60_000L))
+        assertTrue(
+            afterAckSnapshot.isStaleAt(
+                afterAckSnapshot.lastUpdatedAtEpochMs + dev.antigravity.shared.model.LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS
+            )
+        )
+        val completedSnapshot = afterAckSnapshot.copy(phase = dev.antigravity.shared.model.LiveProgressPhase.COMPLETED)
+        assertFalse(
+            completedSnapshot.isStaleAt(
+                completedSnapshot.lastUpdatedAtEpochMs + dev.antigravity.shared.model.LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS * 10
+            )
+        )
     }
 
     @Test
