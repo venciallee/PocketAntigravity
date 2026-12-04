@@ -64,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,6 +77,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -93,6 +96,7 @@ import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
+import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
 import dev.antigravity.android.ui.chat.formatComposerModelPillName
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
@@ -106,6 +110,8 @@ import dev.antigravity.shared.model.ConversationSortField
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
+import dev.antigravity.shared.model.SlashCommandExecutionKind
+import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.UserGreetingFormatter
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.protocol.ConnectionLifecyclePhase
@@ -301,11 +307,54 @@ fun AgentsHomeScreen(
     val activePermissionPreset = settingsState.permissionPresetFor(isRemote = isSelectedProjectCloud)
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
 
+    var isSlashPopupDismissed by remember { mutableStateOf(false) }
+    var homeComposerHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+
+    val homeSlashMatches = remember(
+        draftText,
+        composerDraftOverride,
+        isSlashPopupDismissed,
+        isSelectedProjectCloud,
+        settingsState.customizations,
+        settingsState.hasLiveCustomizationsCatalog,
+        connectionState.hasPairedBackend,
+        connectionState.isConnected,
+    ) {
+        if (composerDraftOverride != null || isSlashPopupDismissed) {
+            emptyList()
+        } else {
+            coordinator.filteredSlashCommands(
+                draft = draftText,
+                isRemoteAgent = isSelectedProjectCloud,
+                isNewConversation = true,
+            )
+        }
+    }
+
+    fun handleHomeClientSlashAction(cmd: SlashCommandItem): Boolean {
+        if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
+        draftText = ""
+        isSlashPopupDismissed = false
+        when (cmd.command.lowercase()) {
+            "/model" -> onOpenModelPicker()
+            "/permissions" -> onOpenPermissionsPreset(isSelectedProjectCloud)
+            "/voice" -> onOpenVoiceMode()
+            "/new" -> coordinator.workspaceStore.clearComposerChips()
+            else -> return false
+        }
+        return true
+    }
+
     fun submitHomePrompt() {
         voiceController.stopRecording()
         val text = draftText.trim()
         val attachments = workspaceState.attachedComposerChips
         if (text.isEmpty() && attachments.isEmpty()) return
+        val clientAction = SlashCommandItem.matchImmediateClientAction(text)
+        if (clientAction != null && handleHomeClientSlashAction(clientAction)) {
+            return
+        }
         if (coordinator.isVerificationMode) {
             coordinator.chatStore.setActiveCascade("cas-rate-limiter")
             scope.launch {
@@ -790,108 +839,119 @@ fun AgentsHomeScreen(
                         .fillMaxWidth(),
                 )
             } else {
-                // Center Greeting Canvas
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 32.dp),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth(),
                 ) {
-                    if (showGreeting) {
-                        val greetingDisplayName = if (coordinator.isVerificationMode) {
-                            connectionState.userDisplayName ?: "Alex"
-                        } else {
-                            connectionState.userDisplayName
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Center Greeting Canvas
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (showGreeting) {
+                                val greetingDisplayName = if (coordinator.isVerificationMode) {
+                                    connectionState.userDisplayName ?: "Alex"
+                                } else {
+                                    connectionState.userDisplayName
+                                }
+                                val heroGreetingText = remember(greetingDisplayName, lang) {
+                                    UserGreetingFormatter.homeHeroGreeting(greetingDisplayName, language = lang)
+                                }
+                                Text(
+                                    text = heroGreetingText,
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontSize = 30.sp,
+                                        lineHeight = 38.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        letterSpacing = (-0.4).sp,
+                                    ),
+                                    color = colors.inkReading,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.testTag("home-greeting"),
+                                )
+                            }
                         }
-                        val heroGreetingText = remember(greetingDisplayName, lang) {
-                            UserGreetingFormatter.homeHeroGreeting(greetingDisplayName, language = lang)
-                        }
-                        Text(
-                            text = heroGreetingText,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontSize = 30.sp,
-                                lineHeight = 38.sp,
-                                fontWeight = FontWeight.Normal,
-                                letterSpacing = (-0.4).sp,
-                            ),
-                            color = colors.inkReading,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.testTag("home-greeting"),
-                        )
-                    }
-                }
 
-                // Needs approval banner directly above composer
-                if (showNeedsApprovalBanner && needsApprovalSummary != null) {
-                    val needsApprovalText = tr("Needs approval", "等待审批")
-                    Surface(
-                        onClick = { onOpenConversation(needsApprovalSummary.cascadeId) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 14.dp)
-                            .defaultMinSize(minHeight = 52.dp)
-                            .testTag("home-needs-approval-banner"),
-                        shape = RoundedCornerShape(18.dp),
-                        color = colors.surfaceAmberTint,
-                        border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.22f)),
-                    ) {
-                        Row(
+                        // Needs approval banner directly above composer (hidden while `/` popup is open)
+                        if (homeSlashMatches.isEmpty() && showNeedsApprovalBanner && needsApprovalSummary != null) {
+                            val needsApprovalText = tr("Needs approval", "等待审批")
+                            Surface(
+                                onClick = { onOpenConversation(needsApprovalSummary.cascadeId) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .padding(bottom = 14.dp)
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .testTag("home-needs-approval-banner"),
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.surfaceAmberTint,
+                                border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.22f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    StatusDot(
+                                        color = colors.statusWaiting,
+                                        size = 8.dp,
+                                        glow = false,
+                                    )
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = colors.statusWaiting,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                            ) {
+                                                append(needsApprovalText)
+                                            }
+                                            withStyle(SpanStyle(color = colors.inkSecondary)) {
+                                                append(" · ")
+                                            }
+                                            withStyle(SpanStyle(color = colors.inkReading)) {
+                                                append(coordinator.displayTitleForSummary(needsApprovalSummary))
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = tr("Open approval", "打开审批"),
+                                        tint = colors.inkLabel,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom New Conversation Composer Card (`and-new.png`)
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = 14.dp)
+                                .onSizeChanged { size ->
+                                    if (size.height > 0 && homeComposerHeightPx != size.height) {
+                                        homeComposerHeightPx = size.height
+                                    }
+                                }
+                                .testTag("home-composer-card"),
+                            shape = RoundedCornerShape(24.dp),
+                            color = colors.surfaceCard,
+                            border = BorderStroke(1.dp, colors.cardBorder),
                         ) {
-                            StatusDot(
-                                color = colors.statusWaiting,
-                                size = 8.dp,
-                                glow = false,
-                            )
-                            Text(
-                                text = buildAnnotatedString {
-                                    withStyle(
-                                        SpanStyle(
-                                            color = colors.statusWaiting,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                    ) {
-                                        append(needsApprovalText)
-                                    }
-                                    withStyle(SpanStyle(color = colors.inkSecondary)) {
-                                        append(" · ")
-                                    }
-                                    withStyle(SpanStyle(color = colors.inkReading)) {
-                                        append(coordinator.displayTitleForSummary(needsApprovalSummary))
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = tr("Open approval", "打开审批"),
-                                tint = colors.inkLabel,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
-
-                // Bottom New Conversation Composer Card (`and-new.png`)
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .padding(bottom = 14.dp)
-                        .testTag("home-composer-card"),
-                    shape = RoundedCornerShape(24.dp),
-                    color = colors.surfaceCard,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                ) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1114,9 +1174,7 @@ fun AgentsHomeScreen(
                                     onValueChange = { updated ->
                                         voiceController.handleUserDraftChanged(updated)
                                         draftText = updated
-                                        if (updated == "/") {
-                                            onOpenSlashMenu()
-                                        }
+                                        isSlashPopupDismissed = false
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1306,6 +1364,26 @@ fun AgentsHomeScreen(
                             }
                         }
                     }
+                    }
+                    }
+
+                    // Floating `/` Slash Command & Skill Autocomplete directly above home-composer-card
+                    if (homeSlashMatches.isNotEmpty()) {
+                        val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
+                        SlashCommandAutocompletePopup(
+                            commands = homeSlashMatches,
+                            onSelectCommand = { cmd ->
+                                if (!handleHomeClientSlashAction(cmd)) {
+                                    draftText = SlashCommandItem.applySelection(cmd, draftText)
+                                }
+                            },
+                            onDismiss = { isSlashPopupDismissed = true },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = composerOffsetDp + 22.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1376,7 +1454,6 @@ private fun GlobalSearchSection(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(filtered, key = { it.cascadeId }) { item ->
-                val isTitleLoading = coordinator.isSummaryTitleLoading(item)
                 val displayTitle = coordinator.displayTitleForSummary(item)
                 LaunchedEffect(item.cascadeId, item.hasResolvedTitle) {
                     if (!coordinator.isVerificationMode) {
@@ -1395,26 +1472,7 @@ private fun GlobalSearchSection(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            if (isTitleLoading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 1.8.dp,
-                                        color = colors.inkMuted,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = tr("Loading...", "加载中…"),
-                                        color = colors.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            } else {
-                                Text(displayTitle, color = colors.inkReading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            Text(displayTitle, color = colors.inkReading, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val displayProject = AntigravityCloudDetector.displayProjectLabel(
                                 rawSlug = item.projectSlug,
                                 fallback = tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
@@ -1680,7 +1738,6 @@ fun AgentsSidebarDrawerContent(
                         summary = summary,
                         isSelected = summary.cascadeId == activeHighlightCascadeId,
                         indented = false,
-                        isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                         displayTitle = coordinator.displayTitleForSummary(summary),
                         onVisible = {
                             if (!coordinator.isVerificationMode) {
@@ -1936,7 +1993,6 @@ fun AgentsSidebarDrawerContent(
                             summary = summary,
                             isSelected = summary.cascadeId == activeHighlightCascadeId,
                             indented = true,
-                            isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                             displayTitle = coordinator.displayTitleForSummary(summary),
                             onVisible = {
                                 if (!coordinator.isVerificationMode) {
@@ -2080,7 +2136,6 @@ fun AgentsSidebarDrawerContent(
                             summary = summary,
                             isSelected = summary.cascadeId == activeHighlightCascadeId,
                             indented = false,
-                            isTitleLoading = coordinator.isSummaryTitleLoading(summary),
                             displayTitle = coordinator.displayTitleForSummary(summary),
                             onVisible = {
                                 if (!coordinator.isVerificationMode) {
@@ -2150,7 +2205,6 @@ private fun DrawerConversationRow(
     summary: CascadeSummary,
     isSelected: Boolean,
     indented: Boolean,
-    isTitleLoading: Boolean = false,
     displayTitle: String = summary.title,
     onVisible: () -> Unit = {},
     onClick: () -> Unit,
@@ -2186,43 +2240,17 @@ private fun DrawerConversationRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (isTitleLoading) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("conversation-loading-${summary.cascadeId}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                CircularProgressIndicator(
-                    strokeWidth = 1.8.dp,
-                    color = colors.inkMuted,
-                    modifier = Modifier.size(13.dp),
-                )
-                Text(
-                    text = tr("Loading...", "加载中…"),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Normal,
-                    ),
-                    color = colors.inkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        } else {
-            Text(
-                text = displayTitle,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 15.sp,
-                    fontWeight = if (isSelected || summary.isUnread) FontWeight.Medium else FontWeight.Normal,
-                ),
-                color = colors.inkReading,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        Text(
+            text = displayTitle,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = 15.sp,
+                fontWeight = if (isSelected || summary.isUnread) FontWeight.Medium else FontWeight.Normal,
+            ),
+            color = colors.inkReading,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
 
         DrawerConversationTrailingIndicator(summary = summary)
     }

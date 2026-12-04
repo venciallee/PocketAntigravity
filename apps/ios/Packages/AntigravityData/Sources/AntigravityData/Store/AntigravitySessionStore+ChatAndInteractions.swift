@@ -30,8 +30,38 @@ extension AntigravitySessionStore {
     }
 
     public func applySlashCommand(_ item: SlashCommandItem) {
-        composerDraftText = "\(item.command) "
+        if item.executionKind == .clientAction {
+            composerDraftText = ""
+            isSlashPopupDismissedManually = false
+            _ = executeImmediateSlashClientAction(item)
+            return
+        }
+        composerDraftText = SlashCommandItem.applySelection(item, toDraft: composerDraftText)
         isSlashPopupDismissedManually = true
+    }
+
+    /// Executes client-side utility slash commands (`/voice`, `/new`, `/clear`, `/model`, `/mode`, `/permissions`).
+    /// Returns `true` if handled locally without sending a prompt message to the backend.
+    @discardableResult
+    public func executeImmediateSlashClientAction(_ item: SlashCommandItem) -> Bool {
+        guard item.executionKind == .clientAction else { return false }
+        switch item.command.lowercased() {
+        case "/model":
+            presentedSheet = .modelAndMode
+            return true
+        case "/permissions":
+            presentedSheet = .permissionsPreset
+            return true
+        case "/voice":
+            startVoiceMode()
+            return true
+        case "/new":
+            let targetProj = selectedProjectId.isEmpty ? (projects.first?.id ?? AntigravityCloudDetector.noProjectDisplayName) : selectedProjectId
+            _ = createConversationInProject(targetProj)
+            return true
+        default:
+            return false
+        }
     }
 
     public func attachFileMention(_ filePath: String) {
@@ -83,11 +113,6 @@ extension AntigravitySessionStore {
 
         if workflowPrefix.isEmpty {
             let lowerTrim = trimmed.lowercased()
-            if lowerTrim == "/model" {
-                composerDraftText = ""
-                presentedSheet = .modelAndMode
-                return
-            }
             if lowerTrim == "/mode" {
                 composerDraftText = ""
                 if !selectedModelConfig.isOrchestrator {
@@ -95,15 +120,9 @@ extension AntigravitySessionStore {
                 }
                 return
             }
-            if lowerTrim == "/voice" {
+            if let clientCmd = SlashCommandItem.matchImmediateClientAction(for: trimmed) {
                 composerDraftText = ""
-                startVoiceMode()
-                return
-            }
-            if lowerTrim == "/clear" {
-                composerDraftText = ""
-                let targetProj = selectedProjectId.isEmpty ? (projects.first?.id ?? AntigravityCloudDetector.noProjectDisplayName) : selectedProjectId
-                _ = createConversationInProject(targetProj)
+                _ = executeImmediateSlashClientAction(clientCmd)
                 return
             }
         }

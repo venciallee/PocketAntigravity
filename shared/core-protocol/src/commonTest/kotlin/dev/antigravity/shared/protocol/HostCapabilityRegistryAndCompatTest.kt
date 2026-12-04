@@ -295,6 +295,52 @@ class HostCapabilityRegistryAndCompatTest {
         assertFalse(protoErr.isUnrecognizedForwardStep)
         assertEquals("Upstream model timed out", protoErr.errorMessage?.message)
         assertEquals("DEADLINE_EXCEEDED after 60s", protoErr.errorMessage?.detail)
+
+        // 4. Deeply nested Protobuf CortexStepErrorMessage (nested submessage / field > 12) keeps concise
+        //    primary message and preserves FULL untruncated diagnostic details without " · " joining or 240-char slicing
+        val longHeadersTail = "HTTP 400 Bad Request\nSherlog:\nTraceID: 0x0000000000000001\nHeaders: {\"Alt-Svc\":[\"h3=\\\":443\\\"; ma=2592000\"],\"X-Request-Id\":\"req-demo-0001\",\"Content-Type\":\"application/json\"}"
+        val deepErrorLeaf = encodeLenField(1, "Agent execution terminated due to error.".encodeToByteArray()) +
+            encodeLenField(14, "FAILED_PRECONDITION (code 400): User location is not supported for the API use.".encodeToByteArray()) +
+            encodeLenField(15, longHeadersTail.encodeToByteArray())
+        val wrappedErrMsgSub = encodeLenField(1, encodeLenField(2, deepErrorLeaf))
+        val deepStepBytes = encodeVarField(1, 17) +
+            encodeVarField(4, 3) +
+            encodeLenField(24, wrappedErrMsgSub)
+        val deepProtoSteps = ProtobufStepCodec.decodeStepsResponse(
+            encodeLenField(1, deepStepBytes),
+            cascadeId = "a1b2c3d4-0001-4000-8000-000000000001",
+            startingIndex = 9,
+        )
+        assertEquals(1, deepProtoSteps.size)
+        val deepProtoErr = deepProtoSteps[0]
+        assertEquals("Agent execution terminated due to error.", deepProtoErr.errorMessage?.message)
+        val deepDetail = assertNotNull(deepProtoErr.errorMessage?.detail)
+        assertTrue(deepDetail.contains("FAILED_PRECONDITION (code 400): User location is not supported for the API use."))
+        assertTrue(deepDetail.contains("\"Content-Type\":\"application/json\""), "Full diagnostic tail must not be truncated at 240 chars")
+
+        val deepPresentation = deepProtoErr.resolveErrorPresentation()
+        assertEquals("Agent execution terminated due to error.", deepPresentation.headline)
+        assertEquals("User location is not supported for the API use.", deepPresentation.shortReason)
+        assertEquals("HTTP 400", deepPresentation.errorCode)
+        assertEquals("a1b2c3d4-0001-4000-8000-000000000001-9", deepPresentation.errorId)
+        assertTrue(deepPresentation.hasExpandableContent)
+
+        // 5. Legacy cached step whose message was previously flattened with " · " still resolves cleanly
+        val legacyFlattenedStep = CascadeStep(
+            cascadeId = "a1b2c3d4-0001-4000-8000-000000000001",
+            stepIndex = 10,
+            type = CortexStepType.ERROR_MESSAGE,
+            status = CortexStepStatus.ERROR,
+            errorMessage = dev.antigravity.shared.model.ErrorMessagePayload(
+                message = "Agent execution terminated due to error. · FAILED_PRECONDITION (code 400): User location is not supported for the API use. · HTTP 400 Bad Request\nSherlog:\nTraceID: 0x0000000000000001\nHeaders: {\"Alt-Svc\":[\"h3=\\\":443\\\"]}",
+            ),
+        )
+        val legacyPresentation = legacyFlattenedStep.resolveErrorPresentation()
+        assertEquals("Agent execution terminated due to error.", legacyPresentation.headline)
+        assertEquals("User location is not supported for the API use.", legacyPresentation.shortReason)
+        assertEquals("HTTP 400", legacyPresentation.errorCode)
+        assertTrue(legacyPresentation.detail.orEmpty().contains("Sherlog:"))
+        assertTrue(legacyPresentation.detail.orEmpty().contains("TraceID: 0x0000000000000001"))
     }
 
     @Test

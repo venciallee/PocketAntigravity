@@ -2238,11 +2238,51 @@ def create_bridge_server(
                 return
 
             if method == "GetCustomizationsCatalog":
-                skills_dir = Path(state.workspace_root) / ".agents" / "skills"
+                def _parse_skill_frontmatter(skill_md: Path, default_desc: str) -> tuple[str, str]:
+                    name = skill_md.parent.name
+                    desc = default_desc
+                    try:
+                        text = skill_md.read_text(encoding="utf-8", errors="ignore")
+                        if text.startswith("---"):
+                            end_idx = text.find("\n---", 3)
+                            if end_idx != -1:
+                                front = text[3:end_idx]
+                                for raw_line in front.splitlines():
+                                    line = raw_line.strip()
+                                    if line.startswith("name:"):
+                                        val = line.split(":", 1)[1].strip().strip("\"'")
+                                        if val:
+                                            name = val
+                                    elif line.startswith("description:"):
+                                        val = line.split(":", 1)[1].strip().strip("\"'")
+                                        if val:
+                                            desc = val
+                    except OSError:
+                        pass
+                    return name, desc
+
                 skills = []
-                if skills_dir.is_dir():
-                    for p in sorted(skills_dir.glob("*/SKILL.md")):
-                        skills.append({"name": p.parent.name, "description": "Workspace project skill", "scope": "Workspace", "isEnabled": True})
+                seen_skills: set[str] = set()
+                skill_roots = [
+                    (Path(state.workspace_root) / ".agents" / "skills", "Workspace", "Workspace project skill"),
+                    (Path.home() / ".agents" / "skills", "Global", "Global user skill"),
+                    (Path.home() / ".gemini" / "antigravity" / "skills", "Global", "Global Antigravity skill"),
+                ]
+                for root_dir, scope_label, default_desc in skill_roots:
+                    if not root_dir.is_dir():
+                        continue
+                    for p in sorted(root_dir.glob("*/SKILL.md")):
+                        skill_name, skill_desc = _parse_skill_frontmatter(p, default_desc)
+                        key = skill_name.strip().lower()
+                        if not key or key in seen_skills:
+                            continue
+                        seen_skills.add(key)
+                        skills.append({
+                            "name": skill_name,
+                            "description": skill_desc,
+                            "scope": scope_label,
+                            "isEnabled": True,
+                        })
                 self._write_json(
                     200,
                     {

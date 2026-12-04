@@ -8,10 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -25,6 +28,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.ui.AntigravityAppRoot
@@ -627,6 +631,54 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc21c_floatingSlashPopupSupportsHomeFilteringChainingAndChatCompact() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // Typing "/" on Home opens floating categorized popup directly above composer without leaving Home
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/")
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-plan").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-grill-me").assertIsDisplayed()
+
+        // Composable chaining: `/plan /gr` filters to `/grill-me` and preserves `/plan `
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/plan /gr")
+        composeRule.onNodeWithTag("composer-slash-item-grill-me").performClick()
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-composer-input").assertTextContains("/plan /grill-me ")
+
+        // Dismiss button closes popup cleanly
+        composeRule.onNodeWithTag("home-composer-input").performTextReplacement("/")
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-dismiss").performClick()
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+    }
+
+    @Test
+    fun atc21d_chatFloatingSlashPopupShowsCompactAndDismissesOnTrailingSpace() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        coordinator.chatStore.setDraftInputText("/co")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-slash-popup").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-compact").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-slash-item-compact").performClick()
+        assertEquals("/compact ", coordinator.chatState.value.draftInputText)
+        composeRule.onNodeWithTag("composer-slash-popup").assertDoesNotExist()
+    }
+
+    @Test
     fun atc22_rulesSkillsPluginToggleAndFlattenedSettingsLanguageAndMore() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
@@ -943,8 +995,6 @@ class AndroidInteractiveE2eTest {
         )
         coordinator.conversationSyncStore.markHydrating(unhydratedId)
 
-        // Disable auto-advance while indeterminate CircularProgressIndicator is visible
-        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {
                 dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
@@ -961,13 +1011,17 @@ class AndroidInteractiveE2eTest {
                 )
             }
         }
-        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
 
-        // Unhydrated row renders Loading... indicator instead of placeholder "New Conversation"
-        composeRule.onNodeWithTag("conversation-loading-$unhydratedId", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Loading...", useUnmergedTree = true).assertIsDisplayed()
+        // Aligned 1:1 with Antigravity Web: unhydrated row renders static "Untitled conversation"
+        // immediately (never placeholder "New Conversation" and never a stuck "Loading..." spinner).
+        composeRule.onNodeWithText("Untitled conversation", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("Loading...", useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
 
-        // Once hydrated metadata arrives, the real derived title immediately replaces Loading...
+        // Once hydrated metadata arrives, the real derived title silently replaces "Untitled conversation"
         kotlinx.coroutines.runBlocking {
             coordinator.conversationSyncStore.applyHydratedStepsMetadata(
                 host = null,
@@ -984,12 +1038,7 @@ class AndroidInteractiveE2eTest {
                 persist = false,
             )
         }
-        composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
-        assertEquals(
-            0,
-            composeRule.onAllNodesWithTag("conversation-loading-$unhydratedId", useUnmergedTree = true).fetchSemanticsNodes().size,
-        )
         composeRule.onNodeWithText("Fix SampleApp startup cold cache").assertIsDisplayed()
     }
 
@@ -1330,6 +1379,69 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("card-forward-step-102").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("btn-step-error-copy-102", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-step-error-retry-102", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun testCompactTerminalErrorCardHidesVerboseDiagnosticsUntilExpanded() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        coordinator.chatStore.injectDebugSteps(
+            listOf(
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 301,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "hi",
+                ),
+                CascadeStep(
+                    cascadeId = "cas-rate-limiter",
+                    stepIndex = 302,
+                    type = CortexStepType.ERROR_MESSAGE,
+                    status = CortexStepStatus.ERROR,
+                    errorMessage = dev.antigravity.shared.model.ErrorMessagePayload(
+                        message = "Agent execution terminated due to error. · FAILED_PRECONDITION (code 400): User location is not supported for the API use. · HTTP 400 Bad Request\nSherlog:\nTraceID: 0x0000000000000001\nHeaders: {\"Alt-Svc\":[\"h3=\\\":443\\\"]}",
+                    ),
+                ),
+            )
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+
+        val listExists = composeRule.onAllNodesWithTag("chat-steps-list").fetchSemanticsNodes().isNotEmpty()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-302"))
+        }
+
+        // Default compact terminal error card shows headline, concise 1-line reason, inferred HTTP 400 badge, Copy & Retry
+        composeRule.onNodeWithTag("step-error-302").assertIsDisplayed()
+        composeRule.onNodeWithText("Agent execution terminated due to error.", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("User location is not supported for the API use.", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("HTTP 400", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-step-error-copy-302", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-step-error-retry-302", useUnmergedTree = true).assertIsDisplayed()
+
+        // Verbose Sherlog / TraceID / Headers / Error ID stay collapsed until tapped
+        assertEquals(0, composeRule.onAllNodesWithTag("panel-step-error-details-302", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Sherlog:", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithText("TraceID:", substring = true, useUnmergedTree = true).assertDoesNotExist()
+
+        // Tapping header disclosure expands Error ID and full diagnostic details
+        composeRule.onNodeWithTag("btn-step-error-toggle-302", useUnmergedTree = true).performClick()
+        if (listExists) {
+            composeRule.onNodeWithTag("chat-steps-list").performScrollToNode(hasTestTag("step-error-302"))
+        }
+        composeRule.onNodeWithTag("panel-step-error-details-302", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Error ID: cas-rate-limiter-302", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("TraceID: 0x0000000000000001", substring = true, useUnmergedTree = true)
+            .assertIsDisplayed()
     }
 
     @Test
@@ -3391,6 +3503,164 @@ class AndroidInteractiveE2eTest {
             substring = true,
             useUnmergedTree = true,
         ).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc59_chatHeaderLeadingIconBadgeDistinguishesCloudAndLocalSameProject() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHostId = "local-dev-host-001"
+        val localHost = RemoteHostInstance(
+            instanceId = localHostId,
+            hostname = "devstation-mac-mini-long-relay-slug",
+            version = "2.36.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$localHostId",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            statusText = "Connected · devstation-mac-mini-long-relay-slug",
+            isCloudOnline = true,
+        )
+        val localProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "demo-service",
+            name = "demo-service",
+            pathDisplay = "~/workspace/demo-service",
+            workspaceUri = "file:///Users/dev/workspace/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = localHost.hostname,
+            activeBranch = "main",
+            originInstanceUuid = localHostId,
+        )
+        val cloudProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:demo-service",
+            name = "demo-service",
+            pathDisplay = "cloud://demo-org/demo-service",
+            workspaceUri = "cloud://demo-org/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            activeBranch = "main",
+            cloudProjectId = "cp-demo-service",
+        )
+        val localCid = "cid-demo-local-01"
+        val cloudCid = "cid-demo-cloud-01"
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(localProject, cloudProject),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = localCid,
+                    title = "Build core loop locally with a very long conversation title",
+                    projectSlug = localProject.id,
+                    workspaceUri = localProject.workspaceUri,
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = localHostId,
+                    originHostName = localHost.hostname,
+                    hasResolvedTitle = true,
+                ),
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = cloudCid,
+                    title = "Build core loop in cloud with a very long conversation title",
+                    projectSlug = cloudProject.id,
+                    workspaceUri = cloudProject.workspaceUri,
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_100_000L,
+                    isCloud = true,
+                    cloudProjectId = "cp-demo-service",
+                    originHostName = "Antigravity",
+                    hasResolvedTitle = true,
+                ),
+            ),
+        )
+        coordinator.chatStore.seedFixtureSteps(
+            stepsByCascade = mapOf(
+                localCid to listOf(
+                    CascadeStep(cascadeId = localCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Local run"),
+                ),
+                cloudCid to listOf(
+                    CascadeStep(cascadeId = cloudCid, stepIndex = 0, type = CortexStepType.USER_INPUT, status = CortexStepStatus.DONE, userInput = "Cloud run"),
+                ),
+            ),
+            questions = emptyList(),
+        )
+        coordinator.chatStore.setActiveCascade(localCid)
+        coordinator.isVerificationMode = false
+
+        var reconnectClicks = 0
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.CascadeChatScreen(
+                    coordinator = coordinator,
+                    onBack = {},
+                    onOpenDiffReview = {},
+                    onOpenPlanReview = {},
+                    onOpenAddContext = {},
+                    onOpenModelAndMode = {},
+                    onOpenOverview = {},
+                    onOpenSideQuestion = {},
+                    onOpenSwarmBoard = {},
+                    onOpenVoiceMode = {},
+                    onBiometricPrompt = { _, onSuccess -> onSuccess() },
+                    onRetryLoadSteps = { reconnectClicks += 1 },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Local session of shared project name -> icon-only leading badge with "local" semantics
+        composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("local"))
+        val localBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Local environment icon badge should stay compact without text label (got ${localBadgeBounds.right - localBadgeBounds.left})",
+            (localBadgeBounds.right - localBadgeBounds.left) in 20.dp..36.dp,
+        )
+
+        // 2. Switch to Cloud session of the exact same project name -> badge switches to "cloud"
+        coordinator.chatStore.setActiveCascade(cloudCid)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("cloud"))
+        val cloudBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
+        assertTrue(
+            "Cloud environment icon badge should stay compact without text label (got ${cloudBadgeBounds.right - cloudBadgeBounds.left})",
+            (cloudBadgeBounds.right - cloudBadgeBounds.left) in 20.dp..36.dp,
+        )
+
+        // 3. When host goes offline, badge stays visible & tapping it triggers reconnect alongside subtitle button
+        coordinator.chatStore.setActiveCascade(localCid)
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost.copy(isOnline = false),
+            knownHosts = listOf(localHost.copy(isOnline = false)),
+            statusText = "Offline · devstation-mac-mini-long-relay-slug",
+            isCloudOnline = true,
+        )
+        coordinator.connectionStore.markInstanceOffline(
+            instanceUuid = localHostId,
+            errorMessage = "devstation-mac-mini-long-relay-slug is offline",
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("local"))
+            .performClick()
+        assertEquals(1, reconnectClicks)
+        composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
+        assertEquals(2, reconnectClicks)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

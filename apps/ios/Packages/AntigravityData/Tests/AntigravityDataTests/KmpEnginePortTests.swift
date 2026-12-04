@@ -494,8 +494,51 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertTrue(decodedNested.hasResolvedTitle)
         XCTAssertEqual(decodedNested.title, "Investigate SampleApp cold start performance")
 
-        // 2. Verify live store shows Loading... (never "New Conversation") for unhydrated remote conversations,
-        //    preloads & caches steps to disk, and survives reconnect + cold start
+        // Verify hidden/internal trajectories are filtered identically to Antigravity Web (`Fo`)
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000010",
+                value: .object(["stepCount": .int(10), "parentConversationId": .string("parent-001")])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000011",
+                value: .object(["stepCount": .int(8), "isBattleModeFork": .bool(true)])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000012",
+                value: .object([
+                    "stepCount": .int(4),
+                    "sourceMetadata": .object(["hideFromConversationList": .bool(true)])
+                ])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000013",
+                value: .object(["stepCount": .int(2), "source": .string("CASCADE_SOURCE_SIDE_QUESTION")])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000014",
+                value: .object(["stepCount": .int(2), "sourceMetadata": .object(["conversationSource": .string("COMMIT_MESSAGE_GENERATION")])])
+            )
+        )
+        let decodedCoordinator = try XCTUnwrap(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000015",
+                value: .object(["stepCount": .int(3), "annotations": .object(["coordinator": .bool(true)])])
+            )
+        )
+        XCTAssertEqual(decodedCoordinator.title, "Coordinator")
+        XCTAssertTrue(decodedCoordinator.hasResolvedTitle)
+
+        // 2. Verify live store displays static "Untitled conversation" (never "New Conversation" or stuck "Loading...")
+        //    for unhydrated remote conversations, preloads & caches steps to disk, and survives reconnect + cold start
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("AntigravityPreloadTest-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -511,8 +554,9 @@ final class KmpEnginePortTests: XCTestCase {
             kmpEngine: engine
         )
 
-        // Before connecting, an unhydrated server summary falls back to Untitled (never "New Conversation"),
-        // and while connecting / hydrating displays "Loading..."
+        // Aligned 1:1 with Antigravity Web: an unhydrated server summary always falls back to
+        // "Untitled conversation" (never "New Conversation" and never a stuck "Loading..." row),
+        // even while connecting or hydrating in the background.
         let previewUnresolved = CascadeSummary(
             cascadeId: unhydratedId,
             title: "New Conversation",
@@ -525,8 +569,8 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertFalse(store.isSummaryTitleLoading(previewUnresolved))
         XCTAssertEqual(store.displayTitle(for: previewUnresolved), "Untitled conversation")
         store.isConnectingToBackend = true
-        XCTAssertTrue(store.isSummaryTitleLoading(previewUnresolved))
-        XCTAssertEqual(store.displayTitle(for: previewUnresolved), "Loading...")
+        XCTAssertFalse(store.isSummaryTitleLoading(previewUnresolved))
+        XCTAssertEqual(store.displayTitle(for: previewUnresolved), "Untitled conversation")
         store.isConnectingToBackend = false
 
         let connected = await store.connectDirectLAN(
@@ -1983,7 +2027,22 @@ final class KmpEnginePortTests: XCTestCase {
         )
         XCTAssertTrue(ok)
 
-        // Add a Cloud conversation alongside the local Mac conversation
+        // Add a Cloud conversation AND an oversized 674-step local conversation alongside the lightweight local Mac conversation
+        let giantLocalCid = "giant-local-674-steps"
+        store.summaries.append(
+            CascadeSummary(
+                cascadeId: giantLocalCid,
+                title: "Giant Local History",
+                projectSlug: "sample_app_ai",
+                workspaceUri: "file:///Users/dev/sample_app_ai",
+                status: .done,
+                stepCount: 674,
+                isCloud: false,
+                originInstanceUuid: darkRayUuid,
+                originHostName: "mbp01a2b3c-dark-ray",
+                hasResolvedTitle: true
+            )
+        )
         store.summaries.append(
             CascadeSummary(
                 cascadeId: cloudCid,
@@ -2003,7 +2062,7 @@ final class KmpEnginePortTests: XCTestCase {
         let preloadsOnCellular = await double.preloadCalls
         XCTAssertTrue(preloadsOnCellular.isEmpty, "Constrained/cellular network must skip speculative Cloud Relay step preload")
 
-        // 2. On Wi-Fi + normal power, Cloud Relay preloads recent local Mac steps to disk and skips Cloud conversations
+        // 2. On Wi-Fi + normal power, Cloud Relay preloads recent lightweight local Mac steps to disk and skips Cloud & oversized 674-step chats
         store.isNetworkExpensiveOrConstrained = false
         store.scheduleConversationPreload()
         for _ in 0..<60 {
@@ -2016,6 +2075,7 @@ final class KmpEnginePortTests: XCTestCase {
         let preloadsOnWifi = await double.preloadCalls
         XCTAssertTrue(preloadsOnWifi.contains(localCid), "Wi-Fi Cloud Relay preload must warm recent local Mac conversation")
         XCTAssertFalse(preloadsOnWifi.contains(cloudCid), "Cloud Relay preload must never speculatively fetch Cloud conversations")
+        XCTAssertFalse(preloadsOnWifi.contains(giantLocalCid), "Cloud Relay preload must skip oversized >120-step trajectories to avoid head-of-line blocking")
 
         // Wait briefly for disk write, then take Mac offline and verify offline opening serves cached steps with zero error
         let diskCached = await projectionStore.loadProjectedSteps(cascadeId: localCid)

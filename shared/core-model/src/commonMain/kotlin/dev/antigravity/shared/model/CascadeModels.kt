@@ -270,6 +270,27 @@ public data class ErrorMessagePayload(
     public val errorCode: String? = null,
 )
 
+/**
+ * Structured, compact UI presentation derived from a [CascadeStep] error payload.
+ *
+ * Splits legacy ` · `-concatenated protobuf dumps and verbose multi-line diagnostic blocks
+ * (`Sherlog:`, `TraceID:`, `Headers:`, HTTP/gRPC stack traces) into a concise 1–2 line summary
+ * plus an expandable full diagnostic body, keeping collapsed mobile error cards compact like Desktop.
+ */
+public data class ErrorMessagePresentation(
+    public val headline: String? = null,
+    public val shortReason: String? = null,
+    public val detail: String? = null,
+    public val errorCode: String? = null,
+    public val errorId: String? = null,
+) {
+    public val hasExpandableContent: Boolean
+        get() = !detail.isNullOrBlank() ||
+            !errorId.isNullOrBlank() ||
+            !shortReason.isNullOrBlank() ||
+            (headline?.length ?: 0) > 88
+}
+
 @Serializable
 public data class CascadeStep(
     public val cascadeId: String,
@@ -380,20 +401,119 @@ public data class CascadeStep(
             }
         }
 
+    public fun resolveErrorPresentation(): ErrorMessagePresentation {
+        val rawPrimary = listOf(errorMessage?.message, fallbackSummary, plannerResponse?.response)
+            .firstNotNullOfOrNull { candidate ->
+                candidate?.trim()?.removePrefix("⚠️")?.trim()?.takeIf(String::isNotEmpty)
+            }
+        val rawDetail = errorMessage?.detail?.trim()?.takeIf(String::isNotEmpty)
+        val explicitCode = errorMessage?.errorCode?.trim()?.takeIf { raw ->
+            if (raw.isEmpty()) return@takeIf false
+            val upper = raw.uppercase()
+            raw != "0" && upper != "OK" && upper != "ERROR" && upper != "UNKNOWN" && !upper.endsWith("_UNSPECIFIED")
+        }
+
+        var headline: String? = rawPrimary
+        val detailSections = mutableListOf<String>()
+
+        if (headline != null) {
+            val dotSegments = headline.split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
+            val shouldSplitDotDump = dotSegments.size >= 2 && (
+                dotSegments.size >= 3 ||
+                    dotSegments.drop(1).any { isDiagnosticErrorChunk(it) }
+                )
+            if (shouldSplitDotDump) {
+                headline = dotSegments.first()
+                detailSections.addAll(dotSegments.drop(1))
+            }
+
+            val currentHeadline = headline
+            if (currentHeadline != null && currentHeadline.contains('\n')) {
+                val lines = currentHeadline.replace("\r\n", "\n").split('\n')
+                var diagnosticStartIdx = -1
+                for (i in 1 until lines.size) {
+                    val trimmedLine = lines[i].trim()
+                    if (trimmedLine.isNotEmpty() && isDiagnosticBoundaryLine(trimmedLine)) {
+                        diagnosticStartIdx = i
+                        break
+                    }
+                }
+                if (diagnosticStartIdx > 0) {
+                    val headPart = lines.subList(0, diagnosticStartIdx).joinToString("\n").trim()
+                    val tailPart = lines.subList(diagnosticStartIdx, lines.size).joinToString("\n").trim()
+                    if (headPart.isNotEmpty() && tailPart.isNotEmpty()) {
+                        headline = headPart
+                        detailSections.add(0, tailPart)
+                    }
+                } else {
+                    val nonEmptyLines = lines.map { it.trim() }.filter { it.isNotEmpty() }
+                    if (nonEmptyLines.size >= 3 || (nonEmptyLines.size >= 2 && currentHeadline.length > 160)) {
+                        headline = nonEmptyLines.first()
+                        val rest = lines.dropWhile { it.trim().isEmpty() }.drop(1).joinToString("\n").trim()
+                        if (rest.isNotEmpty()) {
+                            detailSections.add(0, rest)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rawDetail != null && rawDetail != headline) {
+            if (detailSections.none { it == rawDetail || it.contains(rawDetail) }) {
+                detailSections.add(rawDetail)
+            }
+        }
+
+        val mergedDetail = detailSections
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != headline }
+            .distinct()
+            .joinToString("\n\n")
+            .ifEmpty { null }
+
+        val resolvedCode = explicitCode
+            ?: extractConciseStatusCode(headline)
+            ?: extractConciseStatusCode(mergedDetail)
+
+        var shortReason: String? = null
+        if (headline != null && isGenericErrorHeadline(headline) && mergedDetail != null) {
+            val candidateLine = mergedDetail
+                .replace("\r\n", "\n")
+                .split('\n')
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && !isPureNoiseDiagnosticLine(it) }
+            if (candidateLine != null) {
+                val cleaned = cleanHumanReadableErrorReason(candidateLine)
+                if (cleaned != null && !cleaned.equals(headline, ignoreCase = true)) {
+                    shortReason = cleaned
+                }
+            }
+        }
+
+        val errorId = cascadeId.trim().takeIf { it.isNotEmpty() }?.let { "$it-$stepIndex" }
+
+        return ErrorMessagePresentation(
+            headline = headline,
+            shortReason = shortReason,
+            detail = mergedDetail,
+            errorCode = resolvedCode,
+            errorId = errorId,
+        )
+    }
+
     public fun formatErrorDebugInfo(): String = buildString {
+        val presentation = resolveErrorPresentation()
         if (cascadeId.isNotBlank()) {
             append("Trajectory ID: ").append(cascadeId).append('\n')
             append("Error ID: ").append(cascadeId).append('-').append(stepIndex).append('\n')
         }
-        errorMessage?.errorCode?.trim()?.takeIf { it.isNotEmpty() }?.let { code ->
+        presentation.errorCode?.let { code ->
             append("Error Code: ").append(code).append('\n')
         }
-        val primary = listOf(errorMessage?.message, fallbackSummary, plannerResponse?.response)
-            .firstNotNullOfOrNull { it?.trim()?.removePrefix("⚠️")?.trim()?.takeIf(String::isNotEmpty) }
-        if (!primary.isNullOrEmpty()) {
+        presentation.headline?.let { primary ->
             append("Message: ").append(primary).append('\n')
         }
-        errorMessage?.detail?.trim()?.takeIf { it.isNotEmpty() && it != primary }?.let { detail ->
+        presentation.detail?.takeIf { it != presentation.headline }?.let { detail ->
             append("\n").append(detail)
         }
     }.trim()
@@ -442,6 +562,102 @@ public data class CascadeStep(
     }
 
     public companion object {
+        private val HTTP_STATUS_CODE_REGEX = Regex("""\bHTTP\s+([45]\d{2})\b""", RegexOption.IGNORE_CASE)
+        private val PAREN_STATUS_CODE_REGEX = Regex("""\(\s*code\s+([45]\d{2})\s*\)""", RegexOption.IGNORE_CASE)
+        private val KEY_STATUS_CODE_REGEX = Regex("""\bcode\s*=\s*([45]\d{2})\b""", RegexOption.IGNORE_CASE)
+        private val GRPC_PREFIX_REGEX = Regex("""^[A-Z][A-Z0-9_]{2,}(?:\s*\([^)]*\))?:\s*(.+)$""")
+        private val HTTP_PREFIX_REGEX = Regex("""^HTTP\s+\d{3}[^:]*:\s*(.+)$""", RegexOption.IGNORE_CASE)
+        private val HTTP_ONLY_LINE_REGEX = Regex("""^HTTP\s+\d{3}(?:\s+[A-Za-z][A-Za-z\s-]{1,32})?$""", RegexOption.IGNORE_CASE)
+        private val RPC_DESC_REGEX = Regex("""\bdesc\s*=\s*(.+)$""", RegexOption.IGNORE_CASE)
+
+        private fun isDiagnosticErrorChunk(chunk: String): Boolean {
+            val trimmed = chunk.trim()
+            if (trimmed.isEmpty()) return false
+            if (trimmed.contains('\n')) return true
+            return isDiagnosticBoundaryLine(trimmed) ||
+                GRPC_PREFIX_REGEX.containsMatchIn(trimmed) ||
+                PAREN_STATUS_CODE_REGEX.containsMatchIn(trimmed)
+        }
+
+        private fun isDiagnosticBoundaryLine(trimmedLine: String): Boolean {
+            val lower = trimmedLine.lowercase()
+            return lower.startsWith("sherlog:") ||
+                lower.startsWith("traceid:") ||
+                lower.startsWith("trace id:") ||
+                lower.startsWith("headers:") ||
+                lower.startsWith("rpc error:") ||
+                lower.startsWith("stack trace:") ||
+                lower.startsWith("stacktrace:") ||
+                lower.startsWith("traceback") ||
+                lower.startsWith("caused by:") ||
+                lower.startsWith("request id:") ||
+                lower.startsWith("{") ||
+                HTTP_STATUS_CODE_REGEX.containsMatchIn(trimmedLine)
+        }
+
+        private fun isPureNoiseDiagnosticLine(trimmedLine: String): Boolean {
+            val lower = trimmedLine.lowercase()
+            if (lower.startsWith("sherlog:") ||
+                lower.startsWith("traceid:") ||
+                lower.startsWith("trace id:") ||
+                lower.startsWith("headers:") ||
+                lower.startsWith("stack trace:") ||
+                lower.startsWith("stacktrace:") ||
+                lower.startsWith("traceback") ||
+                lower.startsWith("request id:") ||
+                lower.startsWith("{") ||
+                lower.startsWith("[") ||
+                HTTP_ONLY_LINE_REGEX.matches(trimmedLine)
+            ) {
+                return true
+            }
+            if (lower.startsWith("rpc error:") && !RPC_DESC_REGEX.containsMatchIn(trimmedLine)) {
+                return true
+            }
+            return false
+        }
+
+        private fun isGenericErrorHeadline(headline: String): Boolean {
+            val normalized = headline.trim().trimEnd('.', '!', '。', '！').lowercase()
+            return normalized == "agent execution terminated due to error" ||
+                normalized.startsWith("agent execution terminated") ||
+                normalized == "an error occurred" ||
+                normalized == "an unknown error occurred" ||
+                normalized == "unknown error" ||
+                normalized == "error" ||
+                normalized == "internal error" ||
+                normalized == "execution failed" ||
+                normalized == "request failed" ||
+                normalized == "turn failed"
+        }
+
+        private fun cleanHumanReadableErrorReason(line: String): String? {
+            var cleaned = line.trim()
+            if (cleaned.isEmpty()) return null
+            if (cleaned.lowercase().startsWith("rpc error:")) {
+                cleaned = RPC_DESC_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            } else {
+                GRPC_PREFIX_REGEX.matchEntire(cleaned)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    cleaned = it
+                }
+                HTTP_PREFIX_REGEX.matchEntire(cleaned)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    cleaned = it
+                }
+            }
+            return cleaned.takeIf { it.isNotEmpty() && !isPureNoiseDiagnosticLine(it) }
+        }
+
+        private fun extractConciseStatusCode(text: String?): String? {
+            if (text.isNullOrBlank()) return null
+            val httpMatch = HTTP_STATUS_CODE_REGEX.find(text)?.groupValues?.getOrNull(1)
+            if (httpMatch != null) return "HTTP $httpMatch"
+            val parenMatch = PAREN_STATUS_CODE_REGEX.find(text)?.groupValues?.getOrNull(1)
+            if (parenMatch != null) return "HTTP $parenMatch"
+            val keyMatch = KEY_STATUS_CODE_REGEX.find(text)?.groupValues?.getOrNull(1)
+            if (keyMatch != null) return "HTTP $keyMatch"
+            return null
+        }
+
         private fun isSyntheticPlaceholderMcp(mcp: McpToolCallPayload): Boolean {
             val server = mcp.serverName.trim().lowercase()
             val tool = mcp.toolName.trim().lowercase()

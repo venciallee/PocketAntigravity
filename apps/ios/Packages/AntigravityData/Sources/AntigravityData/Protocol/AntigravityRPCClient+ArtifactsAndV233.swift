@@ -610,7 +610,12 @@ extension AntigravityRPCClient {
                 isValid: obj["isValid"]?.boolValue ?? true
             )
         }
-        if skills.isEmpty && rules.isEmpty && servers.isEmpty && plugins.isEmpty {
+        let hasExplicitCatalogPayload = res["skills"] != nil
+            || res["rules"] != nil
+            || res["mcpServers"] != nil
+            || res["plugins"] != nil
+            || res["hooks"] != nil
+        if !hasExplicitCatalogPayload && skills.isEmpty && rules.isEmpty && servers.isEmpty && plugins.isEmpty {
             return CustomizationsCatalog.defaultCatalog
         }
         return CustomizationsCatalog(
