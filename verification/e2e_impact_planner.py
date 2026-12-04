@@ -175,13 +175,15 @@ def classify_file(path: str) -> dict[str, Any]:
         res["android_unit_and_roborazzi"] = True
         return res
 
-    # 4c. Client + Security/Compliance CR Agent (run-gemini-cli) & CI workflow security audit
+    # 4c. Client + Security/Compliance CR Agent (run-gemini-cli), AI Doc Hygiene & CI workflow security audit
     if (
         norm in {
             "scripts/prepare-cr-context.py",
+            "scripts/ai_doc_review.py",
             ".github/review-context.toml",
             ".github/zizmor.yml",
             ".github/workflows/cr-agent.yml",
+            ".github/workflows/doc-hygiene.yml",
             ".github/workflows/zizmor.yml",
         }
         or norm.startswith(".gemini/commands/")

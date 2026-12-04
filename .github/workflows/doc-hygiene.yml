@@ -1,0 +1,94 @@
+name: PR Documentation Hygiene Check (Static + AI)
+
+on:
+  pull_request:
+    branches: [main, "release/**"]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: doc-hygiene-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  doc-hygiene:
+    name: Documentation Hygiene Gate (Deterministic + AI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      models: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository (no persisted credentials)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: "[Layer 1] Deterministic Documentation Hygiene & Anti-Bloat Gate"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile verification/verify_doc_hygiene.py scripts/ai_doc_review.py
+          python3 verification/verify_doc_hygiene.py --self-test
+          python3 scripts/ai_doc_review.py --self-test
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
+            python3 verification/verify_doc_hygiene.py --base "${PR_BASE_SHA}" --head "${PR_HEAD_SHA}"
+          else
+            python3 verification/verify_doc_hygiene.py
+          fi
+
+      - name: "[Layer 2] AI Semantic Documentation Review (Stale / Code-Mirroring / Plans / Trees)"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          DOC_CHECK_MODEL: ${{ vars.DOC_CHECK_MODEL }}
+          AI_DOC_CHECK_STRICT: ${{ vars.AI_DOC_CHECK_STRICT }}
+        run: |
+          set -euo pipefail
+          BASE_REF="${PR_BASE_SHA}"
+          HEAD_REF="${PR_HEAD_SHA}"
+          FORK_FLAG=""
+          COMMENT_FLAG=""
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            BASE_REF="$(git rev-parse origin/main 2>/dev/null || git rev-parse HEAD~1)"
+            HEAD_REF="$(git rev-parse HEAD)"
+          else
+            if [ -n "${HEAD_REPO}" ] && [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
+              FORK_FLAG="--is-fork"
+            else
+              COMMENT_FLAG="--post-comment"
+            fi
+          fi
+
+          python3 scripts/ai_doc_review.py \
+            --base "${BASE_REF}" \
+            --head "${HEAD_REF}" \
+            --repo "${BASE_REPO}" \
+            --pr "${PR_NUMBER}" \
+            --pr-title "${PR_TITLE}" \
+            --github-step-summary "${GITHUB_STEP_SUMMARY}" \
+            ${FORK_FLAG} \
+            ${COMMENT_FLAG}

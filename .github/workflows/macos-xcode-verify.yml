@@ -78,6 +78,7 @@ jobs:
             scripts/sync-antigravity-docs.py \
             scripts/run-doc-sync-agent.py \
             scripts/prepare-cr-context.py \
+            scripts/ai_doc_review.py \
             scripts/mac-companion-bridge.py \
             verification/mock_language_server.py \
             verification/verify-live-rpc-flow.py \
@@ -100,6 +101,7 @@ jobs:
           python3 verification/verify_advisory_hygiene.py --self-test
           python3 verification/verify_advisory_hygiene.py || true
           python3 verification/verify_doc_hygiene.py --self-test
+          python3 scripts/ai_doc_review.py --self-test
           if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
             python3 verification/verify_doc_hygiene.py --base "${PR_BASE_SHA}" --head "${PR_HEAD_SHA}"
           else
