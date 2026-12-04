@@ -28,7 +28,6 @@ public struct AgentsHomeViewController: View {
     @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
-    @State private var isShowingModelPopover: Bool = false
     @State private var homeDraftText: String = ""
     @State private var homeComposerHeight: CGFloat = 152
 
@@ -513,7 +512,7 @@ public struct AgentsHomeViewController: View {
 
                     // Foreground Layer: Floating `/` Slash Popup (above composer) + Banner + Docked Composer
                     VStack(spacing: 10) {
-                        if !slashMatches.isEmpty && !isShowingModelPopover {
+                        if !slashMatches.isEmpty {
                             SlashCommandAutocompletePopupView(
                                 commands: slashMatches,
                                 language: lang,
@@ -548,7 +547,6 @@ public struct AgentsHomeViewController: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
-        .composerModelPopoverOverlay(store: store, isPresented: $isShowingModelPopover)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agents-home-screen")
         .onAppear {
@@ -978,7 +976,6 @@ public struct AgentsHomeViewController: View {
                 placeholderOverride: lang.t("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
                 isHomeComposer: true,
                 isRemoteSessionOverride: isSelectedProjectCloud,
-                isModelPopoverPresented: $isShowingModelPopover,
                 externalDraftText: $homeDraftText,
                 presentsInlineSlashPopup: false,
                 onSubmitDraft: { promptText in

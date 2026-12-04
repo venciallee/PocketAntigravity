@@ -73,7 +73,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -99,7 +98,6 @@ import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
-import dev.antigravity.android.ui.chat.ComposerModelPopoverPopup
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
@@ -310,7 +308,6 @@ fun AgentsHomeScreen(
     val voiceController = rememberVoiceDictationController()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    var showModelPopover by remember { mutableStateOf(false) }
     val modelPillParts = formatComposerModelPillParts(
         model = settingsState.selectedModel,
         selectedEffort = settingsState.selectedEffort,
@@ -358,7 +355,6 @@ fun AgentsHomeScreen(
     }
 
     fun submitHomePrompt() {
-        showModelPopover = false
         voiceController.stopRecording()
         val text = draftText.trim()
         val attachments = workspaceState.attachedComposerChips
@@ -1362,10 +1358,7 @@ fun AgentsHomeScreen(
                                 ) {
                                     // Add context (+) button
                                     Surface(
-                                        onClick = {
-                                            showModelPopover = false
-                                            onOpenAddContext()
-                                        },
+                                        onClick = onOpenAddContext,
                                         modifier = Modifier
                                             .size(34.dp)
                                             .testTag("btn-add-context"),
@@ -1382,71 +1375,55 @@ fun AgentsHomeScreen(
                                         }
                                     }
 
-                                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) with anchored browser-style popover
-                                    Box(
-                                        modifier = Modifier.weight(1f),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (showModelPopover) colors.surfaceElevated else Color.Transparent)
-                                                .clickable {
-                                                    keyboardController?.hide()
-                                                    focusManager.clearFocus()
-                                                    showModelPopover = !showModelPopover
-                                                }
-                                                .padding(horizontal = if (showModelPopover) 6.dp else 4.dp, vertical = 6.dp)
-                                                .testTag("btn-model-picker"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Text(
-                                                text = modelPillParts.name,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (!modelPillParts.effort.isNullOrBlank()) {
-                                                Text(
-                                                    text = modelPillParts.effort,
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.Normal,
-                                                    ),
-                                                    color = colors.inkSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
+                                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) opening Claude-style native Model & Usage bottom sheet
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus()
+                                                onOpenModelPicker()
                                             }
-                                            Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Select model", "选择模型"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier
-                                                    .size(15.dp)
-                                                    .rotate(if (showModelPopover) 180f else 0f),
+                                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                                            .testTag("btn-model-picker"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = modelPillParts.name,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = colors.inkReading,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (!modelPillParts.effort.isNullOrBlank()) {
+                                            Text(
+                                                text = modelPillParts.effort,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                ),
+                                                color = colors.inkSecondary,
+                                                maxLines = 1,
+                                                softWrap = false,
                                             )
                                         }
-
-                                        ComposerModelPopoverPopup(
-                                            coordinator = coordinator,
-                                            expanded = showModelPopover,
-                                            onDismiss = { showModelPopover = false },
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = tr("Select model", "选择模型"),
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(15.dp),
                                         )
                                     }
 
                                     // Permissions preset pill (`🛡 Auto ⌄` / `🛡 Default ⌄`)
                                     Surface(
-                                        onClick = {
-                                            showModelPopover = false
-                                            onOpenPermissionsPreset(isSelectedProjectCloud)
-                                        },
+                                        onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
                                         modifier = Modifier.testTag("btn-permissions-preset"),
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
@@ -1563,7 +1540,7 @@ fun AgentsHomeScreen(
                     }
 
                     // Floating `/` Slash Command & Skill Autocomplete directly above home-composer-card
-                    if (homeSlashMatches.isNotEmpty() && !showModelPopover) {
+                    if (homeSlashMatches.isNotEmpty()) {
                         val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
                         SlashCommandAutocompletePopup(
                             commands = homeSlashMatches,

@@ -17,7 +17,7 @@ public struct ModelAndModeSheetView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var showMoreModels: Bool = false
-    @State private var showUsageExpanded: Bool = false
+    @State private var showUsagePage: Bool = false
     @State private var selectedLockedModelForNotice: CascadeModelConfig? = nil
 
     public init(
@@ -141,14 +141,32 @@ public struct ModelAndModeSheetView: View {
                     .padding(.top, 10)
             }
 
-            // Header: leading live Refresh, centered `Model`, trailing blue `Done`
+            // Header: leading `< Model` (on Usage page) or live Refresh (on Model page), centered title, trailing blue `Done`
             ZStack {
-                Text(lang.t("Model", "模型"))
+                Text(showUsagePage ? lang.t("Usage", "用量") : lang.t("Model", "模型"))
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(AntigravityTheme.inkReading)
 
                 HStack {
-                    if isLivePairedMode {
+                    if showUsagePage {
+                        Button {
+                            withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+                                showUsagePage = false
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                Text(lang.t("Model", "模型"))
+                                    .font(.system(size: 16, weight: .medium))
+                            }
+                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            .frame(minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("btn-usage-back")
+                    } else if isLivePairedMode {
                         Button {
                             Task {
                                 await store.refreshModelCatalog(forceRefresh: true)
@@ -194,22 +212,40 @@ public struct ModelAndModeSheetView: View {
             .padding(.top, isPresentedAsNativeSheet ? 10 : 6)
             .padding(.bottom, 6)
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
-                    if isLivePairedMode && !store.hasLiveModelCatalog {
-                        liveCatalogSyncBanner
-                    }
-                    groupedModelCard
-                    if !disabledModels.isEmpty {
-                        disabledModelsCard
-                    }
-                    quotaLimitsFooter
+            if showUsagePage {
+                ScrollView(.vertical, showsIndicators: false) {
+                    usageDetailPage
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
+                .scrollBounceBehavior(.basedOnSize)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                    removal: .move(edge: .trailing).combined(with: .opacity)
+                ))
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if isLivePairedMode && !store.hasLiveModelCatalog {
+                            liveCatalogSyncBanner
+                        }
+                        groupedModelCard
+                        if !disabledModels.isEmpty {
+                            disabledModelsCard
+                        }
+                        quotaLimitsFooter
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .leading).combined(with: .opacity),
+                    removal: .move(edge: .leading).combined(with: .opacity)
+                ))
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -454,7 +490,7 @@ public struct ModelAndModeSheetView: View {
                                 .foregroundStyle(isEffortSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
-                                .frame(maxWidth: .infinity, minHeight: 34)
+                                .frame(maxWidth: .infinity, minHeight: 36)
                                 .background(
                                     Group {
                                         if isEffortSelected {
@@ -480,8 +516,8 @@ public struct ModelAndModeSheetView: View {
                 )
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, isSelected && supportsEfforts ? 14 : 13)
+        .padding(.horizontal, 18)
+        .padding(.vertical, isSelected && supportsEfforts ? 15 : 14)
         .background(isSelected ? AntigravityTheme.surfaceSelectionTint : Color.clear)
     }
 
@@ -673,21 +709,32 @@ public struct ModelAndModeSheetView: View {
     private var quotaLimitsFooter: some View {
         let fiveHourPct = max(0, min(100, store.usageQuota.geminiFiveHourPercent))
         let weeklyPct = max(0, min(100, store.usageQuota.geminiWeeklyPercent))
-        let resolvedPlanName = store.accountPlanDisplayName ?? store.usageQuota.planDisplayName
 
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Text(lang.t("Five Hour Limit Remaining", "5 小时剩余额度"))
                         .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                     Spacer()
                     Button {
-                        showUsageExpanded.toggle()
+                        withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+                            showUsagePage = true
+                        }
+                        if isLivePairedMode {
+                            Task {
+                                await store.refreshModelCatalog()
+                            }
+                        }
                     } label: {
-                        Text(lang.t("View Usage", "查看用量"))
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        HStack(spacing: 4) {
+                            Text(lang.t("View Usage", "查看用量"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10.5, weight: .bold))
+                        }
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("btn-view-usage")
@@ -696,44 +743,18 @@ public struct ModelAndModeSheetView: View {
                 quotaProgressBar(fraction: Double(fiveHourPct) / 100.0)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Text(lang.t("Weekly Limit Remaining", "每周剩余额度"))
                         .font(.system(size: 13.5, weight: .regular))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                     Spacer()
-                    if showUsageExpanded {
-                        Text(lang.t("\(weeklyPct)% · resets Mon", "\(weeklyPct)% · 周一重置"))
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                    }
                 }
 
                 quotaProgressBar(fraction: Double(weeklyPct) / 100.0)
             }
 
-            if showUsageExpanded {
-                VStack(alignment: .leading, spacing: 12) {
-                    ModelUsageBreakdownContent(quota: store.usageQuota, language: lang)
-
-                    HStack {
-                        Text(lang.t("Plan: \(resolvedPlanName)", "套餐：\(resolvedPlanName)"))
-                        Spacer()
-                        Text(lang.t("5h: \(fiveHourPct)% · Partner: \(store.usageQuota.partnerFiveHourPercent)%", "5 小时：\(fiveHourPct)% · 合作方：\(store.usageQuota.partnerFiveHourPercent)%"))
-                    }
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkMuted)
-                }
-                .padding(14)
-                .background(AntigravityTheme.surfaceSheetGroup, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-                .padding(.top, 4)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("model-usage-expanded-card")
-            } else if isLivePairedMode, let plan = store.accountPlanDisplayName, !plan.isEmpty {
+            if isLivePairedMode, let plan = store.accountPlanDisplayName, !plan.isEmpty {
                 HStack {
                     Text(lang.t("\(plan) Quota", "\(plan) 额度"))
                         .font(.system(size: 12.5, weight: .medium))
@@ -746,6 +767,159 @@ public struct ModelAndModeSheetView: View {
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("model-usage-quota-card")
+    }
+
+    // MARK: - In-Sheet `Usage` Sub-Page (Dual-Pool Circular Quota Rings)
+
+    private var usageDetailPage: some View {
+        let quota = store.usageQuota
+        let resolvedPlanName = store.accountPlanDisplayName ?? quota.planDisplayName
+
+        return VStack(alignment: .leading, spacing: 16) {
+            usagePoolCard(
+                title: lang.t("Gemini Models", "Gemini 模型"),
+                weeklyPercent: quota.geminiWeeklyPercent,
+                weeklyFraction: quota.geminiWeeklyRemaining,
+                weeklyResetText: quota.resolvedGeminiWeeklyResetText(for: lang),
+                fiveHourPercent: quota.geminiFiveHourPercent,
+                fiveHourFraction: quota.geminiFiveHourRemaining,
+                fiveHourResetText: quota.resolvedGeminiFiveHourResetText(for: lang),
+                idPrefix: "usage-gemini"
+            )
+
+            usagePoolCard(
+                title: lang.t("Claude and GPT models", "Claude 与 GPT 模型"),
+                weeklyPercent: quota.partnerWeeklyPercent,
+                weeklyFraction: quota.partnerWeeklyRemaining,
+                weeklyResetText: quota.resolvedPartnerWeeklyResetText(for: lang),
+                fiveHourPercent: quota.partnerFiveHourPercent,
+                fiveHourFraction: quota.partnerFiveHourRemaining,
+                fiveHourResetText: quota.resolvedPartnerFiveHourResetText(for: lang),
+                idPrefix: "usage-partner"
+            )
+
+            HStack {
+                Text(lang.t("Plan: \(resolvedPlanName)", "套餐：\(resolvedPlanName)"))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+                Spacer()
+                if isLivePairedMode {
+                    Button {
+                        Task {
+                            await store.refreshModelCatalog(forceRefresh: true)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if store.isRefreshingModels {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(AntigravityTheme.accentPeriwinkle)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            Text(lang.t("Refresh", "刷新"))
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isRefreshingModels)
+                    .accessibilityIdentifier("btn-usage-refresh")
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 2)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("model-usage-page")
+    }
+
+    private func usagePoolCard(
+        title: String,
+        weeklyPercent: Int,
+        weeklyFraction: Double,
+        weeklyResetText: String?,
+        fiveHourPercent: Int,
+        fiveHourFraction: Double,
+        fiveHourResetText: String?,
+        idPrefix: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.system(size: 15.5, weight: .bold))
+                .foregroundStyle(AntigravityTheme.inkReading)
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+
+            Divider().overlay(AntigravityTheme.subtleDivider)
+
+            usageLimitRow(
+                label: lang.t("Weekly limit", "每周额度"),
+                resetText: weeklyResetText,
+                percent: weeklyPercent,
+                fraction: weeklyFraction,
+                accessibilityId: "\(idPrefix)-weekly"
+            )
+
+            Divider()
+                .overlay(AntigravityTheme.subtleDivider)
+                .padding(.leading, 18)
+
+            usageLimitRow(
+                label: lang.t("5h limit", "5 小时额度"),
+                resetText: fiveHourResetText,
+                percent: fiveHourPercent,
+                fraction: fiveHourFraction,
+                accessibilityId: "\(idPrefix)-5h"
+            )
+        }
+        .background(AntigravityTheme.surfaceSheetGroup)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+        )
+    }
+
+    private func usageLimitRow(
+        label: String,
+        resetText: String?,
+        percent: Int,
+        fraction: Double,
+        accessibilityId: String
+    ) -> some View {
+        let clampedPct = max(0, min(100, percent))
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(1)
+                if let resetText, !resetText.isEmpty {
+                    Text(resetText)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 10) {
+                Text(lang.t("\(clampedPct)% left", "剩余 \(clampedPct)%"))
+                    .font(.system(size: 14.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                QuotaCircularProgressRing(fraction: fraction, size: 24, lineWidth: 2.8)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(accessibilityId)
     }
 
     private func quotaProgressBar(fraction: Double) -> some View {
@@ -809,5 +983,42 @@ public struct ModelAndModeSheetView: View {
         if lower.contains("opus") { return "model-row-claude-opus" }
         if lower.contains("3.8 flash") { return "model-row-gemini-flash" }
         return "model-row-\(option.modelId)"
+    }
+}
+
+/// Circular progress ring rendered inside the Model sheet's `Usage` sub-page (`87% left ◯`).
+public struct QuotaCircularProgressRing: View {
+    public var fraction: Double
+    public var size: CGFloat
+    public var lineWidth: CGFloat
+
+    public init(fraction: Double, size: CGFloat = 24, lineWidth: CGFloat = 2.8) {
+        self.fraction = min(1.0, max(0.0, fraction))
+        self.size = size
+        self.lineWidth = lineWidth
+    }
+
+    private var strokeColor: Color {
+        if fraction < 0.15 { return AntigravityTheme.statusError }
+        if fraction < 0.30 { return AntigravityTheme.statusWaiting }
+        return AntigravityTheme.statusDone
+    }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .stroke(AntigravityTheme.ringTrack, lineWidth: lineWidth)
+            if fraction > 0 {
+                Circle()
+                    .trim(from: 0, to: CGFloat(fraction))
+                    .stroke(
+                        strokeColor,
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
