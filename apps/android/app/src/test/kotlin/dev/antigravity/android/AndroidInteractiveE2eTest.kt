@@ -8,11 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
@@ -4107,10 +4109,9 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(DisplayGroupBy.HOST, coordinator.workspaceStore.state.value.displayOptions.groupBy)
-        composeRule.onNodeWithTag("display-options-scrim").performClick()
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
 
         composeRule.onNodeWithTag("sidebar-projects-section-local").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-projects-section-cloud").assertIsDisplayed()
@@ -4143,10 +4144,9 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals(DisplayGroupBy.NONE, coordinator.workspaceStore.state.value.displayOptions.groupBy)
-        composeRule.onNodeWithTag("display-options-scrim").performClick()
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
 
         assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
