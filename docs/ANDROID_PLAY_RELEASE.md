@@ -53,7 +53,9 @@ keytool -genkeypair -v \
    - Direct/GitHub APK: `apps/android/app/build/outputs/apk/release/app-release.apk`
    - R8 deobfuscation mapping (upload to Play Console for crash symbolication): `apps/android/app/build/outputs/mapping/release/mapping.txt`
 
-### Option B: GitHub Actions Signed Release Workflow (`.github/workflows/android-release.yml`)
+### Option B: GitHub Actions Dual Release Workflow (`.github/workflows/android-release.yml`)
+
+One release pipeline produces **both** your **GitHub Releases sideload APK** (Obtainium-compatible) and your **Google Play Console `.aab`** bundle + R8 `mapping.txt`:
 
 1. Encode your `.jks` to Base64:
    ```bash
@@ -64,7 +66,16 @@ keytool -genkeypair -v \
    - `ANDROID_KEYSTORE_PASSWORD` — Keystore password
    - `ANDROID_KEY_ALIAS` — `pocketagy-upload`
    - `ANDROID_KEY_PASSWORD` — Key password
-3. Trigger **Actions → Android Release Packaging → Run workflow** (or push a tag like `android-v2.33.0`), then download the artifact containing the signed `.aab`, `.apk`, `mapping.txt`, and `SHA256SUMS.txt`.
+3. Trigger a release in either way:
+   - **Tag Push (Recommended for GitHub Releases + Play):**
+     ```bash
+     git tag android-v2.33.0 && git push origin android-v2.33.0
+     ```
+     Automatically publishes `pocket-agy-android-v2.33.0-vc<N>-signed.apk` + `SHA256SUMS.txt` to **GitHub Releases**, and uploads the matching `.aab` + `mapping.txt` to the workflow artifacts for Play Console upload.
+   - **Manual Run (`Actions → Android Release Packaging → Run workflow`):** Optionally toggle `publish_github_release = true` (or leave `false` for a Play-only / dry-run `.aab` build).
+
+> **Seamless GitHub Releases ↔ Google Play Upgrade Tip (Play App Signing):**
+> When enrolling in **Google Play App Signing** for the first time, if you want users who sideloaded from GitHub Releases to upgrade in-place from Google Play without uninstalling first, choose **"Export and upload a key from Java keystore"** (using Google's `pepk.jar`) to upload your existing keystore as the App Signing Key, or note in GitHub Releases that switching to Play Store requires a one-time reinstall. Also remember: once your Google Play Console personal account is verified, registering `com.thousandtimes.pocketagy` there covers Google's 2027 global Android Developer Verification requirement for sideloaded APKs too.
 
 ---
 
