@@ -1776,11 +1776,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Tapping appearance-mode-light must switch back to Light Mode"
         )
 
-        // 6. Close Settings -> Open Sidebar -> Open Cascade Chat in Light Mode and verify Permissions sync
-        let closeSettingsBtn = app.buttons["btn-settings-close"]
-        scrollUntilHittable(closeSettingsBtn, in: app, maxSwipes: 6)
-        XCTAssertTrue(closeSettingsBtn.waitForExistence(timeout: 5))
-        closeSettingsBtn.tap()
+        // 6. Navigate back from Settings via top-left Liquid Glass Back button (never X close) -> Open Sidebar -> Open Cascade Chat in Light Mode and verify Permissions sync
+        let settingsBackBtn = app.buttons["btn-settings-back"]
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Pushed Settings screen must render floating top-left Liquid Glass back button (btn-settings-back)"
+        )
+        XCTAssertFalse(
+            app.buttons["btn-settings-close"].exists,
+            "Settings must use a secondary Back button rather than a top-right X close button"
+        )
+        XCTAssertTrue(
+            settingsBackBtn.isHittable,
+            "Pinned Liquid Glass back button in Settings must remain hittable without scrolling back to top"
+        )
+        settingsBackBtn.tap()
 
         XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5))
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
@@ -1812,13 +1822,26 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForAppearanceOptionSelected(chatAutoRow, timeout: 4),
             "Selecting Auto in Settings must sync directly to Chat PermissionsSheetView"
         )
-        let permissionsDoneButton = app.buttons["btn-permissions-done"]
-        XCTAssertTrue(permissionsDoneButton.waitForExistence(timeout: 5))
-        permissionsDoneButton.tap()
 
-        // 8. Tap Back to return to Home -> open Sidebar -> Settings and restore Default permission & System appearance mode
+        // 7b. Drill into Settings from Chat Permissions sheet -> Back must pop directly back to Cascade Chat
+        let presetSettingsFooter = app.buttons["preset-settings-footer"]
+        XCTAssertTrue(
+            presetSettingsFooter.waitForExistence(timeout: 5),
+            "PermissionsSheetView must render preset-settings-footer"
+        )
+        presetSettingsFooter.tap()
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Opening Settings from Chat Permissions sheet must push Settings with btn-settings-back"
+        )
+        settingsBackBtn.tap()
+
+        // 8. Verify Back returned directly to Cascade Chat -> then tap Back to Home -> open Sidebar -> Settings and restore Default permission & System appearance mode
         let chatBackButton = app.buttons["btn-back-sessions"]
-        XCTAssertTrue(chatBackButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            chatBackButton.waitForExistence(timeout: 5),
+            "Popping Settings opened from Chat Permissions must return directly to Cascade Chat"
+        )
         chatBackButton.tap()
         XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5))
         sidebarButton.tap()

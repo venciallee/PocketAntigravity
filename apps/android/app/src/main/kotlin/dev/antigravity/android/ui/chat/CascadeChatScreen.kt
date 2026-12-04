@@ -42,7 +42,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.ThumbDown
@@ -137,6 +136,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.ui.platform.LocalUriHandler
+import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
@@ -485,21 +485,10 @@ fun CascadeChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                IconButton(
+                AntigravityBackButton(
                     onClick = onBack,
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = AntigravityDesignTokens.MinTouchTarget,
-                            minHeight = AntigravityDesignTokens.MinTouchTarget,
-                        )
-                        .testTag("btn-chat-back"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = tr("Back", "返回"),
-                        tint = colors.inkReading,
-                    )
-                }
+                    modifier = Modifier.testTag("btn-chat-back"),
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),

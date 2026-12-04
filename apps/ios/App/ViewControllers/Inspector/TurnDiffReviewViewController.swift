@@ -635,16 +635,14 @@ public struct TurnDiffReviewViewController: View {
 
     private var topNavigationBar: some View {
         HStack(spacing: 8) {
-            Button {
+            AntigravityBackButton(
+                diameter: 38,
+                iconSize: 15.5,
+                accessibilityLabel: lang.t("Back", "返回"),
+                accessibilityIdentifier: "btn-back-from-diff"
+            ) {
                 store.currentRoute = .chatAndComposer
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-back-from-diff")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(lang.t("Review changes", "审查更改"))
@@ -700,8 +698,9 @@ public struct TurnDiffReviewViewController: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("btn-toggle-compare-mode")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
     }
 
     // MARK: - 2. Turn Selector Strip

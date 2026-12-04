@@ -1347,7 +1347,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithText("权限").assertIsDisplayed()
         composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-settings-more-back").performScrollTo().performClick()
+        // Material 3 TopAppBar stays pinned while scrolled down to the bottom
+        composeRule.onNodeWithTag("btn-settings-more-back").assertIsDisplayed().performClick()
 
         // 4. Switch back to English -> UI immediately restores English labels
         composeRule.onNodeWithTag("row-settings-language").performClick()

@@ -184,6 +184,7 @@ fun AntigravityAppRoot(
     var currentRoute by remember(initialVerifyScene) { mutableStateOf(defaultStartRoute) }
     var previousRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var chatOriginRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
+    var settingsOriginRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
     var activeChatOverlay by remember(initialVerifyScene) { mutableStateOf(ChatOverlaySheet.NONE) }
     var previewFileDiffTarget by remember(initialVerifyScene) { mutableStateOf<Pair<String, Int?>?>(null) }
     var isDrawerOpen by remember(initialVerifyScene) { mutableStateOf(startsWithSidebarOpen) }
@@ -507,6 +508,18 @@ fun AntigravityAppRoot(
                 else -> Unit
             }
         }
+        if (destination == AppRoute.Settings) {
+            settingsOriginRoute = when (currentRoute) {
+                AppRoute.NewConversationHome,
+                is AppRoute.Automations,
+                is AppRoute.AutomationDetail,
+                is AppRoute.CascadeChat,
+                AppRoute.StructuredQuestion,
+                -> currentRoute
+
+                else -> AppRoute.NewConversationHome
+            }
+        }
         previousRoute = currentRoute
         activeChatOverlay = ChatOverlaySheet.NONE
         previewFileDiffTarget = null
@@ -605,9 +618,10 @@ fun AntigravityAppRoot(
             is AppRoute.SlashMenu,
             AppRoute.ModelAndMode,
             AppRoute.LiveUpdatesSpec,
-            AppRoute.Settings,
             AppRoute.Pairing,
             -> AppRoute.NewConversationHome
+
+            AppRoute.Settings -> settingsOriginRoute
 
             is AppRoute.AutomationDetail -> AppRoute.Automations()
 
@@ -639,7 +653,6 @@ fun AntigravityAppRoot(
     val canSwipeOpenDrawer = !isDrawerOpen && when (currentRoute) {
         AppRoute.NewConversationHome,
         is AppRoute.Automations,
-        AppRoute.Settings,
         -> true
 
         else -> false
@@ -1091,7 +1104,7 @@ fun AntigravityAppRoot(
                                     currentRoute = AppRoute.Pairing
                                 }
                             },
-                            onBack = { returnToSidebarDrawer() },
+                            onBack = { navigateBack() },
                         )
                     }
 
