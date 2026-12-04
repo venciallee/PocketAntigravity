@@ -5520,6 +5520,121 @@ class CoreDomainStoreTest {
     }
 
     @Test
+    fun testSubmitStepFeedbackTogglesDispatchesDesktopAndSkipsCloud() = runTest {
+        val recordedEvents = mutableListOf<String>()
+        val mockEngine = MockEngine { request ->
+            val path = request.url.encodedPath
+            if (path.endsWith("/RecordAnalyticsEvent")) {
+                val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                recordedEvents.add(bodyText)
+                respond(
+                    content = """{}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                respond(
+                    content = """{"ok":true}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+        val client = AntigravityKmpRpcClient(
+            host = RemoteHostInstance(
+                instanceId = "host-feedback-domain",
+                hostname = "MacBook Pro",
+                channel = RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:42123",
+            ),
+            csrfToken = "csrf-feedback",
+            httpClientOverride = HttpClient(mockEngine),
+        )
+        val chatStore = CascadeChatDomainStore(projectionStorage = InMemoryProjectionStorage())
+        val cid = "cas-feedback-store"
+        chatStore.setActiveCascade(cid)
+        chatStore.seedCachedSteps(
+            cid,
+            listOf(
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 0,
+                    type = CortexStepType.USER_INPUT,
+                    status = CortexStepStatus.DONE,
+                    userInput = "Explain rate limiting",
+                ),
+                CascadeStep(
+                    cascadeId = cid,
+                    stepIndex = 1,
+                    type = CortexStepType.PLANNER_RESPONSE,
+                    status = CortexStepStatus.DONE,
+                    plannerResponse = dev.antigravity.shared.model.PlannerResponsePayload(
+                        response = "Token buckets smooth bursts cleanly.",
+                    ),
+                ),
+            ),
+        )
+
+        // 1. Positive click selects POSITIVE and dispatches Desktop RecordAnalyticsEvent
+        val r1 = chatStore.submitStepFeedback(
+            client = client,
+            cascadeId = cid,
+            stepIndex = 1,
+            feedback = dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE,
+            modelName = "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud = false,
+        )
+        assertEquals(dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE, r1)
+        assertEquals(
+            dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE,
+            chatStore.state.value.feedbackForStep("$cid-1"),
+        )
+        assertEquals(1, recordedEvents.size)
+        assertTrue(recordedEvents[0].contains(""""feedbackKind":"positive""""))
+
+        // 2. Negative click switches selection to NEGATIVE and dispatches updated feedback
+        val r2 = chatStore.submitStepFeedback(
+            client = client,
+            cascadeId = cid,
+            stepIndex = 1,
+            feedback = dev.antigravity.shared.model.MessageFeedbackKind.NEGATIVE,
+            modelName = "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud = false,
+        )
+        assertEquals(dev.antigravity.shared.model.MessageFeedbackKind.NEGATIVE, r2)
+        assertEquals(2, recordedEvents.size)
+        assertTrue(recordedEvents[1].contains(""""feedbackKind":"negative""""))
+
+        // 3. Re-clicking NEGATIVE toggles off without sending a redundant RPC
+        val r3 = chatStore.submitStepFeedback(
+            client = client,
+            cascadeId = cid,
+            stepIndex = 1,
+            feedback = dev.antigravity.shared.model.MessageFeedbackKind.NEGATIVE,
+            modelName = "MODEL_GOOGLE_GEMINI_4_NEON",
+            isCloud = false,
+        )
+        assertNull(r3)
+        assertNull(chatStore.state.value.feedbackForStep("$cid-1"))
+        assertEquals(2, recordedEvents.size, "Un-toggling feedback must not dispatch an extra RPC")
+
+        // 4. Cloud conversation updates local state cleanly without sending Desktop-only RPC
+        val r4 = chatStore.submitStepFeedback(
+            client = client,
+            cascadeId = cid,
+            stepIndex = 1,
+            feedback = dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE,
+            isCloud = true,
+        )
+        assertEquals(dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE, r4)
+        assertEquals(2, recordedEvents.size, "Cloud conversations must skip Desktop-only RecordAnalyticsEvent")
+
+        // 5. Reverting before step 1 prunes step 1's stored feedback
+        chatStore.revertToStep(client = client, cascadeId = cid, stepIndex = 0)
+        assertNull(chatStore.state.value.feedbackForStep("$cid-1"))
+    }
+
+    @Test
     fun testNonEmptyNoTitleStepsSettleAndCloudRelaySkipsOversizedPreload() = runTest {
         withContext(Dispatchers.Default) {
             val hostUuid = "a1b2c3d4-0001-4000-8000-000000000099-v2"

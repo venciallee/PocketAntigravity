@@ -438,6 +438,7 @@ def verify_local_signing_xcconfig(repo_root: Path) -> None:
     expected_targets = {
         "AGPocket": "",
         "AGPocketWatch": ".watchkitapp",
+        "AGPocketWatchWidgets": ".watchkitapp.widgets",
         "AGPocketLiveActivity": ".LiveActivity",
         "AGPocketShare": ".Share",
     }

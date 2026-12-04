@@ -104,6 +104,8 @@ targets:
           - "**/Info.plist"
     dependencies:
       - package: AntigravityData
+      - target: AGPocketWatchWidgets
+        embed: true
     info:
       path: apps/ios/Watch/Support/Info.plist
       properties:
@@ -115,6 +117,10 @@ targets:
         NSMicrophoneUsageDescription: "Dictate prompts and voice replies directly from Apple Watch to Pocket AGY."
         NSUserActivityTypes:
           - com.thousandtimes.pocketagy.handoff
+        CFBundleURLTypes:
+          - CFBundleURLName: com.thousandtimes.pocketagy.watch.deeplink
+            CFBundleURLSchemes:
+              - pocketagy-watch
         WKApplication: true
         WKCompanionAppBundleIdentifier: "$(ANTIGRAVITY_BUNDLE_PREFIX)"
         WKRunsIndependentlyOfCompanionApp: true
@@ -127,6 +133,36 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         SKIP_INSTALL: YES
         ENABLE_DEBUG_DYLIB: NO
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Automatic
+
+  AGPocketWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: apps/ios/WatchWidgets
+        excludes:
+          - "**/Info.plist"
+    dependencies:
+      - package: AntigravityData
+    info:
+      path: apps/ios/WatchWidgets/Info.plist
+      properties:
+        CFBundleName: "AGPocketWatchWidgets"
+        CFBundleDisplayName: "Pocket AGY Complications"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Independent companion for Antigravity."
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: AGPocketWatchWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp.widgets
+        INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY Complications"
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 

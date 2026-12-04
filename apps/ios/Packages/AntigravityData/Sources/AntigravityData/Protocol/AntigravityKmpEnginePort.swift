@@ -329,6 +329,17 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Dispatches assistant response thumbs-up / thumbs-down feedback via the shared KMP coordinator.
+    func submitStepFeedback(
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind?,
+        modelName: String,
+        executionId: String,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
@@ -352,6 +363,15 @@ public extension AntigravityKmpEnginePort {
     func pinConversation(
         cascadeId: String,
         isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func submitStepFeedback(
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind?,
+        modelName: String,
+        executionId: String,
+        isCloud: Bool,
         instanceUuidOverride: String?
     ) async throws {}
     func fetchUserDisplayName() async -> String? { nil }

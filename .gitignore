@@ -20,6 +20,7 @@ apps/ios/App/Support/Info.plist
 apps/ios/Extensions/LiveActivity/Info.plist
 apps/ios/Extensions/Share/Info.plist
 apps/ios/Watch/Support/Info.plist
+apps/ios/WatchWidgets/Info.plist
 
 # Gemini CLI runtime artifacts (keep .gemini/commands/ tracked)
 .gemini/telemetry.log

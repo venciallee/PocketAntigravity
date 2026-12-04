@@ -604,6 +604,33 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func submitStepFeedback(
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: AntigravityData.MessageFeedbackKind?,
+        modelName: String,
+        executionId: String,
+        isCloud: Bool,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            let kmpFeedback = feedback.map {
+                KmpBridgeHelpers.shared.messageFeedbackKindFromWire(rawValue: $0.rawValue)
+            }
+            try await coordinator.setStepFeedback(
+                cascadeId: cascadeId,
+                stepIndex: Int32(stepIndex),
+                feedback: kmpFeedback,
+                modelName: modelName,
+                executionId: executionId,
+                isCloud: isCloud,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var lastHandshakeDiagnostic: String {
         coordinator.lastHandshakeDiagnostic()
     }

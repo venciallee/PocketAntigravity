@@ -1892,7 +1892,12 @@ extension AntigravitySessionStore {
     public func revertConversationToStep(_ stepIndex: Int) {
         guard let previousSteps = stepsByCascadeId[activeCascadeId] else { return }
         let previousPending = pendingOptimisticTurnsByCascadeId.removeValue(forKey: activeCascadeId)
+        let previousFeedback = stepFeedbackByStepId
         syncedStepsMarkerByCascadeId.removeValue(forKey: activeCascadeId)
+        let removedStepIds = Set(previousSteps.filter { $0.stepIndex > stepIndex }.map(\.id))
+        for removedId in removedStepIds {
+            stepFeedbackByStepId.removeValue(forKey: removedId)
+        }
         var steps = previousSteps
         steps.removeAll { $0.stepIndex > stepIndex }
         stepsByCascadeId[activeCascadeId] = steps
@@ -1911,6 +1916,7 @@ extension AntigravitySessionStore {
                 if let previousPending, !previousPending.isEmpty {
                     self.pendingOptimisticTurnsByCascadeId[cid] = previousPending
                 }
+                self.stepFeedbackByStepId = previousFeedback
                 self.stepsByCascadeId[cid] = previousSteps
                 await storeRef.saveProjectedSteps(previousSteps, for: cid)
                 await self.handleLiveCapabilityWriteError(
@@ -1920,6 +1926,78 @@ extension AntigravitySessionStore {
                 )
             }
         }
+    }
+
+    /// Toggles thumbs-up / thumbs-down feedback on a completed assistant response step
+    /// (`nil -> kind`, `kind -> nil`, or `other -> kind`), matching Antigravity Browser's
+    /// `useTurnFeedback` hook. Dispatches best-effort `RecordAnalyticsEvent` on live Desktop hosts.
+    @discardableResult
+    public func toggleStepFeedback(
+        for step: CascadeStep,
+        kind: MessageFeedbackKind
+    ) -> MessageFeedbackKind? {
+        let stepId = step.id
+        let resulting: MessageFeedbackKind?
+        if stepFeedbackByStepId[stepId] == kind {
+            stepFeedbackByStepId.removeValue(forKey: stepId)
+            resulting = nil
+        } else {
+            stepFeedbackByStepId[stepId] = kind
+            resulting = kind
+        }
+
+        let cid = step.cascadeId.isEmpty ? activeCascadeId : step.cascadeId
+        let stepIndex = step.stepIndex
+        let summary = summaries.first(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        })
+        let isCloud = resolveEffectiveCloudRuntime(for: cid, summary: summary)
+        let originUuid = summary?.originInstanceUuid
+        let modelName = step.recordedModelId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? (step.recordedModelId ?? "")
+            : selectedModelConfig.modelId
+        let shouldDispatchLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        let engineRef = kmpEngine
+        let clientRef = rpcClient
+
+        guard shouldDispatchLive else {
+            return resulting
+        }
+
+        Task { [weak self] in
+            if let engineRef {
+                do {
+                    try await engineRef.submitStepFeedback(
+                        cascadeId: cid,
+                        stepIndex: stepIndex,
+                        feedback: resulting,
+                        modelName: modelName,
+                        executionId: "",
+                        isCloud: isCloud,
+                        instanceUuidOverride: originUuid
+                    )
+                } catch {
+                    // Best-effort telemetry; matches Antigravity Browser `fireEvent`.
+                }
+            } else if let rating = resulting, !isCloud, let clientRef {
+                do {
+                    try await clientRef.recordResponseFeedback(
+                        cascadeId: cid,
+                        stepIndex: stepIndex,
+                        feedback: rating,
+                        modelName: modelName,
+                        executionId: "",
+                        instanceUuidOverride: originUuid
+                    )
+                    await self?.refreshHostCapabilitiesFromClient()
+                } catch {
+                    // Non-fatal best-effort analytics telemetry; per-host 404/501 negative caching
+                    // is automatically recorded inside `callUnaryJSON`.
+                    await self?.refreshHostCapabilitiesFromClient()
+                }
+            }
+        }
+        return resulting
     }
 
 

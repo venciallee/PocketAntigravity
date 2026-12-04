@@ -195,6 +195,11 @@ public enum class HostCapability(
         displayTitle = "Agent State Step Paging",
         minimumRecommendedVersion = AntigravitySemVer(2, 30, 0),
         rpcMethods = listOf("RequestAgentStatePageUpdate"),
+    ),
+    ANALYTICS_FEEDBACK(
+        displayTitle = "Response Feedback Telemetry",
+        minimumRecommendedVersion = AntigravitySemVer(2, 10, 0),
+        rpcMethods = listOf("RecordAnalyticsEvent"),
     );
 
     public companion object {

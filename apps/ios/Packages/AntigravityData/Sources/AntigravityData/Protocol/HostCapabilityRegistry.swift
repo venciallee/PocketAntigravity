@@ -99,6 +99,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
     case usageQuota
     case streamChunking
     case agentStatePaging
+    case analyticsFeedback
 
     public var displayTitle: String {
         switch self {
@@ -119,6 +120,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .usageQuota: return "Model Usage Quota"
         case .streamChunking: return "Chunked Relay Streaming"
         case .agentStatePaging: return "Agent State Step Paging"
+        case .analyticsFeedback: return "Response Feedback Telemetry"
         }
     }
 
@@ -137,6 +139,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return AntigravitySemVer(major: 2, minor: 0, patch: 0)
         case .agentStatePaging:
             return AntigravitySemVer(major: 2, minor: 30, patch: 0)
+        case .analyticsFeedback:
+            return AntigravitySemVer(major: 2, minor: 10, patch: 0)
         }
     }
 
@@ -156,6 +160,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .fullTextSearch: return ["SearchAllConversations"]
         case .backgroundTaskControl: return ["CancelBackgroundTask", "StopSubagent"]
         case .agentStatePaging: return ["RequestAgentStatePageUpdate"]
+        case .analyticsFeedback: return ["RecordAnalyticsEvent"]
         case .thinkingEffortExtra, .orchestratorModels, .usageQuota, .streamChunking:
             return []
         }
@@ -189,6 +194,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .backgroundTaskControl
         case "RequestAgentStatePageUpdate":
             return .agentStatePaging
+        case "RecordAnalyticsEvent":
+            return .analyticsFeedback
         default:
             return nil
         }

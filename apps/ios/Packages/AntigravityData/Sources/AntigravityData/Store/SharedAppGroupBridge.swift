@@ -145,3 +145,47 @@ public actor SharedAppGroupBridge {
         return chosen
     }
 }
+
+/// Synchronous, credential-free snapshot mirror shared between `AGPocketWatch` and `AGPocketWatchWidgets`
+/// complications / Smart Stack cards. Uses the App Group suite when provisioned and gracefully falls back
+/// to `UserDefaults.standard` + local cache file in unprovisioned personal-team or simulator builds.
+public enum WatchComplicationSnapshotStore {
+    public static let snapshotDefaultsKey = "pocketagy.watch.complication_snapshot.v1"
+
+    public static func save(
+        _ snapshot: WatchCompanionSnapshot,
+        suiteName: String = SharedAppGroupBridge.appGroupSuiteName
+    ) {
+        guard let data = WatchConnectivityCodec.encodeSnapshot(snapshot) else { return }
+        if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) {
+            let fileURL = groupURL.appendingPathComponent("\(snapshotDefaultsKey).json")
+            try? data.write(to: fileURL, options: .atomic)
+        }
+        if let suiteDefaults = UserDefaults(suiteName: suiteName) {
+            suiteDefaults.set(data, forKey: snapshotDefaultsKey)
+        }
+        UserDefaults.standard.set(data, forKey: snapshotDefaultsKey)
+    }
+
+    public static func load(
+        suiteName: String = SharedAppGroupBridge.appGroupSuiteName
+    ) -> WatchCompanionSnapshot? {
+        if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) {
+            let fileURL = groupURL.appendingPathComponent("\(snapshotDefaultsKey).json")
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = WatchConnectivityCodec.decodeSnapshot(from: data) {
+                return decoded
+            }
+        }
+        if let suiteDefaults = UserDefaults(suiteName: suiteName),
+           let data = suiteDefaults.data(forKey: snapshotDefaultsKey),
+           let decoded = WatchConnectivityCodec.decodeSnapshot(from: data) {
+            return decoded
+        }
+        if let data = UserDefaults.standard.data(forKey: snapshotDefaultsKey),
+           let decoded = WatchConnectivityCodec.decodeSnapshot(from: data) {
+            return decoded
+        }
+        return nil
+    }
+}

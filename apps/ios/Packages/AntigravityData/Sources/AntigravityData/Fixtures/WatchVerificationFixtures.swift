@@ -173,7 +173,41 @@ public enum WatchVerificationFixtures {
             totalSteps: 7,
             promptTitle: "Run this command?",
             commandLine: "vegeta attack -rate=2000/s -duration=30s",
-            relativeTimeLabel: "now"
+            relativeTimeLabel: "now",
+            workingDirectory: "/Users/dev/ledger-svc",
+            detailSummary: "Load-test staging POST /transfers endpoint at 2,000 req/s for 30 seconds."
+        )
+    }
+
+    /// Low-risk read-only / test command approval fixture unlocking `Always allow` and guarded spoken `Yes / No`.
+    public static func makeLowRiskPendingApproval() -> WatchPendingApproval {
+        WatchPendingApproval(
+            id: "approval-pytest-step4",
+            cascadeId: rateLimiterCascadeId,
+            cascadeTitle: "Rate limiter",
+            stepIndex: 4,
+            totalSteps: 7,
+            promptTitle: "Run this command?",
+            commandLine: "pytest tests/test_ratelimit.py -q",
+            relativeTimeLabel: "now",
+            workingDirectory: "/Users/dev/ledger-svc",
+            detailSummary: "Run local unit tests for token bucket burst & TTL behavior."
+        )
+    }
+
+    /// High-risk destructive command approval fixture strictly limited to wrist-unlocked `Allow` / `Deny`.
+    public static func makeHighRiskPendingApproval() -> WatchPendingApproval {
+        WatchPendingApproval(
+            id: "approval-force-push-step6",
+            cascadeId: rateLimiterCascadeId,
+            cascadeTitle: "Rate limiter",
+            stepIndex: 6,
+            totalSteps: 7,
+            promptTitle: "Run this command?",
+            commandLine: "rm -rf build/ && git push --force origin staging",
+            relativeTimeLabel: "now",
+            workingDirectory: "/Users/dev/ledger-svc",
+            detailSummary: "Deletes build output and force-pushes the staging branch."
         )
     }
 

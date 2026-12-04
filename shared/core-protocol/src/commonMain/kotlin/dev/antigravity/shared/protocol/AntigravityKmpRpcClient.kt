@@ -25,6 +25,7 @@ import dev.antigravity.shared.model.GitHubRepoItem
 import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.LiveUserProfile
 import dev.antigravity.shared.model.MessageDeliveryStrategy
+import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.ModelUsageQuota
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.PlanInlineComment
@@ -10103,6 +10104,44 @@ public class AntigravityKmpRpcClient(
             body = buildJsonObject {
                 put("cascadeId", cascadeId)
                 put("stepIndex", stepIndex)
+            },
+            instanceUuidOverride = instanceUuidOverride,
+        )
+    }
+
+    /**
+     * Dispatches assistant message thumbs-up / thumbs-down feedback via
+     * `LanguageServerService/RecordAnalyticsEvent`, matching Antigravity Browser's
+     * `agent_response_feedback_submitted` telemetry payload.
+     */
+    public suspend fun recordResponseFeedback(
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind,
+        modelName: String = "",
+        executionId: String = "",
+        instanceUuidOverride: String? = null,
+    ) {
+        callUnaryJson(
+            method = "RecordAnalyticsEvent",
+            body = buildJsonObject {
+                put(
+                    "metadata",
+                    buildJsonObject {
+                        put("ideName", "antigravity")
+                    },
+                )
+                put("eventName", "agent_response_feedback_submitted")
+                put(
+                    "extra",
+                    buildJsonObject {
+                        put("feedbackKind", feedback.wireValue)
+                        put("trajectoryId", cascadeId)
+                        put("executionId", executionId)
+                        put("modelName", modelName)
+                        put("stepIndex", if (stepIndex >= 0) stepIndex.toString() else "")
+                    },
+                )
             },
             instanceUuidOverride = instanceUuidOverride,
         )

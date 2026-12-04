@@ -160,6 +160,32 @@ public object TaskChecklistStatusSerializer : ResilientEnumSerializer<TaskCheckl
     fallbackProvider = { TaskChecklistStatus.PENDING },
 )
 
+/**
+ * Thumbs up / thumbs down sentiment rating for an assistant response step,
+ * matching Antigravity Browser's `FeedbackKind` (`"positive"` / `"negative"`).
+ */
+@Serializable(with = MessageFeedbackKindSerializer::class)
+public enum class MessageFeedbackKind(public val wireValue: String) {
+    POSITIVE("positive"),
+    NEGATIVE("negative");
+
+    public companion object {
+        public fun fromWireValue(raw: String?): MessageFeedbackKind? =
+            when (raw?.trim()?.lowercase()) {
+                "positive", "up", "thumbs_up", "good" -> POSITIVE
+                "negative", "down", "thumbs_down", "bad" -> NEGATIVE
+                else -> null
+            }
+    }
+}
+
+public object MessageFeedbackKindSerializer : ResilientEnumSerializer<MessageFeedbackKind>(
+    serialName = "dev.antigravity.shared.model.MessageFeedbackKind",
+    entriesProvider = { MessageFeedbackKind.entries },
+    fallbackProvider = { MessageFeedbackKind.POSITIVE },
+    extraMatcher = { raw -> MessageFeedbackKind.fromWireValue(raw) },
+)
+
 @Serializable
 public data class TaskChecklistItem(
     public val id: String,
