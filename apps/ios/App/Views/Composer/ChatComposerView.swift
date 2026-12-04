@@ -45,7 +45,6 @@ public struct ChatComposerView: View {
     public var placeholderOverride: String?
     public var isHomeComposer: Bool
     public var isRemoteSessionOverride: Bool?
-    public var isModelPopoverPresented: Binding<Bool>?
     public var externalDraftText: Binding<String>?
     public var presentsInlineSlashPopup: Bool
     public var isSendBlocked: Bool
@@ -69,7 +68,6 @@ public struct ChatComposerView: View {
         placeholderOverride: String? = nil,
         isHomeComposer: Bool = false,
         isRemoteSessionOverride: Bool? = nil,
-        isModelPopoverPresented: Binding<Bool>? = nil,
         externalDraftText: Binding<String>? = nil,
         presentsInlineSlashPopup: Bool = true,
         isSendBlocked: Bool = false,
@@ -79,7 +77,6 @@ public struct ChatComposerView: View {
         self.placeholderOverride = placeholderOverride
         self.isHomeComposer = isHomeComposer
         self.isRemoteSessionOverride = isRemoteSessionOverride
-        self.isModelPopoverPresented = isModelPopoverPresented
         self.externalDraftText = externalDraftText
         self.presentsInlineSlashPopup = presentsInlineSlashPopup
         self.isSendBlocked = isSendBlocked
@@ -644,11 +641,6 @@ public struct ChatComposerView: View {
                 .font(.system(size: 16))
                 .foregroundStyle(AntigravityTheme.inkReading)
                 .focused($isInputFocused)
-                .onChange(of: isInputFocused) { _, focused in
-                    if focused {
-                        isModelPopoverPresented?.wrappedValue = false
-                    }
-                }
                 .onChange(of: currentDraftText) { _, newValue in
                     voiceManager.handleDraftTextChanged(newValue)
                     if !isHomeComposer && store.composerDraftText != newValue {
@@ -786,7 +778,7 @@ public struct ChatComposerView: View {
                         activeModalSheet = nil
                     }
                 )
-                .presentationDetents([.fraction(0.82), .large])
+                .presentationDetents([.fraction(0.80), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
                 .presentationBackground(ModelAndModeSheetView.sheetSurfaceColor)
@@ -808,7 +800,6 @@ public struct ChatComposerView: View {
     }
 
     private func openComposerSheet(_ sheet: ComposerModalSheet) {
-        isModelPopoverPresented?.wrappedValue = false
         dismissComposerKeyboard()
         activeModalSheet = sheet
     }
@@ -966,17 +957,9 @@ public struct ChatComposerView: View {
             .accessibilityLabel(lang.t("Add context", "添加上下文"))
             .accessibilityIdentifier("composer-btn-add-context")
 
-            // 2. Single-line `[Gemini 4 Neon Extra High ⌄]` Model & Effort Picker (Antigravity browser-style popover)
-            let isModelMenuOpen = isModelPopoverPresented?.wrappedValue ?? false
+            // 2. Single-line `[Gemini 4 Neon Extra High ⌄]` Model & Effort Picker (Claude-style native Bottom Sheet)
             Button {
-                if let binding = isModelPopoverPresented {
-                    dismissComposerKeyboard()
-                    withAnimation(.spring(duration: 0.22, bounce: 0.08)) {
-                        binding.wrappedValue.toggle()
-                    }
-                } else {
-                    openComposerSheet(.modelAndMode)
-                }
+                openComposerSheet(.modelAndMode)
             } label: {
                 HStack(spacing: 5) {
                     Text(modelPill.name)
@@ -996,20 +979,12 @@ public struct ChatComposerView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .rotationEffect(.degrees(isModelMenuOpen ? 180 : 0))
-                        .animation(.easeOut(duration: 0.16), value: isModelMenuOpen)
                 }
-                .padding(.horizontal, isModelMenuOpen ? 6 : 2)
+                .padding(.horizontal, 4)
                 .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(isModelMenuOpen ? AntigravityTheme.surfaceElevated : Color.clear)
-                        .padding(.vertical, 5)
-                )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .anchorPreference(key: ComposerModelTriggerAnchorKey.self, value: .bounds) { $0 }
             .layoutPriority(1)
             .accessibilityLabel(
                 modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
