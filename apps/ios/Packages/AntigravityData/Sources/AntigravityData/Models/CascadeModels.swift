@@ -1488,6 +1488,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
     public var originInstanceUuid: String?
     public var originHostName: String?
     public var lastUserViewTime: Date?
+    public var permissionPreset: AgentPermissionPreset?
     public var hasResolvedTitle: Bool
     public var hasAuthoritativeAnnotations: Bool
 
@@ -1522,6 +1523,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         originInstanceUuid: String? = nil,
         originHostName: String? = nil,
         lastUserViewTime: Date? = nil,
+        permissionPreset: AgentPermissionPreset? = nil,
         hasResolvedTitle: Bool? = nil,
         hasAuthoritativeAnnotations: Bool = false
     ) {
@@ -1551,6 +1553,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.originInstanceUuid = originInstanceUuid
         self.originHostName = originHostName
         self.lastUserViewTime = lastUserViewTime
+        self.permissionPreset = permissionPreset
         self.hasResolvedTitle = hasResolvedTitle ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(title)
         self.hasAuthoritativeAnnotations = hasAuthoritativeAnnotations
     }
@@ -1582,6 +1585,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         case originInstanceUuid
         case originHostName
         case lastUserViewTime
+        case permissionPreset
         case hasResolvedTitle
     }
 
@@ -1620,6 +1624,7 @@ public struct CascadeSummary: Codable, Sendable, Equatable, Identifiable {
         self.originInstanceUuid = try container.decodeIfPresent(String.self, forKey: .originInstanceUuid)
         self.originHostName = try container.decodeIfPresent(String.self, forKey: .originHostName)
         self.lastUserViewTime = try container.decodeIfPresent(Date.self, forKey: .lastUserViewTime)
+        self.permissionPreset = try container.decodeIfPresent(AgentPermissionPreset.self, forKey: .permissionPreset)
         self.hasResolvedTitle = try container.decodeIfPresent(Bool.self, forKey: .hasResolvedTitle)
             ?? !CascadeSummaryTitleResolver.isPlaceholderTitle(decodedTitle)
         self.hasAuthoritativeAnnotations = false

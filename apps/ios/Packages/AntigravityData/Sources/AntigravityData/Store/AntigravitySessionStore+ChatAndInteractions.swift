@@ -405,6 +405,21 @@ extension AntigravitySessionStore {
         let cid = activeCascadeId
         let cfg = selectedModelConfig
         let effectivePreset = effectivePermissionPreset(for: cid, isRemoteOverride: summaryIsCloud)
+        let pendingDraftPermissionOverride: AgentPermissionPreset? = {
+            guard isOptimisticCid || cid.isEmpty else { return nil }
+            let globalPreset = permissionPreset(isRemote: summaryIsCloud)
+            let candidate = (summaryIsCloud ? draftRemotePermissionOverride : draftLocalPermissionOverride)
+                ?? conversationPermissionPresets[cid]
+            let resolved = candidate?.resolvedForRuntime(isRemote: summaryIsCloud)
+            return (resolved != nil && resolved != globalPreset) ? resolved : nil
+        }()
+        if pendingDraftPermissionOverride != nil {
+            if summaryIsCloud {
+                draftRemotePermissionOverride = nil
+            } else {
+                draftLocalPermissionOverride = nil
+            }
+        }
         let storeRef = projectionStore
         let clientRef = rpcClient
         let engineRef = kmpEngine
@@ -611,6 +626,36 @@ extension AntigravitySessionStore {
                         if let self, !createdId.isEmpty && createdId != targetCascadeId {
                             self.migrateCascadeSession(from: targetCascadeId, to: createdId, fallbackSteps: currentSteps)
                             targetCascadeId = createdId
+                        }
+                        if let self,
+                           let draftOverride = pendingDraftPermissionOverride,
+                           !targetCascadeId.isEmpty,
+                           !targetCascadeId.hasPrefix("cas-"),
+                           !directCloudAtomicSent {
+                            self.conversationPermissionPresets[targetCascadeId] = draftOverride
+                            if let idx = self.summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
+                                self.summaries[idx].permissionPreset = draftOverride
+                                self.summaries[idx].hasAuthoritativeAnnotations = true
+                            }
+                            do {
+                                try await clientRef.setConversationPermissionPresetAnnotation(
+                                    cascadeId: targetCascadeId,
+                                    preset: draftOverride,
+                                    instanceUuidOverride: summaryOriginUuid
+                                )
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                self.conversationPermissionPresets.removeValue(forKey: targetCascadeId)
+                                if let idx = self.summaries.firstIndex(where: { $0.cascadeId == targetCascadeId }) {
+                                    self.summaries[idx].permissionPreset = nil
+                                }
+                                await self.handleLiveCapabilityWriteError(
+                                    error,
+                                    capability: .conversationAnnotations,
+                                    fallbackActionLabel: "Syncing conversation permission preset"
+                                )
+                            }
                         }
                     }
 
@@ -893,6 +938,9 @@ extension AntigravitySessionStore {
     private func migrateCascadeSession(from oldId: String, to newId: String, fallbackSteps: [CascadeStep]? = nil) {
         guard !newId.isEmpty, oldId != newId else { return }
         migratePendingPinOverride(from: oldId, to: newId)
+        if let migratedPreset = conversationPermissionPresets.removeValue(forKey: oldId) {
+            conversationPermissionPresets[newId] = migratedPreset
+        }
         locallyCreatedEmptyCascadeIds.remove(oldId)
         locallyCreatedEmptyCascadeIds.remove(newId)
         syncedStepsMarkerByCascadeId.removeValue(forKey: oldId)

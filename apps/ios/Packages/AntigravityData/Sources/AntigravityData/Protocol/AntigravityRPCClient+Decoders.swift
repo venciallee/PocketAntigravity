@@ -1422,6 +1422,12 @@ extension AntigravityRPCClient {
             ?? annotations?["archived"]?.boolValue
             ?? annotations?["isArchived"]?.boolValue
             ?? false
+        let permissionPreset = Self.parseAgentPermissionPreset(
+            annotations?["permissionPreset"]
+                ?? annotations?["permission_preset"]
+                ?? obj["permissionPreset"]
+                ?? obj["permission_preset"]
+        )
 
         let explicitSubtitle = obj["statusSubtitle"]?.stringValue
         let subtitle = Self.buildLiveStatusSubtitle(
@@ -1457,6 +1463,7 @@ extension AntigravityRPCClient {
             localProjectId: localProjectId,
             originHostName: isCloud ? "Antigravity" : nil,
             lastUserViewTime: lastViewedDate,
+            permissionPreset: permissionPreset,
             hasResolvedTitle: hasResolvedTitle,
             hasAuthoritativeAnnotations: hasAuthoritativeAnnotations
         )
@@ -1838,5 +1845,75 @@ extension AntigravityRPCClient {
         }
 
         return result
+    }
+
+    // MARK: - Synced Permissions Decoding (`JetboxReadUserConfig` / `JetboxSubscribeToState` / `GetPermissionSettings`)
+
+    /// Parses `.exa.codeium_common_pb.AgentPermissionPreset` from a protojson `JSONValue` (int or string).
+    public static func parseAgentPermissionPreset(_ value: JSONValue?) -> AgentPermissionPreset? {
+        guard let value else { return nil }
+        if let intVal = value.intValue {
+            return AgentPermissionPreset.fromProtoValue(rawInt: intVal)
+        }
+        if let strVal = value.stringValue {
+            return AgentPermissionPreset.fromProtoValue(rawString: strVal)
+        }
+        return nil
+    }
+
+    /// Resolves the paired Desktop (`This Computer`) global permission preset from a
+    /// `JetboxReadUserConfig` or `JetboxSubscribeToState` payload (`userConfig.userSettings`).
+    public static func decodeLocalPermissionPresetFromUserConfig(_ root: [String: JSONValue]) -> AgentPermissionPreset? {
+        let stateObj = root["state"]?.objectValue
+        let userConfig = root["userConfig"]?.objectValue
+            ?? root["user_config"]?.objectValue
+            ?? stateObj?["userConfig"]?.objectValue
+            ?? stateObj?["user_config"]?.objectValue
+        guard let userSettings = userConfig?["userSettings"]?.objectValue
+            ?? userConfig?["user_settings"]?.objectValue
+            ?? root["userSettings"]?.objectValue
+            ?? root["user_settings"]?.objectValue else {
+            return nil
+        }
+
+        if let explicitPreset = parseAgentPermissionPreset(
+            userSettings["permissionPreset"] ?? userSettings["permission_preset"]
+        ) {
+            return explicitPreset.resolvedForRuntime(isRemote: false)
+        }
+
+        let autoExecVal = userSettings["autoExecutionPolicy"] ?? userSettings["auto_execution_policy"]
+        let autoExecInt = autoExecVal?.intValue ?? autoExecVal?.stringValue.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let autoExecStr = (autoExecVal?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let sandboxEnabled = userSettings["enableTerminalSandbox"]?.boolValue
+            ?? userSettings["enable_terminal_sandbox"]?.boolValue
+
+        if autoExecInt == 3 || autoExecStr == "EAGER" || autoExecStr.hasSuffix("_EAGER") {
+            return .turbo
+        }
+        if autoExecInt == 2 || autoExecStr == "AUTO" || autoExecStr.hasSuffix("_AUTO") {
+            return .auto
+        }
+        if autoExecInt == 4 || autoExecStr == "PROCEED_IN_SANDBOX" || autoExecStr.hasSuffix("_PROCEED_IN_SANDBOX") {
+            return .defaultPolicy
+        }
+        if autoExecInt == 1 || autoExecStr == "OFF" || autoExecStr.hasSuffix("_OFF") {
+            return (sandboxEnabled == true) ? .defaultPolicy : .requestReview
+        }
+        return .defaultPolicy
+    }
+
+    /// Resolves the `Remote` global permission preset from a `GetPermissionSettings` response.
+    public static func decodeRemotePermissionPresetFromSettings(_ root: [String: JSONValue]) -> AgentPermissionPreset {
+        let rawVal = root["globalPreset"] ?? root["global_preset"] ?? root["preset"]
+        let parsed = parseAgentPermissionPreset(rawVal)
+        switch parsed {
+        case .requestReview:
+            return .requestReview
+        case .defaultPolicy, .auto:
+            return .defaultPolicy
+        case .turbo, .inheritGlobal, .none:
+            return .turbo
+        }
     }
 }

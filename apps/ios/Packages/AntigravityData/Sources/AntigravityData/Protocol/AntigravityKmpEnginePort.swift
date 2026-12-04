@@ -370,6 +370,30 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Indicates whether the KMP engine natively synchronizes global and per-conversation permission settings.
+    var supportsNativePermissionSync: Bool { get }
+
+    /// Fetches synced `This Computer` (`JetboxReadUserConfig`/`JetboxSubscribeToState`) and
+    /// `Remote` (`GetPermissionSettings`) permission presets from the paired Desktop host.
+    func fetchSyncedPermissionSettings(
+        instanceUuidOverride: String?
+    ) async throws -> SyncedPermissionSettingsSnapshot?
+
+    /// Writes the synced global permission preset (`JetboxWriteState` / `UpdatePermissionSettings`).
+    func updateGlobalPermissionPreset(
+        _ preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult
+
+    /// Updates a conversation's `annotations.permissionPreset` via `UpdateConversationAnnotations`.
+    func updateConversationPermissionPreset(
+        cascadeId: String?,
+        preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
@@ -378,6 +402,25 @@ public extension AntigravityKmpEnginePort {
     var lastHandshakeDiagnostic: String { "" }
     var supportsNativePinSync: Bool { false }
     var supportsNativeCustomizations: Bool { false }
+    var supportsNativePermissionSync: Bool { false }
+    func fetchSyncedPermissionSettings(
+        instanceUuidOverride: String?
+    ) async throws -> SyncedPermissionSettingsSnapshot? { nil }
+    func updateGlobalPermissionPreset(
+        _ preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult {
+        PermissionPresetWriteResult(succeeded: false)
+    }
+    func updateConversationPermissionPreset(
+        cascadeId: String?,
+        preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult {
+        PermissionPresetWriteResult(succeeded: false)
+    }
     func fetchCustomizationsCatalog(
         workspaceUris: [String],
         instanceUuidOverride: String?
