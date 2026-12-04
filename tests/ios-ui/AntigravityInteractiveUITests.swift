@@ -1488,7 +1488,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
         dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 1.5, subsequentTimeout: 1.0)
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         XCTAssertEqual(app.state, .runningForeground, "Tapping composer mic button must never crash AGPocket")
-        XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Composer mic button must stay responsive after tapping voice")
+        let voiceStopButton = app.buttons["composer-btn-voice-stop"]
+        let voiceCancelButton = app.buttons["composer-btn-voice-cancel"]
+        XCTAssertTrue(
+            micButton.waitForExistence(timeout: 5) || voiceStopButton.exists || voiceCancelButton.exists,
+            "Composer voice controls must stay responsive after tapping voice"
+        )
         XCTAssertFalse(
             app.descendants(matching: .any)["composer-voice-listening-bar"].firstMatch.exists,
             "Tapping mic must not show Listening / Auto language switcher bar above composer"
@@ -1497,7 +1502,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
             app.descendants(matching: .any)["composer-voice-language-menu"].firstMatch.exists,
             "Tapping mic must not display Auto language picker chip in composer"
         )
-        if micButton.label == "Stop dictation" {
+        if voiceCancelButton.exists {
+            voiceCancelButton.tap()
+            XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Cancelling dictation must restore idle composer toolbar")
+        } else if voiceStopButton.exists {
+            voiceStopButton.tap()
+            XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Stopping dictation must restore idle composer toolbar")
+        } else if micButton.label == "Stop dictation" {
             micButton.tap()
         }
         let voiceErrorBanner = app.descendants(matching: .any)["composer-voice-error"].firstMatch

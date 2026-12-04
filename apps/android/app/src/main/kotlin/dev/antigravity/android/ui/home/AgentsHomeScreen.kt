@@ -1,5 +1,13 @@
 package dev.antigravity.android.ui.home
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -53,7 +61,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -90,6 +97,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -111,6 +119,7 @@ import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
+import dev.antigravity.android.ui.chat.VoiceRecordingToolbar
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -319,6 +328,7 @@ fun AgentsHomeScreen(
     val voiceController = rememberVoiceDictationController()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val view = LocalView.current
     val modelPillParts = formatComposerModelPillParts(
         model = settingsState.selectedModel,
         selectedEffort = settingsState.selectedEffort,
@@ -1373,7 +1383,13 @@ fun AgentsHomeScreen(
                                     decorationBox = { inner ->
                                         if (draftText.isEmpty()) {
                                             Text(
-                                                text = placeholderCopy,
+                                                text = when {
+                                                    voiceController.isStarting ->
+                                                        tr("Starting microphone…", "正在启动麦克风…")
+                                                    voiceController.isRecording || voiceController.isFinishingForSend ->
+                                                        tr("Listening…", "正在聆听…")
+                                                    else -> placeholderCopy
+                                                },
                                                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                                                 color = colors.inkMuted,
                                             )
@@ -1382,11 +1398,43 @@ fun AgentsHomeScreen(
                                     },
                                 )
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
+                                val canSendHome = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
+                                AnimatedContent(
+                                    targetState = voiceController.isVoiceSessionUiActive,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.97f))
+                                            .togetherWith(fadeOut(tween(140)) + scaleOut(tween(180), targetScale = 0.97f))
+                                    },
+                                    label = "home-composer-voice-toolbar",
+                                ) { showHomeVoiceBar ->
+                                    if (showHomeVoiceBar) {
+                                        VoiceRecordingToolbar(
+                                            samples = voiceController.waveformSamples,
+                                            isStarting = voiceController.isStarting,
+                                            isFinishingForSend = voiceController.isFinishingForSend,
+                                            canSend = canSendHome,
+                                            isMidTurnSteer = false,
+                                            onCancel = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                voiceController.cancelRecordingAndRestoreDraft()
+                                            },
+                                            onStopToEdit = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                voiceController.stopRecordingAndKeepDraft()
+                                            },
+                                            onDirectSend = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                voiceController.finishRecordingAndSend {
+                                                    submitHomePrompt()
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
                                     // Add context (+) button
                                     Surface(
                                         onClick = onOpenAddContext,
@@ -1489,6 +1537,7 @@ fun AgentsHomeScreen(
                                                 .clip(CircleShape)
                                                 .combinedClickable(
                                                     onClick = {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                                         voiceController.toggleRecording(
                                                             existingDraft = draftText,
                                                             appLanguage = lang,
@@ -1503,14 +1552,10 @@ fun AgentsHomeScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                imageVector = if (voiceController.isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                                contentDescription = if (voiceController.isRecording) tr("Stop dictation", "停止听写") else tr("Dictate message", "语音听写"),
-                                                tint = when {
-                                                    voiceController.isRecording -> colors.statusError
-                                                    voiceController.isStarting -> colors.accentPeriwinkle
-                                                    else -> colors.inkLabel
-                                                },
-                                                modifier = Modifier.size(if (voiceController.isRecording) 17.dp else 20.dp),
+                                                imageVector = Icons.Rounded.Mic,
+                                                contentDescription = tr("Dictate message", "语音听写"),
+                                                tint = colors.inkLabel,
+                                                modifier = Modifier.size(20.dp),
                                             )
                                         }
                                         VoiceLanguageDropdownMenu(
@@ -1530,14 +1575,13 @@ fun AgentsHomeScreen(
                                         )
                                     }
 
-                                    val canSend = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
                                     Surface(
                                         onClick = { submitHomePrompt() },
                                         modifier = Modifier
                                             .size(36.dp)
                                             .testTag("btn-home-send"),
                                         shape = CircleShape,
-                                        color = if (canSend) {
+                                        color = if (canSendHome) {
                                             colors.accentPeriwinkle
                                         } else {
                                             colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
@@ -1547,13 +1591,15 @@ fun AgentsHomeScreen(
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                                 contentDescription = tr("Send", "发送"),
-                                                tint = if (canSend) {
+                                                tint = if (canSendHome) {
                                                     colors.inkOnPrimaryCta
                                                 } else {
                                                     colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
                                                 },
                                                 modifier = Modifier.size(18.dp),
                                             )
+                                        }
+                                    }
                                         }
                                     }
                                 }
