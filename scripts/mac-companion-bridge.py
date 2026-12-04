@@ -3216,6 +3216,10 @@ def create_bridge_server(
                 self._write_json(200, {"ok": True, "cascadeId": cid})
                 return
 
+            if method == "RecordAnalyticsEvent":
+                self._write_json(200, {"ok": True})
+                return
+
             if method == "GetSidecars":
                 with state.lock:
                     sidecars = []

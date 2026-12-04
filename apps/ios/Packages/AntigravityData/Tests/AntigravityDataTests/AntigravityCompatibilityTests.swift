@@ -6152,6 +6152,148 @@ final class AntigravityCompatibilityTests: XCTestCase {
         let draftSummary = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == localDraftId }))
         XCTAssertEqual(draftSummary.localProjectId, innerProjId)
     }
+
+    @MainActor
+    func testAssistantMessageFeedbackToggleAndRecordAnalyticsEventRpc() async throws {
+        // 1. Capability registration & resilient forward-compatible enum decoding
+        XCTAssertEqual(
+            HostCapability.capability(forMethod: "RecordAnalyticsEvent"),
+            .analyticsFeedback
+        )
+        XCTAssertTrue(HostCapability.shouldNegativeCacheOnUnimplemented("RecordAnalyticsEvent"))
+        let decodedPos = try JSONDecoder().decode(MessageFeedbackKind.self, from: Data(#""positive""#.utf8))
+        let decodedNeg = try JSONDecoder().decode(MessageFeedbackKind.self, from: Data(#""negative""#.utf8))
+        let decodedFuture = try JSONDecoder().decode(MessageFeedbackKind.self, from: Data(#""super_helpful_v9""#.utf8))
+        XCTAssertEqual(decodedPos, .positive)
+        XCTAssertEqual(decodedNeg, .negative)
+        XCTAssertEqual(decodedFuture, .positive)
+
+        // 2. Wire payload parity & store toggle semantics
+        let recordedEvents = LockedArray<[String: JSONValue]>()
+        let shouldReturn404 = LockedFlag()
+        let session = makeMockSession { request in
+            let url = request.url ?? URL(string: "http://127.0.0.1:42424")!
+            if url.path.hasSuffix("/RecordAnalyticsEvent") {
+                if shouldReturn404.get() {
+                    let resp = HTTPURLResponse(
+                        url: url,
+                        statusCode: 404,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"]
+                    )!
+                    return (resp, Data(#"{"code":"unimplemented","message":"unknown method"}"#.utf8))
+                }
+                let body = CompatMockURLProtocol.readBody(from: request)
+                if let obj = try? JSONDecoder().decode([String: JSONValue].self, from: body) {
+                    recordedEvents.append(obj)
+                }
+            }
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (resp, Data("{}".utf8))
+        }
+
+        let client = AntigravityRPCClient(
+            baseURL: URL(string: "http://127.0.0.1:42424")!,
+            csrfToken: "csrf-feedback-test",
+            urlSession: session
+        )
+        let store = AntigravitySessionStore.makeLiveStore()
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.rpcClient = client
+        let cid = "cas-ios-feedback"
+        let assistantStep = CascadeStep(
+            cascadeId: cid,
+            stepIndex: 1,
+            type: .plannerResponse,
+            status: .done,
+            plannerResponse: PlannerResponsePayload(response: "Implemented token-bucket limiter."),
+            recordedModelId: "MODEL_GOOGLE_GEMINI_4_NEON"
+        )
+        store.activeCascadeId = cid
+        store.stepsByCascadeId[cid] = [assistantStep]
+
+        // Positive click -> selects positive & dispatches RecordAnalyticsEvent
+        let firstResult = store.toggleStepFeedback(for: assistantStep, kind: .positive)
+        XCTAssertEqual(firstResult, .positive)
+        XCTAssertEqual(store.feedbackKind(for: assistantStep), .positive)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+
+        let eventsAfterFirst = recordedEvents.snapshot()
+        XCTAssertEqual(eventsAfterFirst.count, 1)
+        XCTAssertEqual(eventsAfterFirst.first?["eventName"]?.stringValue, "agent_response_feedback_submitted")
+        let extra1 = eventsAfterFirst.first?["extra"]?.objectValue
+        XCTAssertEqual(extra1?["feedbackKind"]?.stringValue, "positive")
+        XCTAssertEqual(extra1?["trajectoryId"]?.stringValue, cid)
+        XCTAssertEqual(extra1?["stepIndex"]?.stringValue, "1")
+        XCTAssertEqual(extra1?["modelName"]?.stringValue, "MODEL_GOOGLE_GEMINI_4_NEON")
+
+        // Negative click -> switches to negative & dispatches updated event
+        let secondResult = store.toggleStepFeedback(for: assistantStep, kind: .negative)
+        XCTAssertEqual(secondResult, .negative)
+        XCTAssertEqual(store.feedbackKind(for: assistantStep), .negative)
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(recordedEvents.snapshot().count, 2)
+        let extra2 = recordedEvents.snapshot().last?["extra"]?.objectValue
+        XCTAssertEqual(extra2?["feedbackKind"]?.stringValue, "negative")
+
+        // Re-clicking negative -> toggles off cleanly with NO extra RPC
+        let thirdResult = store.toggleStepFeedback(for: assistantStep, kind: .negative)
+        XCTAssertNil(thirdResult)
+        XCTAssertNil(store.feedbackKind(for: assistantStep))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(recordedEvents.snapshot().count, 2)
+
+        // 404 on older Desktop host negative-caches RecordAnalyticsEvent cleanly
+        shouldReturn404.set(true)
+        do {
+            try await client.recordResponseFeedback(
+                cascadeId: cid,
+                stepIndex: 1,
+                feedback: .positive
+            )
+            XCTFail("Expected HTTP 404 to throw")
+        } catch {
+            // Expected
+        }
+        let profile = await client.capabilityProfile()
+        XCTAssertTrue(profile.unsupportedMethods.contains("RecordAnalyticsEvent"))
+    }
+}
+
+private final class LockedArray<Element>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Element] = []
+    func append(_ element: Element) {
+        lock.lock()
+        storage.append(element)
+        lock.unlock()
+    }
+    func snapshot() -> [Element] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool = false
+    func set(_ newValue: Bool) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }
 
 // MARK: - Swift 6 Strict-Concurrency Mock URLProtocol Helpers

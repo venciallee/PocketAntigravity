@@ -159,6 +159,11 @@ public final class AntigravitySessionStore {
     public var composerWorkflowCommand: String? = nil
     public var composerDraftText: String = ""
     public var composerAttachments: [ComposerAttachmentChip] = []
+    public var stepFeedbackByStepId: [String: MessageFeedbackKind] = [:]
+
+    public func feedbackKind(for step: CascadeStep) -> MessageFeedbackKind? {
+        stepFeedbackByStepId[step.id]
+    }
     public var selectedModelConfig: CascadeModelConfig
     public var availableModels: [CascadeModelConfig]
     public var availableAgents: [String]

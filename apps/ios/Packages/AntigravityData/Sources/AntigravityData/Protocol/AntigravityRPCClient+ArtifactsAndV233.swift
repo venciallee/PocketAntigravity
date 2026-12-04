@@ -505,6 +505,36 @@ extension AntigravityRPCClient {
         )
     }
 
+    /// Dispatches assistant message thumbs-up / thumbs-down feedback via
+    /// `LanguageServerService/RecordAnalyticsEvent`, matching Antigravity Browser's
+    /// `agent_response_feedback_submitted` telemetry payload.
+    public func recordResponseFeedback(
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind,
+        modelName: String = "",
+        executionId: String = "",
+        instanceUuidOverride: String? = nil
+    ) async throws {
+        _ = try await callUnaryJSON(
+            method: "RecordAnalyticsEvent",
+            body: [
+                "metadata": .object([
+                    "ideName": .string("antigravity")
+                ]),
+                "eventName": .string("agent_response_feedback_submitted"),
+                "extra": .object([
+                    "feedbackKind": .string(feedback.rawValue),
+                    "trajectoryId": .string(cascadeId),
+                    "executionId": .string(executionId),
+                    "modelName": .string(modelName),
+                    "stepIndex": .string(stepIndex >= 0 ? String(stepIndex) : "")
+                ])
+            ],
+            instanceUuidOverride: instanceUuidOverride
+        )
+    }
+
     public func setConversationPermissionPreset(cascadeId: String, preset: AgentPermissionPreset) async throws {
         _ = try await callUnaryJSON(
             method: "SetPermissionPreset",

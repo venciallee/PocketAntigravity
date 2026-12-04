@@ -246,55 +246,169 @@ public struct UserPromptContextBubbleView: View {
     }
 }
 
-/// Subtle left-aligned footer row beneath completed assistant replies (`⧉  2m ago`),
-/// aligned with Antigravity Remote Control.
+/// Subtle left-aligned footer row beneath completed assistant replies (`⧉  👍  👎  35m ago`),
+/// aligned 1:1 with Antigravity Browser's `CascadeSystemMessageToolbar`.
 private struct AssistantMessageFooterRow: View {
     let proseText: String
     let createdAt: Date?
     let stepIndex: Int
     let isAnimatedRelativeTime: Bool
+    let selectedFeedback: MessageFeedbackKind?
+    let onSelectFeedback: (MessageFeedbackKind) -> Void
     @Environment(\.appLanguage) private var lang
     @State private var didCopy: Bool = false
+    @State private var showFeedbackToast: Bool = false
+    @State private var feedbackToastTask: Task<Void, Never>? = nil
+
+    private func triggerHaptic() {
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
+    private func thumbForeground(for kind: MessageFeedbackKind) -> Color {
+        guard let selectedFeedback else {
+            return AntigravityTheme.inkSecondary
+        }
+        return selectedFeedback == kind
+            ? AntigravityTheme.inkReading
+            : AntigravityTheme.inkMuted.opacity(0.45)
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                MarkdownClipboardHelper.copyText(proseText)
-                didCopy = true
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    didCopy = false
-                }
-            } label: {
-                Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(didCopy ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
-                    .frame(minWidth: 26, minHeight: 26)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(didCopy ? lang.t("Copied", "已复制") : lang.t("Copy response", "复制回复"))
-            .accessibilityIdentifier("btn-assistant-copy-\(stepIndex)")
-
-            if let createdAt, createdAt.timeIntervalSince1970 > 1_000_000_000 {
-                if isAnimatedRelativeTime {
-                    TimelineView(.periodic(from: .now, by: 30.0)) { context in
-                        if let label = ChatRelativeTimeFormatter.format(date: createdAt, now: context.date, language: lang) {
-                            Text(label)
-                                .font(.system(size: 12, weight: .regular))
-                                .foregroundStyle(AntigravityTheme.inkMuted)
-                        }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    MarkdownClipboardHelper.copyText(proseText)
+                    didCopy = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        didCopy = false
                     }
-                } else if let label = ChatRelativeTimeFormatter.format(date: createdAt, language: lang) {
-                    Text(label)
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(AntigravityTheme.inkMuted)
+                } label: {
+                    Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(didCopy ? AntigravityTheme.statusDone : AntigravityTheme.inkSecondary)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(didCopy ? lang.t("Copied", "已复制") : lang.t("Copy response", "复制回复"))
+                .accessibilityIdentifier("btn-assistant-copy-\(stepIndex)")
+
+                Button {
+                    triggerHaptic()
+                    onSelectFeedback(.positive)
+                } label: {
+                    let isSelected = selectedFeedback == .positive
+                    Image(systemName: isSelected ? "hand.thumbsup.fill" : "hand.thumbsup")
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(thumbForeground(for: .positive))
+                        .frame(minWidth: 28, minHeight: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSelected ? AntigravityTheme.surfaceCard : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(isSelected ? AntigravityTheme.glassHairline : Color.clear, lineWidth: 0.75)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(lang.t("Good response", "赞"))
+                .accessibilityValue(selectedFeedback == .positive ? "selected" : "unselected")
+                .accessibilityAddTraits(selectedFeedback == .positive ? .isSelected : [])
+                .accessibilityIdentifier("btn-assistant-thumbs-up-\(stepIndex)")
+
+                Button {
+                    triggerHaptic()
+                    onSelectFeedback(.negative)
+                } label: {
+                    let isSelected = selectedFeedback == .negative
+                    Image(systemName: isSelected ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(thumbForeground(for: .negative))
+                        .frame(minWidth: 28, minHeight: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSelected ? AntigravityTheme.surfaceCard : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(isSelected ? AntigravityTheme.glassHairline : Color.clear, lineWidth: 0.75)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(lang.t("Bad response", "踩"))
+                .accessibilityValue(selectedFeedback == .negative ? "selected" : "unselected")
+                .accessibilityAddTraits(selectedFeedback == .negative ? .isSelected : [])
+                .accessibilityIdentifier("btn-assistant-thumbs-down-\(stepIndex)")
+
+                if let createdAt, createdAt.timeIntervalSince1970 > 1_000_000_000 {
+                    if isAnimatedRelativeTime {
+                        TimelineView(.periodic(from: .now, by: 30.0)) { context in
+                            if let label = ChatRelativeTimeFormatter.format(date: createdAt, now: context.date, language: lang) {
+                                Text(label)
+                                    .font(.system(size: 12.5, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.inkMuted)
+                                    .padding(.leading, 2)
+                            }
+                        }
+                    } else if let label = ChatRelativeTimeFormatter.format(date: createdAt, language: lang) {
+                        Text(label)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                            .padding(.leading, 2)
+                    }
+                }
+
+                Spacer(minLength: 0)
             }
 
-            Spacer(minLength: 0)
+            if showFeedbackToast {
+                Text(lang.t("Thanks for your feedback!", "感谢您的反馈！"))
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AntigravityTheme.surfaceCard)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(AntigravityTheme.glassHairline, lineWidth: 0.75)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityIdentifier("toast-assistant-feedback-\(stepIndex)")
+                    .transition(.opacity)
+            }
         }
         .padding(.top, 2)
+        .onChange(of: selectedFeedback) { _, newValue in
+            feedbackToastTask?.cancel()
+            feedbackToastTask = nil
+            if newValue != nil {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showFeedbackToast = true
+                }
+                feedbackToastTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeIn(duration: 0.16)) {
+                        showFeedbackToast = false
+                    }
+                }
+            } else {
+                withAnimation(.easeIn(duration: 0.12)) {
+                    showFeedbackToast = false
+                }
+            }
+        }
+        .onDisappear {
+            feedbackToastTask?.cancel()
+            feedbackToastTask = nil
+        }
     }
 }
 
@@ -1097,7 +1211,11 @@ public struct CascadeStepCellView: View {
                                     proseText: prose,
                                     createdAt: step.createdAt,
                                     stepIndex: step.stepIndex,
-                                    isAnimatedRelativeTime: shouldAnimateLive
+                                    isAnimatedRelativeTime: shouldAnimateLive,
+                                    selectedFeedback: store.feedbackKind(for: step),
+                                    onSelectFeedback: { kind in
+                                        store.toggleStepFeedback(for: step, kind: kind)
+                                    }
                                 )
                             }
                         }

@@ -9,6 +9,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -75,6 +78,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WifiOff
@@ -94,6 +99,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -108,10 +114,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -155,6 +164,7 @@ import dev.antigravity.shared.model.GitHubPullRequestInfo
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.McpToolCallPayload
 import dev.antigravity.shared.model.MessageDeliveryStrategy
+import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.SlashCommandExecutionKind
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.SubagentPayload
@@ -163,6 +173,7 @@ import dev.antigravity.shared.model.TaskBoundaryPayload
 import dev.antigravity.shared.model.TaskChecklistStatus
 import dev.antigravity.shared.model.VoiceCallTranscriptSummary
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -1776,6 +1787,25 @@ fun CascadeChatScreen(
                                         coordinator.markPullRequestOpenedExternally(pr)
                                     },
                                     showFooterActions = !coordinator.isVerificationMode,
+                                    selectedFeedback = chatState.feedbackForStep(step.id),
+                                    onSelectFeedback = { feedbackKind ->
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            try {
+                                                coordinator.submitStepFeedback(
+                                                    cascadeId = activeCascadeId,
+                                                    stepIndex = step.stepIndex,
+                                                    feedback = feedbackKind,
+                                                    modelName = step.recordedModelId ?: settingsState.selectedModelId,
+                                                    isCloudOverride = resolvedIsCloud,
+                                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                                )
+                                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                                throw e
+                                            } catch (_: Throwable) {
+                                                // Non-fatal best-effort analytics telemetry.
+                                            }
+                                        }
+                                    },
                                     onRevertToStep = { targetIndex ->
                                         pendingRevertStepIndex = targetIndex
                                     },
@@ -1970,6 +2000,8 @@ private fun CascadeStepItemView(
     onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
     onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
     showFooterActions: Boolean = false,
+    selectedFeedback: MessageFeedbackKind? = null,
+    onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     onRevertToStep: (Int) -> Unit = {},
 ) {
     when {
@@ -2141,6 +2173,8 @@ private fun CascadeStepItemView(
                 onResolvePullRequests = onResolvePullRequests,
                 onOpenPullRequest = onOpenPullRequest,
                 showFooterActions = showFooterActions,
+                selectedFeedback = selectedFeedback,
+                onSelectFeedback = onSelectFeedback,
                 isVerificationMode = isVerificationMode,
             )
         }
@@ -2545,13 +2579,24 @@ private fun PlannerResponseStepView(
     onResolvePullRequests: (List<GitHubPullRequestInfo>) -> Unit = {},
     onOpenPullRequest: (GitHubPullRequestInfo) -> Unit = {},
     showFooterActions: Boolean = false,
+    selectedFeedback: MessageFeedbackKind? = null,
+    onSelectFeedback: (MessageFeedbackKind) -> Unit = {},
     isVerificationMode: Boolean = false,
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var didCopyProse by remember(step.id) { mutableStateOf(false) }
+    var showFeedbackToast by remember(step.id) { mutableStateOf(false) }
+    var feedbackToastJob by remember(step.id) { mutableStateOf<Job?>(null) }
+    DisposableEffect(step.id) {
+        onDispose {
+            feedbackToastJob?.cancel()
+            feedbackToastJob = null
+        }
+    }
     val planner = step.plannerResponse ?: return
     val isStepActivelyStreaming = step.status == CortexStepStatus.IN_PROGRESS || step.status == CortexStepStatus.PENDING
     val isStreamingThought = isStepActivelyStreaming && planner.response.isBlank()
@@ -2671,42 +2716,143 @@ private fun PlannerResponseStepView(
             MarkdownContentView(markdown = planner.response)
 
             if (showFooterActions && !isStepActivelyStreaming && step.status != CortexStepStatus.ERROR) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Response", planner.response))
-                                didCopyProse = true
-                                scope.launch {
-                                    delay(1_500L)
-                                    didCopyProse = false
-                                }
-                            }
-                            .testTag("btn-assistant-copy-${step.stepIndex}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (didCopyProse) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = if (didCopyProse) tr("Copied", "已复制") else tr("Copy response", "复制回复"),
-                            tint = if (didCopyProse) colors.statusDone else colors.inkSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
+                val handleThumbTap: (MessageFeedbackKind) -> Unit = { kind ->
+                    val willSelect = selectedFeedback != kind
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSelectFeedback(kind)
+                    feedbackToastJob?.cancel()
+                    feedbackToastJob = null
+                    if (willSelect) {
+                        showFeedbackToast = true
+                        feedbackToastJob = scope.launch {
+                            delay(2_000L)
+                            showFeedbackToast = false
+                        }
+                    } else {
+                        showFeedbackToast = false
                     }
-                    if (!relativeTimeLabel.isNullOrBlank()) {
-                        Text(
-                            text = relativeTimeLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Normal,
-                            ),
-                            color = colors.inkMuted,
-                        )
+                }
+                val thumbTint: (MessageFeedbackKind) -> Color = { kind ->
+                    when {
+                        selectedFeedback == null -> colors.inkSecondary
+                        selectedFeedback == kind -> colors.inkReading
+                        else -> colors.inkMuted.copy(alpha = 0.45f)
+                    }
+                }
+                val thumbShape = RoundedCornerShape(7.dp)
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(thumbShape)
+                                .clickable {
+                                    val mgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    mgr?.setPrimaryClip(android.content.ClipData.newPlainText("Response", planner.response))
+                                    didCopyProse = true
+                                    scope.launch {
+                                        delay(1_500L)
+                                        didCopyProse = false
+                                    }
+                                }
+                                .testTag("btn-assistant-copy-${step.stepIndex}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (didCopyProse) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = if (didCopyProse) tr("Copied", "已复制") else tr("Copy response", "复制回复"),
+                                tint = if (didCopyProse) colors.statusDone else colors.inkSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+
+                        val isPositiveSelected = selectedFeedback == MessageFeedbackKind.POSITIVE
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(thumbShape)
+                                .background(if (isPositiveSelected) colors.surfaceCard else Color.Transparent)
+                                .border(
+                                    width = if (isPositiveSelected) 0.75.dp else 0.dp,
+                                    color = if (isPositiveSelected) colors.cardBorder else Color.Transparent,
+                                    shape = thumbShape,
+                                )
+                                .clickable { handleThumbTap(MessageFeedbackKind.POSITIVE) }
+                                .semantics { selected = isPositiveSelected }
+                                .testTag("btn-assistant-thumbs-up-${step.stepIndex}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isPositiveSelected) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                                contentDescription = tr("Good response", "赞"),
+                                tint = thumbTint(MessageFeedbackKind.POSITIVE),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+
+                        val isNegativeSelected = selectedFeedback == MessageFeedbackKind.NEGATIVE
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(thumbShape)
+                                .background(if (isNegativeSelected) colors.surfaceCard else Color.Transparent)
+                                .border(
+                                    width = if (isNegativeSelected) 0.75.dp else 0.dp,
+                                    color = if (isNegativeSelected) colors.cardBorder else Color.Transparent,
+                                    shape = thumbShape,
+                                )
+                                .clickable { handleThumbTap(MessageFeedbackKind.NEGATIVE) }
+                                .semantics { selected = isNegativeSelected }
+                                .testTag("btn-assistant-thumbs-down-${step.stepIndex}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isNegativeSelected) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                                contentDescription = tr("Bad response", "踩"),
+                                tint = thumbTint(MessageFeedbackKind.NEGATIVE),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+
+                        if (!relativeTimeLabel.isNullOrBlank()) {
+                            Text(
+                                text = relativeTimeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Normal,
+                                ),
+                                color = colors.inkMuted,
+                                modifier = Modifier.padding(start = 2.dp),
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showFeedbackToast,
+                        enter = fadeIn(animationSpec = tween(durationMillis = 160)),
+                        exit = fadeOut(animationSpec = tween(durationMillis = 140)),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("toast-assistant-feedback-${step.stepIndex}"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceCard,
+                            border = BorderStroke(0.75.dp, colors.cardBorder),
+                        ) {
+                            Text(
+                                text = tr("Thanks for your feedback!", "感谢您的反馈！"),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = colors.inkReading,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                 }
             }
