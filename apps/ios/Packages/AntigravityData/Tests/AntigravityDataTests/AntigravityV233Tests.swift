@@ -1369,4 +1369,145 @@ final class AntigravityV233Tests: XCTestCase {
             "Optimistic mid-turn Steer bubble must not flicker/disappear before server materializes it"
         )
     }
+
+    // MARK: - TC-31: Starter Account Model Catalog Sync, Disabled Paid Pro Models & Third-Party Store Links
+
+    func testTC31_StarterAccountModelCatalogPreservesDisabledPaidModelsAndStoreLinks() async throws {
+        let rawPayload: [String: JSONValue] = [
+            "userStatus": .object([
+                "userTier": .object([
+                    "id": .string("g1-free-tier"),
+                    "name": .string("Antigravity Starter"),
+                    "upgradeSubscriptionUri": .string("https://one.google.com/about/google-ai-plans/")
+                ]),
+                "planStatus": .object([
+                    "planInfo": .object([
+                        "teamsTier": .string("TEAMS_TIER_FREE"),
+                        "planName": .string("Antigravity Starter")
+                    ])
+                ]),
+                "cascadeModelConfigData": .object([
+                    "clientModelSorts": .array([
+                        .object([
+                            "groups": .array([
+                                .object([
+                                    "modelLabels": .array([
+                                        .string("Gemini 4 Hydrogen High"),
+                                        .string("Gemini 4 Hydrogen Medium"),
+                                        .string("Gemini 4 Carbon"),
+                                        .string("Gemini 4 Neon"),
+                                        .string("Claude Opus 5.5"),
+                                        .string("Claude Sonnet 5.5")
+                                    ])
+                                ])
+                            ])
+                        ])
+                    ]),
+                    "clientModelConfigs": .array([
+                        .object([
+                            "label": .string("Gemini 4 Carbon"),
+                            "modelOrAlias": .object(["model": .string("MODEL_PLACEHOLDER_M44")]),
+                            "disabled": .bool(true),
+                            "tagTitle": .string("Paid Pro")
+                        ]),
+                        .object([
+                            "label": .string("Gemini 4 Neon"),
+                            "modelOrAlias": .object(["model": .string("MODEL_PLACEHOLDER_M41")]),
+                            "allowedTiers": .array([.string("TEAMS_TIER_PRO"), .string("TEAMS_TIER_ULTRA")])
+                        ]),
+                        .object([
+                            "label": .string("Claude Opus 5.5"),
+                            "modelOrAlias": .object(["model": .string("MODEL_PLACEHOLDER_M52")]),
+                            "requiresUpgrade": .bool(true),
+                            "tagTitle": .string("Paid Pro")
+                        ]),
+                        .object([
+                            "label": .string("Claude Sonnet 5.5"),
+                            "modelOrAlias": .object(["model": .string("MODEL_PLACEHOLDER_M55")]),
+                            "modelStatus": .string("MODEL_STATUS_DISABLED"),
+                            "requiresPaidPlan": .bool(true)
+                        ]),
+                        .object([
+                            "label": .string("Gemini 4 Hydrogen High"),
+                            "modelOrAlias": .object(["model": .string("MODEL_PLACEHOLDER_M49")]),
+                            "tagTitle": .string("New"),
+                            "isRecommended": .bool(true),
+                            "quotaInfo": .object(["remainingFraction": .double(0.85)])
+                        ]),
+                        .object([
+                            "label": .string("Gemini 4 Hydrogen Medium"),
+                            "modelOrAlias": .object(["model": .string("MODEL_PLACEHOLDER_M48")]),
+                            "tagTitle": .string("New")
+                        ]),
+                        .object([
+                            "label": .string("Internal Hidden"),
+                            "modelOrAlias": .object(["model": .string("MODEL_INTERNAL")]),
+                            "isInternal": .bool(true)
+                        ])
+                    ]),
+                    "defaultOverrideModelConfig": .object([
+                        "modelOrAlias": .object(["model": .string("MODEL_PLACEHOLDER_M41")])
+                    ])
+                ])
+            ])
+        ]
+
+        let tierInfo = try XCTUnwrap(AntigravityRPCClient.parseUserAccountTierInfo(rawPayload))
+        XCTAssertEqual(tierInfo.planDisplayName, "Antigravity Starter")
+        XCTAssertTrue(tierInfo.isStarterOrFreeTier)
+        XCTAssertFalse(tierInfo.isTierAllowed(["TEAMS_TIER_PRO"]))
+
+        let slice = try XCTUnwrap(
+            AntigravityRPCClient.parseClientModelConfigsResponse(rawPayload, accountTier: tierInfo)
+        )
+        XCTAssertEqual(
+            slice.models.map(\.displayName),
+            ["Gemini 4 Hydrogen", "Gemini 4 Carbon", "Gemini 4 Neon", "Claude Opus 5.5", "Claude Sonnet 5.5"]
+        )
+
+        let hydrogen = try XCTUnwrap(slice.models.first(where: { $0.displayName == "Gemini 4 Hydrogen" }))
+        XCTAssertFalse(hydrogen.isDisabled)
+        XCTAssertTrue(hydrogen.isNewBadge)
+        XCTAssertEqual(hydrogen.supportedEfforts, [.medium, .high])
+        XCTAssertEqual(hydrogen.resolvedModelId(for: .high), "MODEL_PLACEHOLDER_M49")
+
+        let disabled = CascadeModelConfig.disabledModels(slice.models)
+        XCTAssertEqual(disabled.map(\.displayName), ["Gemini 4 Carbon", "Gemini 4 Neon", "Claude Opus 5.5", "Claude Sonnet 5.5"])
+        XCTAssertTrue(disabled.allSatisfy { $0.isDisabled && $0.requiresPaidPlan && $0.supportedEfforts.isEmpty && !$0.isNewBadge })
+        XCTAssertEqual(disabled[0].resolvedDisabledBadge(language: .english), "Paid Pro")
+        XCTAssertEqual(disabled[0].resolvedDisabledBadge(language: .zhHans), "付费 Pro")
+
+        XCTAssertEqual(slice.validIds, Set(["MODEL_PLACEHOLDER_M49", "MODEL_PLACEHOLDER_M48"]))
+        XCTAssertEqual(slice.defaultModelId, "MODEL_PLACEHOLDER_M49")
+        XCTAssertEqual(slice.usageQuota?.planDisplayName, "Antigravity Starter")
+        XCTAssertEqual(slice.usageQuota?.geminiFiveHourPercent, 85)
+
+        // Official App Store & disclosure links
+        XCTAssertTrue(OfficialGoogleSubscriptionLinks.iosGoogleOneAppStoreURLString.contains("id1451784328"))
+        XCTAssertTrue(OfficialGoogleSubscriptionLinks.iosGoogleAppStoreURLString.contains("id284815942"))
+        XCTAssertTrue(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .zhHans).contains("第三方"))
+        XCTAssertTrue(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: .english).lowercased().contains("third-party"))
+
+        // LocalProjectionStore persists and clears live model catalog cleanly
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityModelCatalogStoreTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let catalogResult = AntigravityRPCClient.LiveModelCatalogResult(
+            models: slice.models,
+            defaultModelId: slice.defaultModelId,
+            usageQuota: slice.usageQuota,
+            isFromLiveServer: true,
+            accountPlanDisplayName: tierInfo.planDisplayName,
+            isStarterOrFreeTier: tierInfo.isStarterOrFreeTier,
+            upgradeSubscriptionUri: tierInfo.upgradeSubscriptionUri
+        )
+        await projection.saveModelCatalog(catalogResult)
+        let loaded = await projection.loadModelCatalog()
+        XCTAssertEqual(loaded?.models.map(\.displayName), catalogResult.models.map(\.displayName))
+        XCTAssertEqual(loaded?.accountPlanDisplayName, "Antigravity Starter")
+        await projection.clearCachedProjections()
+        let cleared = await projection.loadModelCatalog()
+        XCTAssertNil(cleared)
+    }
 }

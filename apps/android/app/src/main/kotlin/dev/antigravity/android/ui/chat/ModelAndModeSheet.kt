@@ -1,5 +1,8 @@
 package dev.antigravity.android.ui.chat
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,12 +21,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,13 +46,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
@@ -50,15 +66,17 @@ import dev.antigravity.android.ui.home.AgentsHomeScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.CascadeModelConfig
+import dev.antigravity.shared.model.OfficialGoogleSubscriptionLinks
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /**
  * UE09_MODEL_AND_MODE (`and-model.png`): Official Antigravity 2.x Model & Thinking Effort
  * Material 3 bottom sheet — zero legacy Planning/Fast toggle, featuring Orchestrator,
  * grouped model families (one row per model; inline Thinking FilterChips expand ONLY for
  * the selected model using that model's actual `supportedEfforts`), expandable `More models`,
- * and Five Hour / Weekly quota bars + `View Usage`.
+ * disabled/paid-plan models with third-party Google / Google One guidance, and Five Hour / Weekly quota bars.
  */
 @Composable
 fun ModelAndModeSheetScreen(
@@ -69,20 +87,25 @@ fun ModelAndModeSheetScreen(
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val connectionState by coordinator.connectionState.collectAsState()
     var showMoreModels by remember { mutableStateOf(false) }
     var showUsageDetails by remember { mutableStateOf(false) }
+    var selectedLockedModelForNotice by remember { mutableStateOf<CascadeModelConfig?>(null) }
 
     val selectedModelId = settingsState.selectedModelId
     val selectedEffort = settingsState.selectedEffort
     val quota = settingsState.quota
+    val isLivePairedMode = connectionState.hasPairedBackend || connectionState.isConnected
+    val resolvedPlanName = settingsState.accountPlanDisplayName?.takeIf { it.isNotBlank() } ?: quota.planTierLabel
 
     val catalogModels = remember(settingsState.models) {
         settingsState.models.ifEmpty { CascadeModelConfig.liveDefaultCatalog }
     }
     val orchestratorModels = remember(catalogModels) {
-        catalogModels.filter { it.isOrchestrator }
+        catalogModels.filter { it.isOrchestrator && !it.isDisabled }
     }
     val activeOrchestrator = remember(orchestratorModels, selectedModelId) {
         orchestratorModels.firstOrNull { it.containsModelId(selectedModelId) }
@@ -93,8 +116,19 @@ fun ModelAndModeSheetScreen(
     }
     val primaryModels = partitioned.first
     val extraModels = partitioned.second
+    val disabledModels = remember(catalogModels) {
+        CascadeModelConfig.disabledModels(catalogModels)
+    }
+    val hasPaidPlanRestriction = remember(disabledModels) {
+        disabledModels.any { it.requiresPaidPlan }
+    }
 
-    LaunchedEffect(connectionState.hasPairedBackend, connectionState.isConnected) {
+    LaunchedEffect(
+        connectionState.hasPairedBackend,
+        connectionState.isConnected,
+        connectionState.isCloudOnline,
+        connectionState.activeHost?.instanceId,
+    ) {
         if (connectionState.hasPairedBackend || connectionState.isConnected) {
             try {
                 coordinator.refreshModelCatalog()
@@ -167,7 +201,7 @@ fun ModelAndModeSheetScreen(
                         .background(colors.sheetHandle),
                 )
 
-                // Header: Model (left) + Done (right)
+                // Header: Model (left) + live Refresh + Done (right)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -183,6 +217,38 @@ fun ModelAndModeSheetScreen(
                         color = colors.inkReading,
                         modifier = Modifier.weight(1f),
                     )
+                    if (isLivePairedMode) {
+                        IconButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    try {
+                                        coordinator.refreshModelCatalog(forceRefresh = true)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        // Non-fatal manual refresh failure.
+                                    }
+                                }
+                            },
+                            enabled = !settingsState.isRefreshingModels,
+                            modifier = Modifier.testTag("btn-refresh-models"),
+                        ) {
+                            if (settingsState.isRefreshingModels) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accentPeriwinkle,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = tr("Refresh models", "刷新模型列表"),
+                                    tint = colors.accentPeriwinkle,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("btn-model-done"),
@@ -195,6 +261,56 @@ fun ModelAndModeSheetScreen(
                             ),
                             color = colors.accentPeriwinkle,
                         )
+                    }
+                }
+
+                // Live sync status banner when paired but account model list has not synced yet
+                if (isLivePairedMode && !settingsState.hasLiveModelCatalog) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                            .testTag("model-sync-status-banner"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (settingsState.isRefreshingModels || connectionState.isConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accentPeriwinkle,
+                                )
+                                Text(
+                                    text = tr(
+                                        "Syncing your account's model list...",
+                                        "正在同步当前账号的模型列表…",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = colors.inkSecondary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = tr(
+                                        "Showing default catalog · Connect a host and tap Refresh to sync account models",
+                                        "当前为默认列表 · 连接在线主机后点击刷新以同步账号模型",
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -333,6 +449,204 @@ fun ModelAndModeSheetScreen(
                     }
                 }
 
+                // Disabled / Paid-Plan Models + Third-Party Google / Google One Guidance
+                if (disabledModels.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        color = colors.subtleDivider,
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("disabled-models-section"),
+                    ) {
+                        Text(
+                            text = OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(
+                                language = lang,
+                                hasPaidPlanRestriction = hasPaidPlanRestriction,
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkSecondary,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        )
+
+                        disabledModels.forEach { lockedModel ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedLockedModelForNotice = lockedModel }
+                                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                                    .testTag("model-row-disabled-${lockedModel.modelId}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = tr("Unavailable", "已禁用"),
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = lockedModel.canonicalDisplayName,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.surfaceElevated,
+                                ) {
+                                    Text(
+                                        text = lockedModel.resolvedDisabledBadge(lang),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = colors.inkSecondary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = tr("Subscription details", "订阅说明"),
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+
+                        // Third-Party App Disclosure & Official Google / Google One Store Guidance
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 8.dp)
+                                .testTag("third-party-upgrade-notice-card"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Info,
+                                        contentDescription = null,
+                                        tint = colors.accentPeriwinkle,
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .size(16.dp),
+                                    )
+                                    Text(
+                                        text = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(lang),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 18.sp,
+                                        ),
+                                        color = colors.inkSecondary,
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            openPlayStoreApp(
+                                                context = context,
+                                                packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PACKAGE,
+                                                fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PLAY_STORE_URL,
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("btn-open-google-one"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.accentPeriwinkle.copy(alpha = 0.16f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                tint = colors.accentPeriwinkle,
+                                                modifier = Modifier
+                                                    .padding(end = 5.dp)
+                                                    .size(14.dp),
+                                            )
+                                            Text(
+                                                text = tr("Google One", "下载 Google One"),
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = colors.accentPeriwinkle,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        onClick = {
+                                            openPlayStoreApp(
+                                                context = context,
+                                                packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PACKAGE,
+                                                fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PLAY_STORE_URL,
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("btn-open-google-app"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.surfaceSheet,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                tint = colors.inkReading,
+                                                modifier = Modifier
+                                                    .padding(end = 5.dp)
+                                                    .size(14.dp),
+                                            )
+                                            Text(
+                                                text = tr("Google App", "下载 Google"),
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = colors.inkReading,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                     color = colors.subtleDivider,
@@ -362,8 +676,8 @@ fun ModelAndModeSheetScreen(
                     Text(
                         text = if (showUsageDetails) {
                             tr(
-                                "Hide Usage (${quota.planTierLabel} · Partner ${quota.partnerWeeklyPercent}%)",
-                                "收起用量（${quota.planTierLabel} · 合作模型 ${quota.partnerWeeklyPercent}%）",
+                                "Hide Usage ($resolvedPlanName · Partner ${quota.partnerWeeklyPercent}%)",
+                                "收起用量（$resolvedPlanName · 合作模型 ${quota.partnerWeeklyPercent}%）",
                             )
                         } else {
                             tr("View Usage", "查看用量")
@@ -378,9 +692,142 @@ fun ModelAndModeSheetScreen(
                             .padding(top = 4.dp)
                             .testTag("btn-view-usage"),
                     )
+
+                    if (!showUsageDetails && isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
+                        Text(
+                            text = tr(
+                                "${settingsState.accountPlanDisplayName} Quota",
+                                "${settingsState.accountPlanDisplayName} 额度",
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                            color = colors.inkMuted,
+                        )
+                    }
                 }
             }
         }
+
+        val activeLockedModel = selectedLockedModelForNotice
+        if (activeLockedModel != null) {
+            AlertDialog(
+                onDismissRequest = { selectedLockedModelForNotice = null },
+                modifier = Modifier.testTag("third-party-subscription-dialog"),
+                containerColor = colors.surfaceSheet,
+                title = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = activeLockedModel.canonicalDisplayName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.inkReading,
+                        )
+                        Text(
+                            text = activeLockedModel.resolvedDisabledBadge(lang),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        activeLockedModel.disabledReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                            Text(
+                                text = reason,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                        Text(
+                            text = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(lang),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkReading,
+                        )
+                        Button(
+                            onClick = {
+                                openPlayStoreApp(
+                                    context = context,
+                                    packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PACKAGE,
+                                    fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PLAY_STORE_URL,
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn-sheet-google-one"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentPeriwinkle,
+                                contentColor = colors.canvasObsidian,
+                            ),
+                        ) {
+                            Text(tr("Get Google One on Google Play", "前往下载 Google One"))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                openPlayStoreApp(
+                                    context = context,
+                                    packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PACKAGE,
+                                    fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PLAY_STORE_URL,
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn-sheet-google-app"),
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                        ) {
+                            Text(
+                                text = tr("Get Google App on Google Play", "前往下载 Google"),
+                                color = colors.inkReading,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            selectedLockedModelForNotice = null
+                            coroutineScope.launch {
+                                try {
+                                    coordinator.refreshModelCatalog(forceRefresh = true)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // Non-fatal refresh failure.
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("btn-sheet-refresh-models"),
+                    ) {
+                        Text(
+                            text = tr("Refresh models", "刷新模型"),
+                            color = colors.accentPeriwinkle,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { selectedLockedModelForNotice = null }) {
+                        Text(
+                            text = tr("Close", "关闭"),
+                            color = colors.inkSecondary,
+                        )
+                    }
+                },
+            )
+        }
+    }
+}
+
+private fun openPlayStoreApp(
+    context: Context,
+    packageName: String,
+    fallbackUrl: String,
+) {
+    val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val openedMarket = runCatching { context.startActivity(marketIntent) }.isSuccess
+    if (!openedMarket) {
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(webIntent) }
     }
 }
 
@@ -396,8 +843,6 @@ private fun ModelPickerRow(
     val lang = LocalAppLanguage.current
     val cleanName = model.canonicalDisplayName
     val supportsEffort = model.supportsEffortAdjustment
-    val isFlagshipNeon = model.modelId == "MODEL_GOOGLE_GEMINI_4_NEON" ||
-        cleanName.contains("gemini 4 neon", ignoreCase = true)
     val nonNewTag = model.badgeTag?.takeIf { it.isNotBlank() && !it.equals("New", ignoreCase = true) }
 
     Column(
@@ -418,7 +863,7 @@ private fun ModelPickerRow(
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.5.sp),
                 color = colors.inkReading,
             )
-            if (model.isNewBadge && isFlagshipNeon) {
+            if (model.isNewBadge && !model.isDisabled) {
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = colors.surfaceActiveTab,

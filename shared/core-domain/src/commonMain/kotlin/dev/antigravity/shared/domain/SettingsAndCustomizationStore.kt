@@ -51,6 +51,10 @@ public data class SettingsState(
     public val hasLiveCustomizationsCatalog: Boolean = false,
     public val appearance: AppAppearancePreferences = AppAppearancePreferences(),
     public val isRefreshingModels: Boolean = false,
+    public val hasLiveModelCatalog: Boolean = false,
+    public val accountPlanDisplayName: String? = null,
+    public val isStarterOrFreeTier: Boolean = false,
+    public val upgradeSubscriptionUri: String? = null,
     public val lastCapabilityError: String? = null,
 ) {
     /** Effective runtime-scoped permission preset (`Auto` is supported for local projects; remote defaults to `Turbo`). */
@@ -58,16 +62,20 @@ public data class SettingsState(
         (if (isRemote) remotePermissionPreset else localPermissionPreset).resolveForRuntime(isRemote = isRemote)
 
     public val selectedModel: CascadeModelConfig?
-        get() = models.firstOrNull { it.containsModelId(selectedModelId) }
-            ?: if (selectedModelId == "MODEL_GOOGLE_GEMINI_3_1_PRO") {
-                models.firstOrNull {
-                    it.containsModelId("MODEL_PLACEHOLDER_M37") ||
-                        it.displayName.contains("Gemini 3.1 Pro", ignoreCase = true)
+        get() {
+            val selectable = models.filterNot { it.isDisabled }
+            val pool = selectable.ifEmpty { models }
+            return pool.firstOrNull { it.containsModelId(selectedModelId) }
+                ?: if (selectedModelId == "MODEL_GOOGLE_GEMINI_3_1_PRO") {
+                    pool.firstOrNull {
+                        it.containsModelId("MODEL_PLACEHOLDER_M37") ||
+                            it.displayName.contains("Gemini 3.1 Pro", ignoreCase = true)
+                    }
+                } else {
+                    null
                 }
-            } else {
-                null
-            }
-            ?: models.firstOrNull()
+                ?: pool.firstOrNull()
+        }
 
     public val resolvedSelectedModelId: String
         get() = selectedModel?.resolvedModelId(selectedEffort) ?: selectedModelId
@@ -94,16 +102,21 @@ public class SettingsAndCustomizationStore(
         val loadedAppearance = loadPersistedAppearance(preferencesStore)
         val loadedLocalPreset = loadPersistedLocalPermissionPreset(preferencesStore, loadedAppearance)
         val loadedRemotePreset = loadPersistedRemotePermissionPreset(preferencesStore)
-        MutableStateFlow(
-            SettingsState(
-                activePermissionPreset = loadedLocalPreset,
-                localPermissionPreset = loadedLocalPreset,
-                remotePermissionPreset = loadedRemotePreset,
-                appearance = loadedAppearance.copy(
-                    globalPermissionPreset = loadedLocalPreset,
-                ),
+        val loadedCatalog = loadPersistedModelCatalog(preferencesStore)
+        val baseState = SettingsState(
+            activePermissionPreset = loadedLocalPreset,
+            localPermissionPreset = loadedLocalPreset,
+            remotePermissionPreset = loadedRemotePreset,
+            appearance = loadedAppearance.copy(
+                globalPermissionPreset = loadedLocalPreset,
             ),
         )
+        val hydratedState = if (loadedCatalog != null && loadedCatalog.models.isNotEmpty()) {
+            applyCatalogToState(prev = baseState, result = loadedCatalog)
+        } else {
+            baseState
+        }
+        MutableStateFlow(hydratedState)
     }
     public val state: StateFlow<SettingsState> = _state.asStateFlow()
 
@@ -128,48 +141,28 @@ public class SettingsAndCustomizationStore(
     }
 
     public fun applyModelCatalog(result: LiveModelCatalogResult) {
-        val defaultId = result.defaultModelId
+        _state.update { prev -> applyCatalogToState(prev = prev, result = result) }
+        if (result.isFromLiveServer && result.models.isNotEmpty()) {
+            persistModelCatalogIfEnabled(result)
+        }
+    }
+
+    public fun resetModelCatalogForSignOut() {
         _state.update { prev ->
-            val nextModels = result.models.ifEmpty { prev.models }
-            val matchedByPrevId = nextModels.firstOrNull { it.containsModelId(prev.selectedModelId) }
-            val matchedByDefault = defaultId?.let { defId ->
-                nextModels.firstOrNull { it.containsModelId(defId) }
-            }
-            val prevDisplayName = prev.selectedModel?.canonicalDisplayName
-            val matchedByName = prevDisplayName?.let { name ->
-                nextModels.firstOrNull { it.canonicalDisplayName.equals(name, ignoreCase = true) }
-            }
-            val matched = matchedByPrevId ?: matchedByDefault ?: matchedByName ?: nextModels.firstOrNull()
-
-            val nextEffort = when {
-                matched == null -> prev.selectedEffort
-                matched.isOrchestrator || matched.supportedEfforts.isEmpty() -> matched.thinkingEffort
-                matchedByPrevId != null -> {
-                    matched.effortForVariantModelId(prev.selectedModelId)
-                        ?: prev.selectedEffort.takeIf { it in matched.supportedEfforts }
-                        ?: matched.clampedEffort(matched.thinkingEffort)
-                }
-                matchedByDefault != null && defaultId != null -> {
-                    matched.effortForVariantModelId(defaultId)
-                        ?: matched.clampedEffort(matched.thinkingEffort)
-                }
-                matchedByName != null && prev.selectedEffort in matched.supportedEfforts -> prev.selectedEffort
-                else -> matched.clampedEffort(matched.thinkingEffort)
-            }
-
-            val nextSelectedModelId = matched?.resolvedModelId(nextEffort)
-                ?: defaultId
-                ?: prev.selectedModelId
-
             prev.copy(
-                models = nextModels,
-                selectedModelId = nextSelectedModelId,
-                selectedEffort = nextEffort,
-                quota = result.quota ?: prev.quota,
-                availableAgentPersonas = result.customAgents.ifEmpty { prev.availableAgentPersonas },
+                models = CascadeModelConfig.liveDefaultCatalog,
+                selectedModelId = "MODEL_GOOGLE_GEMINI_4_NEON",
+                selectedEffort = ThinkingEffortLevel.EXTRA,
+                availableAgentPersonas = listOf("Default"),
                 isRefreshingModels = false,
-                lastCapabilityError = null,
+                hasLiveModelCatalog = false,
+                accountPlanDisplayName = null,
+                isStarterOrFreeTier = false,
+                upgradeSubscriptionUri = null,
             )
+        }
+        if (persistPreferences) {
+            preferencesStore.putString(KEY_CACHED_MODEL_CATALOG, null)
         }
     }
 
@@ -180,6 +173,9 @@ public class SettingsAndCustomizationStore(
     public fun selectModel(modelId: String) {
         _state.update { prev ->
             val target = prev.models.firstOrNull { it.containsModelId(modelId) }
+            if (target != null && target.isDisabled) {
+                return@update prev
+            }
             if (target == null) {
                 prev.copy(selectedModelId = modelId)
             } else {
@@ -464,6 +460,13 @@ public class SettingsAndCustomizationStore(
         }
     }
 
+    private fun persistModelCatalogIfEnabled(result: LiveModelCatalogResult) {
+        if (!persistPreferences) return
+        runCatching {
+            preferencesStore.putString(KEY_CACHED_MODEL_CATALOG, persistenceJson.encodeToString(result))
+        }
+    }
+
     private fun recordCapabilityError(message: String) {
         _state.update { it.copy(lastCapabilityError = message) }
         onCapabilityError(message)
@@ -474,10 +477,83 @@ public class SettingsAndCustomizationStore(
         public const val KEY_APPEARANCE_PREFERENCES: String = "antigravity.kmp.appearancePreferences.v1"
         public const val KEY_LOCAL_PERMISSION_PRESET: String = "antigravity.kmp.permissionPreset.local.v1"
         public const val KEY_REMOTE_PERMISSION_PRESET: String = "antigravity.kmp.permissionPreset.remote.v1"
+        public const val KEY_CACHED_MODEL_CATALOG: String = "antigravity.kmp.cachedModelCatalog.v1"
 
         private val persistenceJson: Json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
+        }
+
+        private fun applyCatalogToState(
+            prev: SettingsState,
+            result: LiveModelCatalogResult,
+        ): SettingsState {
+            // Never clobber a previously synced live account catalog with fallback defaults when offline
+            if (!result.isFromLiveServer && prev.hasLiveModelCatalog) {
+                return prev.copy(
+                    quota = result.quota ?: prev.quota,
+                    availableAgentPersonas = result.customAgents.ifEmpty { prev.availableAgentPersonas },
+                    isRefreshingModels = false,
+                    lastCapabilityError = null,
+                )
+            }
+
+            val defaultId = result.defaultModelId
+            val nextModels = result.models.ifEmpty { prev.models }
+            val selectablePool = nextModels.filterNot { it.isDisabled }.ifEmpty { nextModels }
+            val matchedByPrevId = selectablePool.firstOrNull { it.containsModelId(prev.selectedModelId) }
+            val matchedByDefault = defaultId?.let { defId ->
+                selectablePool.firstOrNull { it.containsModelId(defId) }
+            }
+            val prevDisplayName = prev.selectedModel?.canonicalDisplayName
+            val matchedByName = prevDisplayName?.let { name ->
+                selectablePool.firstOrNull { it.canonicalDisplayName.equals(name, ignoreCase = true) }
+            }
+            val matched = matchedByPrevId ?: matchedByDefault ?: matchedByName ?: selectablePool.firstOrNull()
+
+            val nextEffort = when {
+                matched == null -> prev.selectedEffort
+                matched.isOrchestrator || matched.supportedEfforts.isEmpty() -> matched.thinkingEffort
+                matchedByPrevId != null -> {
+                    matched.effortForVariantModelId(prev.selectedModelId)
+                        ?: prev.selectedEffort.takeIf { it in matched.supportedEfforts }
+                        ?: matched.clampedEffort(matched.thinkingEffort)
+                }
+                matchedByDefault != null -> {
+                    matched.effortForVariantModelId(defaultId)
+                        ?: matched.clampedEffort(matched.thinkingEffort)
+                }
+                matchedByName != null && prev.selectedEffort in matched.supportedEfforts -> prev.selectedEffort
+                else -> matched.clampedEffort(matched.thinkingEffort)
+            }
+
+            val nextSelectedModelId = matched?.resolvedModelId(nextEffort)
+                ?: defaultId
+                ?: prev.selectedModelId
+
+            return prev.copy(
+                models = nextModels,
+                selectedModelId = nextSelectedModelId,
+                selectedEffort = nextEffort,
+                quota = result.quota ?: prev.quota,
+                availableAgentPersonas = result.customAgents.ifEmpty { prev.availableAgentPersonas },
+                isRefreshingModels = false,
+                hasLiveModelCatalog = prev.hasLiveModelCatalog || result.isFromLiveServer,
+                accountPlanDisplayName = result.accountPlanDisplayName ?: prev.accountPlanDisplayName,
+                isStarterOrFreeTier = if (result.isFromLiveServer) result.isStarterOrFreeTier else prev.isStarterOrFreeTier,
+                upgradeSubscriptionUri = result.upgradeSubscriptionUri ?: prev.upgradeSubscriptionUri,
+                lastCapabilityError = null,
+            )
+        }
+
+        private fun loadPersistedModelCatalog(
+            preferencesStore: KeyValuePreferencesStore,
+        ): LiveModelCatalogResult? {
+            val rawJson = preferencesStore.getString(KEY_CACHED_MODEL_CATALOG) ?: return null
+            if (rawJson.isBlank()) return null
+            return runCatching {
+                persistenceJson.decodeFromString<LiveModelCatalogResult>(rawJson)
+            }.getOrNull()?.takeIf { it.models.isNotEmpty() && it.isFromLiveServer }
         }
 
         private fun loadPersistedLocalPermissionPreset(

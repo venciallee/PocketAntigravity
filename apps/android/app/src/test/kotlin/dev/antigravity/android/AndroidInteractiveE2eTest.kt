@@ -391,6 +391,85 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc10c_modelPickerDisplaysDisabledPaidModelsAndThirdPartyPurchaseGuidance() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val hydrogen = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_HYDROGEN_HIGH",
+            displayName = "Gemini 4 Hydrogen",
+            subtitle = "Fast execution",
+            thinkingEffort = ThinkingEffortLevel.HIGH,
+            supportedEfforts = listOf(ThinkingEffortLevel.MEDIUM, ThinkingEffortLevel.HIGH),
+            isNewBadge = true,
+            effortVariantModelIds = mapOf(
+                "medium" to "MODEL_HYDROGEN_MED",
+                "high" to "MODEL_HYDROGEN_HIGH",
+            ),
+        )
+        val carbonDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_CARBON_PRO",
+            displayName = "Gemini 4 Carbon",
+            subtitle = "Balanced SWE reasoning",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+        val neonDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_NEON_PRO",
+            displayName = "Gemini 4 Neon",
+            subtitle = "Frontier reasoning",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+        val opusDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_OPUS_PRO",
+            displayName = "Claude Opus 5.5",
+            subtitle = "Deep coding",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+        coordinator.settingsStore.applyModelCatalog(
+            dev.antigravity.shared.model.LiveModelCatalogResult(
+                models = listOf(hydrogen, carbonDisabled, neonDisabled, opusDisabled),
+                quota = dev.antigravity.shared.model.ModelUsageQuota(
+                    planTierLabel = "Antigravity Starter",
+                    geminiFiveHourRemaining = 0.85,
+                ),
+                defaultModelId = "MODEL_HYDROGEN_HIGH",
+                isFromLiveServer = true,
+                accountPlanDisplayName = "Antigravity Starter",
+                isStarterOrFreeTier = true,
+            ),
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.MODEL_AND_MODE,
+            )
+        }
+
+        // Enabled Hydrogen is selected; disabled Paid Pro models render in locked section with third-party guidance
+        composeRule.onNodeWithTag("model-row-MODEL_HYDROGEN_HIGH").assertIsDisplayed()
+        composeRule.onNodeWithTag("disabled-models-section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("third-party-upgrade-notice-card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-open-google-one").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-open-google-app").performScrollTo().assertIsDisplayed()
+
+        // Tapping a disabled Paid Pro model does NOT switch selectedModelId and opens third-party guidance dialog
+        composeRule.onNodeWithTag("model-row-disabled-MODEL_CARBON_PRO").performScrollTo().performClick()
+        assertEquals("MODEL_HYDROGEN_HIGH", coordinator.settingsStore.state.value.selectedModelId)
+        composeRule.onNodeWithTag("third-party-subscription-dialog").assertIsDisplayed()
+    }
+
+    @Test
     fun atc11_structuredQuestionTogglesMultiSelectAndAdvancesStep() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {

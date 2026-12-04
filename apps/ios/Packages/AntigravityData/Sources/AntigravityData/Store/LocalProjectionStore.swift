@@ -140,6 +140,7 @@ public actor LocalProjectionStore {
     private var cachedDisplayOptions: AgentDisplayOptions?
     private var cachedAppearancePreferences: AppAppearancePreferences?
     private var cachedUsageQuota: ModelUsageQuota?
+    private var cachedModelCatalog: AntigravityRPCClient.LiveModelCatalogResult?
     private var cachedCustomizations: CustomizationsCatalog?
     private var outboxQueue: [OutboxEntry] = []
     private var hasLoadedOutboxFromDisk: Bool = false
@@ -600,6 +601,29 @@ public actor LocalProjectionStore {
         }
     }
 
+    public func loadModelCatalog() -> AntigravityRPCClient.LiveModelCatalogResult? {
+        migrateFromLegacyCachesIfNeeded()
+        if let cachedModelCatalog { return cachedModelCatalog }
+        let file = storageDirectory.appendingPathComponent("model_catalog.json")
+        guard let data = try? Data(contentsOf: file),
+              let decoded = try? JSONDecoder().decode(AntigravityRPCClient.LiveModelCatalogResult.self, from: data),
+              decoded.isFromLiveServer,
+              !decoded.models.isEmpty else {
+            return nil
+        }
+        cachedModelCatalog = decoded
+        return decoded
+    }
+
+    public func saveModelCatalog(_ catalog: AntigravityRPCClient.LiveModelCatalogResult) {
+        guard catalog.isFromLiveServer, !catalog.models.isEmpty else { return }
+        cachedModelCatalog = catalog
+        let file = storageDirectory.appendingPathComponent("model_catalog.json")
+        if let data = try? JSONEncoder().encode(catalog) {
+            writeAtomically(data, to: file)
+        }
+    }
+
     public func loadCustomizations() -> CustomizationsCatalog? {
         migrateFromLegacyCachesIfNeeded()
         if let cachedCustomizations { return cachedCustomizations }
@@ -723,13 +747,17 @@ public actor LocalProjectionStore {
         cachedAutomations.removeAll()
         cachedStepsByCascade.removeAll()
         cachedStepsAccessOrder.removeAll()
+        cachedModelCatalog = nil
+        cachedUsageQuota = nil
 
         let fm = FileManager.default
         let fixedFiles = [
             "summaries_projection.json",
             "projects_projection.json",
             "hosts_projection.json",
-            "automations_projection.json"
+            "automations_projection.json",
+            "model_catalog.json",
+            "usage_quota.json"
         ]
         for name in fixedFiles {
             try? fm.removeItem(at: storageDirectory.appendingPathComponent(name))
