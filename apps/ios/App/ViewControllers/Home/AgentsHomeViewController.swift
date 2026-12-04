@@ -568,14 +568,6 @@ public struct AgentsHomeViewController: View {
                 syncSelectedProjectWithLiveStore()
             }
         }
-        .onChange(of: activeHomeSheet) { _, nextSheet in
-            if nextSheet != nil {
-                isShowingModelPopover = false
-            }
-        }
-        .onDisappear {
-            isShowingModelPopover = false
-        }
         .sheet(item: $activeHomeSheet) { modal in
             switch modal {
             case .globalSearch:
