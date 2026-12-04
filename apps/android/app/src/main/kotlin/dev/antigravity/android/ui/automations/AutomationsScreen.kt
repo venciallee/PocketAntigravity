@@ -154,9 +154,27 @@ fun AutomationsScreen(
             val targetProjectSlug = if (coordinator.isVerificationMode) {
                 "ledger-svc"
             } else {
-                workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
-                    ?: workspaceState.projects.firstOrNull()?.name
-                    ?: "Antigravity Cloud"
+                val activeHost = connectionState.activeHost
+                val localProjects = workspaceState.projects.filter {
+                    it.runtime != dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD && !it.isNoProject
+                }
+                val activeHostProjects = if (activeHost != null) {
+                    localProjects.filter { proj ->
+                        val projUuid = proj.originInstanceUuid?.trim().orEmpty()
+                        if (projUuid.isNotEmpty() && activeHost.instanceId.isNotBlank() && activeHost.instanceId != "unpaired") {
+                            projUuid == activeHost.instanceId
+                        } else {
+                            proj.hostName == activeHost.hostname
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                activeHostProjects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
+                    ?: activeHostProjects.firstOrNull()?.name
+                    ?: localProjects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
+                    ?: localProjects.firstOrNull()?.name
+                    ?: "This Computer"
             }
             coordinator.workspaceStore.createAutomationFromPrompt(
                 client = rpcClient,

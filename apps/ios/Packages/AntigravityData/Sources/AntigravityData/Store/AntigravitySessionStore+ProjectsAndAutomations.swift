@@ -130,6 +130,140 @@ extension AntigravitySessionStore {
         return created
     }
 
+    internal var activeLocalOriginInstanceUuid: String? {
+        let trimmed = activeHost.instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "unpaired", trimmed != "auto" else { return nil }
+        return trimmed
+    }
+
+    internal static func localProjectMatchesHost(
+        _ project: ProjectWorkspace,
+        targetInstanceUuid: String?,
+        targetHostName: String?
+    ) -> Bool {
+        guard project.runtime != .cloud else { return false }
+        let projUuid = project.originInstanceUuid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reqUuid = targetInstanceUuid?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !projUuid.isEmpty && !reqUuid.isEmpty {
+            return projUuid == reqUuid
+        }
+        let projHost = project.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reqHost = targetHostName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !projHost.isEmpty && !reqHost.isEmpty && projHost != "Cloud" {
+            return projHost == reqHost
+        }
+        return projUuid.isEmpty
+    }
+
+    /// Resolves a `ProjectWorkspace` for a draft or new conversation without letting an unscoped
+    /// `"Recents"` / `"No Project"` slug (or same-name repo) borrow another host's or runtime's project.
+    internal func resolveTargetProject(
+        for rawSlug: String,
+        isCloudOverride: Bool? = nil,
+        preferredOriginUuid: String? = nil,
+        preferredHostName: String? = nil,
+        allowUnassignedMatch: Bool = true
+    ) -> ProjectWorkspace? {
+        let trimmed = rawSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let lower = trimmed.lowercased()
+        let isExplicitHostScoped = lower.hasPrefix("host:")
+        let isExplicitCloudScoped = lower.hasPrefix("cloud:")
+        let isNoProjSlug = AntigravityCloudDetector.isNoProjectSlug(trimmed)
+
+        let targetLocalUuid: String? = {
+            if let preferred = preferredOriginUuid?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !preferred.isEmpty, preferred != "unpaired", preferred != "auto" {
+                return preferred
+            }
+            if case .localHost(let scopeId, _) = selectedHostScope,
+               !scopeId.isEmpty, scopeId != "unpaired", scopeId != "auto" {
+                return scopeId
+            }
+            return activeLocalOriginInstanceUuid
+        }()
+        let targetLocalHostName: String = {
+            if let preferred = preferredHostName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !preferred.isEmpty, preferred != "Cloud" {
+                return preferred
+            }
+            if case .localHost(_, let scopeName) = selectedHostScope, !scopeName.isEmpty {
+                return scopeName
+            }
+            return activeHost.hostname
+        }()
+
+        if isExplicitHostScoped || isExplicitCloudScoped {
+            if isNoProjSlug && !allowUnassignedMatch { return nil }
+            return projects.first(where: { $0.id == trimmed })
+        }
+
+        if isNoProjSlug {
+            guard allowUnassignedMatch else { return nil }
+            let wantCloud = isCloudOverride ?? (selectedHostScope == .antigravityCloud)
+            if wantCloud {
+                return projects.first(where: { $0.isNoProject && $0.runtime == .cloud })
+            }
+            return projects.first(where: {
+                $0.isNoProject && Self.localProjectMatchesHost(
+                    $0,
+                    targetInstanceUuid: targetLocalUuid,
+                    targetHostName: targetLocalHostName
+                )
+            })
+        }
+
+        let nonNoProjCandidates = projects.filter { !$0.isNoProject }
+        let runtimeFiltered: [ProjectWorkspace] = {
+            if let isCloudOverride {
+                return nonNoProjCandidates.filter { ($0.runtime == .cloud) == isCloudOverride }
+            }
+            return nonNoProjCandidates
+        }()
+
+        let preferScopedLocal: Bool = {
+            if isCloudOverride == false { return true }
+            if isCloudOverride == true { return false }
+            if case .localHost = selectedHostScope { return true }
+            return preferredOriginUuid != nil
+        }()
+        if preferScopedLocal {
+            if let scopedLocal = runtimeFiltered.first(where: {
+                ($0.id == trimmed || $0.name == trimmed)
+                    && Self.localProjectMatchesHost(
+                        $0,
+                        targetInstanceUuid: targetLocalUuid,
+                        targetHostName: targetLocalHostName
+                    )
+            }) {
+                return scopedLocal
+            }
+        }
+
+        if isCloudOverride == true || (isCloudOverride == nil && selectedHostScope == .antigravityCloud) {
+            if let cloudMatch = runtimeFiltered.first(where: {
+                $0.runtime == .cloud && ($0.id == trimmed || $0.name == trimmed)
+            }) {
+                return cloudMatch
+            }
+        }
+
+        if let exact = runtimeFiltered.first(where: { $0.id == trimmed }) {
+            return exact
+        }
+        if let activeHostNameMatch = runtimeFiltered.first(where: {
+            $0.name == trimmed && Self.localProjectMatchesHost(
+                $0,
+                targetInstanceUuid: targetLocalUuid,
+                targetHostName: targetLocalHostName
+            )
+        }) {
+            return activeHostNameMatch
+        }
+        return runtimeFiltered.first(where: { $0.name == trimmed })
+    }
+
     @discardableResult
     public func createConversationInProject(
         _ projectSlug: String,
@@ -147,29 +281,10 @@ extension AntigravitySessionStore {
         }
         let optimisticId = "cas-\(UUID().uuidString.prefix(8).lowercased())"
         let trimmedSlug = projectSlug.trimmingCharacters(in: .whitespacesAndNewlines)
-        let project: ProjectWorkspace? = {
-            if let exact = projects.first(where: { $0.id == trimmedSlug }) {
-                return exact
-            }
-            if case .localHost(let scopeId, let scopeName) = selectedHostScope {
-                if let scopedMatch = projects.first(where: {
-                    $0.runtime != .cloud
-                        && ($0.name == trimmedSlug || (AntigravityCloudDetector.isNoProjectSlug(trimmedSlug) && $0.isNoProject))
-                        && ($0.originInstanceUuid == scopeId || $0.hostName == scopeName)
-                }) {
-                    return scopedMatch
-                }
-            }
-            if selectedHostScope == .antigravityCloud {
-                if let cloudMatch = projects.first(where: {
-                    $0.runtime == .cloud
-                        && ($0.name == trimmedSlug || (AntigravityCloudDetector.isNoProjectSlug(trimmedSlug) && $0.isNoProject))
-                }) {
-                    return cloudMatch
-                }
-            }
-            return projects.first(where: { $0.name == trimmedSlug })
-        }()
+        let project = resolveTargetProject(
+            for: trimmedSlug,
+            isCloudOverride: isCloudOverride
+        )
         let isUnassigned = (project?.isNoProject == true) || AntigravityCloudDetector.isNoProjectSlug(trimmedSlug)
         let isCloudProj = isCloudOverride
             ?? ((project?.runtime == .cloud)
@@ -193,10 +308,11 @@ extension AntigravitySessionStore {
             if let projUuid = project?.originInstanceUuid, !projUuid.isEmpty {
                 return projUuid
             }
-            if case .localHost(let scopeId, _) = selectedHostScope, !scopeId.isEmpty {
+            if case .localHost(let scopeId, _) = selectedHostScope,
+               !scopeId.isEmpty, scopeId != "unpaired", scopeId != "auto" {
                 return scopeId
             }
-            return activeHost.instanceId == "unpaired" ? nil : activeHost.instanceId
+            return activeLocalOriginInstanceUuid
         }()
         let resolvedOriginHostName: String = {
             if isCloudProj { return "Antigravity" }
@@ -1035,8 +1151,18 @@ extension AntigravitySessionStore {
     }
 
     internal func preferredLocalAutomationProjectSlug() -> String {
-        if let selected = selectedProject, selected.runtime != .cloud, !selected.isNoProject {
+        let activeUuid = activeLocalOriginInstanceUuid
+        let activeName = activeHost.hostname
+        if let selected = selectedProject,
+           selected.runtime != .cloud,
+           !selected.isNoProject,
+           Self.localProjectMatchesHost(selected, targetInstanceUuid: activeUuid, targetHostName: activeName) {
             return selected.name
+        }
+        if let activeHostLocal = projects.first(where: {
+            !$0.isNoProject && Self.localProjectMatchesHost($0, targetInstanceUuid: activeUuid, targetHostName: activeName)
+        }) {
+            return activeHostLocal.name
         }
         if let firstLocal = projects.first(where: { $0.runtime != .cloud && !$0.isNoProject }) {
             return firstLocal.name
@@ -1524,19 +1650,35 @@ extension AntigravitySessionStore {
             return trimmedRaw
         }()
         let initialBody = strippedBody.isEmpty ? Self.defaultAutomationGuidedPrompt : strippedBody
-        let targetSlug: String = {
-            if let explicit = projectSlug,
-               !explicit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let match = projects.first(where: { ($0.id == explicit || $0.name == explicit) && $0.runtime != .cloud }) {
-                return match.id
+        let defaultOriginUuid = activeLocalOriginInstanceUuid
+        let defaultOriginHostName = activeHost.hostname
+        let matchedProject: ProjectWorkspace? = {
+            guard let explicit = projectSlug?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !explicit.isEmpty,
+                  !AntigravityCloudDetector.isNoProjectSlug(explicit) else {
+                return nil
             }
-            return AntigravityCloudDetector.noProjectDisplayName
+            return resolveTargetProject(
+                for: explicit,
+                isCloudOverride: false,
+                preferredOriginUuid: defaultOriginUuid,
+                preferredHostName: defaultOriginHostName,
+                allowUnassignedMatch: false
+            )
         }()
-        let workspaceUri: String = {
-            if AntigravityCloudDetector.isNoProjectSlug(targetSlug) {
-                return ""
+        let targetSlug = matchedProject?.id ?? AntigravityCloudDetector.noProjectDisplayName
+        let workspaceUri = matchedProject?.workspaceUri ?? ""
+        let draftOriginUuid: String? = {
+            if let projUuid = matchedProject?.originInstanceUuid, !projUuid.isEmpty {
+                return projUuid
             }
-            return projects.first(where: { $0.id == targetSlug || $0.name == targetSlug })?.workspaceUri ?? ""
+            return defaultOriginUuid
+        }()
+        let draftOriginHostName: String = {
+            if let projHost = matchedProject?.hostName, !projHost.isEmpty, projHost != "Cloud" {
+                return projHost
+            }
+            return defaultOriginHostName
         }()
 
         cancelActiveStepSyncAndResetLoading()
@@ -1546,7 +1688,9 @@ extension AntigravitySessionStore {
             projectSlug: targetSlug,
             isCloud: false,
             workflowCommand: "/automation",
-            defaultGuidedPrompt: Self.defaultAutomationGuidedPrompt
+            defaultGuidedPrompt: Self.defaultAutomationGuidedPrompt,
+            originInstanceUuid: draftOriginUuid,
+            originHostName: draftOriginHostName
         )
         activeCascadeId = ""
         selectedProjectId = targetSlug
@@ -1572,13 +1716,41 @@ extension AntigravitySessionStore {
     public func updatePendingDraftProject(_ projectSlug: String) {
         guard var draft = pendingDraftConversation else { return }
         let trimmed = projectSlug.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft.projectSlug = trimmed.isEmpty ? AntigravityCloudDetector.noProjectDisplayName : trimmed
-        if let proj = projects.first(where: { $0.id == draft.projectSlug || $0.name == draft.projectSlug }),
-           !proj.isNoProject {
+        let nextSlug = trimmed.isEmpty ? AntigravityCloudDetector.noProjectDisplayName : trimmed
+        let defaultOriginUuid = draft.originInstanceUuid ?? activeLocalOriginInstanceUuid
+        let defaultOriginHostName = draft.originHostName ?? activeHost.hostname
+
+        if AntigravityCloudDetector.isNoProjectSlug(nextSlug) {
+            let isCloudNoProj = nextSlug.lowercased().hasPrefix("cloud:")
+            draft.projectSlug = isCloudNoProj
+                ? "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
+                : AntigravityCloudDetector.noProjectDisplayName
+            draft.isCloud = isCloudNoProj
+            draft.originInstanceUuid = isCloudNoProj ? nil : activeLocalOriginInstanceUuid
+            draft.originHostName = isCloudNoProj ? "Antigravity" : activeHost.hostname
+            selectedWorkspaceUri = ""
+        } else if let proj = resolveTargetProject(
+            for: nextSlug,
+            isCloudOverride: nextSlug.lowercased().hasPrefix("cloud:") ? true : nil,
+            preferredOriginUuid: defaultOriginUuid,
+            preferredHostName: defaultOriginHostName,
+            allowUnassignedMatch: false
+        ), !proj.isNoProject {
+            draft.projectSlug = proj.id
             draft.isCloud = (proj.runtime == .cloud)
+            draft.originInstanceUuid = draft.isCloud
+                ? proj.originInstanceUuid
+                : (proj.originInstanceUuid?.isEmpty == false ? proj.originInstanceUuid : activeLocalOriginInstanceUuid)
+            draft.originHostName = draft.isCloud
+                ? "Antigravity"
+                : ((!proj.hostName.isEmpty && proj.hostName != "Cloud") ? proj.hostName : activeHost.hostname)
             selectedWorkspaceUri = proj.workspaceUri
         } else {
-            draft.isCloud = false
+            let isCloudSlug = nextSlug.lowercased().hasPrefix("cloud:")
+            draft.projectSlug = nextSlug
+            draft.isCloud = isCloudSlug
+            draft.originInstanceUuid = isCloudSlug ? nil : defaultOriginUuid
+            draft.originHostName = isCloudSlug ? "Antigravity" : defaultOriginHostName
             selectedWorkspaceUri = ""
         }
         pendingDraftConversation = draft
