@@ -5814,11 +5814,15 @@ class CoreDomainStoreTest {
             val observedCookies = mutableListOf<String>()
             var renewalCalls = 0
             var lastRenewalReason: String? = null
+            var fakeJarEarliestExpiryMs: Long? = null
             val secretStore = InMemorySecretStore()
 
             val fakeJar = object : dev.antigravity.shared.platform.LiveCookieProvider {
                 override suspend fun readCookieHeader(targetOrigin: String): String =
                     "SAPISID=sap_initial; SID=sid_initial; __Secure-1PSIDTS=ts_initial"
+
+                override suspend fun earliestAuthCookieExpiryEpochMs(targetOrigin: String): Long? =
+                    fakeJarEarliestExpiryMs
 
                 override suspend fun renewSessionSilently(
                     originUrl: String,
@@ -5826,11 +5830,14 @@ class CoreDomainStoreTest {
                 ): dev.antigravity.shared.platform.SilentCookieRenewalResult {
                     renewalCalls += 1
                     lastRenewalReason = reason
+                    val refreshedExpiry = dev.antigravity.shared.protocol.currentTimeMillis() + 24L * 60L * 60_000L
+                    fakeJarEarliestExpiryMs = refreshedExpiry
                     return dev.antigravity.shared.platform.SilentCookieRenewalResult(
                         cookieHeader = "SAPISID=sap_initial; SID=sid_initial; __Secure-1PSIDTS=ts_rotated_$renewalCalls",
                         relayApiKey = rotatedKey,
                         authUser = "0",
                         requiresInteractiveSignIn = false,
+                        earliestCookieExpiresAtEpochMs = refreshedExpiry,
                     )
                 }
             }
@@ -5879,6 +5886,11 @@ class CoreDomainStoreTest {
                 12L * 60_000L,
                 "Default foreground proactive keep-alive interval must be 12 minutes",
             )
+            assertEquals(
+                AntigravityCoreCoordinator.DEFAULT_COOKIE_EXPIRY_LEAD_TIME_MS,
+                60L * 60_000L,
+                "Default pre-expiry proactive renewal lead time must be 1 hour",
+            )
 
             coordinator.connectCloudRelay(
                 relayUrlString = "https://antigravity.google.com/r/$hostUuid",
@@ -5926,6 +5938,25 @@ class CoreDomainStoreTest {
             assertEquals("proactive-keepalive", lastRenewalReason)
             assertTrue(
                 coordinator.connectionStore.activeClient()?.currentSessionCookieHeader()?.contains("__Secure-1PSIDTS=ts_rotated_2") == true,
+            )
+            assertNull(secretStore.loadCredentials()?.sessionCookie)
+
+            // 5. Cookie expiring in > 1h (3h) while fresh (< 12 min) must NOT trigger early renewal
+            coordinator.proactiveCookieRenewalIntervalMs = AntigravityCoreCoordinator.DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS
+            coordinator.proactiveExpiryRetryCooldownMs = 1_000L
+            delay(1_050L)
+            fakeJarEarliestExpiryMs = dev.antigravity.shared.protocol.currentTimeMillis() + 3L * 60L * 60_000L
+            assertNull(coordinator.renewCloudSessionIfStale(force = false))
+            assertEquals(2, renewalCalls)
+
+            // 6. Cookie expiring within 1 hour (30 min) MUST trigger proactive renewal immediately with reason expiring-within-1h
+            fakeJarEarliestExpiryMs = dev.antigravity.shared.protocol.currentTimeMillis() + 30L * 60_000L
+            val preExpiry = coordinator.renewCloudSessionIfStale(force = false)
+            assertNotNull(preExpiry)
+            assertEquals(3, renewalCalls)
+            assertEquals("expiring-within-1h", lastRenewalReason)
+            assertTrue(
+                coordinator.connectionStore.activeClient()?.currentSessionCookieHeader()?.contains("__Secure-1PSIDTS=ts_rotated_3") == true,
             )
             assertNull(secretStore.loadCredentials()?.sessionCookie)
 

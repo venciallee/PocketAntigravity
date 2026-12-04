@@ -51,6 +51,7 @@ public data class SilentCookieRenewalResult(
     public val authUser: String? = null,
     public val requiresInteractiveSignIn: Boolean = false,
     public val failureReason: String? = null,
+    public val earliestCookieExpiresAtEpochMs: Long? = null,
 )
 
 /**
@@ -60,6 +61,7 @@ public data class SilentCookieRenewalResult(
  */
 public interface LiveCookieProvider {
     public suspend fun readCookieHeader(targetOrigin: String): String?
+    public suspend fun earliestAuthCookieExpiryEpochMs(targetOrigin: String): Long? = null
     public suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {}
     public suspend fun renewSessionSilently(
         originUrl: String,

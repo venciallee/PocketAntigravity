@@ -37,6 +37,7 @@ public actor AntigravityRPCClient {
     internal var inFlightSilentRenewalTask: Task<Bool, Never>? = nil
     internal var lastSilentRenewalAttemptAt: Date = .distantPast
     internal var lastCookieFreshAt: Date = Date()
+    internal var earliestCookieExpiryAt: Date? = nil
     internal var silentRenewalCooldownSeconds: TimeInterval = 60.0
     internal let explicitAuthUser: String?
     internal var authUser: String
@@ -110,17 +111,31 @@ public actor AntigravityRPCClient {
         lastCookieFreshAt
     }
 
+    public func earliestCookieExpiryDate() -> Date? {
+        earliestCookieExpiryAt
+    }
+
     @discardableResult
     public func applyRenewedSession(
         cookieHeader: String,
         relayApiKey: String? = nil,
-        authUser: String? = nil
+        authUser: String? = nil,
+        earliestCookieExpiresAtEpochMs: Int64? = nil
     ) -> Bool {
         guard channel == .cloudRelay else { return false }
         let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(cookieHeader)
         guard SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(sanitized) else { return false }
+        let now = Date()
         sessionCookie = sanitized
-        lastCookieFreshAt = Date()
+        lastCookieFreshAt = now
+        if let expMs = earliestCookieExpiresAtEpochMs {
+            let expDate = Date(timeIntervalSince1970: Double(expMs) / 1000.0)
+            if expDate > now {
+                earliestCookieExpiryAt = expDate
+            }
+        } else if let existing = earliestCookieExpiryAt, existing <= now.addingTimeInterval(3600) {
+            earliestCookieExpiryAt = nil
+        }
         handshakeDiagBox.updateCookieSummary(sanitized)
         if let key = relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
            !key.isEmpty,
@@ -161,7 +176,8 @@ public actor AntigravityRPCClient {
             return self.applyRenewedSession(
                 cookieHeader: freshCookie,
                 relayApiKey: outcome.relayApiKey,
-                authUser: outcome.authUser
+                authUser: outcome.authUser,
+                earliestCookieExpiresAtEpochMs: outcome.earliestCookieExpiresAtEpochMs
             )
         }
         inFlightSilentRenewalTask = task
@@ -177,6 +193,9 @@ public actor AntigravityRPCClient {
         guard channel == .cloudRelay else { return }
         let setCookies = SAPISIDHashGenerator.extractSetCookieHeaders(from: http, for: originURL)
         guard !setCookies.isEmpty else { return }
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let observedExpiryMs = SAPISIDHashGenerator.earliestAuthCookieExpiryEpochMs(from: setCookies, nowEpochMs: nowMs)
         let previous = sessionCookie ?? ""
         let updated = SAPISIDHashGenerator.applySetCookieHeaders(
             currentCookieHeader: previous,
@@ -191,7 +210,15 @@ public actor AntigravityRPCClient {
                 return name == "__Secure-1PSIDTS" || name == "__Secure-3PSIDTS"
             }
             if rotatedPsidts && updated != previous {
-                lastCookieFreshAt = Date()
+                lastCookieFreshAt = now
+            }
+        }
+        if let observedExpiryMs {
+            let expDate = Date(timeIntervalSince1970: Double(observedExpiryMs) / 1000.0)
+            if let existing = earliestCookieExpiryAt, existing > now {
+                earliestCookieExpiryAt = min(existing, expDate)
+            } else {
+                earliestCookieExpiryAt = expDate
             }
         }
         await onSetCookieReceived?(originURL.absoluteString, setCookies)

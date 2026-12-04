@@ -1238,6 +1238,9 @@ class AndroidLiveCookieProvider(
     @Volatile
     private var cachedHeader: String? = null
 
+    @Volatile
+    private var earliestKnownExpiryEpochMs: Long? = null
+
     override suspend fun readCookieHeader(targetOrigin: String): String? = withContext(Dispatchers.IO) {
         val host = runCatching { Uri.parse(targetOrigin).host }
             .getOrNull()
@@ -1252,14 +1255,30 @@ class AndroidLiveCookieProvider(
         }
     }
 
+    override suspend fun earliestAuthCookieExpiryEpochMs(targetOrigin: String): Long? =
+        earliestKnownExpiryEpochMs
+
     override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {
         if (setCookieHeaders.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
         val updated = SapisidHashGenerator.applySetCookieHeaders(
             currentCookieHeader = cachedHeader.orEmpty(),
             setCookieHeaders = setCookieHeaders,
         )
         if (updated.isNotEmpty()) {
             cachedHeader = updated
+        }
+        val observedExpiry = SapisidHashGenerator.earliestAuthCookieExpiryEpochMs(
+            setCookieHeaders = setCookieHeaders,
+            nowEpochMs = nowMs,
+        )
+        if (observedExpiry != null) {
+            val prev = earliestKnownExpiryEpochMs
+            earliestKnownExpiryEpochMs = if (prev == null || prev <= nowMs) {
+                observedExpiry
+            } else {
+                minOf(prev, observedExpiry)
+            }
         }
         withContext(Dispatchers.IO) {
             CloudRelayCookieBridge.applySetCookieHeaders(originUrl, setCookieHeaders)
@@ -1274,12 +1293,21 @@ class AndroidLiveCookieProvider(
         val renewed = outcome?.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
         if (renewed != null) {
             cachedHeader = renewed
+            val refreshedExpiry = outcome.earliestCookieExpiresAtEpochMs
+            val nowMs = System.currentTimeMillis()
+            val existingExpiry = earliestKnownExpiryEpochMs
+            if (refreshedExpiry != null && refreshedExpiry > nowMs) {
+                earliestKnownExpiryEpochMs = refreshedExpiry
+            } else if (existingExpiry != null && existingExpiry <= nowMs + 60L * 60L * 1_000L) {
+                earliestKnownExpiryEpochMs = null
+            }
         }
         return outcome
     }
 
     override suspend fun clearCookies() {
         cachedHeader = null
+        earliestKnownExpiryEpochMs = null
         withContext(Dispatchers.IO) {
             CloudRelayCookieBridge.clearGoogleCookies()
         }

@@ -5526,6 +5526,80 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertFalse(store.shouldClearCookiesOnNextCloudReauth, "Must preserve accounts.google.com SSO cookies on reauth")
         XCTAssertFalse(store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"))
         XCTAssertEqual(store.connectionStatusText, "Google Sign-In Expired")
+
+        // 4. Proactive 1-hour pre-expiry cookie tracking & renewal (Swift parity with KMP)
+        let nowMs: Int64 = 1_764_800_000_000 // 2025-12-03T22:13:20Z
+        let parsedSat = SAPISIDHashGenerator.parseHttpCookieDateEpochMs("Sat, 04-Dec-2027 08:00:00 GMT")
+        XCTAssertNotNil(parsedSat)
+        XCTAssertEqual(parsedSat, 1_827_907_200_000)
+
+        let earliestFromHeaders = SAPISIDHashGenerator.earliestAuthCookieExpiryEpochMs(
+            from: [
+                "SIDCC=a; Max-Age=7200; path=/, __Secure-1PSIDTS=b; Max-Age=1800; path=/, __Secure-3PSIDTS=; Max-Age=0; path=/"
+            ],
+            nowEpochMs: nowMs
+        )
+        XCTAssertEqual(earliestFromHeaders, nowMs + 1_800_000, "Must pick shortest positive auth cookie expiry and ignore deletion Max-Age=0")
+
+        let nowDate = Date()
+        let descriptors = [
+            SAPISIDHashGenerator.RelayCookieDescriptor(
+                name: "SAPISID",
+                value: "sap_1",
+                domain: ".google.com",
+                path: "/",
+                expiresDate: nowDate.addingTimeInterval(3 * 3600)
+            ),
+            SAPISIDHashGenerator.RelayCookieDescriptor(
+                name: "__Secure-1PSIDTS",
+                value: "ts_1",
+                domain: ".google.com",
+                path: "/",
+                expiresDate: nowDate.addingTimeInterval(25 * 60)
+            )
+        ]
+        let earliestDate = SAPISIDHashGenerator.earliestAuthCookieExpiryDate(from: descriptors, now: nowDate)
+        XCTAssertNotNil(earliestDate)
+        XCTAssertLessThan(abs((earliestDate?.timeIntervalSince(nowDate) ?? 0) - 25 * 60), 1.0)
+
+        let expiryStore = AntigravitySessionStore.makeLiveStore(secretStore: InMemorySecretStore())
+        expiryStore.hasPairedBackend = true
+        expiryStore.isDeviceNetworkReachable = true
+        expiryStore.isLiveBackendConnected = true
+        expiryStore.activeHost = host
+        let proactiveReasons = AtomicTestString("")
+        let expiryClient = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_near",
+            relayApiKey: initialKey,
+            urlSession: mockSession
+        )
+        // Far expiry (3h) + fresh cookie (< 12 min) -> must NOT renew yet
+        _ = await expiryClient.applyRenewedSession(
+            cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_far",
+            earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(3 * 3600).timeIntervalSince1970 * 1000)
+        )
+        expiryStore.rpcClient = expiryClient
+        expiryStore.liveSessionRenewer = { _, reason in
+            proactiveReasons.set(reason)
+            return CloudRelaySilentRenewalOutcome(
+                cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_renewed_1h",
+                requiresInteractiveSignIn: false,
+                earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(24 * 3600).timeIntervalSince1970 * 1000)
+            )
+        }
+        await expiryStore.triggerProactiveCloudSessionRenewalIfStale(force: false)
+        XCTAssertEqual(proactiveReasons.get(), "", "Cookie expiring in 3h must not trigger early 1h renewal")
+
+        // Near expiry (30 min <= 1h) -> MUST trigger headless renewal immediately with reason expiring-within-1h!
+        _ = await expiryClient.applyRenewedSession(
+            cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_near_30m",
+            earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(30 * 60).timeIntervalSince1970 * 1000)
+        )
+        await expiryStore.triggerProactiveCloudSessionRenewalIfStale(force: false)
+        XCTAssertEqual(proactiveReasons.get(), "expiring-within-1h")
+        let updatedHeader = await expiryClient.currentSessionCookieHeader()
+        XCTAssertTrue(updatedHeader?.contains("__Secure-1PSIDTS=ts_renewed_1h") == true)
     }
 
     @MainActor

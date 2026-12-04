@@ -392,6 +392,7 @@ public class AntigravityKmpRpcClient(
     private val silentRenewalMutex = Mutex()
     private var lastSilentRenewalAttemptAtMs: Long = 0L
     private var lastCookieFreshAtMs: Long = currentTimeMillis()
+    private var earliestCookieExpiryAtMs: Long? = null
     internal var silentRenewalCooldownMs: Long = 60_000L
     private var cachedRelayInstances: List<RelayInstanceInfo> = emptyList()
     private val lastEndToEndVerifiedAtMsByUuid = linkedMapOf<String, Long>()
@@ -510,6 +511,10 @@ public class AntigravityKmpRpcClient(
     public suspend fun lastCookieFreshEpochMs(): Long =
         stateMutex.withLock { lastCookieFreshAtMs }
 
+    @Throws(Throwable::class)
+    public suspend fun earliestCookieExpiryEpochMs(): Long? =
+        stateMutex.withLock { earliestCookieExpiryAtMs }
+
     /**
      * Applies freshly rotated Google cookies (and optional refreshed `X-Goog-Api-Key` / `authUser`)
      * captured from a headless WebView renewal directly into the in-memory session state.
@@ -519,6 +524,7 @@ public class AntigravityKmpRpcClient(
         cookieHeader: String,
         relayApiKey: String? = null,
         authUser: String? = null,
+        earliestCookieExpiresAtEpochMs: Long? = null,
     ): Boolean {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
         val sanitized = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(cookieHeader)
@@ -529,6 +535,13 @@ public class AntigravityKmpRpcClient(
         stateMutex.withLock {
             activeSessionCookie = sanitized
             lastCookieFreshAtMs = nowMs
+            val existingExpiry = earliestCookieExpiryAtMs
+            if (earliestCookieExpiresAtEpochMs != null && earliestCookieExpiresAtEpochMs > nowMs) {
+                earliestCookieExpiryAtMs = earliestCookieExpiresAtEpochMs
+            } else if (existingExpiry != null && existingExpiry <= nowMs + 60L * 60L * 1_000L) {
+                // Cleared stale near-expiry marker until fresh Set-Cookie or Cookie Jar reports a new expiry.
+                earliestCookieExpiryAtMs = null
+            }
             if (trimmedKey != null && trimmedKey !in rejectedRelayApiKeys) {
                 currentRelayApiKey = trimmedKey
                 handshakeKeySource = "renewed(len=${trimmedKey.length})"
@@ -572,11 +585,13 @@ public class AntigravityKmpRpcClient(
             } catch (_: Throwable) {
                 null
             }
-            if (outcome != null && !outcome.requiresInteractiveSignIn && !outcome.cookieHeader.isNullOrBlank()) {
+            val renewedCookie = outcome?.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+            if (outcome != null && !outcome.requiresInteractiveSignIn && renewedCookie != null) {
                 val applied = applyRenewedSession(
-                    cookieHeader = outcome.cookieHeader,
+                    cookieHeader = renewedCookie,
                     relayApiKey = outcome.relayApiKey,
                     authUser = outcome.authUser,
+                    earliestCookieExpiresAtEpochMs = outcome.earliestCookieExpiresAtEpochMs,
                 )
                 recordHandshakeTrace("silentRenew:${if (applied) "ok" else "invalid"}")
                 applied
@@ -597,6 +612,8 @@ public class AntigravityKmpRpcClient(
         if (rawSetCookies.isEmpty()) return
         val setCookies = rawSetCookies.flatMap(SapisidHashGenerator::splitFoldedSetCookieHeader)
         if (setCookies.isEmpty()) return
+        val nowMs = currentTimeMillis()
+        val observedExpiryMs = SapisidHashGenerator.earliestAuthCookieExpiryEpochMs(setCookies, nowEpochMs = nowMs)
         stateMutex.withLock {
             val previous = activeSessionCookie.orEmpty()
             val updated = SapisidHashGenerator.applySetCookieHeaders(previous, setCookies)
@@ -609,7 +626,15 @@ public class AntigravityKmpRpcClient(
                     name == "__Secure-1PSIDTS" || name == "__Secure-3PSIDTS"
                 }
                 if (rotatedPsidts && updated != previous) {
-                    lastCookieFreshAtMs = currentTimeMillis()
+                    lastCookieFreshAtMs = nowMs
+                }
+            }
+            if (observedExpiryMs != null) {
+                val existing = earliestCookieExpiryAtMs
+                earliestCookieExpiryAtMs = if (existing == null || existing <= nowMs) {
+                    observedExpiryMs
+                } else {
+                    minOf(existing, observedExpiryMs)
                 }
             }
         }

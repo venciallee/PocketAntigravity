@@ -14,6 +14,7 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
     public static let shared = CloudRelayLiveCookieCache()
     private let lock = NSLock()
     private var latestHeader: String?
+    private var earliestExpiryEpochMs: Int64?
 
     private init() {}
 
@@ -23,16 +24,32 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
         return latestHeader
     }
 
-    public func update(_ header: String?) {
+    public func currentEarliestExpiryEpochMs() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return earliestExpiryEpochMs
+    }
+
+    public func update(_ header: String?, earliestExpiryEpochMs: Int64? = nil) {
         let sanitized = header.map { SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader($0) }
         let normalized = (sanitized?.isEmpty == false) ? sanitized : nil
         lock.lock()
         latestHeader = normalized
+        if let earliestExpiryEpochMs {
+            self.earliestExpiryEpochMs = earliestExpiryEpochMs
+        } else if normalized == nil {
+            self.earliestExpiryEpochMs = nil
+        }
         lock.unlock()
     }
 
     public func applySetCookies(_ setCookieHeaders: [String]) {
         guard !setCookieHeaders.isEmpty else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let observedExpiry = SAPISIDHashGenerator.earliestAuthCookieExpiryEpochMs(
+            from: setCookieHeaders,
+            nowEpochMs: nowMs
+        )
         lock.lock()
         let updated = SAPISIDHashGenerator.applySetCookieHeaders(
             currentCookieHeader: latestHeader ?? "",
@@ -41,12 +58,20 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
         if !updated.isEmpty {
             latestHeader = updated
         }
+        if let observedExpiry {
+            if let existing = earliestExpiryEpochMs, existing > nowMs {
+                earliestExpiryEpochMs = min(existing, observedExpiry)
+            } else {
+                earliestExpiryEpochMs = observedExpiry
+            }
+        }
         lock.unlock()
     }
 
     public func clear() {
         lock.lock()
         latestHeader = nil
+        earliestExpiryEpochMs = nil
         lock.unlock()
     }
 }
@@ -79,7 +104,7 @@ public enum CloudRelayCookieExtractor {
         let normalizedTargetHost = RemoteHostInstance.canonicalRelayHost(targetHost)
         let effectiveHost = normalizedTargetHost.isEmpty ? "antigravity.google.com" : normalizedTargetHost
 
-        func buildHeader(from cookies: [HTTPCookie]) -> String? {
+        func buildSnapshot(from cookies: [HTTPCookie]) -> (header: String, earliestExpiryMs: Int64?)? {
             let descriptors = cookies.map { cookie in
                 SAPISIDHashGenerator.RelayCookieDescriptor(
                     name: cookie.name,
@@ -89,12 +114,20 @@ public enum CloudRelayCookieExtractor {
                     expiresDate: cookie.expiresDate
                 )
             }
-            return SAPISIDHashGenerator.buildCookieHeader(from: descriptors, forHost: effectiveHost)
+            guard let header = SAPISIDHashGenerator.buildCookieHeader(from: descriptors, forHost: effectiveHost) else {
+                return nil
+            }
+            let earliestExpiry = SAPISIDHashGenerator.earliestAuthCookieExpiryDate(
+                from: descriptors,
+                forHost: effectiveHost
+            )
+            let earliestMs = earliestExpiry.map { Int64($0.timeIntervalSince1970 * 1000) }
+            return (header, earliestMs)
         }
 
         var allCookies = await store.allCookies()
-        var header = buildHeader(from: allCookies)
-        if header == nil {
+        var snapshot = buildSnapshot(from: allCookies)
+        if snapshot == nil {
             // Cold-launch WebKit XPC warmup: `httpCookieStore.allCookies()` can return `[]` before
             // `com.apple.WebKit.Networking` mounts its persistent SQLite cookie store on disk.
             // Because browser Cookie Jar is the single persisted source of truth (no Keychain duplicate),
@@ -104,15 +137,18 @@ public enum CloudRelayCookieExtractor {
                 _ = await dataStore.dataRecords(ofTypes: [WKWebsiteDataTypeCookies])
                 try? await Task.sleep(nanoseconds: delayNs)
                 allCookies = await store.allCookies()
-                header = buildHeader(from: allCookies)
-                if header != nil {
+                snapshot = buildSnapshot(from: allCookies)
+                if snapshot != nil {
                     break
                 }
             }
         }
-        if let header {
-            CloudRelayLiveCookieCache.shared.update(header)
-            return header
+        if let snapshot {
+            CloudRelayLiveCookieCache.shared.update(
+                snapshot.header,
+                earliestExpiryEpochMs: snapshot.earliestExpiryMs
+            )
+            return snapshot.header
         }
         return CloudRelayLiveCookieCache.shared.currentHeader()
         #else
@@ -1320,7 +1356,8 @@ private final class HeadlessWebRenewalSession: NSObject, WKNavigationDelegate, W
                         cookieHeader: freshCookie,
                         relayApiKey: apiKey,
                         authUser: self.capturedAuthUser,
-                        requiresInteractiveSignIn: false
+                        requiresInteractiveSignIn: false,
+                        earliestCookieExpiresAtEpochMs: CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs()
                     )
                 )
             } else if Self.isInteractiveGoogleSignInURL(self.webView?.url) {
@@ -1393,7 +1430,8 @@ private final class HeadlessWebRenewalSession: NSObject, WKNavigationDelegate, W
                             cookieHeader: freshCookie,
                             relayApiKey: self.verifiedApiKey ?? self.fallbackApiKey,
                             authUser: self.capturedAuthUser ?? parsed?.authUser,
-                            requiresInteractiveSignIn: false
+                            requiresInteractiveSignIn: false,
+                            earliestCookieExpiresAtEpochMs: CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs()
                         )
                     )
                 }
@@ -1494,7 +1532,8 @@ private final class HeadlessWebRenewalSession: NSObject, WKNavigationDelegate, W
                         cookieHeader: freshCookie,
                         relayApiKey: apiKey,
                         authUser: self.capturedAuthUser ?? parsed?.authUser,
-                        requiresInteractiveSignIn: false
+                        requiresInteractiveSignIn: false,
+                        earliestCookieExpiresAtEpochMs: CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs()
                     )
                 )
             } else {

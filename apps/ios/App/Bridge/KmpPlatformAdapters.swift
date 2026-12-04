@@ -111,6 +111,10 @@ final class KmpWebKitCookieProvider: NSObject, AntigravityShared.SyncLiveCookieP
         CloudRelayLiveCookieCache.shared.currentHeader()
     }
 
+    func earliestAuthCookieExpiryEpochMsSync(targetOrigin: String) -> KotlinLong? {
+        CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs().map { KotlinLong(value: $0) }
+    }
+
     func applySetCookieHeadersSync(originUrl: String, setCookieHeaders: [String]) {
         guard !setCookieHeaders.isEmpty else { return }
         CloudRelayLiveCookieCache.shared.applySetCookies(setCookieHeaders)
@@ -145,7 +149,8 @@ final class KmpWebKitCookieProvider: NSObject, AntigravityShared.SyncLiveCookieP
                 relayApiKey: outcome.relayApiKey,
                 authUser: outcome.authUser,
                 requiresInteractiveSignIn: outcome.requiresInteractiveSignIn,
-                failureReason: outcome.failureReason
+                failureReason: outcome.failureReason,
+                earliestCookieExpiresAtEpochMs: outcome.earliestCookieExpiresAtEpochMs.map { KotlinLong(value: $0) }
             )
             callbackBox.invoke(kmpResult)
         }

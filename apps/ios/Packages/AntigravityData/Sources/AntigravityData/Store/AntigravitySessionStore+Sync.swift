@@ -895,18 +895,26 @@ extension AntigravitySessionStore {
         }
         guard let client = rpcClient, let renewer = liveSessionRenewer else { return }
         let intervalSeconds: TimeInterval = 12 * 60
+        let expiryLeadSeconds: TimeInterval = 60 * 60
+        let expiryRetryCooldownSeconds: TimeInterval = 5 * 60
         let now = Date()
         let freshAt = await client.lastCookieFreshDate()
-        if !force {
-            guard now.timeIntervalSince(freshAt) >= intervalSeconds,
-                  now.timeIntervalSince(lastProactiveCloudRenewalCheckAt) >= intervalSeconds else {
-                return
-            }
+        let earliestExpiry = await client.earliestCookieExpiryDate()
+        let elapsedSinceAttempt = now.timeIntervalSince(lastProactiveCloudRenewalCheckAt)
+        let dueByExpiryLead = earliestExpiry.map { $0.timeIntervalSince(now) <= expiryLeadSeconds } == true
+            && elapsedSinceAttempt >= expiryRetryCooldownSeconds
+        let dueByRotationKeepAlive = now.timeIntervalSince(freshAt) >= intervalSeconds
+            && elapsedSinceAttempt >= intervalSeconds
+        if !force && !dueByExpiryLead && !dueByRotationKeepAlive {
+            return
         }
+        let renewalReason: String = force
+            ? "forced-keepalive"
+            : (dueByExpiryLead ? "expiring-within-1h" : "proactive-keepalive")
         lastProactiveCloudRenewalCheckAt = now
         let originPrefix = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
             ?? SAPISIDHashGenerator.defaultOrigin
-        guard let outcome = await renewer(originPrefix, force ? "forced-keepalive" : "proactive-keepalive"),
+        guard let outcome = await renewer(originPrefix, renewalReason),
               !outcome.requiresInteractiveSignIn,
               let freshCookie = outcome.cookieHeader,
               !freshCookie.isEmpty else {
@@ -915,7 +923,8 @@ extension AntigravitySessionStore {
         let applied = await client.applyRenewedSession(
             cookieHeader: freshCookie,
             relayApiKey: outcome.relayApiKey,
-            authUser: outcome.authUser
+            authUser: outcome.authUser,
+            earliestCookieExpiresAtEpochMs: outcome.earliestCookieExpiresAtEpochMs
         )
         if applied,
            let newKey = outcome.relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines),

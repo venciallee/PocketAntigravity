@@ -69,6 +69,7 @@ public class SyncSecretStoreAdapter(
  */
 public interface SyncLiveCookieProvider {
     public fun readCookieHeaderSync(targetOrigin: String): String?
+    public fun earliestAuthCookieExpiryEpochMsSync(targetOrigin: String): Long? = null
     public fun applySetCookieHeadersSync(originUrl: String, setCookieHeaders: List<String>)
     public fun clearCookiesSync()
     public fun renewSessionSilentlyAsync(
@@ -83,6 +84,9 @@ public class SyncLiveCookieProviderAdapter(
 ) : LiveCookieProvider {
     override suspend fun readCookieHeader(targetOrigin: String): String? =
         delegate.readCookieHeaderSync(targetOrigin)
+
+    override suspend fun earliestAuthCookieExpiryEpochMs(targetOrigin: String): Long? =
+        delegate.earliestAuthCookieExpiryEpochMsSync(targetOrigin)
 
     override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) =
         delegate.applySetCookieHeadersSync(originUrl, setCookieHeaders)
@@ -140,12 +144,14 @@ public object KmpBridgeHelpers {
         authUser: String?,
         requiresInteractiveSignIn: Boolean,
         failureReason: String?,
+        earliestCookieExpiresAtEpochMs: Long? = null,
     ): SilentCookieRenewalResult = SilentCookieRenewalResult(
         cookieHeader = cookieHeader,
         relayApiKey = relayApiKey,
         authUser = authUser,
         requiresInteractiveSignIn = requiresInteractiveSignIn,
         failureReason = failureReason,
+        earliestCookieExpiresAtEpochMs = earliestCookieExpiresAtEpochMs,
     )
 
     // MARK: - Credentials & Relay DTO Factories

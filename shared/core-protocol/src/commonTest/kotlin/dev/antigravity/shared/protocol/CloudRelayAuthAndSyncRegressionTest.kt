@@ -2138,6 +2138,57 @@ class CloudRelayAuthAndSyncRegressionTest {
             }
             assertTrue(threwUnauthorized, "Interactive sign-in requirement must propagate AntigravityRpcError.Unauthorized")
             interactiveClient.close()
+
+            // 4. RFC 6265 cookie expiry parsing (Expires + Max-Age precedence + deletion skip) & HTTP 403 silent renewal
+            assertEquals(
+                1_827_907_200_000L,
+                SapisidHashGenerator.parseHttpCookieDateEpochMs("Sat, 04-Dec-2027 08:00:00 GMT"),
+            )
+            val refNowMs = 1_764_800_000_000L
+            assertEquals(
+                refNowMs + 1_800_000L,
+                SapisidHashGenerator.earliestAuthCookieExpiryEpochMs(
+                    setCookieHeaders = listOf(
+                        "SIDCC=v1; Max-Age=7200; path=/, __Secure-1PSIDTS=v2; Max-Age=1800; path=/, __Secure-3PSIDTS=; Max-Age=0; path=/",
+                    ),
+                    nowEpochMs = refNowMs,
+                ),
+            )
+
+            var forbiddenRenewCalls = 0
+            val forbiddenEngine = MockEngine { request ->
+                val cookie = request.headers[HttpHeaders.Cookie].orEmpty()
+                if (cookie.contains("psidts_after_403")) {
+                    respond(
+                        content = """[[["$hostUuid",["Mac Studio","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                } else {
+                    respond(
+                        content = """{"error":{"code":403,"message":"PERMISSION_DENIED"}}""",
+                        status = HttpStatusCode.Forbidden,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+            val forbiddenClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live; __Secure-1PSIDTS=psidts_expired_403",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(forbiddenEngine),
+                onSilentSessionRenew = { _, _ ->
+                    forbiddenRenewCalls += 1
+                    dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                        cookieHeader = "SAPISID=sap_live; SID=sid_live; __Secure-1PSIDTS=psidts_after_403",
+                        requiresInteractiveSignIn = false,
+                    )
+                },
+            )
+            val recoveredAfter403 = forbiddenClient.listRelayInstances()
+            assertEquals(1, recoveredAfter403.size)
+            assertEquals(1, forbiddenRenewCalls, "HTTP 403 must also trigger headless silent renewal and retry once")
+            forbiddenClient.close()
         }
     }
 }

@@ -150,6 +150,8 @@ public class AntigravityCoreCoordinator(
     private val proactiveCookieRenewalMutex = Mutex()
     private var lastProactiveCookieRenewalAttemptAtMs: Long = 0L
     internal var proactiveCookieRenewalIntervalMs: Long = DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS
+    internal var cookieExpiryLeadTimeMs: Long = DEFAULT_COOKIE_EXPIRY_LEAD_TIME_MS
+    internal var proactiveExpiryRetryCooldownMs: Long = DEFAULT_EXPIRY_RETRY_COOLDOWN_MS
     private var streamErrorProbeJob: Job? = null
     private var outboxAutoReplayJob: Job? = null
     private var summaryStreamEnabled: Boolean = true
@@ -4766,9 +4768,13 @@ public class AntigravityCoreCoordinator(
     }
 
     /**
-     * Proactively refreshes rotating Google session cookies (`__Secure-1PSIDTS`, `SIDCC`, etc.) via
-     * the platform headless browser when foregrounded on Cloud Relay and the in-memory cookie is older
-     * than [proactiveCookieRenewalIntervalMs] (12 minutes). Zero background activity; non-fatal on failure.
+     * Proactively refreshes Google Cloud Relay session cookies via the platform headless browser when
+     * foregrounded & network-reachable under either condition:
+     * 1. Any auth cookie is within [cookieExpiryLeadTimeMs] (**1 hour**) of its known `Expires`/`Max-Age`
+     *    timestamp (bounded by [proactiveExpiryRetryCooldownMs] to avoid spin on short-TTL cookies).
+     * 2. The in-memory rotating cookie (`__Secure-1PSIDTS` / `SIDCC`) is older than
+     *    [proactiveCookieRenewalIntervalMs] (**12 minutes**) to preempt Google's server-side rotation window.
+     * Zero background activity; non-fatal on failure (401/403 reactive renewal remains the fallback).
      */
     @Throws(Throwable::class)
     public suspend fun renewCloudSessionIfStale(force: Boolean = false): SilentCookieRenewalResult? {
@@ -4785,6 +4791,11 @@ public class AntigravityCoreCoordinator(
         }
         val client = connectionStore.activeClient() ?: return null
         val intervalMs = proactiveCookieRenewalIntervalMs.coerceAtLeast(1_000L)
+        val leadTimeMs = cookieExpiryLeadTimeMs.coerceAtLeast(1_000L)
+        val expiryRetryCooldownMs = proactiveExpiryRetryCooldownMs.coerceAtLeast(1_000L)
+        val originPrefix = RemoteHostInstance.parseRemoteControlTarget(
+            conn.activeHost.endpointUrl,
+        )?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
         return proactiveCookieRenewalMutex.withLock {
             val nowMs = currentTimeMillis()
             val freshAtMs = client.lastCookieFreshEpochMs()
@@ -4794,17 +4805,31 @@ public class AntigravityCoreCoordinator(
             } else {
                 Long.MAX_VALUE
             }
-            if (!force && (elapsedSinceFresh < intervalMs || elapsedSinceAttempt < intervalMs)) {
+            val clientExpiryMs = client.earliestCookieExpiryEpochMs()
+            val jarExpiryMs = try {
+                renewer.earliestAuthCookieExpiryEpochMs(originPrefix)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            val earliestExpiryMs = listOfNotNull(clientExpiryMs, jarExpiryMs).minOrNull()
+            val isExpiringWithinLeadTime = earliestExpiryMs != null && (earliestExpiryMs - nowMs) <= leadTimeMs
+            val dueByExpiryLead = isExpiringWithinLeadTime && elapsedSinceAttempt >= expiryRetryCooldownMs
+            val dueByRotationKeepAlive = elapsedSinceFresh >= intervalMs && elapsedSinceAttempt >= intervalMs
+            if (!force && !dueByExpiryLead && !dueByRotationKeepAlive) {
                 return@withLock null
             }
+            val renewalReason = when {
+                force -> "forced-keepalive"
+                dueByExpiryLead -> "expiring-within-1h"
+                else -> "proactive-keepalive"
+            }
             lastProactiveCookieRenewalAttemptAtMs = nowMs
-            val originPrefix = RemoteHostInstance.parseRemoteControlTarget(
-                conn.activeHost.endpointUrl,
-            )?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
             val outcome = try {
                 renewer.renewSessionSilently(
                     originUrl = originPrefix,
-                    reason = if (force) "forced-keepalive" else "proactive-keepalive",
+                    reason = renewalReason,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -4819,6 +4844,7 @@ public class AntigravityCoreCoordinator(
                 cookieHeader = renewedCookie,
                 relayApiKey = outcome.relayApiKey,
                 authUser = outcome.authUser,
+                earliestCookieExpiresAtEpochMs = outcome.earliestCookieExpiresAtEpochMs,
             )
             val newApiKey = outcome.relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
             if (applied && newApiKey != null) {
@@ -5269,6 +5295,9 @@ public class AntigravityCoreCoordinator(
                 }
             }
         }
+        if (host.channel == RemoteConnectionChannel.CLOUD_RELAY && hasAnyReachableBackend) {
+            scheduleProactiveCloudRenewalIfStale()
+        }
         if (startSummaryStream) {
             startForegroundConnectivityLoopIfNeeded()
         }
@@ -5295,6 +5324,8 @@ public class AntigravityCoreCoordinator(
         private const val PRELOAD_RETRY_COOLDOWN_MS: Long = 30_000L
         private const val OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS: Long = 5_000L
         public const val DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS: Long = 12L * 60L * 1_000L
+        public const val DEFAULT_COOKIE_EXPIRY_LEAD_TIME_MS: Long = 60L * 60L * 1_000L
+        public const val DEFAULT_EXPIRY_RETRY_COOLDOWN_MS: Long = 5L * 60L * 1_000L
 
         public fun createEsddVerificationCoordinator(): AntigravityCoreCoordinator =
             EsddVerificationFixtures.createVerificationCoordinator()
