@@ -6,12 +6,16 @@ import WidgetKit
 // MARK: - Shared Timeline Entry
 
 public struct WatchComplicationEntry: TimelineEntry {
+    public static let staleThresholdSeconds: TimeInterval = 600
+
     public let date: Date
     public let snapshot: WatchCompanionSnapshot?
+    public let isPreview: Bool
 
-    public init(date: Date, snapshot: WatchCompanionSnapshot?) {
+    public init(date: Date, snapshot: WatchCompanionSnapshot?, isPreview: Bool = false) {
         self.date = date
         self.snapshot = snapshot
+        self.isPreview = isPreview
     }
 
     public var pendingApproval: WatchPendingApproval? {
@@ -28,7 +32,23 @@ public struct WatchComplicationEntry: TimelineEntry {
             ?? (pendingApproval != nil ? 1 : 0)
     }
 
+    /// True when cached active progress (`running` or `waitingApproval`) has not received a fresh
+    /// phone sync within `staleThresholdSeconds`, preventing outdated complications from pretending
+    /// an agent is still live hours later.
+    public var isStale: Bool {
+        guard !isPreview, let snapshot else { return false }
+        guard waitingCount > 0 || !runningSessions.isEmpty else { return false }
+        // Ignore the deterministic verification fixture epoch (1_760_000_000).
+        if abs(snapshot.generatedAt.timeIntervalSince1970 - 1_760_000_000) < 1.0 {
+            return false
+        }
+        return date.timeIntervalSince(snapshot.generatedAt) >= Self.staleThresholdSeconds
+    }
+
     public var primaryDeepLink: URL {
+        if isStale {
+            return WatchDeepLinkRoute.home.url
+        }
         if let approval = pendingApproval {
             return WatchDeepLinkRoute.approval(cascadeId: approval.cascadeId).url
         }
@@ -45,7 +65,8 @@ public struct WatchComplicationProvider: TimelineProvider {
     public func placeholder(in context: Context) -> WatchComplicationEntry {
         WatchComplicationEntry(
             date: Date(),
-            snapshot: WatchVerificationFixtures.makeSnapshot(for: .sessions)
+            snapshot: WatchVerificationFixtures.makeSnapshot(for: .sessions),
+            isPreview: true
         )
     }
 
@@ -53,17 +74,27 @@ public struct WatchComplicationProvider: TimelineProvider {
         let snap = context.isPreview
             ? WatchVerificationFixtures.makeSnapshot(for: .sessions)
             : (WatchComplicationSnapshotStore.load() ?? WatchVerificationFixtures.makeSnapshot(for: .sessions))
-        completion(WatchComplicationEntry(date: Date(), snapshot: snap))
+        completion(WatchComplicationEntry(date: Date(), snapshot: snap, isPreview: context.isPreview))
     }
 
     public func getTimeline(in context: Context, completion: @escaping (Timeline<WatchComplicationEntry>) -> Void) {
         let now = Date()
+        let snapshot = WatchComplicationSnapshotStore.load()
         let entry = WatchComplicationEntry(
             date: now,
-            snapshot: WatchComplicationSnapshotStore.load()
+            snapshot: snapshot,
+            isPreview: false
         )
+        // Schedule a stale transition entry right when an active snapshot crosses staleThresholdSeconds.
+        var entries = [entry]
+        if let snapshot, !entry.isStale, (entry.waitingCount > 0 || !entry.runningSessions.isEmpty) {
+            let staleAt = snapshot.generatedAt.addingTimeInterval(WatchComplicationEntry.staleThresholdSeconds)
+            if staleAt > now {
+                entries.append(WatchComplicationEntry(date: staleAt, snapshot: snapshot, isPreview: false))
+            }
+        }
         let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+        completion(Timeline(entries: entries, policy: .after(nextRefresh)))
     }
 }
 
@@ -148,6 +179,15 @@ private struct StatusComplicationView: View {
     private static let periwinkle = Color(red: 0x8D / 255.0, green: 0xB8 / 255.0, blue: 0xFF / 255.0)
     private static let amber = Color(red: 0xF2 / 255.0, green: 0xB8 / 255.0, blue: 0x66 / 255.0)
     private static let emerald = Color(red: 0x6F / 255.0, green: 0xD8 / 255.0, blue: 0xA6 / 255.0)
+    private static let staleMuted = Color(red: 0x94 / 255.0, green: 0xA3 / 255.0, blue: 0xB8 / 255.0)
+
+    private var isZh: Bool {
+        Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+    }
+
+    private func t(_ en: String, _ zh: String) -> String {
+        isZh ? zh : en
+    }
 
     var body: some View {
         switch family {
@@ -164,13 +204,37 @@ private struct StatusComplicationView: View {
 
     @ViewBuilder
     private var rectangularBody: some View {
-        if let approval = entry.pendingApproval {
+        if entry.isStale {
+            let hostName = entry.snapshot?.activeDeviceName ?? "Pocket AGY"
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(Self.staleMuted)
+                        .frame(width: 7, height: 7)
+                    Text(t("SYNC PAUSED", "未同步"))
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Self.staleMuted)
+                    Spacer(minLength: 2)
+                }
+                Text(hostName)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .lineLimit(1)
+                Text(t("Tap to refresh status", "点击刷新最新状态"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if let approval = entry.pendingApproval {
+            let waitingHeader = entry.waitingCount > 1
+                ? t("\(entry.waitingCount) APPROVE", "待确认 \(entry.waitingCount)")
+                : t("APPROVE", "待确认")
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Circle()
                         .fill(Self.amber)
                         .frame(width: 7, height: 7)
-                    Text("APPROVE")
+                    Text(waitingHeader)
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(Self.amber)
                     Spacer(minLength: 2)
@@ -194,7 +258,7 @@ private struct StatusComplicationView: View {
                     Circle()
                         .fill(Self.periwinkle)
                         .frame(width: 7, height: 7)
-                    Text(count == 1 ? "1 RUNNING" : "\(count) RUNNING")
+                    Text(count == 1 ? t("1 RUNNING", "进行中 1") : t("\(count) RUNNING", "进行中 \(count)"))
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(Self.periwinkle)
                     Spacer(minLength: 2)
@@ -202,7 +266,7 @@ private struct StatusComplicationView: View {
                 Text(running.title)
                     .font(.system(size: 13.5, weight: .bold))
                     .lineLimit(1)
-                Text(running.statusSubtitle.isEmpty ? "Running" : running.statusSubtitle)
+                Text(running.statusSubtitle.isEmpty ? t("Running", "执行中") : running.statusSubtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -223,7 +287,7 @@ private struct StatusComplicationView: View {
                 Text(hostName)
                     .font(.system(size: 13.5, weight: .bold))
                     .lineLimit(1)
-                Text("Ready · Tap to open")
+                Text(t("Ready · Tap to open", "就绪 · 点击打开"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -236,7 +300,11 @@ private struct StatusComplicationView: View {
     private var circularBody: some View {
         ZStack {
             AccessoryWidgetBackground()
-            if entry.waitingCount > 0 {
+            if entry.isStale {
+                Image(systemName: "pause.circle.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Self.staleMuted)
+            } else if entry.waitingCount > 0 {
                 VStack(spacing: 1) {
                     Image(systemName: "hand.tap.fill")
                         .font(.system(size: 13, weight: .bold))
@@ -265,13 +333,18 @@ private struct StatusComplicationView: View {
 
     @ViewBuilder
     private var inlineBody: some View {
-        if let approval = entry.pendingApproval {
-            Label("Approve: \(approval.cascadeTitle)", systemImage: "hand.tap.fill")
+        if entry.isStale {
+            Label(t("Sync paused", "未同步"), systemImage: "pause.circle")
+        } else if let approval = entry.pendingApproval {
+            Label(t("Approve: \(approval.cascadeTitle)", "待确认: \(approval.cascadeTitle)"), systemImage: "hand.tap.fill")
         } else if !entry.runningSessions.isEmpty {
             let count = entry.runningSessions.count
-            Label(count == 1 ? "1 agent running" : "\(count) agents running", systemImage: "sparkles")
+            Label(
+                count == 1 ? t("1 agent running", "1 项任务进行中") : t("\(count) agents running", "\(count) 项任务进行中"),
+                systemImage: "sparkles"
+            )
         } else {
-            Label("Pocket AGY Ready", systemImage: "checkmark.circle")
+            Label(t("Pocket AGY Ready", "Pocket AGY 就绪"), systemImage: "checkmark.circle")
         }
     }
 }

@@ -311,6 +311,12 @@ public struct ChatComposerView: View {
     }
 
     private var resolvedPlaceholder: String {
+        if voiceManager.isStarting {
+            return lang.t("Starting microphone…", "正在启动麦克风…")
+        }
+        if voiceManager.isRecording || voiceManager.isFinishingForSend {
+            return lang.t("Listening…", "正在聆听…")
+        }
         if let placeholderOverride {
             return placeholderOverride
         }
@@ -648,8 +654,39 @@ public struct ChatComposerView: View {
                 .padding(.top, 2)
                 .accessibilityIdentifier("composer-text-input")
 
-                // Unified Single-Line Bottom Toolbar (`+`, `Gemini 4 Neon Extra High ⌄`, `🛡`, `mic`, `→` / `■`)
-                unifiedComposerToolbar
+                // Unified Single-Line Bottom Toolbar (`+`, Model, `🛡`, `mic`, `→` / `■`)
+                // Morphs in-place into Claude-style recording controls (`×`, waveform, `■`, `→`) during dictation.
+                Group {
+                    if voiceManager.isVoiceSessionUIActive {
+                        VoiceRecordingToolbarView(
+                            samples: voiceManager.waveformSamples,
+                            isStarting: voiceManager.isStarting,
+                            isFinishingForSend: voiceManager.isFinishingForSend,
+                            canSend: canSendDraft,
+                            isMidTurnSteer: isMidTurnStreaming && defaultMidTurnIsSteer,
+                            language: lang,
+                            onCancel: {
+                                triggerVoiceHaptic(.soft)
+                                voiceManager.cancelRecordingAndRestoreDraft()
+                            },
+                            onStopToEdit: {
+                                triggerVoiceHaptic(.light)
+                                voiceManager.stopRecordingAndKeepDraft()
+                            },
+                            onDirectSend: {
+                                triggerVoiceHaptic(.medium)
+                                voiceManager.finishRecordingAndSend {
+                                    submitMessage()
+                                }
+                            }
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    } else {
+                        unifiedComposerToolbar
+                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    }
+                }
+                .animation(.spring(duration: 0.24, bounce: 0.08), value: voiceManager.isVoiceSessionUIActive)
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
@@ -802,6 +839,24 @@ public struct ChatComposerView: View {
         isInputFocused = false
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
+    private enum VoiceHapticKind {
+        case light
+        case soft
+        case medium
+    }
+
+    private func triggerVoiceHaptic(_ kind: VoiceHapticKind) {
+        #if canImport(UIKit) && os(iOS)
+        let style: UIImpactFeedbackGenerator.FeedbackStyle = switch kind {
+        case .light: .light
+        case .soft: .soft
+        case .medium: .medium
+        }
+        let generator = UIImpactFeedbackGenerator(style: style)
+        generator.impactOccurred()
         #endif
     }
 
@@ -1003,6 +1058,7 @@ public struct ChatComposerView: View {
 
             // 4. Speech-to-Text Dictation Button (`mic`, long-press to override language)
             Button {
+                triggerVoiceHaptic(.light)
                 voiceManager.toggleRecording(
                     existingDraft: currentDraftText,
                     appLanguage: lang,
@@ -1011,14 +1067,11 @@ public struct ChatComposerView: View {
                     setCurrentDraftText(updatedDraft)
                 }
             } label: {
-                Image(systemName: voiceManager.isRecording ? "stop.fill" : "mic")
-                    .font(.system(size: voiceManager.isRecording ? 12.5 : 15.5, weight: .regular))
+                Image(systemName: "mic")
+                    .font(.system(size: 15.5, weight: .regular))
                     .foregroundStyle(
-                        voiceManager.isRecording
-                            ? AntigravityTheme.statusError
-                            : ((voiceManager.isStarting || voiceManager.isRefining) ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
+                        voiceManager.isRefining ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary
                     )
-                    .contentTransition(.symbolEffect(.replace))
                     .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
                     .contentShape(Rectangle())
             }

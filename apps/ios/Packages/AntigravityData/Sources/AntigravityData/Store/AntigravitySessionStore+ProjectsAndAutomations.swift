@@ -449,6 +449,9 @@ extension AntigravitySessionStore {
         backgroundPollCounter += 1
         let isRelay = (activeHost.channel == .cloudRelay)
         let effectiveScope = targetScope ?? selectedHostScope
+        if isRelay && forceFullSync && effectiveScope == .antigravityCloud {
+            await clearDirectCloudNegativeCacheAndResetClient()
+        }
         let syncTimeout: TimeInterval = isRelay ? 14.0 : 3.5
         let useLightweight = !forceFullSync && isRelay && (backgroundPollCounter % 4 != 1) && isSummaryStreamHealthy
         let allowCrossHostFallback = (effectiveScope == .allHosts || effectiveScope == .antigravityCloud)
@@ -561,6 +564,10 @@ extension AntigravitySessionStore {
                 )
             }
             guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
+
+            if isRelay {
+                await recordDirectCloudNegativeCacheIfObserved(from: client)
+            }
 
             if isRelay && !federated.availableRelayInstances.isEmpty {
                 syncRelayInstancesToHosts(

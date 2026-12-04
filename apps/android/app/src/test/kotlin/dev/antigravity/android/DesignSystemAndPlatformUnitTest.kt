@@ -152,6 +152,30 @@ class DesignSystemAndPlatformUnitTest {
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
 
+        // Stale snapshot pauses timer/actions and shows neutral sync-paused text (EN + ZH)
+        val staleRunning = running.copy(
+            startedAtEpochMs = 1_700_000_000_000L,
+            lastUpdatedAtEpochMs = 1_700_000_000_000L,
+        )
+        val staleSpecEn = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning,
+            isChinese = false,
+            nowEpochMs = 1_700_000_000_000L + LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS,
+        )
+        assertTrue(staleSpecEn.isStale)
+        assertEquals("Paused", staleSpecEn.shortCriticalText)
+        assertFalse(staleSpecEn.hasStopAction)
+        assertFalse(staleSpecEn.requestPromotedOngoing)
+
+        val staleSpecZh = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning.copy(isStale = true),
+            isChinese = true,
+        )
+        assertTrue(staleSpecZh.isStale)
+        assertEquals("未同步", staleSpecZh.shortCriticalText)
+        assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
+        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
+
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts
         val dismissTracker = LiveUpdateDismissTracker()
         assertFalse(dismissTracker.isSuppressed("cas-rate-limiter", stepIndex = 4))
@@ -623,5 +647,95 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals("只跑一下单元测试", draft)
         controller.stopRecording()
         assertFalse(controller.hasActiveSession)
+    }
+
+    @Test
+    fun voiceDictationControllerCancelRestoresPrefixWaveformShiftsAndDirectSendWorks() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val controller = dev.antigravity.android.ui.chat.VoiceDictationController(context)
+        var draft = "Keep typed prefix"
+        val onDraftChange: (String) -> Unit = { updated ->
+            controller.handleUserDraftChanged(updated)
+            draft = updated
+        }
+
+        // 1. Start session with pre-existing draft, stream partial words + RMS waveform ticks
+        val (gen1, sid1) = controller.simulateActiveSessionForTest(
+            existingDraft = draft,
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(controller.isVoiceSessionUiActive)
+        controller.pushRmsDbForTest(6.0f)
+        assertEquals(
+            dev.antigravity.shared.model.VoiceWaveformNormalizer.DEFAULT_BAR_COUNT,
+            controller.waveformSamples.size,
+        )
+        assertTrue(controller.waveformSamples.last() > 0.2f)
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen1,
+                draftSessionId = sid1,
+                transcript = "and misspoken words",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("Keep typed prefix and misspoken words", draft)
+
+        // 2. Cancel (`×`) restores exact original prefix, resets waveform, and blocks stale updates
+        controller.cancelRecordingAndRestoreDraft()
+        assertEquals("Keep typed prefix", draft)
+        assertFalse(controller.isVoiceSessionUiActive)
+        assertFalse(controller.hasActiveSession)
+        assertTrue(controller.waveformSamples.all { it == 0f })
+        assertFalse(
+            controller.dispatchTranscriptUpdate(
+                generation = gen1,
+                draftSessionId = sid1,
+                transcript = "late words after cancel",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("Keep typed prefix", draft)
+
+        // 3. Stop-to-Edit (`■`) keeps dictated text intact and collapses recording UI
+        val (gen2, sid2) = controller.simulateActiveSessionForTest(
+            existingDraft = draft,
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen2,
+                draftSessionId = sid2,
+                transcript = "plus fix",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("Keep typed prefix plus fix", draft)
+        controller.stopRecordingAndKeepDraft()
+        assertFalse(controller.isRecording)
+        assertFalse(controller.isVoiceSessionUiActive)
+        assertEquals("Keep typed prefix plus fix", draft)
+
+        // 4. Direct-Send (`→`) completes cleanly with the latest draft
+        var sendInvokedCount = 0
+        val (gen3, sid3) = controller.simulateActiveSessionForTest(
+            existingDraft = "",
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen3,
+                draftSessionId = sid3,
+                transcript = "run unit tests",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("run unit tests", draft)
+        controller.finishRecordingAndSend {
+            sendInvokedCount += 1
+        }
+        assertEquals(1, sendInvokedCount)
+        assertFalse(controller.isVoiceSessionUiActive)
+        assertFalse(controller.isFinishingForSend)
     }
 }

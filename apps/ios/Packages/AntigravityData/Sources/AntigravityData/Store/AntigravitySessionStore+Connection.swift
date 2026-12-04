@@ -146,7 +146,8 @@ extension AntigravitySessionStore {
     /// Instantly hydrates cached per-host conversations, projects, and paired host roster from disk (`<10ms`)
     /// BEFORE waiting on the live network handshake so cold launches show all online/offline hosts immediately.
     public func hydratePersistedHostProjectionsIfNeeded(
-        savedCredentials: SavedBackendCredentials? = nil
+        savedCredentials: SavedBackendCredentials? = nil,
+        deferStepWarmup: Bool = false
     ) async {
         guard !isVerificationMode else { return }
 
@@ -345,24 +346,60 @@ extension AntigravitySessionStore {
                 if idsToWarm.count >= 8 { break }
             }
             if !idsToWarm.isEmpty {
-                let warmedBatch = await projectionStore.loadProjectedStepsBatch(cascadeIds: idsToWarm)
-                for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
-                    if (stepsByCascadeId[cid] ?? []).isEmpty {
-                        stepsByCascadeId[cid] = cachedSteps
-                        harvestEmbedResources(from: cachedSteps)
+                if deferStepWarmup {
+                    let warmIds = idsToWarm
+                    let storeRef = projectionStore
+                    Task(priority: .utility) { [weak self] in
+                        let warmedBatch = await storeRef.loadProjectedStepsBatch(cascadeIds: warmIds)
+                        guard !warmedBatch.isEmpty else { return }
+                        await MainActor.run { [weak self] in
+                            guard let self else { return }
+                            for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
+                                if (self.stepsByCascadeId[cid] ?? []).isEmpty {
+                                    self.stepsByCascadeId[cid] = cachedSteps
+                                    self.harvestEmbedResources(from: cachedSteps)
+                                }
+                                self.applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                            }
+                        }
                     }
-                    applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                } else {
+                    let warmedBatch = await projectionStore.loadProjectedStepsBatch(cascadeIds: idsToWarm)
+                    for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
+                        if (stepsByCascadeId[cid] ?? []).isEmpty {
+                            stepsByCascadeId[cid] = cachedSteps
+                            harvestEmbedResources(from: cachedSteps)
+                        }
+                        applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                    }
                 }
             }
         }
 
-        let cachedAutomations = (await projectionStore.loadAutomations()).filter {
-            !Self.esddFixtureAutomationIds.contains($0.id)
+        if deferStepWarmup {
+            let storeRef = projectionStore
+            Task(priority: .utility) { [weak self] in
+                let cachedAutomations = (await storeRef.loadAutomations()).filter {
+                    !Self.esddFixtureAutomationIds.contains($0.id)
+                }
+                let outboxCount = await storeRef.loadPendingOutbox().count
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    if self.automations.isEmpty && !cachedAutomations.isEmpty {
+                        self.automations = cachedAutomations
+                    }
+                    self.pendingOutboxCount = outboxCount
+                }
+            }
+        } else {
+            let cachedAutomations = (await projectionStore.loadAutomations()).filter {
+                !Self.esddFixtureAutomationIds.contains($0.id)
+            }
+            if automations.isEmpty && !cachedAutomations.isEmpty {
+                automations = cachedAutomations
+            }
+            pendingOutboxCount = await projectionStore.loadPendingOutbox().count
         }
-        if automations.isEmpty && !cachedAutomations.isEmpty {
-            automations = cachedAutomations
-        }
-        pendingOutboxCount = await projectionStore.loadPendingOutbox().count
 
         if let saved = savedCredentials {
             persistPairedHostLaunchHint(from: saved)
@@ -398,6 +435,70 @@ extension AntigravitySessionStore {
             return nil
         }
         return decoded
+    }
+
+    internal static let directCloudUnavailableDefaultsPrefix = "antigravity.cloud.remoteAgentUnavailableUntilMs.v1::"
+    internal static let directCloudUnavailableTTLMs: Int64 = 24 * 60 * 60 * 1_000
+
+    internal static func directCloudUnavailablePrefKey(originURLString: String, authUser: String?) -> String {
+        let normalizedOrigin = SAPISIDHashGenerator.normalizeOrigin(originURLString)
+        let normalizedAuth = (authUser?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? authUser!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "0"
+        return "\(directCloudUnavailableDefaultsPrefix)\(normalizedOrigin)::\(normalizedAuth)"
+    }
+
+    internal func isDirectCloudAccountNegativeCached(
+        originURLString: String,
+        authUser: String?,
+        now: Date = Date()
+    ) -> Bool {
+        guard !isVerificationMode else { return false }
+        let key = Self.directCloudUnavailablePrefKey(originURLString: originURLString, authUser: authUser)
+        guard let raw = preferencesStore.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let expiryMs = Int64(raw) else {
+            return false
+        }
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000.0)
+        if expiryMs > nowMs {
+            return true
+        }
+        preferencesStore.set(nil, forKey: key)
+        return false
+    }
+
+    internal func recordDirectCloudAccountUnavailable(
+        originURLString: String,
+        authUser: String?,
+        now: Date = Date()
+    ) {
+        guard !isVerificationMode else { return }
+        let key = Self.directCloudUnavailablePrefKey(originURLString: originURLString, authUser: authUser)
+        let expiryMs = Int64(now.timeIntervalSince1970 * 1_000.0) + Self.directCloudUnavailableTTLMs
+        preferencesStore.set(String(expiryMs), forKey: key)
+    }
+
+    internal func clearDirectCloudAccountNegativeCache(
+        originURLString: String,
+        authUser: String?
+    ) {
+        guard !isVerificationMode else { return }
+        let key = Self.directCloudUnavailablePrefKey(originURLString: originURLString, authUser: authUser)
+        preferencesStore.set(nil, forKey: key)
+    }
+
+    internal func clearDirectCloudNegativeCacheAndResetClient() async {
+        let originPrefix = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
+            ?? SAPISIDHashGenerator.defaultOrigin
+        clearDirectCloudAccountNegativeCache(originURLString: originPrefix, authUser: activeAuthUser)
+        await rpcClient?.clearDirectCloudAccountUnavailable()
+    }
+
+    internal func recordDirectCloudNegativeCacheIfObserved(from client: AntigravityRPCClient) async {
+        guard await client.hasObservedDirectCloudAccountUnavailable() else { return }
+        let originPrefix = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
+            ?? SAPISIDHashGenerator.defaultOrigin
+        recordDirectCloudAccountUnavailable(originURLString: originPrefix, authUser: activeAuthUser)
     }
 
     internal func clearPairedHostLaunchHint() {
@@ -535,7 +636,9 @@ extension AntigravitySessionStore {
     /// so cached conversations appear right away before any KMP runtime or network handshake completes.
     /// If a stale launch hint existed without backing Keychain credentials (e.g. device restore), cleanly resets
     /// back to the unpaired Welcome screen.
-    public func hydrateSavedSessionFromDisk() async -> SavedBackendCredentials? {
+    public func hydrateSavedSessionFromDisk(
+        deferStepWarmup: Bool = false
+    ) async -> SavedBackendCredentials? {
         guard !isVerificationMode else { return nil }
         guard var saved = await secretStore.loadCredentials() else {
             clearPairedHostLaunchHint()
@@ -557,7 +660,10 @@ extension AntigravitySessionStore {
             saved = sanitized
         }
         persistPairedHostLaunchHint(from: saved)
-        await hydratePersistedHostProjectionsIfNeeded(savedCredentials: saved)
+        await hydratePersistedHostProjectionsIfNeeded(
+            savedCredentials: saved,
+            deferStepWarmup: deferStepWarmup
+        )
         return saved
     }
 
@@ -593,15 +699,18 @@ extension AntigravitySessionStore {
                 await secretStore.saveCredentials(strippedForDisk)
             }
             let effectiveCookie = !liveCookie.isEmpty ? liveCookie : legacyCookie
-            return await connectCloudRelay(
+            return await connectCloudRelayInternal(
                 relayURLString: saved.endpointURLString,
                 sessionCookie: effectiveCookie,
                 authUser: saved.authUser,
                 resolvedInstanceUuid: saved.resolvedInstanceUuid,
                 relayApiKey: saved.relayApiKey,
+                deepLinkedConversationId: nil,
                 hostName: saved.hostname,
                 isRestoringSavedSession: true,
-                strictTargetMatch: hasExplicitLocalScope
+                strictTargetMatch: hasExplicitLocalScope,
+                ignoreCachedRelayApiKey: false,
+                skipLiveCookieRead: true
             )
         }
     }
@@ -854,6 +963,35 @@ extension AntigravitySessionStore {
         strictTargetMatch: Bool = false,
         ignoreCachedRelayApiKey: Bool = false
     ) async -> Bool {
+        await connectCloudRelayInternal(
+            relayURLString: relayURLString,
+            sessionCookie: sessionCookie,
+            authUser: authUser,
+            resolvedInstanceUuid: resolvedInstanceUuid,
+            relayApiKey: relayApiKey,
+            deepLinkedConversationId: deepLinkedConversationId,
+            hostName: hostName,
+            isRestoringSavedSession: isRestoringSavedSession,
+            strictTargetMatch: strictTargetMatch,
+            ignoreCachedRelayApiKey: ignoreCachedRelayApiKey,
+            skipLiveCookieRead: false
+        )
+    }
+
+    @discardableResult
+    internal func connectCloudRelayInternal(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String? = nil,
+        resolvedInstanceUuid: String? = nil,
+        relayApiKey: String? = nil,
+        deepLinkedConversationId: String? = nil,
+        hostName: String = "Antigravity Desktop",
+        isRestoringSavedSession: Bool = false,
+        strictTargetMatch: Bool = false,
+        ignoreCachedRelayApiKey: Bool = false,
+        skipLiveCookieRead: Bool = false
+    ) async -> Bool {
         let wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
         if isInteractiveDemoMode {
             isInteractiveDemoMode = false
@@ -884,7 +1022,9 @@ extension AntigravitySessionStore {
 
         lastScannedRelayURL = canonicalURLString
         let earlyOriginPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
-        let liveCookieInput = (await liveCookieReader?(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let liveCookieInput: String = skipLiveCookieRead
+            ? ""
+            : ((await liveCookieReader?(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         var trimmedCookie: String = {
             if isRestoringSavedSession {
                 return SAPISIDHashGenerator.mergeRelayCookieHeaders(
@@ -1051,6 +1191,13 @@ extension AntigravitySessionStore {
         let handshakeApiKey = effectiveRelayApiKey
         let handshakeCookie = trimmedCookie
         let activeEngine = kmpEngine
+        if isRestoringSavedSession {
+            if isDirectCloudAccountNegativeCached(originURLString: initialOriginPrefix, authUser: effectiveAuthUser) {
+                await candidateClient.seedDirectCloudAccountUnavailable(true)
+            }
+        } else {
+            clearDirectCloudAccountNegativeCache(originURLString: initialOriginPrefix, authUser: effectiveAuthUser)
+        }
         let engineLabel = activeEngine?.engineName ?? "Swift-URLSession"
         let cookieSummary = SAPISIDHashGenerator.summarizeCookieNames(handshakeCookie)
         let keySummary = handshakeApiKey.map { "len:\($0.count)" } ?? "none"
@@ -1107,6 +1254,14 @@ extension AntigravitySessionStore {
             let finalUuid = handshake.resolvedInstanceUuid ?? hostInstance.instanceId
             let finalAuthUser = handshake.resolvedAuthUser ?? effectiveAuthUser ?? "0"
             let originPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
+            if await candidateClient.hasObservedDirectCloudAccountUnavailable() {
+                recordDirectCloudAccountUnavailable(originURLString: originPrefix, authUser: finalAuthUser)
+                if let effectiveAuthUser, effectiveAuthUser != finalAuthUser {
+                    recordDirectCloudAccountUnavailable(originURLString: originPrefix, authUser: effectiveAuthUser)
+                }
+            } else if handshake.isCloudReachable {
+                clearDirectCloudAccountNegativeCache(originURLString: originPrefix, authUser: finalAuthUser)
+            }
             let finalRelayURL = URL(string: "\(originPrefix)/r/\(finalUuid)") ?? url
             let handshakeApiKey = handshake.resolvedRelayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
             let kmpSavedApiKey: String? = (kmpEngine != nil && (handshakeApiKey?.isEmpty != false))
@@ -1400,6 +1555,11 @@ extension AntigravitySessionStore {
     }
 
     public func disconnectBackendAndClearKeychain() async {
+        let prevOrigin = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
+            ?? SAPISIDHashGenerator.defaultOrigin
+        let prevAuth = activeAuthUser
+        clearDirectCloudAccountNegativeCache(originURLString: prevOrigin, authUser: prevAuth)
+        clearDirectCloudAccountNegativeCache(originURLString: prevOrigin, authUser: "0")
         let wasInteractiveDemo = isInteractiveDemoMode
         isInteractiveDemoMode = false
         if wasInteractiveDemo {

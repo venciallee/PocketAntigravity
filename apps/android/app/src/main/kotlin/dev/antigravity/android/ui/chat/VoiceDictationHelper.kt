@@ -43,6 +43,7 @@ import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.VoiceDictationDraftSession
 import dev.antigravity.shared.model.VoiceDictationLanguage
 import dev.antigravity.shared.model.VoiceLocaleResolver
+import dev.antigravity.shared.model.VoiceWaveformNormalizer
 import java.util.Locale
 
 private const val VOICE_PREFS_NAME = "antigravity_voice_prefs"
@@ -81,6 +82,10 @@ class VoiceDictationController(
         private set
     var isStarting: Boolean by mutableStateOf(false)
         private set
+    var isFinishingForSend: Boolean by mutableStateOf(false)
+        private set
+    var waveformSamples: List<Float> by mutableStateOf(VoiceWaveformNormalizer.initialSamples())
+        private set
     var errorMessage: String? by mutableStateOf(null)
         private set
     var preferredLanguage: VoiceDictationLanguage by mutableStateOf(
@@ -99,6 +104,12 @@ class VoiceDictationController(
     private val draftSession = VoiceDictationDraftSession()
     private var activeDraftSessionId: Long = 0L
     private var isApplyingTranscriptUpdate: Boolean = false
+    private var isFinalizingKeepDraft: Boolean = false
+    private var latestNormalizedRms: Float = 0f
+    private var smoothedWaveformLevel: Float = 0f
+    private var waveformTickRunnable: Runnable? = null
+    private var pendingFinalizeTimeoutRunnable: Runnable? = null
+    private var pendingSendCallback: (() -> Unit)? = null
     private var lastTranscript: String = ""
     private var pendingPrefix: String = ""
     private var pendingAppLanguage: AppLanguage = AppLanguage.ENGLISH
@@ -106,8 +117,12 @@ class VoiceDictationController(
     private var pendingOnDraftUpdated: ((String) -> Unit)? = null
     internal var requestAudioPermissionLauncher: (() -> Unit)? = null
 
+    /** Whether the in-place recording toolbar should be presented in the composer. */
+    val isVoiceSessionUiActive: Boolean
+        get() = isRecording || isStarting || isFinishingForSend
+
     val hasActiveSession: Boolean
-        get() = isRecording || isStarting || draftSession.isActive
+        get() = isRecording || isStarting || isFinishingForSend || draftSession.isActive
 
     fun clearError() {
         errorMessage = null
@@ -182,9 +197,14 @@ class VoiceDictationController(
         onDraftUpdated: (String) -> Unit,
     ) {
         if (isRecording || isStarting) {
-            stopRecording()
+            stopRecordingAndKeepDraft()
             return
         }
+        cancelPendingFinalizeTimeout()
+        stopWaveformTicker(resetSamples = true)
+        isFinishingForSend = false
+        isFinalizingKeepDraft = false
+        pendingSendCallback = null
         errorMessage = null
         lastTranscript = ""
         pendingPrefix = existingDraft
@@ -252,13 +272,178 @@ class VoiceDictationController(
     fun stopRecording() {
         sessionGeneration += 1L
         draftSession.cancelSession()
+        cancelPendingFinalizeTimeout()
+        stopWaveformTicker(resetSamples = true)
         isStarting = false
         isRecording = false
+        isFinishingForSend = false
+        isFinalizingKeepDraft = false
         lastTranscript = ""
         pendingPrefix = ""
         pendingOnDraftUpdated = null
+        pendingSendCallback = null
         runOnMainThread {
             tearDownRecognizerLocked()
+        }
+    }
+
+    /**
+     * Cancels the active dictation session and restores the exact pre-dictation draft text,
+     * discarding only speech recognized during this session without losing previously typed text.
+     */
+    fun cancelRecordingAndRestoreDraft() {
+        val restoreCallback = pendingOnDraftUpdated
+        val restoredDraft = draftSession.cancelAndRestoreDraft()
+        sessionGeneration += 1L
+        cancelPendingFinalizeTimeout()
+        stopWaveformTicker(resetSamples = true)
+        isStarting = false
+        isRecording = false
+        isFinishingForSend = false
+        isFinalizingKeepDraft = false
+        lastTranscript = ""
+        pendingPrefix = ""
+        pendingOnDraftUpdated = null
+        pendingSendCallback = null
+        runOnMainThread {
+            tearDownRecognizerLocked()
+        }
+        if (restoredDraft != null && restoreCallback != null) {
+            isApplyingTranscriptUpdate = true
+            try {
+                restoreCallback(restoredDraft)
+            } finally {
+                isApplyingTranscriptUpdate = false
+            }
+        }
+    }
+
+    /**
+     * Stops microphone capture while preserving transcribed text in the composer for further editing,
+     * briefly allowing [SpeechRecognizer] to flush trailing words before tearing down.
+     */
+    fun stopRecordingAndKeepDraft() {
+        if (isFinishingForSend) return
+        if (!isRecording) {
+            if (isStarting) stopRecording()
+            return
+        }
+        val finishGeneration = sessionGeneration
+        isRecording = false
+        isStarting = false
+        isFinalizingKeepDraft = true
+        stopWaveformTicker(resetSamples = true)
+        cancelPendingFinalizeTimeout()
+        runOnMainThread {
+            val active = speechRecognizer
+            if (active == null || finishGeneration != sessionGeneration) {
+                stopRecording()
+                return@runOnMainThread
+            }
+            val stoppedGracefully = runCatching {
+                active.stopListening()
+                true
+            }.getOrDefault(false)
+            if (!stoppedGracefully) {
+                stopRecording()
+                return@runOnMainThread
+            }
+            val timeout = Runnable {
+                if (sessionGeneration == finishGeneration && isFinalizingKeepDraft) {
+                    stopRecording()
+                }
+            }
+            pendingFinalizeTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, 350L)
+        }
+    }
+
+    /**
+     * Stops microphone capture, briefly waits for [SpeechRecognizer] to flush trailing words
+     * (preventing clipped endings), and then invokes [onReadyToSend] unless cancelled via `×`.
+     */
+    fun finishRecordingAndSend(onReadyToSend: () -> Unit) {
+        if (isFinishingForSend) return
+        if (isRecording) {
+            val finishGeneration = sessionGeneration
+            isRecording = false
+            isStarting = false
+            isFinishingForSend = true
+            isFinalizingKeepDraft = false
+            pendingSendCallback = onReadyToSend
+            stopWaveformTicker(resetSamples = true)
+            cancelPendingFinalizeTimeout()
+            runOnMainThread {
+                val active = speechRecognizer
+                if (active == null || finishGeneration != sessionGeneration) {
+                    completePendingDirectSend(finishGeneration)
+                    return@runOnMainThread
+                }
+                val stoppedGracefully = runCatching {
+                    active.stopListening()
+                    true
+                }.getOrDefault(false)
+                if (!stoppedGracefully) {
+                    completePendingDirectSend(finishGeneration)
+                    return@runOnMainThread
+                }
+                val timeout = Runnable {
+                    completePendingDirectSend(finishGeneration)
+                }
+                pendingFinalizeTimeoutRunnable = timeout
+                mainHandler.postDelayed(timeout, 420L)
+            }
+        } else if (isStarting) {
+            stopRecording()
+            onReadyToSend()
+        } else {
+            onReadyToSend()
+        }
+    }
+
+    private fun completePendingDirectSend(expectedGeneration: Long) {
+        if (sessionGeneration != expectedGeneration) return
+        val callback = pendingSendCallback
+        pendingSendCallback = null
+        stopRecording()
+        callback?.invoke()
+    }
+
+    private fun cancelPendingFinalizeTimeout() {
+        val runnable = pendingFinalizeTimeoutRunnable ?: return
+        pendingFinalizeTimeoutRunnable = null
+        mainHandler.removeCallbacks(runnable)
+    }
+
+    private fun startWaveformTicker(generation: Long) {
+        stopWaveformTicker(resetSamples = true)
+        val ticker = object : Runnable {
+            override fun run() {
+                if (generation != sessionGeneration || !isRecording) return
+                val incoming = latestNormalizedRms
+                latestNormalizedRms *= 0.45f
+                smoothedWaveformLevel = VoiceWaveformNormalizer.smoothLevel(
+                    previous = smoothedWaveformLevel,
+                    incoming = incoming,
+                )
+                waveformSamples = VoiceWaveformNormalizer.appendSample(
+                    history = waveformSamples,
+                    sample = smoothedWaveformLevel,
+                )
+                mainHandler.postDelayed(this, 55L)
+            }
+        }
+        waveformTickRunnable = ticker
+        mainHandler.postDelayed(ticker, 55L)
+    }
+
+    private fun stopWaveformTicker(resetSamples: Boolean) {
+        waveformTickRunnable?.let { mainHandler.removeCallbacks(it) }
+        waveformTickRunnable = null
+        latestNormalizedRms = 0f
+        smoothedWaveformLevel = 0f
+        if (resetSamples) {
+            waveformSamples = VoiceWaveformNormalizer.initialSamples()
         }
     }
 
@@ -281,6 +466,19 @@ class VoiceDictationController(
         return true
     }
 
+    internal fun pushRmsDbForTest(rmsDb: Float) {
+        if (!isRecording) return
+        val normalized = VoiceWaveformNormalizer.normalizeAndroidRmsDb(rmsDb)
+        smoothedWaveformLevel = VoiceWaveformNormalizer.smoothLevel(
+            previous = smoothedWaveformLevel,
+            incoming = normalized,
+        )
+        waveformSamples = VoiceWaveformNormalizer.appendSample(
+            history = waveformSamples,
+            sample = smoothedWaveformLevel,
+        )
+    }
+
     internal fun simulateActiveSessionForTest(
         existingDraft: String,
         onDraftUpdated: (String) -> Unit,
@@ -288,10 +486,15 @@ class VoiceDictationController(
         val generation = ++sessionGeneration
         val draftSessionId = draftSession.beginSession(existingDraft)
         activeDraftSessionId = draftSessionId
+        cancelPendingFinalizeTimeout()
+        stopWaveformTicker(resetSamples = true)
         lastTranscript = ""
         pendingPrefix = existingDraft
         pendingOnDraftUpdated = onDraftUpdated
+        pendingSendCallback = null
         isStarting = false
+        isFinishingForSend = false
+        isFinalizingKeepDraft = false
         isRecording = true
         return generation to draftSessionId
     }
@@ -498,10 +701,21 @@ class VoiceDictationController(
                         if (generation != sessionGeneration) return
                         isStarting = false
                         isRecording = true
+                        if (waveformTickRunnable == null) {
+                            startWaveformTicker(generation)
+                        }
                     }
 
                     override fun onBeginningOfSpeech() = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
+
+                    override fun onRmsChanged(rmsdB: Float) {
+                        if (generation != sessionGeneration || !isRecording) return
+                        val normalized = VoiceWaveformNormalizer.normalizeAndroidRmsDb(rmsdB)
+                        if (normalized > latestNormalizedRms) {
+                            latestNormalizedRms = normalized
+                        }
+                    }
+
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                     override fun onEndOfSpeech() {
@@ -524,6 +738,14 @@ class VoiceDictationController(
 
                     override fun onError(error: Int) {
                         if (generation != sessionGeneration) return
+                        if (isFinishingForSend) {
+                            completePendingDirectSend(generation)
+                            return
+                        }
+                        if (isFinalizingKeepDraft) {
+                            stopRecording()
+                            return
+                        }
                         val hadTranscript = lastTranscript.isNotBlank()
 
                         // 1. OEM fallback: if API 34+ language-switch extras fail because an offline
@@ -584,7 +806,11 @@ class VoiceDictationController(
                                 onUpdate = onUpdate,
                             )
                         }
-                        stopRecording()
+                        if (isFinishingForSend) {
+                            completePendingDirectSend(generation)
+                        } else {
+                            stopRecording()
+                        }
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
@@ -619,6 +845,7 @@ class VoiceDictationController(
             if (started) {
                 isStarting = false
                 isRecording = true
+                startWaveformTicker(generation)
             } else {
                 isStarting = false
                 isRecording = false

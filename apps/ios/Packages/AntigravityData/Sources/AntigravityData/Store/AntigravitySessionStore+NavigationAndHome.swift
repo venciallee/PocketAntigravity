@@ -1450,6 +1450,9 @@ extension AntigravitySessionStore {
             summaryPollingTask = nil
             hostSwitchTask = Task { [weak self] in
                 guard let self else { return }
+                if scope == .antigravityCloud && self.activeHost.channel == .cloudRelay {
+                    await self.clearDirectCloudNegativeCacheAndResetClient()
+                }
                 _ = await self.refreshConversationsForHostScope(scope, forceFullSync: true)
                 guard self.hostSwitchGeneration == generation else { return }
                 if self.selectedTab == .automations {

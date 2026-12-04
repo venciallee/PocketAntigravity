@@ -29,6 +29,7 @@ data class LiveUpdateRenderSpec(
     val requiresBiometricApprovalAction: Boolean,
     val hasDenyAction: Boolean,
     val hasStopAction: Boolean,
+    val isStale: Boolean = false,
 )
 
 /**
@@ -127,7 +128,9 @@ object AndroidLiveUpdateBuilder {
     fun buildRenderSpec(
         snapshot: LiveProgressSnapshot,
         isChinese: Boolean = false,
+        nowEpochMs: Long = System.currentTimeMillis(),
     ): LiveUpdateRenderSpec {
+        val isStale = snapshot.isStaleAt(nowEpochMs)
         val waitingCount = snapshot.waitingTaskCount.coerceAtLeast(
             if (snapshot.phase == LiveProgressPhase.WAITING_APPROVAL) 1 else 0
         )
@@ -186,13 +189,15 @@ object AndroidLiveUpdateBuilder {
             isChinese = isChinese,
         )
 
-        val subtitle = when (snapshot.phase) {
-            LiveProgressPhase.RUNNING -> {
+        val subtitle = when {
+            isStale -> if (isChinese) "后台同步已暂停 · 点击刷新" else "Background sync paused · Tap to refresh"
+            !snapshot.actionFeedback.isNullOrBlank() -> snapshot.actionFeedback!!
+            snapshot.phase == LiveProgressPhase.RUNNING -> {
                 val action = localizedAction.ifBlank { "${snapshot.workspaceName} · ${snapshot.hostName}" }
                 if (portfolioSummary != null) "$portfolioSummary · $action" else action
             }
 
-            LiveProgressPhase.WAITING_APPROVAL -> {
+            snapshot.phase == LiveProgressPhase.WAITING_APPROVAL -> {
                 val prompt = snapshot.pendingApprovalCommand?.takeIf { it.isNotBlank() }
                     ?: localizedAction.ifBlank {
                         if (isChinese) "等待你的确认 · ${snapshot.workspaceName}" else "Approval required · ${snapshot.workspaceName}"
@@ -204,7 +209,7 @@ object AndroidLiveUpdateBuilder {
                 }
             }
 
-            LiveProgressPhase.COMPLETED ->
+            else ->
                 if (completedCount > 1) {
                     if (isChinese) "已完成 $completedCount 项任务 · ${snapshot.hostName}" else "$completedCount tasks done on ${snapshot.hostName}"
                 } else if (snapshot.additions == 0 && snapshot.deletions == 0) {
@@ -218,15 +223,16 @@ object AndroidLiveUpdateBuilder {
                 }
         }
 
-        val shortCriticalText = when (snapshot.phase) {
-            LiveProgressPhase.WAITING_APPROVAL ->
+        val shortCriticalText = when {
+            isStale -> if (isChinese) "未同步" else "Paused"
+            snapshot.phase == LiveProgressPhase.WAITING_APPROVAL ->
                 if (waitingCount > 1) {
                     if (isChinese) "待确认 $waitingCount" else "$waitingCount Approve"
                 } else {
                     if (isChinese) "待确认" else "Approve"
                 }
 
-            LiveProgressPhase.RUNNING -> when {
+            snapshot.phase == LiveProgressPhase.RUNNING -> when {
                 completedCount > 0 -> {
                     val batchTotal = completedCount + runningCount
                     if (isChinese) "完成 $completedCount/$batchTotal" else "$completedCount/$batchTotal done"
@@ -236,7 +242,7 @@ object AndroidLiveUpdateBuilder {
                 else -> if (isChinese) "运行中" else "Running"
             }
 
-            LiveProgressPhase.COMPLETED -> when {
+            else -> when {
                 completedCount > 1 -> if (isChinese) "完成 $completedCount" else "$completedCount done"
                 snapshot.additions == 0 && snapshot.deletions == 0 -> if (isChinese) "已完成" else "Done"
                 else -> "+${snapshot.additions} -${snapshot.deletions}"
@@ -250,12 +256,13 @@ object AndroidLiveUpdateBuilder {
             shortCriticalText = shortCriticalText,
             totalSegments = totalSegments,
             completedSegments = completedSegments,
-            requestPromotedOngoing = true,
+            requestPromotedOngoing = !isStale,
             usesCustomRemoteViews = false,
             isColorized = false,
-            requiresBiometricApprovalAction = snapshot.phase == LiveProgressPhase.WAITING_APPROVAL,
-            hasDenyAction = snapshot.phase == LiveProgressPhase.WAITING_APPROVAL,
-            hasStopAction = snapshot.phase == LiveProgressPhase.RUNNING,
+            requiresBiometricApprovalAction = !isStale && snapshot.phase == LiveProgressPhase.WAITING_APPROVAL,
+            hasDenyAction = !isStale && snapshot.phase == LiveProgressPhase.WAITING_APPROVAL,
+            hasStopAction = !isStale && snapshot.phase == LiveProgressPhase.RUNNING,
+            isStale = isStale,
         )
     }
 
@@ -310,16 +317,17 @@ object AndroidLiveUpdateBuilder {
 
         val isChinese = java.util.Locale.getDefault().language.lowercase().startsWith("zh")
         val spec = buildRenderSpec(snapshot, isChinese = isChinese)
-        val channelId = if (snapshot.phase == LiveProgressPhase.WAITING_APPROVAL) {
+        val channelId = if (!spec.isStale && snapshot.phase == LiveProgressPhase.WAITING_APPROVAL) {
             CHANNEL_WAITING_ALERTS
         } else {
             CHANNEL_LIVE_PROGRESS
         }
 
-        val smallIcon = when (snapshot.phase) {
-            LiveProgressPhase.RUNNING -> android.R.drawable.stat_notify_sync
-            LiveProgressPhase.WAITING_APPROVAL -> android.R.drawable.ic_dialog_alert
-            LiveProgressPhase.COMPLETED -> android.R.drawable.stat_sys_download_done
+        val smallIcon = when {
+            spec.isStale -> android.R.drawable.ic_media_pause
+            snapshot.phase == LiveProgressPhase.RUNNING -> android.R.drawable.stat_notify_sync
+            snapshot.phase == LiveProgressPhase.WAITING_APPROVAL -> android.R.drawable.ic_dialog_alert
+            else -> android.R.drawable.stat_sys_download_done
         }
 
         val builder = NotificationCompat.Builder(context, channelId)
@@ -327,17 +335,19 @@ object AndroidLiveUpdateBuilder {
             .setContentTitle(spec.title)
             .setContentText(spec.subtitle)
             .setSubText("${snapshot.workspaceName} · ${snapshot.hostName}")
-            .setOngoing(snapshot.phase != LiveProgressPhase.COMPLETED)
-            .setOnlyAlertOnce(snapshot.phase != LiveProgressPhase.WAITING_APPROVAL)
+            .setOngoing(!spec.isStale && snapshot.phase != LiveProgressPhase.COMPLETED)
+            .setOnlyAlertOnce(spec.isStale || snapshot.phase != LiveProgressPhase.WAITING_APPROVAL)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setColorized(false)
             .setRequestPromotedOngoing(spec.requestPromotedOngoing)
             .setShortCriticalText(spec.shortCriticalText)
 
-        if (snapshot.phase == LiveProgressPhase.RUNNING && snapshot.startedAtEpochMs > 0L) {
+        if (!spec.isStale && snapshot.phase == LiveProgressPhase.RUNNING && snapshot.startedAtEpochMs > 0L) {
             builder.setWhen(snapshot.startedAtEpochMs)
             builder.setUsesChronometer(true)
+        } else {
+            builder.setUsesChronometer(false)
         }
 
         if (contentIntent != null) {

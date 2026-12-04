@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -62,6 +63,9 @@ object AppGraph {
                     CloudRelayCookieBridge.defaultAndroidChromeUserAgent()
                 appScope.launch(Dispatchers.IO) {
                     try {
+                        // Defer Chromium WebView classloading past Frame 0 Compose inflation;
+                        // defaultAndroidChromeUserAgent() already serves initial requests cleanly.
+                        delay(1_500L)
                         val nativeUa = WebSettings.getDefaultUserAgent(ctx)
                         if (!nativeUa.isNullOrBlank()) {
                             PlatformRelayUserAgentRegistry.overrideUserAgent =

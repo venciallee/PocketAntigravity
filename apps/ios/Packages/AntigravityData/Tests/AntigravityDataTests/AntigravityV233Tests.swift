@@ -831,6 +831,39 @@ final class AntigravityV233Tests: XCTestCase {
                 preferences: mutedPrefs
             )
         )
+
+        // Blocked approvals and active-run -> unspecified natural completions should notify
+        XCTAssertTrue(
+            NotificationPolicy.shouldNotify(
+                previousStatus: .inProgress,
+                newStatus: .blocked,
+                wasManuallyCancelled: false,
+                preferences: defaultPrefs
+            )
+        )
+        XCTAssertTrue(
+            NotificationPolicy.shouldNotify(
+                previousStatus: .inProgress,
+                newStatus: .unspecified,
+                wasManuallyCancelled: false,
+                preferences: defaultPrefs
+            )
+        )
+
+        // Surgical per-cascade notification cleanup must NEVER remove notifications for sibling tasks
+        let delivered: [NotificationPolicy.DeliveredNotificationMeta] = [
+            .init(identifier: "notif-a-1", threadIdentifier: "cas-a", userInfoCascadeId: "cas-a"),
+            .init(identifier: "notif-a-2", threadIdentifier: "cas-a", userInfoCascadeId: nil),
+            .init(identifier: "notif-b-1", threadIdentifier: "cas-b", userInfoCascadeId: "cas-b"),
+            .init(identifier: "notif-c-1", threadIdentifier: "", userInfoCascadeId: "cas-c")
+        ]
+        let toClearForA = NotificationPolicy.matchingIdentifiersToClear(
+            forCascadeId: "cas-a",
+            delivered: delivered
+        )
+        XCTAssertEqual(toClearForA, ["notif-a-1", "notif-a-2"])
+        XCTAssertFalse(toClearForA.contains("notif-b-1"))
+        XCTAssertFalse(toClearForA.contains("notif-c-1"))
     }
 
     // MARK: - TC-26: Appearance Mode Switching, Cold-Start Persistence & Legacy Migration
