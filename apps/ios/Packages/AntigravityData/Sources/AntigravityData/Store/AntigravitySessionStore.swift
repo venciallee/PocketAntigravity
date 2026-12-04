@@ -617,6 +617,11 @@ public final class AntigravitySessionStore {
         let expiresAt: Date
     }
 
+    internal struct PendingUnreadOverride: Sendable {
+        let isUnread: Bool
+        let expiresAt: Date
+    }
+
     internal let projectionStore: LocalProjectionStore
     internal let secretStore: any SecretStore
     internal let networkMonitor: any NetworkReachabilityMonitoring
@@ -633,6 +638,7 @@ public final class AntigravitySessionStore {
     @ObservationIgnored public var liveCookieSeeder: (@Sendable (String, String) async -> Void)? = nil
     @ObservationIgnored public var liveCookieCleaner: (@Sendable () async -> Void)? = nil
     internal var pendingPinOverrideByCascadeId: [String: PendingPinOverride] = [:]
+    internal var pendingUnreadOverrideByCascadeId: [String: PendingUnreadOverride] = [:]
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var kmpConnectionStateTask: Task<Void, Never>? = nil
@@ -1370,6 +1376,12 @@ public final class AntigravitySessionStore {
                         if let localViewed = self.locallyViewedAtByCascadeId[preferredCid] ?? self.locallyViewedAtByCascadeId[matchedKey], merged.updatedAt <= localViewed {
                             merged.isUnread = false
                         }
+                        merged.isUnread = self.resolveMergedUnreadState(
+                            cascadeId: preferredCid,
+                            fallbackUnread: merged.isUnread,
+                            incoming: incoming,
+                            now: now
+                        )
 
                         merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                             status: merged.status,
@@ -1587,6 +1599,52 @@ public final class AntigravitySessionStore {
         incoming: CascadeSummary
     ) -> Bool {
         incoming.hasAuthoritativeAnnotations ? incoming.isArchived : (existingArchived || incoming.isArchived)
+    }
+
+    internal func recordPendingUnreadOverride(
+        cascadeId: String,
+        isUnread: Bool,
+        ttl: TimeInterval = 45.0
+    ) {
+        guard !cascadeId.isEmpty else { return }
+        pendingUnreadOverrideByCascadeId[cascadeId] = PendingUnreadOverride(
+            isUnread: isUnread,
+            expiresAt: Date().addingTimeInterval(ttl)
+        )
+    }
+
+    internal func clearPendingUnreadOverride(cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        let keysToRemove = pendingUnreadOverrideByCascadeId.keys.filter { key in
+            key == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(key, cascadeId)
+        }
+        for key in keysToRemove {
+            pendingUnreadOverrideByCascadeId.removeValue(forKey: key)
+        }
+    }
+
+    internal func resolveMergedUnreadState(
+        cascadeId: String,
+        fallbackUnread: Bool,
+        incoming: CascadeSummary,
+        now: Date = Date()
+    ) -> Bool {
+        if !pendingUnreadOverrideByCascadeId.isEmpty {
+            let matchedKey: String? = pendingUnreadOverrideByCascadeId[cascadeId] != nil
+                ? cascadeId
+                : pendingUnreadOverrideByCascadeId.keys.first(where: {
+                    AntigravityCloudDetector.matchesCascadeIdentifier($0, cascadeId)
+                })
+            if let matchedKey, let override = pendingUnreadOverrideByCascadeId[matchedKey] {
+                if override.expiresAt <= now
+                    || (incoming.hasAuthoritativeAnnotations && incoming.isUnread == override.isUnread) {
+                    pendingUnreadOverrideByCascadeId.removeValue(forKey: matchedKey)
+                } else {
+                    return override.isUnread
+                }
+            }
+        }
+        return fallbackUnread
     }
 
     internal func syncAutoPinToBackend(

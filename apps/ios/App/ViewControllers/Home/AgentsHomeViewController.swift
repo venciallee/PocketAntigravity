@@ -1235,6 +1235,11 @@ public struct AgentsSidebarDrawerPanelView: View {
 
     @State private var isSearchExpanded: Bool = false
     @State private var searchQuery: String = ""
+    @State private var renameTargetRow: DrawerConversationRow? = nil
+    @State private var renameDraftTitle: String = ""
+    @State private var deleteTargetRow: DrawerConversationRow? = nil
+    @State private var copiedFeedbackMessage: String? = nil
+    @State private var copiedFeedbackTask: Task<Void, Never>? = nil
 
     public init(
         store: AntigravitySessionStore,
@@ -1278,11 +1283,18 @@ public struct AgentsSidebarDrawerPanelView: View {
         let id: String
         let title: String
         let projectSlug: String
+        let projectId: String?
+        let projectDisplayName: String?
         let status: CortexStepStatus
         let isUnread: Bool
         let isPinned: Bool
+        let isArchived: Bool
         let timestampLabel: String
         let isSelected: Bool
+
+        var isActive: Bool {
+            status == .inProgress || status == .pending || status == .waiting
+        }
     }
 
     private struct DrawerProjectGroup: Identifiable {
@@ -1293,15 +1305,21 @@ public struct AgentsSidebarDrawerPanelView: View {
     }
 
     private var pinnedConversations: [DrawerConversationRow] {
+        if store.displayOptions.archivedOnly {
+            return []
+        }
         if !usesLiveData {
             return [
                 DrawerConversationRow(
                     id: "cas-release-checklist",
                     title: "Release checklist v2.3",
                     projectSlug: "web-console",
+                    projectId: "web-console",
+                    projectDisplayName: "acme/web-console",
                     status: .done,
                     isUnread: false,
                     isPinned: true,
+                    isArchived: false,
                     timestampLabel: AppLocalizationFormatter.localizeRelativeTime("1h", language: lang),
                     isSelected: false
                 )
@@ -1320,9 +1338,12 @@ public struct AgentsSidebarDrawerPanelView: View {
                     id: "cas-rate-limiter",
                     title: "Add rate limiter to /transfers",
                     projectSlug: "ledger-svc",
+                    projectId: "ledger-svc",
+                    projectDisplayName: "ledger-svc",
                     status: .waiting,
                     isUnread: false,
                     isPinned: false,
+                    isArchived: false,
                     timestampLabel: "",
                     isSelected: true
                 ),
@@ -1330,9 +1351,12 @@ public struct AgentsSidebarDrawerPanelView: View {
                     id: "cas-flaky-settlement",
                     title: "Fix flaky TestSettlementBatch",
                     projectSlug: "ledger-svc",
+                    projectId: "ledger-svc",
+                    projectDisplayName: "ledger-svc",
                     status: .done,
                     isUnread: true,
                     isPinned: false,
+                    isArchived: false,
                     timestampLabel: "",
                     isSelected: false
                 ),
@@ -1340,9 +1364,12 @@ public struct AgentsSidebarDrawerPanelView: View {
                     id: "cas-upgrade-go",
                     title: "Upgrade to Go 1.25",
                     projectSlug: "ledger-svc",
+                    projectId: "ledger-svc",
+                    projectDisplayName: "ledger-svc",
                     status: .done,
                     isUnread: false,
                     isPinned: false,
+                    isArchived: false,
                     timestampLabel: AppLocalizationFormatter.localizeRelativeTime("4h", language: lang),
                     isSelected: false
                 ),
@@ -1350,9 +1377,12 @@ public struct AgentsSidebarDrawerPanelView: View {
                     id: "cas-idempotency-keys",
                     title: "Idempotency keys for payouts",
                     projectSlug: "ledger-svc",
+                    projectId: "ledger-svc",
+                    projectDisplayName: "ledger-svc",
                     status: .done,
                     isUnread: false,
                     isPinned: false,
+                    isArchived: false,
                     timestampLabel: AppLocalizationFormatter.localizeRelativeTime("1d", language: lang),
                     isSelected: false
                 )
@@ -1363,9 +1393,12 @@ public struct AgentsSidebarDrawerPanelView: View {
                     id: "cas-dark-mode-settings",
                     title: "Dark mode for settings page",
                     projectSlug: "web-console",
+                    projectId: "web-console",
+                    projectDisplayName: "acme/web-console",
                     status: .inProgress,
                     isUnread: false,
                     isPinned: false,
+                    isArchived: false,
                     timestampLabel: "",
                     isSelected: false
                 ),
@@ -1373,9 +1406,12 @@ public struct AgentsSidebarDrawerPanelView: View {
                     id: "cas-audit-bundle-size",
                     title: "Audit bundle size",
                     projectSlug: "web-console",
+                    projectId: "web-console",
+                    projectDisplayName: "acme/web-console",
                     status: .done,
                     isUnread: false,
                     isPinned: false,
+                    isArchived: false,
                     timestampLabel: AppLocalizationFormatter.localizeRelativeTime("2d", language: lang),
                     isSelected: false
                 )
@@ -1467,20 +1503,65 @@ public struct AgentsSidebarDrawerPanelView: View {
         return AntigravityCloudDetector.noProjectDisplayName
     }
 
+    private func resolvedNamedProject(for summary: CascadeSummary) -> ProjectWorkspace? {
+        let summaryIsCloud = store.isSummaryCloudRuntime(summary)
+        return store.projects.first(where: { proj in
+            guard !proj.isNoProject && store.projectMatchesHostScope(proj) else { return false }
+            let projIsCloud = (proj.runtime == .cloud)
+            guard projIsCloud == summaryIsCloud else { return false }
+            if summary.projectSlug == proj.id || summary.projectSlug == proj.name {
+                return true
+            }
+            if let cid = summary.cloudProjectId, !cid.isEmpty, (proj.cloudProjectId == cid || proj.id == cid) {
+                return true
+            }
+            if let lid = summary.localProjectId, !lid.isEmpty, (proj.localProjectId == lid || proj.id == lid) {
+                return true
+            }
+            return false
+        })
+    }
+
     private func rowModel(from summary: CascadeSummary) -> DrawerConversationRow {
-        DrawerConversationRow(
+        let matchedProject = resolvedNamedProject(for: summary)
+        let fallbackName = AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug)
+            ? nil
+            : AntigravityCloudDetector.stripProjectScopePrefix(summary.projectSlug)
+        return DrawerConversationRow(
             id: summary.cascadeId,
             title: store.displayTitle(for: summary),
             projectSlug: summary.projectSlug,
+            projectId: matchedProject?.id,
+            projectDisplayName: matchedProject?.name ?? fallbackName,
             status: summary.status,
             isUnread: summary.isUnread,
             isPinned: summary.isPinned,
+            isArchived: summary.isArchived,
             timestampLabel: AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang),
             isSelected: summary.cascadeId == store.activeCascadeId && {
                 if case .cascadeChat = store.activeRoute { return true }
                 return false
             }()
         )
+    }
+
+    private func copyTextWithToast(_ value: String, label: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        #if canImport(UIKit)
+        UIPasteboard.general.string = trimmed
+        #endif
+        copiedFeedbackTask?.cancel()
+        withAnimation(.easeOut(duration: 0.16)) {
+            copiedFeedbackMessage = lang.t("Copied \(label)", "已复制\(label)")
+        }
+        copiedFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.18)) {
+                copiedFeedbackMessage = nil
+            }
+        }
     }
 
     private func matchesSearch(_ row: DrawerConversationRow) -> Bool {
@@ -1617,20 +1698,33 @@ public struct AgentsSidebarDrawerPanelView: View {
                         }
                     }
 
-                    // Pinned Section
-                    if !pinnedConversations.isEmpty {
+                    let sections = sidebarSections
+                    let pinnedProjectGroups = store.displayOptions.archivedOnly
+                        ? []
+                        : sections.projects.filter { store.isProjectPinned($0.id) }
+                    let unpinnedProjects = store.displayOptions.archivedOnly
+                        ? sections.projects
+                        : sections.projects.filter { !store.isProjectPinned($0.id) }
+
+                    // Pinned Section (Individually Pinned Conversations + Pinned Projects)
+                    if !pinnedConversations.isEmpty || !pinnedProjectGroups.isEmpty {
                         Text(lang.t("Pinned", "已置顶"))
                             .font(.system(size: 13, weight: .regular))
                             .foregroundStyle(AntigravityTheme.textSecondary)
                             .padding(.horizontal, 18)
                             .padding(.top, 16)
                             .padding(.bottom, 4)
+                            .accessibilityIdentifier("sidebar-section-pinned")
 
                         ForEach(pinnedConversations) { row in
                             drawerConversationItem(row, indented: false)
                                 .onAppear {
                                     store.requestPreloadForVisibleConversation(row.id)
                                 }
+                        }
+
+                        ForEach(pinnedProjectGroups) { group in
+                            drawerProjectGroupSection(group, isPinnedGroup: true)
                         }
                     }
 
@@ -1681,9 +1775,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .padding(.top, 14)
 
                     // Project Groups & Conversations grouped by Local / Cloud
-                    let sections = sidebarSections
-                    let localGroups = sections.projects.filter { !$0.isCloud }
-                    let cloudGroups = sections.projects.filter { $0.isCloud }
+                    let localGroups = unpinnedProjects.filter { !$0.isCloud }
+                    let cloudGroups = unpinnedProjects.filter { $0.isCloud }
 
                     if !localGroups.isEmpty {
                         drawerRuntimeSectionHeader(isCloud: false, topPadding: 4)
@@ -1836,6 +1929,87 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .ignoresSafeArea()
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .overlay(alignment: .bottom) {
+            if let message = copiedFeedbackMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.statusDone)
+                    Text(message)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textPrimary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule()
+                        .fill(AntigravityTheme.surfacePopover)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .shadow(color: AntigravityTheme.glassShadow, radius: 12, x: 0, y: 4)
+                .padding(.bottom, 64)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .accessibilityIdentifier("drawer-copy-toast")
+            }
+        }
+        .alert(
+            lang.t("Rename Conversation", "重命名会话"),
+            isPresented: Binding(
+                get: { renameTargetRow != nil },
+                set: { presented in
+                    if !presented {
+                        renameTargetRow = nil
+                        renameDraftTitle = ""
+                    }
+                }
+            )
+        ) {
+            TextField(lang.t("Conversation name", "会话名称"), text: $renameDraftTitle)
+            Button(lang.t("Cancel", "取消"), role: .cancel) {
+                renameTargetRow = nil
+                renameDraftTitle = ""
+            }
+            Button(lang.t("Save", "保存")) {
+                if let target = renameTargetRow {
+                    let trimmed = renameDraftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        store.renameCascade(target.id, newTitle: trimmed)
+                    }
+                }
+                renameTargetRow = nil
+                renameDraftTitle = ""
+            }
+            .disabled(renameDraftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .alert(
+            lang.t("Delete Conversation?", "删除此会话？"),
+            isPresented: Binding(
+                get: { deleteTargetRow != nil },
+                set: { presented in
+                    if !presented { deleteTargetRow = nil }
+                }
+            ),
+            presenting: deleteTargetRow
+        ) { target in
+            Button(lang.t("Cancel", "取消"), role: .cancel) {
+                deleteTargetRow = nil
+            }
+            Button(lang.t("Delete", "删除"), role: .destructive) {
+                store.deleteCascade(target.id)
+                deleteTargetRow = nil
+            }
+        } message: { target in
+            Text(
+                lang.t(
+                    "\"\(target.title)\" will be permanently deleted.",
+                    "“\(target.title)”将被永久删除，无法恢复。"
+                )
+            )
+        }
         .onAppear {
             store.scheduleConversationPreload()
         }
@@ -1868,8 +2042,9 @@ public struct AgentsSidebarDrawerPanelView: View {
         .accessibilityIdentifier(isCloud ? "sidebar-projects-section-cloud" : "sidebar-projects-section-local")
     }
 
-    private func drawerProjectGroupSection(_ group: DrawerProjectGroup) -> some View {
+    private func drawerProjectGroupSection(_ group: DrawerProjectGroup, isPinnedGroup: Bool = false) -> some View {
         let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+        let isProjectPinned = isPinnedGroup || store.isProjectPinned(group.id)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 2) {
                 Button {
@@ -1894,6 +2069,12 @@ public struct AgentsSidebarDrawerPanelView: View {
                             .foregroundStyle(AntigravityTheme.textSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                        if isPinnedGroup {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle.opacity(0.88))
+                                .accessibilityIdentifier("project-pinned-badge-\(group.id)")
+                        }
                         if isCollapsed && !group.conversations.isEmpty {
                             Text("\(group.conversations.count)")
                                 .font(.system(size: 12, weight: .medium))
@@ -1913,6 +2094,25 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("project-header-\(group.id)")
                 .contextMenu {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.toggleProjectPinnedPersisted(group.id)
+                        }
+                    } label: {
+                        Label(
+                            isProjectPinned ? lang.t("Unpin Project", "取消置顶项目") : lang.t("Pin Project", "置顶项目"),
+                            systemImage: isProjectPinned ? "pin.slash" : "pin"
+                        )
+                    }
+
+                    Button {
+                        copyTextWithToast(group.displayName, label: lang.t("project name", "项目名称"))
+                    } label: {
+                        Label(lang.t("Copy Project Name", "复制项目名称"), systemImage: "doc.on.doc")
+                    }
+
+                    Divider()
+
                     Button {
                         if let onOpenConversation {
                             onOpenConversation("new-\(group.id)")
@@ -2052,24 +2252,100 @@ public struct AgentsSidebarDrawerPanelView: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
         .contextMenu {
+            let showProjectPinSplit = row.projectId != nil && store.displayOptions.groupBy == .project
+            Button {
+                renameDraftTitle = row.title
+                renameTargetRow = row
+            } label: {
+                Label(lang.t("Rename", "重命名"), systemImage: "pencil")
+            }
+
             Button {
                 store.togglePinCascade(row.id)
             } label: {
-                Label(row.isPinned ? lang.t("Unpin", "取消置顶") : lang.t("Pin", "置顶"), systemImage: row.isPinned ? "pin.slash" : "pin")
+                let pinTitle: String = {
+                    if showProjectPinSplit {
+                        return row.isPinned
+                            ? lang.t("Unpin This Conversation", "取消置顶此会话")
+                            : lang.t("Pin This Conversation", "置顶此会话")
+                    }
+                    return row.isPinned ? lang.t("Unpin", "取消置顶") : lang.t("Pin", "置顶")
+                }()
+                Label(pinTitle, systemImage: row.isPinned ? "pin.slash" : "pin")
             }
+
+            if showProjectPinSplit, let projectId = row.projectId {
+                let isProjectPinned = store.isProjectPinned(projectId)
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) {
+                        store.toggleProjectPinnedPersisted(projectId)
+                    }
+                } label: {
+                    Label(
+                        isProjectPinned
+                            ? lang.t("Unpin Project", "取消置顶项目")
+                            : lang.t("Pin Entire Project", "置顶整个项目"),
+                        systemImage: isProjectPinned ? "pin.slash" : "pin"
+                    )
+                }
+            }
+
             Button {
                 store.toggleUnreadCascade(row.id)
             } label: {
-                Label(row.isUnread ? lang.t("Mark as read", "标为已读") : lang.t("Mark as unread", "标为未读"), systemImage: "envelope.badge")
+                Label(
+                    row.isUnread ? lang.t("Mark Read", "标为已读") : lang.t("Mark Unread", "标为未读"),
+                    systemImage: row.isUnread ? "envelope.open" : "envelope.badge"
+                )
             }
-            Button {
-                store.archiveCascade(row.id)
-            } label: {
-                Label(lang.t("Archive", "归档"), systemImage: "archivebox")
-            }
+
             Divider()
+
+            Menu {
+                Button {
+                    copyTextWithToast(row.title, label: lang.t("conversation name", "会话名称"))
+                } label: {
+                    Label(lang.t("Conversation Name", "会话名称"), systemImage: "text.quote")
+                }
+
+                Button {
+                    copyTextWithToast(row.id, label: lang.t("conversation ID", "会话 ID"))
+                } label: {
+                    Label(lang.t("Conversation ID", "会话 ID"), systemImage: "number")
+                }
+
+                if let projectName = row.projectDisplayName, !projectName.isEmpty {
+                    Button {
+                        copyTextWithToast(projectName, label: lang.t("project name", "项目名称"))
+                    } label: {
+                        Label(lang.t("Project Name", "项目名称"), systemImage: "folder")
+                    }
+                }
+            } label: {
+                Label(lang.t("Copy", "复制"), systemImage: "doc.on.doc")
+            }
+
+            Divider()
+
+            if row.isActive {
+                Button {
+                    store.stopCascadeStreaming(row.id)
+                } label: {
+                    Label(lang.t("Stop", "停止"), systemImage: "stop.circle")
+                }
+            }
+
+            Button {
+                store.setCascadeArchived(row.id, isArchived: !row.isArchived)
+            } label: {
+                Label(
+                    row.isArchived ? lang.t("Unarchive", "取消归档") : lang.t("Archive", "归档"),
+                    systemImage: row.isArchived ? "tray.and.arrow.up" : "archivebox"
+                )
+            }
+
             Button(role: .destructive) {
-                store.deleteCascade(row.id)
+                deleteTargetRow = row
             } label: {
                 Label(lang.t("Delete", "删除"), systemImage: "trash")
             }

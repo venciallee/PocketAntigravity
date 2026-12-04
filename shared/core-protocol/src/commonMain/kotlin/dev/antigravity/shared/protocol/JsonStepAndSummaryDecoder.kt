@@ -364,15 +364,20 @@ public object JsonStepAndSummaryDecoder {
             ?: formatRelativeTimeLabel(updatedEpochMs, nowEpochMs)
 
         val explicitUnread = listOf(
+            obj.bool("markedAsUnread"),
+            obj.bool("marked_as_unread"),
             obj.bool("isUnread"),
             obj.bool("unread"),
             obj.bool("hasUnread"),
             obj.bool("hasUnreadMessages"),
             obj.bool("hasUnseenUpdates"),
             obj.bool("unseen"),
+            annotations?.bool("markedAsUnread"),
+            annotations?.bool("marked_as_unread"),
             annotations?.bool("isUnread"),
             annotations?.bool("unread"),
             annotations?.bool("hasUnread"),
+            trajMeta?.bool("markedAsUnread"),
             trajMeta?.bool("unread"),
             trajMeta?.bool("isUnread"),
         ).firstOrNull { it != null }
@@ -1779,4 +1784,37 @@ public object JsonStepAndSummaryDecoder {
     private val RFC3339_REGEX = Regex(
         """^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$"""
     )
+
+    /**
+     * Formats an epoch timestamp in milliseconds as an RFC 3339 / ISO-8601 UTC string
+     * (`YYYY-MM-DDTHH:MM:SS.mmmZ`) in pure Kotlin without platform date formatter dependencies.
+     */
+    public fun formatIso8601Utc(epochMs: Long): String {
+        val clampedMs = epochMs.coerceAtLeast(0L)
+        val totalSeconds = clampedMs / 1000L
+        val millis = (clampedMs % 1000L).toInt()
+        val daysSinceEpoch = totalSeconds / 86_400L
+        val secondsOfDay = (totalSeconds % 86_400L).toInt()
+
+        val hour = secondsOfDay / 3600
+        val minute = (secondsOfDay % 3600) / 60
+        val second = secondsOfDay % 60
+
+        // Howard Hinnant's civil-from-days algorithm (Gregorian calendar).
+        val z = daysSinceEpoch + 719_468L
+        val era = (if (z >= 0) z else z - 146_096L) / 146_097L
+        val doe = (z - era * 146_097L).toInt() // [0, 146096]
+        val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365 // [0, 399]
+        val y = yoe.toLong() + era * 400L
+        val doy = doe - (365 * yoe + yoe / 4 - yoe / 100) // [0, 365]
+        val mp = (5 * doy + 2) / 153 // [0, 11]
+        val day = doy - (153 * mp + 2) / 5 + 1 // [1, 31]
+        val month = mp + (if (mp < 10) 3 else -9) // [1, 12]
+        val year = y + (if (month <= 2) 1L else 0L)
+
+        fun pad(value: Long, width: Int): String = value.toString().padStart(width, '0')
+        return "${pad(year, 4)}-${pad(month.toLong(), 2)}-${pad(day.toLong(), 2)}" +
+            "T${pad(hour.toLong(), 2)}:${pad(minute.toLong(), 2)}:${pad(second.toLong(), 2)}" +
+            ".${pad(millis.toLong(), 3)}Z"
+    }
 }

@@ -537,8 +537,12 @@ public struct AntigravityRootContainerView: View {
                         DisplayOptionsSheetView(store: store, onDismiss: { store.presentedSheet = nil })
                     case .createProject:
                         CreateProjectSheetView(store: store, onDismiss: { store.presentedSheet = nil })
-                    case .contextMenuPreview:
-                        ConversationContextPreviewMenu(store: store, onDismiss: { store.presentedSheet = nil })
+                    case .contextMenuPreview(let cid):
+                        ConversationContextPreviewMenu(
+                            store: store,
+                            targetCascadeId: cid.isEmpty ? "cas-flaky-settlement" : cid,
+                            onDismiss: { store.presentedSheet = nil }
+                        )
                     case .permissionGate(let stepIndex):
                         InteractionGateSheetController(store: store, mode: .permissionGate, stepIndex: stepIndex)
                     case .askQuestion, .newCascadeSheet:

@@ -6353,6 +6353,65 @@ extension AntigravityRPCClient {
         }
     }
 
+    /// Synchronizes conversation read/unread state to Direct OnePlatform Cloud
+    /// (`UpsertConversationConfig.last_user_view_time`) or Desktop / Cloud Relay
+    /// (`UpdateConversationAnnotations` with `markedAsUnread` + `lastUserViewTime` fallback).
+    public func setCascadeUnread(
+        cascadeId: String,
+        isUnread: Bool,
+        updatedAt: Date? = nil,
+        instanceUuidOverride: String? = nil
+    ) async throws {
+        guard !cascadeId.isEmpty else { return }
+        let now = Date()
+        let minValidSeconds: TimeInterval = 946_685_000.0 // 2000-01-01T00:03:20Z (> 946_684_800 decoder floor)
+        let targetViewDate: Date
+        if isUnread {
+            let base = (updatedAt?.timeIntervalSince1970 ?? 0) > 946_745_000.0 ? updatedAt! : now
+            let shifted = max(minValidSeconds, base.timeIntervalSince1970 - 60.0)
+            targetViewDate = Date(timeIntervalSince1970: shifted)
+        } else {
+            let latest = max(now.timeIntervalSince1970, (updatedAt?.timeIntervalSince1970 ?? 0) + 1.0)
+            targetViewDate = Date(timeIntervalSince1970: latest)
+        }
+        if try await tryUpsertConversationConfigDirectCloud(cascadeId: cascadeId, lastUserViewTime: targetViewDate) {
+            return
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let timestamp = formatter.string(from: targetViewDate)
+        let primaryAnnotations: [String: JSONValue] = isUnread
+            ? ["markedAsUnread": .bool(true)]
+            : ["lastUserViewTime": .string(timestamp), "markedAsUnread": .bool(false)]
+        do {
+            _ = try await callUnaryJSON(
+                method: "UpdateConversationAnnotations",
+                body: [
+                    "cascadeId": .string(cascadeId),
+                    "annotations": .object(primaryAnnotations),
+                    "mergeAnnotations": .bool(true)
+                ],
+                instanceUuidOverride: instanceUuidOverride,
+                timeoutInterval: 8.0
+            )
+        } catch let err as AntigravityRPCError {
+            if case .httpError(let code, _) = err, code == 400 {
+                _ = try await callUnaryJSON(
+                    method: "UpdateConversationAnnotations",
+                    body: [
+                        "cascadeId": .string(cascadeId),
+                        "annotations": .object(["lastUserViewTime": .string(timestamp)]),
+                        "mergeAnnotations": .bool(true)
+                    ],
+                    instanceUuidOverride: instanceUuidOverride,
+                    timeoutInterval: 8.0
+                )
+            } else {
+                throw err
+            }
+        }
+    }
+
     /// Updates `annotations.lastUserViewTime` on Antigravity Desktop (`UpdateConversationAnnotations`)
     /// or 1-hop Direct OnePlatform (`UpsertConversationConfig`) for Cloud conversations
     /// so opening or marking a conversation as read on iOS clears the unread indicator everywhere.

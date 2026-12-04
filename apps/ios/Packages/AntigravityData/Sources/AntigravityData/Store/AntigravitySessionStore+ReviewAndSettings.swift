@@ -180,6 +180,7 @@ extension AntigravitySessionStore {
             }
             locallyViewedAtByCascadeId[summaries[idx].cascadeId] = viewedAt
         }
+        pendingUnreadOverrideByCascadeId.removeAll()
         let snapshot = summaries
         let storeRef = projectionStore
         let shouldSyncRemote = !isVerificationMode
@@ -526,6 +527,22 @@ extension AntigravitySessionStore {
         }
     }
 
+    public func isProjectPinned(_ projectId: String) -> Bool {
+        appearancePreferences.pinnedProjectIds.contains(projectId)
+    }
+
+    public func toggleProjectPinnedPersisted(_ projectId: String) {
+        guard !projectId.isEmpty else { return }
+        if appearancePreferences.pinnedProjectIds.contains(projectId) {
+            appearancePreferences.pinnedProjectIds.remove(projectId)
+        } else {
+            appearancePreferences.pinnedProjectIds.insert(projectId)
+        }
+        if !isVerificationMode {
+            saveAppearancePreferences()
+        }
+    }
+
     public func setAppearanceMode(_ mode: AppAppearanceMode) {
         hasModifiedAppearanceModeInSession = true
         appearancePreferences.appearanceMode = mode
@@ -556,6 +573,7 @@ extension AntigravitySessionStore {
         if var prefs = await projectionStore.loadAppearancePreferences() {
             if isVerificationMode {
                 prefs.collapsedProjectIds = []
+                prefs.pinnedProjectIds = []
             }
             if hasModifiedAppearanceModeInSession {
                 prefs.appearanceMode = appearancePreferences.appearanceMode

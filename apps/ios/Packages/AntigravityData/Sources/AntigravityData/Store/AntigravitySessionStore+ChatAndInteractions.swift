@@ -1237,24 +1237,35 @@ extension AntigravitySessionStore {
     }
 
     public func stopActiveCascadeStreaming() {
-        optimisticActiveUntilByCascadeId.removeValue(forKey: activeCascadeId)
-        syncedStepsMarkerByCascadeId.removeValue(forKey: activeCascadeId)
-        manuallyCancelledCascadeIds.insert(activeCascadeId)
-        guard var currentSteps = stepsByCascadeId[activeCascadeId] else { return }
-        for i in currentSteps.indices where currentSteps[i].status == .inProgress || currentSteps[i].status == .pending || currentSteps[i].status == .waiting {
-            currentSteps[i].status = .cancelled
+        stopCascadeStreaming(activeCascadeId)
+    }
+
+    /// Stops any active/running/waiting conversation by ID (used by both the chat Stop button
+    /// and the sidebar conversation context menu).
+    public func stopCascadeStreaming(_ cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        optimisticActiveUntilByCascadeId.removeValue(forKey: cascadeId)
+        syncedStepsMarkerByCascadeId.removeValue(forKey: cascadeId)
+        manuallyCancelledCascadeIds.insert(cascadeId)
+        if var currentSteps = stepsByCascadeId[cascadeId] {
+            for i in currentSteps.indices where currentSteps[i].status == .inProgress || currentSteps[i].status == .pending || currentSteps[i].status == .waiting {
+                currentSteps[i].status = .cancelled
+            }
+            stepsByCascadeId[cascadeId] = currentSteps
         }
-        stepsByCascadeId[activeCascadeId] = currentSteps
-        let originUuid = summaries.first(where: { $0.cascadeId == activeCascadeId })?.originInstanceUuid
-        if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == activeCascadeId }) {
+        let previousSummary = summaries.first(where: { $0.cascadeId == cascadeId })
+        let originUuid = previousSummary?.originInstanceUuid
+        if let sumIdx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
             summaries[sumIdx].status = .cancelled
             summaries[sumIdx].statusSubtitle = "Stopped"
         }
-        let cid = activeCascadeId
+        let cid = cascadeId
         let clientRef = rpcClient
         let engineRef = kmpEngine
         let isLive = isLiveBackendActive
+        let isVerify = isVerificationMode
         Task { [weak self] in
+            guard !isVerify else { return }
             do {
                 if let engineRef {
                     try await engineRef.cancelActiveTurn(cascadeId: cid, instanceUuidOverride: originUuid)
@@ -1266,6 +1277,10 @@ extension AntigravitySessionStore {
                 await self?.refreshHostCapabilitiesFromClient()
             } catch {
                 guard let self, isLive else { return }
+                if let previousSummary,
+                   let rIdx = self.summaries.firstIndex(where: { $0.cascadeId == cid }) {
+                    self.summaries[rIdx] = previousSummary
+                }
                 await self.handleLiveCapabilityWriteError(
                     error,
                     capability: .backgroundTaskControl,

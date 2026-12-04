@@ -1061,6 +1061,188 @@ class ExtendedDomainStoresTest {
         assertEquals(null, prefs.getString(SettingsAndCustomizationStore.KEY_CACHED_MODEL_CATALOG))
     }
 
+    @Test
+    fun sidebarContextMenuMutationsPinProjectUnreadRenameArchiveStopAndRollback() {
+        // 1. Persisted pinnedProjectIds survives cold-start reload via KeyValuePreferencesStore
+        val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val ws1 = WorkspaceAndAutomationStore(preferencesStore = prefs)
+        assertFalse(ws1.isProjectPinned("sample-svc"))
+        ws1.toggleProjectPinned("sample-svc")
+        assertTrue(ws1.isProjectPinned("sample-svc"))
+        assertTrue("sample-svc" in ws1.state.value.pinnedProjectIds)
+
+        val ws2 = WorkspaceAndAutomationStore(preferencesStore = prefs)
+        assertTrue(ws2.isProjectPinned("sample-svc"))
+        ws2.toggleProjectPinned("sample-svc")
+        assertFalse(ws2.isProjectPinned("sample-svc"))
+
+        // 2. ISO-8601 UTC formatter & markedAsUnread JSON decoding
+        assertEquals(
+            "2026-01-15T12:30:45.123Z",
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.formatIso8601Utc(1_768_480_245_123L),
+        )
+        val unreadSummaryJson = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"summary":"Unread Sync Task","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","annotations":{"markedAsUnread":true}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val decodedUnread = assertNotNull(
+            dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "11111111-2222-3333-4444-555555555555",
+                value = unreadSummaryJson,
+            ),
+        )
+        assertTrue(decodedUnread.isUnread, "annotations.markedAsUnread=true must decode as unread")
+
+        // 3. Live backend sync for Rename, Mark Unread (incl. 400 fallback), Unarchive, and Stop
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Default) {
+            val serverId = "22222222-3333-4444-5555-666666666666"
+            val rpcLog = mutableListOf<Pair<String, String>>()
+            var rejectMarkedAsUnreadOnce = true
+            var failNextRename = false
+
+            val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+                val path = request.url.encodedPath
+                val body = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                val method = path.substringAfterLast('/')
+                rpcLog.add(method to body)
+                val jsonHeaders = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json")
+                when {
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"$serverId":{"summary":"Initial Task","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","lastModifiedTime":"2026-06-01T10:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}],"annotations":{"pinned":false,"archived":false,"lastUserViewTime":"2026-06-01T10:05:00Z"}}}}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","displayName":"sample-svc","activeBranch":"main"}]}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                    path.endsWith("/RenameCascade") -> {
+                        if (failNextRename) {
+                            respond(
+                                content = """{"code":"internal","message":"Simulated rename failure"}""",
+                                status = io.ktor.http.HttpStatusCode.InternalServerError,
+                                headers = jsonHeaders,
+                            )
+                        } else {
+                            respond(
+                                content = "{}",
+                                status = io.ktor.http.HttpStatusCode.OK,
+                                headers = jsonHeaders,
+                            )
+                        }
+                    }
+                    path.endsWith("/UpdateConversationAnnotations") -> {
+                        if (rejectMarkedAsUnreadOnce && body.contains("markedAsUnread")) {
+                            rejectMarkedAsUnreadOnce = false
+                            respond(
+                                content = """{"code":"invalid_argument","message":"unknown field markedAsUnread"}""",
+                                status = io.ktor.http.HttpStatusCode.BadRequest,
+                                headers = jsonHeaders,
+                            )
+                        } else {
+                            respond(
+                                content = "{}",
+                                status = io.ktor.http.HttpStatusCode.OK,
+                                headers = jsonHeaders,
+                            )
+                        }
+                    }
+                    else -> respond(
+                        content = "{}",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+                    )
+                },
+            )
+            try {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:18499",
+                    csrfToken = "test-csrf",
+                    hostName = "Dev Mac",
+                    startSummaryStream = false,
+                )
+                assertEquals(1, coordinator.syncState.value.summaries.size)
+
+                // Rename succeeds and persists remotely
+                coordinator.renameConversation(serverId, "Refactored Sync Loop")
+                for (i in 0 until 40) {
+                    if (rpcLog.any { it.first == "RenameCascade" }) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertEquals(
+                    "Refactored Sync Loop",
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.title,
+                )
+
+                // Rename failure rolls back to previous title
+                failNextRename = true
+                coordinator.renameConversation(serverId, "Broken Title")
+                for (i in 0 until 40) {
+                    if (coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.title == "Refactored Sync Loop") break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertEquals(
+                    "Refactored Sync Loop",
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.title,
+                )
+                failNextRename = false
+
+                // Stop running conversation dispatches CancelCascadeInvocation and marks CANCELLED
+                coordinator.stopConversation(serverId)
+                for (i in 0 until 40) {
+                    if (rpcLog.any { it.first == "CancelCascadeInvocation" }) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertEquals(
+                    CortexStepStatus.CANCELLED,
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.status,
+                )
+                assertTrue(rpcLog.any { it.first == "CancelCascadeInvocation" && it.second.contains(serverId) })
+
+                // Mark Unread sends UpdateConversationAnnotations(markedAsUnread=true) and falls back cleanly on HTTP 400
+                coordinator.toggleConversationUnread(serverId)
+                for (i in 0 until 40) {
+                    if (rpcLog.count { it.first == "UpdateConversationAnnotations" } >= 2) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.isUnread)
+                val annotBodies = rpcLog.filter { it.first == "UpdateConversationAnnotations" }.map { it.second }
+                assertTrue(annotBodies.any { it.contains("markedAsUnread") })
+                assertTrue(annotBodies.any { it.contains("lastUserViewTime") })
+
+                // Archive then Unarchive
+                coordinator.setConversationArchived(serverId, isArchived = true)
+                assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.isArchived)
+                coordinator.setConversationArchived(serverId, isArchived = false)
+                assertFalse(coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.isArchived)
+                for (i in 0 until 40) {
+                    if (rpcLog.count { it.first == "ArchiveCascade" } >= 2) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertTrue(rpcLog.any { it.first == "ArchiveCascade" && it.second.contains("\"isArchived\":false") })
+            } finally {
+                coordinator.stopLiveChatStream()
+            }
+        }
+    }
+
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =
         displayOptions.filterScopeLabel
 }
