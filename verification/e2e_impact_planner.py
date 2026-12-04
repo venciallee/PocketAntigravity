@@ -175,13 +175,15 @@ def classify_file(path: str) -> dict[str, Any]:
         res["android_unit_and_roborazzi"] = True
         return res
 
-    # 4c. Client + Security/Compliance CR Agent (run-gemini-cli) & CI workflow security audit
+    # 4c. Client + Security/Compliance CR Agent (run-gemini-cli), AI Doc Hygiene & CI workflow security audit
     if (
         norm in {
             "scripts/prepare-cr-context.py",
+            "scripts/ai_doc_review.py",
             ".github/review-context.toml",
             ".github/zizmor.yml",
             ".github/workflows/cr-agent.yml",
+            ".github/workflows/doc-hygiene.yml",
             ".github/workflows/zizmor.yml",
         }
         or norm.startswith(".gemini/commands/")
@@ -207,9 +209,13 @@ def classify_file(path: str) -> dict[str, Any]:
             res["android_unit_and_roborazzi"] = True
         return res
 
-    # 6. ESDD static Stage 1 inspector & advisory hygiene (Spec-DAG, secret hygiene, advisory checks — zero Chrome / zero macOS)
-    if norm in {"verification/esdd_inspector.py", "verification/verify_advisory_hygiene.py"}:
-        res = _empty_impact("esdd-stage1-inspector", "ESDD Stage 1 static contract or advisory hygiene script changed")
+    # 6. ESDD static Stage 1 inspector, advisory & doc hygiene (Spec-DAG, secret/doc hygiene — zero Chrome / zero macOS)
+    if norm in {
+        "verification/esdd_inspector.py",
+        "verification/verify_advisory_hygiene.py",
+        "verification/verify_doc_hygiene.py",
+    }:
+        res = _empty_impact("esdd-stage1-inspector", "ESDD Stage 1 static contract or hygiene script changed")
         res["esdd_stages"] = [1]
         return res
 
@@ -1303,14 +1309,14 @@ def run_self_tests() -> None:
     assert p9b["gates"]["needsAndroid"] is True
     assert p9b["gates"]["androidUnitAndRoborazzi"] is True
 
-    p9c = build_verification_plan(changed_files=["specs/android/01-prd-and-ux-spec.md"])
+    p9c = build_verification_plan(changed_files=["specs/android/esdd-android-ir.json"])
     assert p9c["mode"] == "scoped"
     assert p9c["gates"]["needsMacOS"] is False
     assert p9c["gates"]["needsAndroid"] is True
     assert p9c["gates"]["androidUnitAndRoborazzi"] is True
     assert p9c["gates"]["androidEmulatorE2E"] is False
 
-    p9d = build_verification_plan(changed_files=["apps/android/README.md"])
+    p9d = build_verification_plan(changed_files=["README.md"])
     assert p9d["mode"] == "scoped"
     assert p9d["gates"]["needsMacOS"] is False
     assert p9d["gates"]["needsAndroid"] is False

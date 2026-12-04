@@ -228,9 +228,6 @@ def verify_swift_contracts_and_isolation():
             assert_true(imp not in txt, f"Forbidden import '{imp}' found in pure Swift package file {swift_file}")
 
     required_files = [
-        "specs/deltas/v2.33.0/01-prd-gap-analysis.md",
-        "specs/deltas/v2.33.0/02-tech-design.md",
-        "specs/deltas/v2.33.0/03-test-plan.md",
         "apps/ios/Packages/AntigravityData/Sources/AntigravityData/Models/V233FeatureModels.swift",
         "apps/ios/Packages/AntigravityData/Sources/AntigravityData/Store/SharedAppGroupBridge.swift",
         "apps/ios/Packages/AntigravityData/Tests/AntigravityDataTests/AntigravityV233Tests.swift",
@@ -248,7 +245,6 @@ def verify_swift_contracts_and_isolation():
         ".github/workflows/antigravity-doc-sync.yml",
         ".agents/skills/antigravity-doc-sync/SKILL.md",
         "docs/upstream-snapshots/manifest.json",
-        "docs/upstream-snapshots/changelog.md",
     ]
     for rel in required_files:
         assert_true((ROOT / rel).is_file(), f"Missing required v2.33 deliverable: {rel}")
@@ -257,7 +253,7 @@ def verify_swift_contracts_and_isolation():
     share_src = (ROOT / "apps" / "ios" / "Extensions" / "Share" / "AntigravityShareViewController.swift").read_text(encoding="utf-8")
     assert_true("UIApplication.shared" not in share_src, "AntigravityShare must not call UIApplication.shared")
     assert_true("SharedAppGroupBridge" in share_src, "AntigravityShare must use SharedAppGroupBridge")
-    print("  ✓ Swift 6 isolation, App Extension safety, and all 21 v2.33 deliverable contracts PASSED")
+    print(f"  ✓ Swift 6 isolation, App Extension safety, and all {len(required_files)} v2.33 deliverable contracts PASSED")
 
 
 def verify_doc_sync_automation():
@@ -311,15 +307,15 @@ def verify_doc_sync_automation():
             text=True,
         )
         assert_true(res2.returncode == 0, f"run-doc-sync-agent.py --dry-run failed:\n{res2.stdout}\n{res2.stderr}")
-        for expected in ("01-prd-gap-analysis.md", "02-tech-design.md", "03-test-plan.md"):
-            matches = list(out_dir.rglob(expected))
-            assert_true(len(matches) >= 1, f"Dry-run scaffolder did not generate {expected} in {out_dir}")
+        triage_matches = list(out_dir.rglob("delta-triage.md"))
+        assert_true(len(triage_matches) >= 1, f"Dry-run triage did not generate delta-triage.md in {out_dir}")
+        assert_true(not list(out_dir.rglob("02-tech-design.md")), "Dry-run must not scaffold redundant 02-tech-design.md plans")
 
-        # Verify non-clobbering protection for pre-existing authored specs (e.g., CLI-only delta under v2.33.0)
+        # Verify non-clobbering protection for pre-existing triage summaries
         existing_dir = out_dir / "v2.33.0"
         existing_dir.mkdir(parents=True, exist_ok=True)
-        sentinel = "# Handcrafted v2.33.0 PRD — DO NOT OVERWRITE\n"
-        (existing_dir / "01-prd-gap-analysis.md").write_text(sentinel, encoding="utf-8")
+        sentinel = "# Existing v2.33.0 Triage — DO NOT OVERWRITE\n"
+        (existing_dir / "delta-triage.md").write_text(sentinel, encoding="utf-8")
         delta_cli_json = tmp / "delta-cli.json"
         delta_cli_json.write_text(
             json.dumps(
@@ -351,14 +347,14 @@ def verify_doc_sync_automation():
         )
         assert_true(res3.returncode == 0, f"Non-clobbering dry-run failed:\n{res3.stdout}\n{res3.stderr}")
         assert_true(
-            (existing_dir / "01-prd-gap-analysis.md").read_text(encoding="utf-8") == sentinel,
-            "Existing handcrafted v2.33.0 PRD was overwritten!",
+            (existing_dir / "delta-triage.md").read_text(encoding="utf-8") == sentinel,
+            "Existing v2.33.0 delta-triage.md was overwritten!",
         )
         assert_true(
-            (out_dir / "v2.33.0-cli-v1.5.12" / "01-prd-gap-analysis.md").exists(),
-            "Expected non-clobbering v2.33.0-cli-v1.5.12 spec folder to be created",
+            (out_dir / "v2.33.0-cli-v1.5.12" / "delta-triage.md").exists(),
+            "Expected non-clobbering v2.33.0-cli-v1.5.12 triage folder to be created",
         )
-    print("  ✓ Doc-Sync watcher --self-test & agent --dry-run (v2.34.0/v3.0.0 + non-clobbering scaffold) PASSED")
+    print("  ✓ Doc-Sync watcher --self-test & agent --dry-run (ephemeral delta-triage.md + non-clobbering) PASSED")
 
 
 def main():

@@ -55,9 +55,6 @@ except ImportError:
 
 
 EXPECTED_WATCH_DOCS = [
-    "specs/watch/01-prd-and-ux-spec.md",
-    "specs/watch/02-tech-architecture-and-sync.md",
-    "specs/watch/03-unit-and-e2e-test-plan.md",
     "specs/watch/esdd-watch-ir.json",
 ]
 

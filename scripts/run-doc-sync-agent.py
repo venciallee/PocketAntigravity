@@ -5,14 +5,15 @@ Invoked by `.github/workflows/antigravity-doc-sync.yml` when `sync-antigravity-d
 detects a meaningful upstream delta.
 
 Execution priority:
-1. `--dry-run`: Deterministically scaffolds `specs/deltas/<version>/01-prd-gap-analysis.md`,
-   `02-tech-design.md`, and `03-test-plan.md` from `delta-report.json` without external LLM calls.
+1. `--dry-run`: Deterministically writes a concise ephemeral `delta-triage.md` summary into
+   `--dry-run-out` (for PR/Issue descriptions — never committing `specs/deltas/*.md` prose plans
+   into the repository).
 2. Live Cloud CI mode:
    - Prefers official Antigravity CLI headless mode (`agy -p <prompt>`) when `agy` is installed.
    - Falls back to `google-antigravity` Python SDK (`Agent` + `LocalAgentConfig`) when `GEMINI_API_KEY`
      or Vertex AI ADC is present.
    - Enforces the 3-tier delivery guardrail (`max_tier`: `tier1` -> Ready PR, `tier2` -> Draft PR,
-     `tier3` -> RFC Issue / Specs Only).
+     `tier3` -> RFC Issue).
 """
 from __future__ import annotations
 
@@ -30,8 +31,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_PATH = REPO_ROOT / ".agents" / "skills" / "antigravity-doc-sync" / "SKILL.md"
 
 
-def resolve_spec_target_dir(delta_report: dict, output_root: Path) -> tuple[str, Path]:
-    """Resolves a non-clobbering specs directory so existing handcrafted release specs are never overwritten."""
+def resolve_triage_target_dir(delta_report: dict, output_root: Path) -> tuple[str, Path]:
+    """Resolves a non-clobbering ephemeral output directory for dry-run triage summaries."""
     raw_ver = (
         delta_report.get("detected_app_version")
         or delta_report.get("latest_version")
@@ -39,7 +40,7 @@ def resolve_spec_target_dir(delta_report: dict, output_root: Path) -> tuple[str,
     )
     version = f"v{raw_ver}" if raw_ver and raw_ver[0].isdigit() else raw_ver
     target_dir = output_root / version
-    if (target_dir / "01-prd-gap-analysis.md").exists():
+    if (target_dir / "delta-triage.md").exists():
         prev_cli = delta_report.get("previous_cli_version") or ""
         det_cli = delta_report.get("detected_cli_version") or ""
         if det_cli and det_cli != prev_cli:
@@ -51,11 +52,12 @@ def resolve_spec_target_dir(delta_report: dict, output_root: Path) -> tuple[str,
 
 
 def build_agent_prompt(delta_report: dict, delta_summary_md: str, max_tier: str) -> str:
-    version, target_dir = resolve_spec_target_dir(delta_report, REPO_ROOT / "specs" / "deltas")
-    try:
-        target_rel = target_dir.relative_to(REPO_ROOT).as_posix()
-    except ValueError:
-        target_rel = f"specs/deltas/{version}"
+    raw_ver = (
+        delta_report.get("detected_app_version")
+        or delta_report.get("latest_version")
+        or "vnext"
+    )
+    version = f"v{raw_ver}" if raw_ver and raw_ver[0].isdigit() else raw_ver
     skill_text = SKILL_PATH.read_text(encoding="utf-8") if SKILL_PATH.exists() else ""
     return f"""You are running in automated pure-cloud GitHub Actions Doc-Sync mode for `venciallee/PocketAntigravity`.
 
@@ -72,22 +74,19 @@ Follow EVERY rule in `.agents/skills/antigravity-doc-sync/SKILL.md` and `AGENTS.
 Target Release: `{version}`
 Allowed Implementation Ceiling: `{max_tier}`
 
-Execute the 4 stages strictly in order:
-1. Write `{target_rel}/01-prd-gap-analysis.md` (with Tier 1 / Tier 2 / Tier 3 classification).
-2. Write `{target_rel}/02-tech-design.md` (pure Swift 6 in `apps/ios/Packages/AntigravityData` + KMP in `shared/`, zero UIKit/WebKit/AVFoundation imports in data packages, preserving 13 states in `specs/esdd-ir.json`, registering new RPCs in `HostCapabilityRegistry.swift`, conforming new String Codable enums to `ResilientStringEnum`, and using `performLiveCapabilityWrite` without silent `try?`).
-3. Write `{target_rel}/03-test-plan.md` (XCTest + KMP tests + mock Connect-RPC + 3-version compatibility matrix + ESDD test cases).
-4. Implement all items at or below `{max_tier}` (leave Tier 3 items as RFC specs only), update unit & mock tests, and run:
-   - `python3 verification/verify_compat_guardrails.py`
-   - `python3 verification/verify-live-rpc-flow.py`
-   - `python3 verification/verify-v233-capabilities.py`
-   - `python3 verification/verify-compat-matrix.py`
-   - `python3 verification/esdd-verify.py`
+Execute strictly in order:
+1. Triage all items into Tier 1 / Tier 2 / Tier 3 and summarize them in your final output for the PR/Issue body — do NOT commit new `specs/deltas/*.md` or scraped `docs/upstream-snapshots/*.md` files.
+2. Implement all approved items at or below `{max_tier}` across KMP (`shared/`), iOS (`apps/ios/`), and Android (`apps/android/`), preserving:
+   - Pure Swift 6 isolation in `apps/ios/Packages/AntigravityData` (zero `UIKit`/`WebKit`/`AVFoundation` imports)
+   - All 12 canonical UE states in `specs/esdd-ir.json`
+   - Bidirectional compatibility guardrails (`HostCapabilityRegistry.{swift,kt}`, `ResilientStringEnum`, `performLiveCapabilityWrite`, and `scripts/mac-companion-bridge.py`)
+3. Add or update unit & mock Connect-RPC tests and run `./scripts/verify.py --auto`.
 Do not commit broken code. Summarize exact changed files and verification results when finished.
 """
 
 
-def scaffold_dry_run_specs(delta_report: dict, delta_summary_md: str, output_root: Path) -> Path:
-    version, target_dir = resolve_spec_target_dir(delta_report, output_root)
+def write_ephemeral_triage(delta_report: dict, delta_summary_md: str, output_root: Path) -> Path:
+    version, target_dir = resolve_triage_target_dir(delta_report, output_root)
     target_dir.mkdir(parents=True, exist_ok=True)
     items = delta_report.get("items", [])
 
@@ -95,8 +94,14 @@ def scaffold_dry_run_specs(delta_report: dict, delta_summary_md: str, output_roo
     tier2 = [i for i in items if i.get("tier") == "tier2"]
     tier3 = [i for i in items if i.get("tier") == "tier3"]
 
-    prd = [
-        f"# Auto-Generated PRD & Gap Analysis — Antigravity {version}",
+    tier2_lines = [f"- [ ] Capture live `LanguageServerService` schema for: {it['summary']}" for it in tier2[:40]]
+    if len(tier2) > 40:
+        tier2_lines.append(f"- _...and {len(tier2) - 40} additional Tier 2 item(s) recorded in `delta-report.json`._")
+    if not tier2_lines:
+        tier2_lines = ["- None required for this release."]
+
+    body = [
+        f"# Antigravity {version} Upstream Delta Triage",
         "",
         delta_summary_md.strip(),
         "",
@@ -105,50 +110,11 @@ def scaffold_dry_run_specs(delta_report: dict, delta_summary_md: str, output_roo
         f"- **Tier 2 (Draft PR + Protocol Probe)**: {len(tier2)} item(s)",
         f"- **Tier 3 (RFC Issue Only)**: {len(tier3)} item(s)",
         "",
-    ]
-    (target_dir / "01-prd-gap-analysis.md").write_text("\n".join(prd), encoding="utf-8")
-
-    tier2_lines = [f"- [ ] Capture live `LanguageServerService` schema for: {it['summary']}" for it in tier2[:40]]
-    if len(tier2) > 40:
-        tier2_lines.append(f"- _...and {len(tier2) - 40} additional Tier 2 item(s) recorded in `delta-report.json`._")
-    if not tier2_lines:
-        tier2_lines = ["- None required for this release."]
-
-    tech = [
-        f"# Auto-Generated Technical Design — Antigravity {version}",
-        "",
-        "## Module Mapping",
-        "- `shared/`: Kotlin Multiplatform shared core (`core-model`, `core-protocol`, `core-markdown`, `core-domain`, `umbrella`).",
-        "- `apps/ios/Packages/AntigravityData/`: Pure Swift 6 domain models (`ResilientStringEnum`), RPC payloads (`HostCapabilityRegistry`), Protobuf decoding (zero UIKit/WebKit/AVFoundation).",
-        "- `apps/ios/App/`: SwiftUI views, KMP bridge & sheets bound to `AntigravitySessionStore` (dual-track live vs `--ui-verify`, using `performLiveCapabilityWrite`).",
-        "- `verification/`: `mock_language_server.py`, `verify-v233-capabilities.py`, `verify-compat-matrix.py`, and `esdd-verify.py`.",
-        "",
-        "## Bidirectional Compatibility Checklist",
-        "- [ ] Register any newly added Connect-RPC methods in `HostCapabilityRegistry.swift`.",
-        "- [ ] Conform all newly added `String, Codable` model enums to `ResilientStringEnum`.",
-        "- [ ] Mirror any new enum downgrade mappings between `HostCapabilityRegistry.swift` and `scripts/mac-companion-bridge.py`.",
-        "- [ ] Use `performLiveCapabilityWrite(...)` for mutating Store RPCs (zero silent `try?`).",
-        "",
         "## Tier 2 Protocol Probe Checklist",
         *tier2_lines,
         "",
     ]
-    (target_dir / "02-tech-design.md").write_text("\n".join(tech), encoding="utf-8")
-
-    test_plan = [
-        f"# Auto-Generated Test Plan — Antigravity {version}",
-        "",
-        "## Verification Gates",
-        "1. `python3 scripts/sync-antigravity-docs.py --self-test`",
-        "2. `python3 verification/verify_compat_guardrails.py`",
-        "3. `python3 verification/verify-live-rpc-flow.py`",
-        "4. `python3 verification/verify-v233-capabilities.py`",
-        "5. `python3 verification/verify-compat-matrix.py`",
-        "6. `python3 verification/esdd-verify.py`",
-        "7. GitHub Actions `macos-15` `swift test` + `xcodebuild` + `XCUITest` (`macos-xcode-verify.yml`)",
-        "",
-    ]
-    (target_dir / "03-test-plan.md").write_text("\n".join(test_plan), encoding="utf-8")
+    (target_dir / "delta-triage.md").write_text("\n".join(body), encoding="utf-8")
     return target_dir
 
 
@@ -160,7 +126,7 @@ async def run_with_python_sdk(prompt: str) -> int:
     cfg = LocalAgentConfig(
         vertex=use_vertex,
         api_key=api_key,
-        system_instructions="You are an expert Swift 6 iOS, KMP & Connect-RPC engineer maintaining PocketAntigravity.",
+        system_instructions="You are an expert Swift 6 iOS, Android Compose, KMP & Connect-RPC engineer maintaining PocketAntigravity.",
     )
     async with Agent(cfg) as agent:
         response = await agent.chat(prompt)
@@ -190,8 +156,8 @@ def main() -> int:
     delta_md = args.delta_md.read_text(encoding="utf-8")
 
     if args.dry_run:
-        out_dir = scaffold_dry_run_specs(delta_report, delta_md, args.dry_run_out)
-        print(f"[DRY-RUN] Generated structured PRD/Tech/Test delta specs in {out_dir}")
+        out_dir = write_ephemeral_triage(delta_report, delta_md, args.dry_run_out)
+        print(f"[DRY-RUN] Wrote ephemeral delta triage summary in {out_dir}")
         return 0
 
     prompt = build_agent_prompt(delta_report, delta_md, args.max_tier)
@@ -204,11 +170,11 @@ def main() -> int:
         return asyncio.run(run_with_python_sdk(prompt))
     except ImportError:
         print(
-            "[!] Neither `agy` CLI nor `google-antigravity` Python SDK is installed; falling back to deterministic spec scaffolding.",
+            "[!] Neither `agy` CLI nor `google-antigravity` Python SDK is installed; writing ephemeral delta triage summary.",
             file=sys.stderr,
         )
-        out_dir = scaffold_dry_run_specs(delta_report, delta_md, REPO_ROOT / "specs" / "deltas")
-        print(f"[FALLBACK] Generated delta specs in {out_dir}")
+        out_dir = write_ephemeral_triage(delta_report, delta_md, args.dry_run_out)
+        print(f"[FALLBACK] Wrote ephemeral delta triage summary in {out_dir}")
         return 0
 
 

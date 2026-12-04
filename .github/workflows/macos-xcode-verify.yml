@@ -65,6 +65,12 @@ jobs:
             --github-step-summary "$GITHUB_STEP_SUMMARY"
 
       - name: "[Gate 0] Script Syntax, Doc-Sync Watcher, Impact-Scoped Compat Guardrails, CR Agent & Planner Self-Test"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_COMPAT_GUARDRAILS: ${{ steps.plan.outputs.run_compat_guardrails }}
+          IS_RELEASE: ${{ steps.plan.outputs.is_release }}
         run: |
           set -euo pipefail
           python3 -m py_compile \
@@ -72,12 +78,14 @@ jobs:
             scripts/sync-antigravity-docs.py \
             scripts/run-doc-sync-agent.py \
             scripts/prepare-cr-context.py \
+            scripts/ai_doc_review.py \
             scripts/mac-companion-bridge.py \
             verification/mock_language_server.py \
             verification/verify-live-rpc-flow.py \
             verification/verify-v233-capabilities.py \
             verification/verify_compat_guardrails.py \
             verification/verify_advisory_hygiene.py \
+            verification/verify_doc_hygiene.py \
             verification/verify-compat-matrix.py \
             verification/e2e_impact_planner.py \
             verification/ios-simulator-runner.py \
@@ -85,13 +93,20 @@ jobs:
             verification/esdd-verify.py
           python3 scripts/verify.py --self-test
           python3 scripts/sync-antigravity-docs.py --self-test
-          if [ "${{ steps.plan.outputs.run_compat_guardrails }}" = "true" ] || [ "${{ steps.plan.outputs.is_release }}" = "true" ]; then
+          if [ "${RUN_COMPAT_GUARDRAILS}" = "true" ] || [ "${IS_RELEASE}" = "true" ]; then
             python3 verification/verify_compat_guardrails.py
           else
             echo "[SKIP] Compatibility static guardrails skipped (Protocol/Models/Store/Bridge untouched)."
           fi
           python3 verification/verify_advisory_hygiene.py --self-test
           python3 verification/verify_advisory_hygiene.py || true
+          python3 verification/verify_doc_hygiene.py --self-test
+          python3 scripts/ai_doc_review.py --self-test
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE_SHA}" ] && [ -n "${PR_HEAD_SHA}" ]; then
+            python3 verification/verify_doc_hygiene.py --base "${PR_BASE_SHA}" --head "${PR_HEAD_SHA}"
+          else
+            python3 verification/verify_doc_hygiene.py
+          fi
           python3 scripts/prepare-cr-context.py --validate-config --self-test
           python3 verification/e2e_impact_planner.py --self-test
           bash -n scripts/sync-xcode.sh scripts/install-on-iphone.sh scripts/mac-real-env-verify.sh .githooks/post-merge .githooks/post-checkout

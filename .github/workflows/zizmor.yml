@@ -36,6 +36,6 @@ jobs:
       - name: Audit Security & CR Workflows strictly with zizmor
         uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
         with:
-          inputs: ".github/workflows/cr-agent.yml .github/workflows/zizmor.yml"
+          inputs: ".github/workflows/cr-agent.yml .github/workflows/doc-hygiene.yml .github/workflows/zizmor.yml"
           persona: regular
           advanced-security: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
