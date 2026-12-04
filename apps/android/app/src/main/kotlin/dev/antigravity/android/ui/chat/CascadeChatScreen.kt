@@ -153,12 +153,14 @@ import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.components.animateScrollToBottom
 import dev.antigravity.android.core.ui.components.rememberIsLazyListContentOccludedBelow
 import dev.antigravity.android.core.ui.components.statusColorFor
+import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.markdown.AntigravityMarkdownParser
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.localizedTitle
 import dev.antigravity.shared.model.CascadeDisplayItem
@@ -1003,6 +1005,7 @@ fun CascadeChatScreen(
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
                     modelParts = modelPillParts,
+                    permissionPreset = activePermissionPreset,
                     permissionLabel = permissionLabel,
                     voiceController = voiceController,
                     voiceContextHint = voiceContextHint,
@@ -4259,6 +4262,7 @@ private fun ChatComposerCard(
     chips: List<ComposerAttachmentChip>,
     onRemoveChip: (String) -> Unit,
     modelParts: ComposerModelPillParts,
+    permissionPreset: AgentPermissionPreset,
     permissionLabel: String,
     voiceController: VoiceDictationController,
     voiceContextHint: String? = null,
@@ -4466,19 +4470,24 @@ private fun ChatComposerCard(
                         )
                     }
 
-                    // Compact Permissions Preset shield trigger (`🛡`)
+                    // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield)
                     Box(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onOpenPermissionsPreset)
+                            .semantics { stateDescription = permissionPreset.rawValue }
                             .testTag("composer-pill-permissions"),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Shield,
+                            imageVector = permissionPreset.semanticIcon.toMaterialIcon(),
                             contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
-                            tint = colors.inkSecondary,
+                            tint = if (permissionPreset == AgentPermissionPreset.TURBO) {
+                                colors.statusWaiting
+                            } else {
+                                colors.inkSecondary
+                            },
                             modifier = Modifier.size(17.dp),
                         )
                     }
