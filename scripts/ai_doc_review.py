@@ -59,6 +59,11 @@ IGNORED_DOC_PREFIXES = ("verification/output/",)
 MAX_DIFF_CHARS = 32_000
 MAX_ENDURING_DOCS_CHARS = 18_000
 
+# GitHub Models free tier caps input around ~8,000 tokens; keep budget comfortably under ~5,000 tokens.
+GITHUB_MODELS_MAX_DIFF_CHARS = 9_500
+GITHUB_MODELS_MAX_ENDURING_DOCS_CHARS = 7_000
+USER_AGENT = "PocketAntigravity-DocHygiene/1.0"
+
 SYSTEM_PROMPT = """You are a strict, low-noise Documentation Hygiene Reviewer running in GitHub Actions CI before PR merge for `PocketAntigravity`.
 
 ## Security Constraint (Non-Negotiable)
@@ -222,6 +227,9 @@ def build_user_prompt(
     base_ref: str,
     head_ref: str,
     pr_title: str = "",
+    *,
+    max_diff_chars: int = MAX_DIFF_CHARS,
+    max_enduring_docs_chars: int = MAX_ENDURING_DOCS_CHARS,
 ) -> str:
     status_lines: list[str] = []
     md_paths: list[str] = []
@@ -242,20 +250,20 @@ def build_user_prompt(
     # Prioritize added/modified Markdown diffs first (so deletions don't drown them out)
     md_diff = _git_unified_diff(repo_root, base_ref, head_ref, md_paths) if md_paths else ""
     code_diff = ""
-    remaining_budget = MAX_DIFF_CHARS - len(md_diff)
-    if remaining_budget > 2000 and other_paths:
+    remaining_budget = max_diff_chars - len(md_diff)
+    if remaining_budget > 1500 and other_paths:
         # Only pull non-deleted code/config diffs relevant to staleness checking
         interesting = [
             p
             for p in other_paths
             if p in DOC_IMPACTING_EXACT_FILES
             or any(p.startswith(pref) for pref in DOC_IMPACTING_PATH_PREFIXES)
-        ][:12]
+        ][:10]
         if interesting:
             code_diff = _git_unified_diff(repo_root, base_ref, head_ref, interesting)[:remaining_budget]
 
-    if len(md_diff) > MAX_DIFF_CHARS:
-        md_diff = md_diff[:MAX_DIFF_CHARS] + "\n... [Markdown diff truncated] ...\n"
+    if len(md_diff) > max_diff_chars:
+        md_diff = md_diff[:max_diff_chars] + "\n... [Markdown diff truncated] ...\n"
 
     enduring_blocks: list[str] = []
     used_chars = 0
@@ -266,8 +274,10 @@ def build_user_prompt(
         content = p.read_text(encoding="utf-8", errors="ignore")
         numbered = "\n".join(f"{i}: {ln}" for i, ln in enumerate(content.splitlines(), start=1))
         block = f"=== {rel} ===\n{numbered}\n"
-        if used_chars + len(block) > MAX_ENDURING_DOCS_CHARS:
-            block = block[: max(0, MAX_ENDURING_DOCS_CHARS - used_chars)] + "\n... [truncated] ...\n"
+        if used_chars >= max_enduring_docs_chars:
+            break
+        if used_chars + len(block) > max_enduring_docs_chars:
+            block = block[: max(0, max_enduring_docs_chars - used_chars)] + "\n... [truncated] ...\n"
         enduring_blocks.append(block)
         used_chars += len(block)
 
@@ -329,11 +339,22 @@ def _http_post_json(
     payload: dict[str, Any],
     timeout: int = 60,
 ) -> dict[str, Any]:
+    req_headers = {"User-Agent": USER_AGENT, **headers}
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", None)
+        final_url = resp.geturl()
+        ctype = resp.headers.get("Content-Type", "")
         raw = resp.read().decode("utf-8", errors="replace")
-    return json.loads(raw)
+    if not raw.strip():
+        raise RuntimeError(f"Empty HTTP {status} body from {final_url} (content-type={ctype!r})")
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Non-JSON HTTP {status} body from {final_url} (content-type={ctype!r}): {raw[:260]!r}"
+        ) from exc
 
 
 def call_ai_provider(
@@ -372,6 +393,7 @@ def call_ai_provider(
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
             "X-GitHub-Api-Version": "2022-11-28",
         }
     elif provider == "openai":
@@ -380,6 +402,7 @@ def call_ai_provider(
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
         }
     else:
         raise ValueError(f"Unsupported provider: {provider}")
@@ -515,6 +538,7 @@ def upsert_sticky_pr_comment(
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {github_token}",
         "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
         "X-GitHub-Api-Version": "2022-11-28",
     }
 
@@ -597,7 +621,17 @@ def run_review(
             trigger_reason=reason,
         )
 
-    user_prompt = build_user_prompt(repo_root, name_status, base_ref, head_ref, pr_title=pr_title)
+    max_diff = GITHUB_MODELS_MAX_DIFF_CHARS if provider == "github-models" else MAX_DIFF_CHARS
+    max_docs = GITHUB_MODELS_MAX_ENDURING_DOCS_CHARS if provider == "github-models" else MAX_ENDURING_DOCS_CHARS
+    user_prompt = build_user_prompt(
+        repo_root,
+        name_status,
+        base_ref,
+        head_ref,
+        pr_title=pr_title,
+        max_diff_chars=max_diff,
+        max_enduring_docs_chars=max_docs,
+    )
     try:
         raw_reply = call_ai_provider(
             provider,
