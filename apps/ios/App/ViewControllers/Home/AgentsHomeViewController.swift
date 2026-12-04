@@ -1320,7 +1320,7 @@ public struct AgentsSidebarDrawerPanelView: View {
             .filter(matchesSearch)
     }
 
-    private var sidebarSections: (projects: [DrawerProjectGroup], recents: [DrawerConversationRow]) {
+    private var sidebarSections: (projects: [DrawerProjectGroup], recents: [DrawerConversationRow], flat: [DrawerConversationRow]) {
         if !usesLiveData {
             let ledgerRows: [DrawerConversationRow] = [
                 DrawerConversationRow(
@@ -1388,11 +1388,17 @@ public struct AgentsSidebarDrawerPanelView: View {
                 )
             ].filter(matchesSearch)
 
-            let fixtureGroups = [
+            var fixtureGroups = [
                 DrawerProjectGroup(id: "ledger-svc", displayName: "ledger-svc", isCloud: false, conversations: ledgerRows),
                 DrawerProjectGroup(id: "web-console", displayName: "acme/web-console", isCloud: true, conversations: webRows)
             ].filter { !$0.conversations.isEmpty || searchQuery.isEmpty }
-            return (fixtureGroups, [])
+            if store.displayOptions.sortProjectsOrder == "Alphabetical" {
+                fixtureGroups.sort {
+                    let cmp = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
+                    return cmp == .orderedSame ? ($0.id < $1.id) : (cmp == .orderedAscending)
+                }
+            }
+            return (fixtureGroups, [], ledgerRows + webRows)
         }
 
         // Live mode: group named projects under `Projects` and unify ALL standalone / `outside-of-project` / `No Project`
@@ -1455,6 +1461,12 @@ public struct AgentsSidebarDrawerPanelView: View {
         // so identically named projects opened in both Local and Cloud stay visible in their respective sections.
         let populatedRuntimeNames = Set(groups.filter { !$0.conversations.isEmpty }.map { "\($0.isCloud)|\($0.displayName)" })
         groups.removeAll { $0.conversations.isEmpty && populatedRuntimeNames.contains("\($0.isCloud)|\($0.displayName)") }
+        if store.displayOptions.sortProjectsOrder == "Alphabetical" {
+            groups.sort {
+                let cmp = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
+                return cmp == .orderedSame ? ($0.id < $1.id) : (cmp == .orderedAscending)
+            }
+        }
 
         var seenRecentIds: Set<String> = []
         let recentsRows = visibleSummaries
@@ -1464,7 +1476,13 @@ public struct AgentsSidebarDrawerPanelView: View {
             }
             .map(rowModel(from:))
             .filter(matchesSearch)
-        return (groups, recentsRows)
+
+        var seenFlatIds: Set<String> = []
+        let flatRows = visibleSummaries
+            .filter { seenFlatIds.insert($0.cascadeId).inserted }
+            .map(rowModel(from:))
+            .filter(matchesSearch)
+        return (groups, recentsRows, flatRows)
     }
 
     private var recentsTargetProjectId: String {
@@ -1641,9 +1659,10 @@ public struct AgentsSidebarDrawerPanelView: View {
                         }
                     }
 
-                    // Projects Section Header + Filter / New Project Actions
+                    // Projects / Conversations Section Header + Filter / New Project Actions
+                    let groupBy = store.displayOptions.groupBy
                     HStack(spacing: 8) {
-                        Text(lang.t("Projects", "项目"))
+                        Text(groupBy == .none ? lang.t("Conversations", "对话") : lang.t("Projects", "项目"))
                             .font(.system(size: 13, weight: .regular))
                             .foregroundStyle(AntigravityTheme.textSecondary)
 
@@ -1687,27 +1706,44 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .padding(.trailing, 10)
                     .padding(.top, 14)
 
-                    // Project Groups & Conversations grouped by Local / Cloud
+                    // Project Groups & Conversations honoring DisplayOptions.groupBy:
+                    // - `.project` (default): flat project list with leading Local/Cloud icon, no Local/Cloud section headers
+                    // - `.host`: grouped under `Local` and `Cloud` parent headers with vertical guide line & nested indentation
+                    // - `.none`: flat sorted conversation list without project or runtime grouping
                     let sections = sidebarSections
-                    let localGroups = sections.projects.filter { !$0.isCloud }
-                    let cloudGroups = sections.projects.filter { $0.isCloud }
-
-                    if !localGroups.isEmpty {
-                        drawerRuntimeSectionHeader(isCloud: false, topPadding: 4)
-                        ForEach(localGroups) { group in
-                            drawerProjectGroupSection(group)
+                    switch groupBy {
+                    case .project:
+                        ForEach(sections.projects) { group in
+                            drawerProjectGroupSection(group, nestedUnderRuntime: false)
                         }
-                    }
+                    case .host:
+                        let localGroups = sections.projects.filter { !$0.isCloud }
+                        let cloudGroups = sections.projects.filter { $0.isCloud }
 
-                    if !cloudGroups.isEmpty {
-                        drawerRuntimeSectionHeader(isCloud: true, topPadding: localGroups.isEmpty ? 4 : 10)
-                        ForEach(cloudGroups) { group in
-                            drawerProjectGroupSection(group)
+                        if !localGroups.isEmpty {
+                            drawerRuntimeProjectSection(isCloud: false, groups: localGroups, topPadding: 6)
+                        }
+
+                        if !cloudGroups.isEmpty {
+                            drawerRuntimeProjectSection(
+                                isCloud: true,
+                                groups: cloudGroups,
+                                topPadding: localGroups.isEmpty ? 6 : 12
+                            )
+                        }
+                    case .none:
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(sections.flat) { row in
+                                drawerConversationItem(row, indentLevel: 0)
+                                    .onAppear {
+                                        store.requestPreloadForVisibleConversation(row.id)
+                                    }
+                            }
                         }
                     }
 
                     // Unified `Recents` Section for standalone / unassigned / `outside-of-project` conversations
-                    if !sections.recents.isEmpty {
+                    if groupBy != .none && !sections.recents.isEmpty {
                         let recentsGroupId = AntigravityCloudDetector.noProjectDisplayName
                         let recentsDisplayName = lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
                         let isRecentsCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(recentsGroupId)
@@ -1856,27 +1892,65 @@ public struct AgentsSidebarDrawerPanelView: View {
         }
     }
 
+    private func drawerRuntimeProjectSection(
+        isCloud: Bool,
+        groups: [DrawerProjectGroup],
+        topPadding: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            drawerRuntimeSectionHeader(isCloud: isCloud, topPadding: topPadding)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(groups) { group in
+                    drawerProjectGroupSection(group, nestedUnderRuntime: true)
+                }
+            }
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(AntigravityTheme.cardBorder)
+                    .frame(width: 1)
+                    .padding(.leading, 25.5)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
     private func drawerRuntimeSectionHeader(isCloud: Bool, topPadding: CGFloat) -> some View {
         let iconTint = isCloud ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.statusDone
-        let textTint = isCloud ? AntigravityTheme.accentPeriwinkle.opacity(0.88) : AntigravityTheme.textMuted
+        let textTint = isCloud ? AntigravityTheme.accentPeriwinkle.opacity(0.92) : AntigravityTheme.textSecondary
         return HStack(spacing: 6) {
             Image(systemName: isCloud ? "cloud.fill" : "laptopcomputer")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(iconTint)
-            Text(isCloud ? lang.t("Cloud", "云端") : lang.t("Local", "本地"))
                 .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(iconTint)
+                .frame(width: 16)
+            Text(isCloud ? lang.t("Cloud", "云端") : lang.t("Local", "本地"))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(textTint)
             Spacer()
         }
-        .padding(.horizontal, 18)
-        .padding(.top, topPadding)
-        .padding(.bottom, 2)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(isCloud ? "sidebar-projects-section-cloud" : "sidebar-projects-section-local")
+        .padding(.leading, 18)
+        .padding(.trailing, 14)
+        .padding(.top, topPadding)
+        .padding(.bottom, 3)
     }
 
-    private func drawerProjectGroupSection(_ group: DrawerProjectGroup) -> some View {
+    private func drawerProjectGroupSection(
+        _ group: DrawerProjectGroup,
+        nestedUnderRuntime: Bool
+    ) -> some View {
         let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+        let leadingIconName: String = {
+            if nestedUnderRuntime {
+                return "folder"
+            }
+            return group.isCloud ? "cloud" : "laptopcomputer"
+        }()
+        let leadingIconTint: Color = group.isCloud
+            ? AntigravityTheme.accentPeriwinkle.opacity(0.88)
+            : AntigravityTheme.textSecondary
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 2) {
                 Button {
@@ -1892,9 +1966,9 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
                 } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: group.isCloud ? "cloud" : "folder")
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundStyle(group.isCloud ? AntigravityTheme.accentPeriwinkle.opacity(0.88) : AntigravityTheme.textSecondary)
+                        Image(systemName: leadingIconName)
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(leadingIconTint)
                             .frame(width: 20)
                         Text(group.displayName)
                             .font(.system(size: 15.5, weight: .regular))
@@ -1918,6 +1992,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(group.isCloud ? "cloud" : "local")
                 .accessibilityIdentifier("project-header-\(group.id)")
                 .contextMenu {
                     Button {
@@ -1985,14 +2060,14 @@ public struct AgentsSidebarDrawerPanelView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("btn-add-conv-\(group.id)")
             }
-            .padding(.leading, 18)
+            .padding(.leading, nestedUnderRuntime ? 36 : 18)
             .padding(.trailing, 10)
             .padding(.top, 4)
 
             if !isCollapsed {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(group.conversations) { row in
-                        drawerConversationItem(row, indented: true)
+                        drawerConversationItem(row, indentLevel: nestedUnderRuntime ? 2 : 1)
                             .onAppear {
                                 store.requestPreloadForVisibleConversation(row.id)
                             }
@@ -2028,7 +2103,19 @@ public struct AgentsSidebarDrawerPanelView: View {
     }
 
     private func drawerConversationItem(_ row: DrawerConversationRow, indented: Bool) -> some View {
-        Button {
+        drawerConversationItem(row, indentLevel: indented ? 1 : 0)
+    }
+
+    private func drawerConversationItem(_ row: DrawerConversationRow, indentLevel: Int) -> some View {
+        let outerLeading: CGFloat = indentLevel >= 2 ? 30 : 10
+        let innerLeading: CGFloat = {
+            switch indentLevel {
+            case 2...: return 24
+            case 1: return 28
+            default: return 14
+            }
+        }()
+        return Button {
             if let onOpenConversation {
                 onOpenConversation(row.id)
             } else {
@@ -2047,7 +2134,7 @@ public struct AgentsSidebarDrawerPanelView: View {
 
                 trailingIndicator(for: row)
             }
-            .padding(.leading, indented ? 28 : 14)
+            .padding(.leading, innerLeading)
             .padding(.trailing, 14)
             .frame(maxWidth: .infinity, minHeight: 42)
             .background(
@@ -2057,7 +2144,8 @@ public struct AgentsSidebarDrawerPanelView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
+        .padding(.leading, outerLeading)
+        .padding(.trailing, 10)
         .contextMenu {
             Button {
                 store.togglePinCascade(row.id)
