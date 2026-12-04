@@ -4131,8 +4131,8 @@ class AndroidInteractiveE2eTest {
         assertTrue(sidebarCloudDemo.left > sidebarCloudHeader.left)
 
         // Verify bare-slug Cloud session lands under Cloud section, NOT swallowed by Local demo-service
-        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
-        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue(localSessionBounds.top > sidebarLocalDemo.top && localSessionBounds.top < sidebarCloudHeader.top)
         assertTrue(cloudSessionBounds.top > sidebarCloudDemo.top)
         assertTrue(localSessionBounds.left > sidebarLocalDemo.left)
