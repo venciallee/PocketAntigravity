@@ -162,6 +162,11 @@ public final class AntigravitySessionStore {
     public var selectedModelConfig: CascadeModelConfig
     public var availableModels: [CascadeModelConfig]
     public var availableAgents: [String]
+    public var isRefreshingModels: Bool = false
+    public var hasLiveModelCatalog: Bool = false
+    public var accountPlanDisplayName: String? = nil
+    public var isStarterOrFreeTier: Bool = false
+    public var upgradeSubscriptionUri: String? = nil
     public var localPermissionPreset: AgentPermissionPreset = .defaultPolicy
     public var remotePermissionPreset: AgentPermissionPreset = .turbo
     public var isSlashPopupDismissedManually: Bool = false

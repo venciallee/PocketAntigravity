@@ -375,6 +375,87 @@ class CoreProtocolParityTest {
     }
 
     @Test
+    fun testSummaryDecoderFiltersHiddenInternalConversationsAndMapsCoordinatorTitle() {
+        val parentChildJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepCount", kotlinx.serialization.json.JsonPrimitive(12))
+            put("parentConversationId", kotlinx.serialization.json.JsonPrimitive("parent-uuid-001"))
+        }
+        assertNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "child-subagent-1",
+                value = parentChildJson,
+            ),
+            "Subagent/child trajectories with parentConversationId must be excluded",
+        )
+
+        val battleForkJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepCount", kotlinx.serialization.json.JsonPrimitive(8))
+            put("isBattleModeFork", kotlinx.serialization.json.JsonPrimitive(true))
+        }
+        assertNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "battle-fork-1",
+                value = battleForkJson,
+            ),
+            "Battle mode forks must be excluded",
+        )
+
+        val hiddenSourceMetaJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepCount", kotlinx.serialization.json.JsonPrimitive(4))
+            put("sourceMetadata", kotlinx.serialization.json.buildJsonObject {
+                put("hideFromConversationList", kotlinx.serialization.json.JsonPrimitive(true))
+            })
+        }
+        assertNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "hidden-system-1",
+                value = hiddenSourceMetaJson,
+            ),
+            "Summaries with sourceMetadata.hideFromConversationList=true must be excluded",
+        )
+
+        val sideQuestionJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepCount", kotlinx.serialization.json.JsonPrimitive(2))
+            put("source", kotlinx.serialization.json.JsonPrimitive("CASCADE_SOURCE_SIDE_QUESTION"))
+        }
+        assertNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "side-question-1",
+                value = sideQuestionJson,
+            ),
+            "SIDE_QUESTION conversations must be excluded",
+        )
+
+        val commitGenJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepCount", kotlinx.serialization.json.JsonPrimitive(2))
+            put("sourceMetadata", kotlinx.serialization.json.buildJsonObject {
+                put("conversationSource", kotlinx.serialization.json.JsonPrimitive("COMMIT_MESSAGE_GENERATION"))
+            })
+        }
+        assertNull(
+            JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                cascadeId = "commit-gen-1",
+                value = commitGenJson,
+            ),
+            "COMMIT_MESSAGE_GENERATION conversations must be excluded",
+        )
+
+        val coordinatorJson = kotlinx.serialization.json.buildJsonObject {
+            put("stepCount", kotlinx.serialization.json.JsonPrimitive(5))
+            put("annotations", kotlinx.serialization.json.buildJsonObject {
+                put("coordinator", kotlinx.serialization.json.JsonPrimitive(true))
+            })
+        }
+        val coordinatorSummary = JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+            cascadeId = "coordinator-1",
+            value = coordinatorJson,
+        )
+        assertNotNull(coordinatorSummary)
+        assertEquals("Coordinator", coordinatorSummary.title)
+        assertTrue(coordinatorSummary.hasResolvedTitle)
+    }
+
+    @Test
     fun testPermissionPresetToolConfigEncodesAutoDistinctly() {
         val autoCfg = AntigravityKmpRpcClient.buildToolConfigForPermissionPreset(
             dev.antigravity.shared.model.AgentPermissionPreset.AUTO,

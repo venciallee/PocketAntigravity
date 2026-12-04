@@ -515,6 +515,19 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func fetchModelCatalog(
+        forceRefresh: Bool
+    ) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? {
+        do {
+            guard let kmpResult = try await coordinator.refreshModelCatalog(forceRefresh: forceRefresh) else {
+                return nil
+            }
+            return KmpModelConverters.toSwiftModelCatalog(kmpResult)
+        } catch {
+            return nil
+        }
+    }
+
     public func resolveGitHubPullRequests(
         _ pullRequests: [AntigravityData.GitHubPullRequestInfo],
         forceRefresh: Bool
@@ -618,6 +631,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func resetTransportConnectionPool(reason: String, force: Bool) async {}
     public func disconnectAndClearCredentials() async {}
     public func fetchUserDisplayName() async -> String? { nil }
+    public func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? { nil }
     public func resolveGitHubPullRequests(_ pullRequests: [AntigravityData.GitHubPullRequestInfo], forceRefresh: Bool) async -> [AntigravityData.GitHubPullRequestInfo] { [] }
     public func markPullRequestOpenedExternally(_ pullRequest: AntigravityData.GitHubPullRequestInfo) {}
     #endif

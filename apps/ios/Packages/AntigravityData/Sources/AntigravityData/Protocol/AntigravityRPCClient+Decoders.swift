@@ -1070,8 +1070,52 @@ extension AntigravityRPCClient {
 
     // MARK: - Live Desktop Summary & Timestamp Helpers
 
+    private static func isHiddenInternalConversationSummary(
+        obj: [String: JSONValue],
+        annotations: [String: JSONValue]?,
+        trajMeta: [String: JSONValue]?,
+        sourceMetadata: [String: JSONValue]?
+    ) -> Bool {
+        let containers: [[String: JSONValue]] = [obj, sourceMetadata, annotations, trajMeta].compactMap { $0 }
+        let hasParentConversation = containers.contains { container in
+            nonEmptyString(container["parentConversationId"]?.stringValue) != nil
+                || nonEmptyString(container["parent_conversation_id"]?.stringValue) != nil
+                || nonEmptyString(container["parentCascadeId"]?.stringValue) != nil
+                || nonEmptyString(container["parent_cascade_id"]?.stringValue) != nil
+        }
+        if hasParentConversation { return true }
+
+        let isBattleModeFork = containers.contains { container in
+            container["isBattleModeFork"]?.boolValue == true
+                || container["is_battle_mode_fork"]?.boolValue == true
+        }
+        if isBattleModeFork { return true }
+
+        let hideFromList = containers.contains { container in
+            container["hideFromConversationList"]?.boolValue == true
+                || container["hide_from_conversation_list"]?.boolValue == true
+        }
+        if hideFromList { return true }
+
+        let sourceTokens: [String] = containers.flatMap { container in
+            [
+                container["source"]?.stringValue,
+                container["conversationSource"]?.stringValue,
+                container["conversation_source"]?.stringValue,
+                container["trajectoryType"]?.stringValue,
+                container["trajectory_type"]?.stringValue,
+                container["kind"]?.stringValue,
+                container["type"]?.stringValue
+            ].compactMap { $0 }
+        }
+        return sourceTokens.contains { token in
+            let upper = token.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            return upper.contains("SIDE_QUESTION") || upper.contains("COMMIT_MESSAGE_GENERATION")
+        }
+    }
+
     /// Decodes a single entry from `GetAllCascadeTrajectories.trajectorySummaries` or `JetboxSubscribeToSummaries.updates`,
-    /// filtering out blank 0-step unused Desktop tabs and computing accurate Cloud/local/`No Project`/unread/status fields.
+    /// filtering out blank 0-step unused Desktop tabs and hidden/internal trajectories, and computing accurate Cloud/local/`No Project`/unread/status fields.
     public static func decodeTrajectorySummaryEntry(
         cascadeId: String,
         value: JSONValue,
@@ -1082,11 +1126,25 @@ extension AntigravityRPCClient {
         guard let obj = value.objectValue else { return nil }
         let annotations = obj["annotations"]?.objectValue ?? obj["conversationAnnotations"]?.objectValue
         let trajMeta = obj["trajectoryMetadata"]?.objectValue
+        let sourceMetadata = obj["sourceMetadata"]?.objectValue ?? obj["source_metadata"]?.objectValue
+
+        // Align 1:1 with Antigravity Web Remote Control (`Fo`): exclude subagent/child
+        // trajectories, battle-mode forks, hidden system entries, side questions, and
+        // commit-message generation cascades from user-facing conversation lists.
+        if Self.isHiddenInternalConversationSummary(
+            obj: obj,
+            annotations: annotations,
+            trajMeta: trajMeta,
+            sourceMetadata: sourceMetadata
+        ) {
+            return nil
+        }
 
         let nestedUserTitle = Self.extractSummaryStepUserPrompt(obj["firstUserInputStep"]?.objectValue)
             ?? Self.extractSummaryStepUserPrompt(obj["latestUserInputStep"]?.objectValue)
         let nestedTaskName = obj["latestTaskBoundaryStep"]?.objectValue?["step"]?.objectValue?["taskBoundary"]?.objectValue?["taskName"]?.stringValue
 
+        let isCoordinator = annotations?["coordinator"]?.boolValue == true || obj["coordinator"]?.boolValue == true
         let candidateTitles: [String?] = [
             annotations?["title"]?.stringValue,
             annotations?["customTitle"]?.stringValue,
@@ -1110,6 +1168,7 @@ extension AntigravityRPCClient {
         let resolvedTitle = candidateTitles
             .compactMap { CascadeSummaryTitleResolver.cleanSingleLine($0) }
             .first(where: { !CascadeSummaryTitleResolver.isPlaceholderTitle($0) })
+            ?? (isCoordinator ? "Coordinator" : nil)
 
         let stepCount = obj["stepCount"]?.intValue
             ?? Int(obj["stepCount"]?.stringValue ?? "")

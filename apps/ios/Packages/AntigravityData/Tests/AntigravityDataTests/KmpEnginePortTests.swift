@@ -494,8 +494,51 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertTrue(decodedNested.hasResolvedTitle)
         XCTAssertEqual(decodedNested.title, "Investigate SampleApp cold start performance")
 
-        // 2. Verify live store shows Loading... (never "New Conversation") for unhydrated remote conversations,
-        //    preloads & caches steps to disk, and survives reconnect + cold start
+        // Verify hidden/internal trajectories are filtered identically to Antigravity Web (`Fo`)
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000010",
+                value: .object(["stepCount": .int(10), "parentConversationId": .string("parent-001")])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000011",
+                value: .object(["stepCount": .int(8), "isBattleModeFork": .bool(true)])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000012",
+                value: .object([
+                    "stepCount": .int(4),
+                    "sourceMetadata": .object(["hideFromConversationList": .bool(true)])
+                ])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000013",
+                value: .object(["stepCount": .int(2), "source": .string("CASCADE_SOURCE_SIDE_QUESTION")])
+            )
+        )
+        XCTAssertNil(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000014",
+                value: .object(["stepCount": .int(2), "sourceMetadata": .object(["conversationSource": .string("COMMIT_MESSAGE_GENERATION")])])
+            )
+        )
+        let decodedCoordinator = try XCTUnwrap(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "8b52c910-1111-4000-8000-000000000015",
+                value: .object(["stepCount": .int(3), "annotations": .object(["coordinator": .bool(true)])])
+            )
+        )
+        XCTAssertEqual(decodedCoordinator.title, "Coordinator")
+        XCTAssertTrue(decodedCoordinator.hasResolvedTitle)
+
+        // 2. Verify live store displays static "Untitled conversation" (never "New Conversation" or stuck "Loading...")
+        //    for unhydrated remote conversations, preloads & caches steps to disk, and survives reconnect + cold start
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("AntigravityPreloadTest-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -511,8 +554,9 @@ final class KmpEnginePortTests: XCTestCase {
             kmpEngine: engine
         )
 
-        // Before connecting, an unhydrated server summary falls back to Untitled (never "New Conversation"),
-        // and while connecting / hydrating displays "Loading..."
+        // Aligned 1:1 with Antigravity Web: an unhydrated server summary always falls back to
+        // "Untitled conversation" (never "New Conversation" and never a stuck "Loading..." row),
+        // even while connecting or hydrating in the background.
         let previewUnresolved = CascadeSummary(
             cascadeId: unhydratedId,
             title: "New Conversation",
@@ -525,8 +569,8 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertFalse(store.isSummaryTitleLoading(previewUnresolved))
         XCTAssertEqual(store.displayTitle(for: previewUnresolved), "Untitled conversation")
         store.isConnectingToBackend = true
-        XCTAssertTrue(store.isSummaryTitleLoading(previewUnresolved))
-        XCTAssertEqual(store.displayTitle(for: previewUnresolved), "Loading...")
+        XCTAssertFalse(store.isSummaryTitleLoading(previewUnresolved))
+        XCTAssertEqual(store.displayTitle(for: previewUnresolved), "Untitled conversation")
         store.isConnectingToBackend = false
 
         let connected = await store.connectDirectLAN(
@@ -1983,7 +2027,22 @@ final class KmpEnginePortTests: XCTestCase {
         )
         XCTAssertTrue(ok)
 
-        // Add a Cloud conversation alongside the local Mac conversation
+        // Add a Cloud conversation AND an oversized 674-step local conversation alongside the lightweight local Mac conversation
+        let giantLocalCid = "giant-local-674-steps"
+        store.summaries.append(
+            CascadeSummary(
+                cascadeId: giantLocalCid,
+                title: "Giant Local History",
+                projectSlug: "sample_app_ai",
+                workspaceUri: "file:///Users/dev/sample_app_ai",
+                status: .done,
+                stepCount: 674,
+                isCloud: false,
+                originInstanceUuid: darkRayUuid,
+                originHostName: "mbp01a2b3c-dark-ray",
+                hasResolvedTitle: true
+            )
+        )
         store.summaries.append(
             CascadeSummary(
                 cascadeId: cloudCid,
@@ -2003,7 +2062,7 @@ final class KmpEnginePortTests: XCTestCase {
         let preloadsOnCellular = await double.preloadCalls
         XCTAssertTrue(preloadsOnCellular.isEmpty, "Constrained/cellular network must skip speculative Cloud Relay step preload")
 
-        // 2. On Wi-Fi + normal power, Cloud Relay preloads recent local Mac steps to disk and skips Cloud conversations
+        // 2. On Wi-Fi + normal power, Cloud Relay preloads recent lightweight local Mac steps to disk and skips Cloud & oversized 674-step chats
         store.isNetworkExpensiveOrConstrained = false
         store.scheduleConversationPreload()
         for _ in 0..<60 {
@@ -2016,6 +2075,7 @@ final class KmpEnginePortTests: XCTestCase {
         let preloadsOnWifi = await double.preloadCalls
         XCTAssertTrue(preloadsOnWifi.contains(localCid), "Wi-Fi Cloud Relay preload must warm recent local Mac conversation")
         XCTAssertFalse(preloadsOnWifi.contains(cloudCid), "Cloud Relay preload must never speculatively fetch Cloud conversations")
+        XCTAssertFalse(preloadsOnWifi.contains(giantLocalCid), "Cloud Relay preload must skip oversized >120-step trajectories to avoid head-of-line blocking")
 
         // Wait briefly for disk write, then take Mac offline and verify offline opening serves cached steps with zero error
         let diskCached = await projectionStore.loadProjectedSteps(cascadeId: localCid)
@@ -2322,6 +2382,73 @@ final class KmpEnginePortTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testRefreshModelCatalogDelegatesToKmpEnginePersistsAcrossColdStartAndBlocksDisabledSelection() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityKmpModelCatalog-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let engine = ModelCatalogKmpEngineDouble()
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore(),
+            kmpEngine: engine
+        )
+        defer { store.suspendNetworkingForBackground() }
+
+        let connected = await store.connectDirectLAN(
+            endpointURLString: "http://127.0.0.1:18799",
+            csrfToken: "csrf-models-test",
+            hostName: "Models-Mac"
+        )
+        XCTAssertTrue(connected)
+
+        await store.refreshModelCatalog(forceRefresh: true)
+        let fetchCalls = await engine.fetchModelCatalogCalls
+        XCTAssertGreaterThanOrEqual(fetchCalls, 1, "iOS store must delegate live model catalog refresh through KMP engine")
+        XCTAssertTrue(store.hasLiveModelCatalog)
+        XCTAssertEqual(store.accountPlanDisplayName, "Antigravity Starter")
+        XCTAssertTrue(store.isStarterOrFreeTier)
+        XCTAssertEqual(store.selectedModelConfig.modelId, "MODEL_HYDROGEN_HIGH")
+        XCTAssertEqual(CascadeModelConfig.disabledModels(store.availableModels).count, 2)
+
+        // Disabled Paid Pro model cannot be selected
+        if let disabledCarbon = store.availableModels.first(where: { $0.modelId == "MODEL_CARBON_PRO" }) {
+            store.selectModel(disabledCarbon)
+        } else {
+            XCTFail("Expected disabled MODEL_CARBON_PRO in availableModels")
+        }
+        XCTAssertEqual(store.selectedModelConfig.modelId, "MODEL_HYDROGEN_HIGH")
+
+        // Offline fallback response must NOT clobber synced live Starter catalog
+        await engine.setReturnOfflineFallback(true)
+        await store.refreshModelCatalog(forceRefresh: true)
+        XCTAssertTrue(store.hasLiveModelCatalog)
+        XCTAssertEqual(
+            store.availableModels.map(\.displayName),
+            ["Gemini 4 Hydrogen", "Gemini 4 Carbon", "Gemini 4 Neon"]
+        )
+
+        // Cold-start store immediately hydrates persisted Starter catalog
+        let coldStore = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        await coldStore.loadPersistedV233Preferences()
+        XCTAssertTrue(coldStore.hasLiveModelCatalog)
+        XCTAssertEqual(coldStore.accountPlanDisplayName, "Antigravity Starter")
+        XCTAssertEqual(coldStore.selectedModelConfig.modelId, "MODEL_HYDROGEN_HIGH")
+        XCTAssertEqual(CascadeModelConfig.disabledModels(coldStore.availableModels).count, 2)
+
+        // Sign-out resets catalog & clears persisted cache
+        await store.disconnectBackendAndClearKeychain()
+        XCTAssertFalse(store.hasLiveModelCatalog)
+        let cachedAfterSignOut = await projection.loadModelCatalog()
+        XCTAssertNil(cachedAfterSignOut)
+    }
+
     /// Regression:
     /// 1. Non-critical `GetUserStatus` `-1001` timeout must never poison an online Cloud Relay host into `.disconnected` / cooldown.
     /// 2. Offline Cloud Relay local host must skip `refreshUserProfile()` without firing `GetUserStatus`.
@@ -2444,6 +2571,127 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertGreaterThan(kmpResetsAfterReconnect, kmpResetsBeforeReconnect, "User reconnectNow must force-reset KMP transport pool")
         store.suspendNetworkingForBackground()
     }
+}
+
+private actor ModelCatalogKmpEngineDouble: AntigravityKmpEnginePort {
+    nonisolated var engineName: String { "ModelCatalogKmpEngineDouble" }
+    nonisolated var lastHandshakeDiagnostic: String { "engine=ModelCatalogKmpEngineDouble" }
+    var fetchModelCatalogCalls: Int = 0
+    var returnOfflineFallback: Bool = false
+
+    func setReturnOfflineFallback(_ value: Bool) {
+        returnOfflineFallback = value
+    }
+
+    func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityRPCClient.LiveModelCatalogResult? {
+        fetchModelCatalogCalls += 1
+        if returnOfflineFallback {
+            return AntigravityRPCClient.LiveModelCatalogResult(
+                models: CascadeModelConfig.liveDefaultCatalog,
+                isFromLiveServer: false
+            )
+        }
+        return AntigravityRPCClient.LiveModelCatalogResult(
+            models: [
+                CascadeModelConfig(
+                    modelId: "MODEL_HYDROGEN_HIGH",
+                    displayName: "Gemini 4 Hydrogen",
+                    subtitle: "Fast execution",
+                    effort: .high,
+                    supportedEfforts: [.medium, .high],
+                    isNewBadge: true,
+                    effortVariantModelIds: [
+                        "medium": "MODEL_HYDROGEN_MED",
+                        "high": "MODEL_HYDROGEN_HIGH"
+                    ]
+                ),
+                CascadeModelConfig(
+                    modelId: "MODEL_CARBON_PRO",
+                    displayName: "Gemini 4 Carbon",
+                    subtitle: "Balanced SWE reasoning",
+                    badgeTitle: "Paid Pro",
+                    supportedEfforts: [],
+                    isDisabled: true,
+                    disabledReason: "Paid Pro",
+                    requiresPaidPlan: true
+                ),
+                CascadeModelConfig(
+                    modelId: "MODEL_NEON_PRO",
+                    displayName: "Gemini 4 Neon",
+                    subtitle: "Frontier reasoning",
+                    badgeTitle: "Paid Pro",
+                    supportedEfforts: [],
+                    isDisabled: true,
+                    disabledReason: "Paid Pro",
+                    requiresPaidPlan: true
+                )
+            ],
+            defaultModelId: "MODEL_NEON_PRO",
+            usageQuota: ModelUsageQuota(
+                geminiFiveHourRemaining: 0.82,
+                planDisplayName: "Antigravity Starter"
+            ),
+            isFromLiveServer: true,
+            accountPlanDisplayName: "Antigravity Starter",
+            isStarterOrFreeTier: true
+        )
+    }
+
+    func connectDirectLan(
+        endpointURLString: String,
+        csrfToken: String,
+        certSHA256: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(
+            latencyMs: 8,
+            workspaces: [],
+            summaries: [],
+            resolvedHostname: hostName,
+            isSelectedHostOnline: true
+        )
+    }
+
+    func connectCloudRelay(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String?,
+        resolvedInstanceUuid: String?,
+        relayApiKey: String?,
+        hostName: String,
+        isRestoringSavedSession: Bool,
+        strictTargetMatch: Bool
+    ) async throws -> BackendHandshakeResult {
+        BackendHandshakeResult(latencyMs: 8, workspaces: [], summaries: [], isSelectedHostOnline: true)
+    }
+
+    func probeHostReachability(allowCrossHostFallback: Bool) async throws -> HostReachabilityProbeResult {
+        HostReachabilityProbeResult(latencyMs: 8, isSelectedHostOnline: true)
+    }
+
+    func refreshWorkspacesAndSummaries(
+        hostScope: AgentsHostFilterScope,
+        skipRelayListRefresh: Bool
+    ) async throws -> KmpFederatedSyncResult {
+        KmpFederatedSyncResult(workspaces: [], summaries: [], succeededInstanceUuids: [], latencyMs: 8)
+    }
+
+    func syncSteps(cascadeId: String, knownStepCount: Int, isCloud: Bool, instanceUuidOverride: String?) async throws -> [CascadeStep] { [] }
+    func startConversation(workspaceUri: String, initialPrompt: String, modelId: String, cloudProjectId: String?, isCloud: Bool, instanceUuidOverride: String?) async throws -> String { "cid" }
+    func sendMessage(cascadeId: String, message: String, workspaceUri: String, attachments: [ComposerAttachmentChip], modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode, agentPersona: String, isCloud: Bool, cloudProjectId: String?, permissionPreset: AgentPermissionPreset?, instanceUuidOverride: String?, isOptimisticDraft: Bool) async throws -> KmpSendMessageResult {
+        KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
+    }
+    func resolveWaitingInteraction(step: CascadeStep, decision: InteractionDecision, workspaceUri: String?, instanceUuidOverride: String?) async throws -> CascadeUserInteractionPayload {
+        throw AntigravityRPCError.interactionRejected
+    }
+    func cancelActiveTurn(cascadeId: String, instanceUuidOverride: String?) async throws {}
+    func replayPendingOutbox(modelId: String, effort: ThinkingEffortLevel, mode: CascadeExecutionMode) async -> Int { 0 }
+    func switchToRelayInstance(_ instance: RelayInstanceInfo) async {}
+    nonisolated func summaryUpdatesStream() -> AsyncStream<[CascadeSummary]> { AsyncStream { $0.finish() } }
+    nonisolated func onBackground() {}
+    func onForeground() async {}
+    func disconnectAndClearCredentials() async {}
 }
 
 private actor NilClientRecoveryKmpEngineDouble: AntigravityKmpEnginePort {
