@@ -1061,6 +1061,244 @@ class ExtendedDomainStoresTest {
         assertEquals(null, prefs.getString(SettingsAndCustomizationStore.KEY_CACHED_MODEL_CATALOG))
     }
 
+    @Test
+    fun desktopAndRemotePermissionSettingsBidirectionalSyncAndConversationAnnotations() = runTest {
+        var serverUserSettings = mutableMapOf<String, Any>(
+            "enableTerminalSandbox" to true,
+            "autoExecutionPolicy" to 2, // AUTO
+            "nonWorkspaceFileAccessPolicy" to 2, // ASK
+            "permissionPreset" to 6, // AUTO
+        )
+        var serverRemotePreset = 1 // DEFAULT
+        var failNextWrite = false
+        val jetboxWriteBodies = mutableListOf<String>()
+        val remoteWriteBodies = mutableListOf<String>()
+        val annotationBodies = mutableListOf<String>()
+
+        val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+            val path = request.url.encodedPath
+            val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+            when {
+                path.endsWith("/JetboxReadUserConfig") -> {
+                    val json = """{"userConfig":{"userSettings":{"enableTerminalSandbox":${serverUserSettings["enableTerminalSandbox"]},"autoExecutionPolicy":${serverUserSettings["autoExecutionPolicy"]},"nonWorkspaceFileAccessPolicy":${serverUserSettings["nonWorkspaceFileAccessPolicy"]},"permissionPreset":${serverUserSettings["permissionPreset"]}}}}"""
+                    io.ktor.client.engine.mock.respond(
+                        content = json,
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                path.endsWith("/GetPermissionSettings") -> {
+                    io.ktor.client.engine.mock.respond(
+                        content = """{"globalPreset":$serverRemotePreset}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                path.endsWith("/JetboxWriteState") -> {
+                    if (failNextWrite) {
+                        io.ktor.client.engine.mock.respond(
+                            content = """{"code":"internal","message":"desktop config locked"}""",
+                            status = io.ktor.http.HttpStatusCode.InternalServerError,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        jetboxWriteBodies.add(bodyText)
+                        val obj = kotlinx.serialization.json.Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonObject
+                        val us = (obj["userConfig"] as? kotlinx.serialization.json.JsonObject)
+                            ?.get("userSettings") as? kotlinx.serialization.json.JsonObject
+                        us?.forEach { (k, v) ->
+                            val prim = v as? kotlinx.serialization.json.JsonPrimitive
+                            if (prim != null) {
+                                serverUserSettings[k] = when {
+                                    prim.content == "true" -> true
+                                    prim.content == "false" -> false
+                                    else -> prim.content.toIntOrNull() ?: prim.content
+                                }
+                            }
+                        }
+                        io.ktor.client.engine.mock.respond(
+                            content = """{}""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                path.endsWith("/UpdatePermissionSettings") -> {
+                    if (failNextWrite) {
+                        io.ktor.client.engine.mock.respond(
+                            content = """{"code":"internal","message":"remote settings unavailable"}""",
+                            status = io.ktor.http.HttpStatusCode.InternalServerError,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        remoteWriteBodies.add(bodyText)
+                        val obj = kotlinx.serialization.json.Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonObject
+                        val presetVal = (obj["preset"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                        if (presetVal != null) serverRemotePreset = presetVal
+                        io.ktor.client.engine.mock.respond(
+                            content = """{}""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                path.endsWith("/UpdateConversationAnnotations") -> {
+                    if (failNextWrite) {
+                        io.ktor.client.engine.mock.respond(
+                            content = """{"code":"internal","message":"annotation write rejected"}""",
+                            status = io.ktor.http.HttpStatusCode.InternalServerError,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        annotationBodies.add(bodyText)
+                        io.ktor.client.engine.mock.respond(
+                            content = """{}""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                else -> io.ktor.client.engine.mock.respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+
+        val host = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "demo-host-1",
+            hostname = "demo-mac",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+            endpointUrl = "http://127.0.0.1:42100",
+            isOnline = true,
+        )
+        val client = dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+            host = host,
+            csrfToken = "demo-csrf",
+            httpClient = io.ktor.client.HttpClient(mockEngine),
+        )
+        val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val store = SettingsAndCustomizationStore(preferencesStore = prefs)
+
+        // 1. Pull synced settings from PC (local = AUTO, remote = DEFAULT)
+        val snapshot = store.refreshPermissionSettingsFromHost(client = client, originHostName = "demo-mac")
+        assertNotNull(snapshot)
+        assertTrue(snapshot.localSyncedFromHost)
+        assertTrue(snapshot.remoteSyncedFromHost)
+        assertEquals(AgentPermissionPreset.AUTO, store.state.value.localPermissionPreset)
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, store.state.value.remotePermissionPreset)
+        assertTrue(store.state.value.localPermissionSyncedFromHost)
+        assertTrue(store.state.value.remotePermissionSyncedFromHost)
+        assertEquals("demo-mac", store.state.value.syncedPermissionHostName)
+
+        // 2. Write Local (This Computer) -> Turbo fires 4 sequential JetboxWriteState calls
+        val localOk = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.TURBO,
+            isRemote = false,
+            isHostOnline = true,
+            isLiveMode = true,
+        )
+        assertTrue(localOk.succeeded)
+        assertEquals(4, jetboxWriteBodies.size)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertEquals(3, serverUserSettings["permissionPreset"])
+        assertEquals(3, serverUserSettings["autoExecutionPolicy"])
+        assertEquals(false, serverUserSettings["enableTerminalSandbox"])
+
+        // 3. Write Remote -> Request Review fires UpdatePermissionSettings({"preset":2})
+        val remoteOk = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.REQUEST_REVIEW,
+            isRemote = true,
+            isHostOnline = true,
+            isLiveMode = true,
+        )
+        assertTrue(remoteOk.succeeded)
+        assertEquals(1, remoteWriteBodies.size)
+        assertTrue(remoteWriteBodies.single().contains(""""preset":2"""))
+        assertEquals(AgentPermissionPreset.REQUEST_REVIEW, store.state.value.remotePermissionPreset)
+
+        // 4. Write failure rolls back optimistic state and surfaces error
+        failNextWrite = true
+        val failedLocal = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.REQUEST_REVIEW,
+            isRemote = false,
+            isHostOnline = true,
+            isLiveMode = true,
+        )
+        assertFalse(failedLocal.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertTrue(!store.state.value.permissionSyncError.isNullOrBlank())
+
+        // 5. Offline PC rejects global Settings write without silently pretending it synced
+        failNextWrite = false
+        val offlineRes = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.AUTO,
+            isRemote = false,
+            isHostOnline = false,
+            isLiveMode = true,
+        )
+        assertFalse(offlineRes.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+
+        // 6. Per-conversation draft override does NOT mutate global Settings
+        val draftRes = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = null,
+            preset = AgentPermissionPreset.AUTO,
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertTrue(draftRes.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertEquals(AgentPermissionPreset.AUTO, store.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false))
+        assertEquals(0, annotationBodies.size)
+
+        // 7. Existing conversation writes UpdateConversationAnnotations without mutating global Settings, and reverts to 0
+        val convRes = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = "conv-sync-42",
+            preset = AgentPermissionPreset.REQUEST_REVIEW,
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertTrue(convRes.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertEquals(AgentPermissionPreset.REQUEST_REVIEW, store.state.value.effectivePermissionPresetFor(cascadeId = "conv-sync-42", isRemote = false))
+        assertEquals(1, annotationBodies.size)
+        assertTrue(annotationBodies[0].contains(""""cascadeIds":["conv-sync-42"]"""))
+        assertTrue(annotationBodies[0].contains(""""permissionPreset":2"""))
+
+        val clearRes = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = "conv-sync-42",
+            preset = AgentPermissionPreset.TURBO, // matches global default -> clear override to 0
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertTrue(clearRes.succeeded)
+        assertFalse(store.state.value.hasConversationPermissionOverride(cascadeId = "conv-sync-42", isRemote = false))
+        assertEquals(2, annotationBodies.size)
+        assertTrue(annotationBodies[1].contains(""""permissionPreset":0"""))
+
+        // 8. Live annotation failure rolls back per-conversation override
+        failNextWrite = true
+        val convFail = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = "conv-sync-42",
+            preset = AgentPermissionPreset.AUTO,
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertFalse(convFail.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.effectivePermissionPresetFor(cascadeId = "conv-sync-42", isRemote = false))
+    }
+
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =
         displayOptions.filterScopeLabel
 }

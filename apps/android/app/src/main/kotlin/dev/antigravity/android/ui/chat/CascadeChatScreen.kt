@@ -290,7 +290,11 @@ fun CascadeChatScreen(
         model = settingsState.selectedModel,
         selectedEffort = settingsState.selectedEffort,
     )
-    val activePermissionPreset = settingsState.permissionPresetFor(isRemote = resolvedIsCloud)
+    val activePermissionPreset = settingsState.effectivePermissionPresetFor(
+        cascadeId = activeCascadeId,
+        isRemote = resolvedIsCloud,
+        summaryOverride = activeSummary?.permissionPreset,
+    )
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
     val voiceController = rememberVoiceDictationController()
     var isAutoScrollPinnedToBottom by remember(activeCascadeId) { mutableStateOf(true) }

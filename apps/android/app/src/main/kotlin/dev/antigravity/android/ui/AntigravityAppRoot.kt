@@ -931,6 +931,7 @@ fun AntigravityAppRoot(
                                         onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
                                         onOpenSettings = { navigateTo(AppRoute.Settings) },
                                         isRemote = isCloudConversation(route.cascadeId, activeChatSummary),
+                                        cascadeId = route.cascadeId,
                                         showHomeBackdrop = false,
                                     )
                                 }

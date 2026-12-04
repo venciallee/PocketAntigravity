@@ -235,7 +235,10 @@ public struct ChatComposerView: View {
 
     private var resolvedPermissionPreset: AgentPermissionPreset {
         if isHomeComposer {
-            return store.permissionPreset(isRemote: resolvedIsRemoteSession)
+            return store.effectivePermissionPreset(
+                for: "",
+                isRemoteOverride: resolvedIsRemoteSession
+            )
         }
         return store.effectivePermissionPreset(
             for: store.activeCascadeId,
@@ -789,6 +792,7 @@ public struct ChatComposerView: View {
                 PermissionsSheetView(
                     store: store,
                     isRemoteOverride: resolvedIsRemoteSession,
+                    conversationCascadeId: isHomeComposer ? "" : store.activeCascadeId,
                     onDismiss: {
                         activeModalSheet = nil
                     }

@@ -1,5 +1,6 @@
 package dev.antigravity.shared.domain
 
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AgentsQuickFilter
 import dev.antigravity.shared.model.AntigravityCloudDetector
@@ -557,6 +558,11 @@ public class ConversationSyncStore(
         } else {
             existing.isArchived || incoming.isArchived
         }
+        val resolvedPermissionPreset = if (incoming.hasAuthoritativeAnnotations) {
+            incoming.permissionPreset
+        } else {
+            incoming.permissionPreset ?: existing.permissionPreset
+        }
         val incomingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(incoming.projectSlug)
         val existingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(existing.projectSlug)
         val resolvedProjectSlug = when {
@@ -611,6 +617,7 @@ public class ConversationSyncStore(
             originInstanceUuid = resolvedOriginUuid,
             originHostName = resolvedOriginHostName,
             lastUserViewTimeEpochMs = latestViewed,
+            permissionPreset = resolvedPermissionPreset,
             pendingInteractionTitle = incoming.pendingInteractionTitle ?: existing.pendingInteractionTitle,
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || incoming.hasAuthoritativeAnnotations,
         )
@@ -1066,6 +1073,22 @@ public class ConversationSyncStore(
             )
         }
         toggledValue?.let { recordPendingPinOverride(cascadeId = cascadeId, isPinned = it) }
+    }
+
+    public fun setPermissionPreset(cascadeId: String, preset: AgentPermissionPreset?) {
+        if (cascadeId.isBlank()) return
+        val normalized = preset?.takeUnless { it == AgentPermissionPreset.INHERIT_GLOBAL }
+        _state.update { prev ->
+            prev.copy(
+                summaries = prev.summaries.map { summary ->
+                    if (summary.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(summary.cascadeId, cascadeId)) {
+                        summary.copy(permissionPreset = normalized, hasAuthoritativeAnnotations = true)
+                    } else {
+                        summary
+                    }
+                },
+            )
+        }
     }
 
     public fun toggleUnread(cascadeId: String) {

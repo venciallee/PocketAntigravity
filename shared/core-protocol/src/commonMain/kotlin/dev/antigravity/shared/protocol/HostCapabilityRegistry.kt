@@ -152,9 +152,16 @@ public enum class HostCapability(
         rpcMethods = listOf("RevertConversationToStep"),
     ),
     PERMISSION_PRESET(
-        displayTitle = "Per-Conversation Permission Preset",
+        displayTitle = "Permission Settings Sync",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("SetPermissionPreset"),
+        rpcMethods = listOf(
+            "JetboxReadUserConfig",
+            "JetboxSubscribeToState",
+            "JetboxWriteState",
+            "GetPermissionSettings",
+            "UpdatePermissionSettings",
+            "SetPermissionPreset",
+        ),
     ),
     CUSTOMIZATIONS_CATALOG(
         displayTitle = "Customizations & MCP Controls",

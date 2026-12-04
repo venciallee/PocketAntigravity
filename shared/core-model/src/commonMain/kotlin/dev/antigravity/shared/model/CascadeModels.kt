@@ -1067,6 +1067,7 @@ public data class CascadeSummary(
     public val originInstanceUuid: String? = null,
     public val originHostName: String? = null,
     public val lastUserViewTimeEpochMs: Long? = null,
+    public val permissionPreset: AgentPermissionPreset? = null,
     public val hasResolvedTitle: Boolean = !CascadeSummaryTitleResolver.isPlaceholderTitle(title),
     @Transient public val hasAuthoritativeAnnotations: Boolean = false,
 ) {

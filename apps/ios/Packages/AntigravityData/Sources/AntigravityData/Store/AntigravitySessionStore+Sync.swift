@@ -1041,6 +1041,10 @@ extension AntigravitySessionStore {
                         existingArchived: existing.isArchived,
                         incoming: decoded
                     )
+                    merged.permissionPreset = resolveMergedPermissionPreset(
+                        existingPreset: existing.permissionPreset,
+                        incoming: decoded
+                    )
                     merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || decoded.hasAuthoritativeAnnotations
                     merged.stepCount = max(prevStepCount, decoded.stepCount)
                     merged.currentStepIndex = max(1, merged.stepCount)

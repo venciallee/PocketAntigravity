@@ -17,6 +17,7 @@ public struct RemotePairingViewController: View {
     @State private var pendingScannedQRCode: String? = nil
     @State private var isShowingQRScanner: Bool = false
     @State private var isShowingGoogleSignIn: Bool = false
+    @State private var selectedPermissionsScopeRemote: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -600,6 +601,7 @@ public struct RemotePairingViewController: View {
                 await store.refreshAvailableRelayHosts(verifyEndToEnd: true)
             }
             await store.reconnectNow(userInitiated: true)
+            await store.refreshPermissionSettings()
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .task {
@@ -608,6 +610,9 @@ public struct RemotePairingViewController: View {
                 && !store.isConnectingToBackend
                 && store.activeHost.channel == .cloudRelay {
                 await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+            }
+            if !store.isVerificationMode && (store.hasPairedBackend || store.isLiveBackendConnected) {
+                await store.refreshPermissionSettings()
             }
         }
         .onChange(of: externalScannerTrigger?.wrappedValue ?? false) { _, triggered in
@@ -931,8 +936,51 @@ public struct RemotePairingViewController: View {
     }
 
     private var defaultPermissionsCard: some View {
-        let selected = store.localPermissionPreset
+        let isRemoteTab = selectedPermissionsScopeRemote
+        let selected = store.permissionPreset(isRemote: isRemoteTab)
+        let isLivePaired = !store.isVerificationMode && !store.isInteractiveDemoMode && (store.hasPairedBackend || store.isLiveBackendConnected)
+        let onlineDesktop = store.resolveOnlineDesktopTargetForPermissions()
+        let isHostOnlineForSync = !isLivePaired || onlineDesktop != nil
+        let isSynced = isRemoteTab ? store.remotePermissionSyncedFromHost : store.localPermissionSyncedFromHost
+        let isUpdating = store.isSyncingPermissions || (isRemoteTab ? store.isUpdatingRemotePermission : store.isUpdatingLocalPermission)
+        let syncedHostName = store.syncedPermissionHostName ?? onlineDesktop?.hostName ?? store.activeHost.hostname
         let badgeAccent: Color = (selected == .turbo) ? AntigravityTheme.statusWaiting : AntigravityTheme.accentPeriwinkle
+
+        let subtitleText: String = {
+            if !isLivePaired {
+                return lang.t("Synced policy for local & remote agents", "本地与云端代理的同步审批策略")
+            }
+            if !isHostOnlineForSync {
+                return lang.t("Paired Mac/PC offline · Connect to sync", "配对电脑离线 · 连接后可同步")
+            }
+            if isUpdating {
+                return lang.t("Syncing with \(syncedHostName)…", "正在与 \(syncedHostName) 同步…")
+            }
+            if isSynced {
+                return lang.t("Synced with \(syncedHostName)", "已与 \(syncedHostName) 同步")
+            }
+            return lang.t("Default policy for commands & tools", "命令与工具的默认审批策略")
+        }()
+
+        let footerText: String = {
+            if isLivePaired && !isHostOnlineForSync {
+                return lang.t(
+                    "Your paired Mac/PC is offline. Connect it to sync permission settings.",
+                    "已配对的 Mac/PC 当前离线，连接后即可同步权限设置。"
+                )
+            }
+            if isRemoteTab {
+                return lang.t(
+                    "Synced with Antigravity Remote Settings. Fine-grained rules are managed in Antigravity Desktop.",
+                    "与 Antigravity 云端权限设置实时同步。更细粒度的规则请在 Antigravity 桌面端中管理。"
+                )
+            }
+            return lang.t(
+                "Synced with Antigravity Desktop. Fine-grained tool & network rules are managed in Desktop Settings.",
+                "与 Antigravity 桌面端实时同步。更细粒度的工具与网络规则请在桌面端设置中管理。"
+            )
+        }()
+
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "shield.lefthalf.filled")
@@ -948,37 +996,105 @@ public struct RemotePairingViewController: View {
                     Text(lang.t("Permissions", "权限"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.textPrimary)
-                    Text(lang.t("Default policy for commands & tools", "命令与工具的默认审批策略"))
+                    Text(subtitleText)
                         .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .foregroundStyle(isLivePaired && !isHostOnlineForSync ? AntigravityTheme.statusWaiting : AntigravityTheme.textSecondary)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 8)
 
-                Text(selected.localizedTitle(for: lang))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(badgeAccent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule()
-                            .fill(selected == .turbo ? AntigravityTheme.surfaceAmberTint : AntigravityTheme.surfaceSelectionTint)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(badgeAccent.opacity(0.28), lineWidth: 1)
-                    )
+                HStack(spacing: 5) {
+                    if isUpdating {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(badgeAccent)
+                    }
+                    Text(selected.localizedTitle(for: lang))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(badgeAccent)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(selected == .turbo ? AntigravityTheme.surfaceAmberTint : AntigravityTheme.surfaceSelectionTint)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(badgeAccent.opacity(0.28), lineWidth: 1)
+                )
             }
+
+            // Runtime scope segmented bar (`This Computer` vs `Remote`, matching Antigravity Web Settings)
+            HStack(spacing: 6) {
+                permissionsScopeTabButton(
+                    title: lang.t("This Computer", "本机电脑"),
+                    icon: "desktopcomputer",
+                    isSelected: !isRemoteTab,
+                    accessibilityId: "settings-permissions-scope-local"
+                ) {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        selectedPermissionsScopeRemote = false
+                    }
+                }
+                permissionsScopeTabButton(
+                    title: lang.t("Remote", "云端 Remote"),
+                    icon: "cloud",
+                    isSelected: isRemoteTab,
+                    accessibilityId: "settings-permissions-scope-remote"
+                ) {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        selectedPermissionsScopeRemote = true
+                    }
+                }
+            }
+            .padding(3)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AntigravityTheme.surfaceElevated)
+            )
 
             PermissionsPresetListCard(
                 store: store,
-                isRemoteOverride: false,
-                accessibilityIdPrefix: "settings-permission",
-                footerTextOverride: lang.t(
-                    "Applies to new turns on your paired Mac/PC. Fine-grained rules are managed in Antigravity Desktop.",
-                    "适用于已配对 Mac/PC 上的新轮次。更细粒度的规则请在 Antigravity 桌面端中管理。"
-                )
+                isRemoteOverride: isRemoteTab,
+                isGlobalSettings: true,
+                accessibilityIdPrefix: isRemoteTab ? "settings-remote-permission" : "settings-permission",
+                footerTextOverride: footerText
             )
+            .opacity(isLivePaired && !isHostOnlineForSync ? 0.62 : 1.0)
+
+            if let syncError = store.permissionSyncError, !syncError.isEmpty {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                    Text(syncError)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.statusWaiting)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if isHostOnlineForSync {
+                        Button {
+                            Task {
+                                await store.refreshPermissionSettings()
+                            }
+                        } label: {
+                            Text(lang.t("Retry", "重试"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AntigravityTheme.surfaceAmberTint)
+                )
+                .accessibilityIdentifier("settings-permissions-sync-error")
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -992,6 +1108,34 @@ public struct RemotePairingViewController: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("card-default-permissions")
+    }
+
+    private func permissionsScopeTabButton(
+        title: String,
+        icon: String,
+        isSelected: Bool,
+        accessibilityId: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                    .fill(isSelected ? AntigravityTheme.surfaceCard : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityId)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
     private var notificationsCard: some View {

@@ -133,6 +133,19 @@ enum KmpModelConverters {
         )
     }
 
+    static func toSwiftPermissionSettingsSnapshot(
+        _ kmp: AntigravityShared.SyncedPermissionSettingsSnapshot
+    ) -> AntigravityData.SyncedPermissionSettingsSnapshot {
+        AntigravityData.SyncedPermissionSettingsSnapshot(
+            localPreset: kmp.localPreset.flatMap { AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue) },
+            remotePreset: kmp.remotePreset.flatMap { AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue) },
+            localSyncedFromHost: kmp.localSyncedFromHost,
+            remoteSyncedFromHost: kmp.remoteSyncedFromHost,
+            hostInstanceId: kmp.hostInstanceId,
+            hostName: kmp.hostName
+        )
+    }
+
     static func toSwiftSummary(_ kmp: AntigravityShared.CascadeSummary) -> AntigravityData.CascadeSummary {
         let status = AntigravityData.CortexStepStatus(rawValue: Int(kmp.status.rawValue)) ?? .unspecified
         let updatedDate = kmp.updatedAtEpochMs > 0
@@ -168,6 +181,9 @@ enum KmpModelConverters {
             originInstanceUuid: kmp.originInstanceUuid,
             originHostName: kmp.originHostName,
             lastUserViewTime: lastViewed,
+            permissionPreset: kmp.permissionPreset.flatMap {
+                AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue)
+            },
             hasResolvedTitle: kmp.hasResolvedTitle,
             hasAuthoritativeAnnotations: kmp.hasAuthoritativeAnnotations
         )
