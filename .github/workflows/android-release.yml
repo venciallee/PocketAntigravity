@@ -1,0 +1,202 @@
+name: Android Release Packaging (GitHub Releases APK + Google Play AAB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Semantic version name (e.g. 2.33.0); leave blank to use Gradle default"
+        required: false
+        default: ""
+      version_code:
+        description: "Monotonic integer versionCode for Google Play (leave blank to use run_number)"
+        required: false
+        default: ""
+      publish_github_release:
+        description: "Also publish signed APK + SHA256SUMS.txt to GitHub Releases (requires ANDROID_KEYSTORE_* secrets)"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "GitHub Release tag when publish_github_release=true (e.g. android-v2.33.0)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "android-v*"
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-android-release:
+    name: Build Signed APK (GitHub Releases) & AAB (Google Play) + 16KB Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve version metadata & optional release keystore
+        id: release_meta
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_github_release }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="${INPUT_VERSION_NAME}"
+          if [ -z "${VERSION_NAME}" ] && [[ "${GITHUB_REF_NAME}" =~ ^(android-)?v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            VERSION_NAME="${BASH_REMATCH[2]}"
+          fi
+          if [ -z "${VERSION_NAME}" ]; then
+            VERSION_NAME="2.33.0"
+          fi
+          VERSION_CODE="${INPUT_VERSION_CODE}"
+          if [ -z "${VERSION_CODE}" ]; then
+            VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          fi
+
+          PUBLISH_GH="false"
+          RELEASE_TAG=""
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            PUBLISH_GH="true"
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          elif [ "${INPUT_PUBLISH_RELEASE}" = "true" ]; then
+            PUBLISH_GH="true"
+            RELEASE_TAG="${INPUT_RELEASE_TAG:-android-v${VERSION_NAME}}"
+          fi
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "publish_github_release=${PUBLISH_GH}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/pocketagy-upload.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing enabled via repository secrets."
+          else
+            if [ "${PUBLISH_GH}" = "true" ]; then
+              echo "::error::Cannot publish an unsigned APK to GitHub Releases. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets first."
+              exit 1
+            fi
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not configured; building unsigned dry-run release artifacts."
+          fi
+
+      - name: Run Lint, Unit Tests, R8 Release APK & Google Play AAB
+        env:
+          POCKETAGY_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+          POCKETAGY_VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.release_meta.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew \
+            :apps:android:app:lintDebug \
+            :apps:android:app:testDebugUnitTest \
+            :apps:android:app:bundleRelease \
+            :apps:android:app:assembleRelease \
+            --no-daemon
+
+      - name: Verify 16 KB ELF Alignment & Stage Release Artifacts
+        env:
+          IS_SIGNED: ${{ steps.release_meta.outputs.signed }}
+          VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="build/android-release-dist"
+          mkdir -p "${OUT_DIR}"
+
+          AAB_SRC="apps/android/app/build/outputs/bundle/release/app-release.aab"
+          APK_SRC=$(ls apps/android/app/build/outputs/apk/release/app-release*.apk | head -n 1)
+          MAPPING_SRC="apps/android/app/build/outputs/mapping/release/mapping.txt"
+
+          python3 scripts/verify-android-16kb.py "${AAB_SRC}" "${APK_SRC}"
+
+          SUFFIX="unsigned"
+          if [ "${IS_SIGNED}" = "true" ]; then
+            SUFFIX="signed"
+          fi
+
+          BASE_NAME="pocket-agy-android-v${VERSION_NAME}-vc${VERSION_CODE}-${SUFFIX}"
+          cp "${AAB_SRC}" "${OUT_DIR}/${BASE_NAME}.aab"
+          cp "${APK_SRC}" "${OUT_DIR}/${BASE_NAME}.apk"
+          if [ -f "${MAPPING_SRC}" ]; then
+            cp "${MAPPING_SRC}" "${OUT_DIR}/${BASE_NAME}-mapping.txt"
+          fi
+          (cd "${OUT_DIR}" && sha256sum * > SHA256SUMS.txt)
+          ls -lh "${OUT_DIR}"
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/pocketagy-upload.jks"
+
+      - name: Upload Play Store AAB, APK & R8 Mapping Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocket-agy-android-v${{ steps.release_meta.outputs.version_name }}-vc${{ steps.release_meta.outputs.version_code }}
+          path: build/android-release-dist/
+          retention-days: 30
+
+      - name: Publish Signed APK & Checksums to GitHub Releases
+        if: steps.release_meta.outputs.publish_github_release == 'true' && steps.release_meta.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release_meta.outputs.release_tag }}
+          VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.release_meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="build/android-release-dist"
+          APK_ASSET="${OUT_DIR}/pocket-agy-android-v${VERSION_NAME}-vc${VERSION_CODE}-signed.apk"
+          SUMS_ASSET="${OUT_DIR}/SHA256SUMS.txt"
+
+          NOTES=$(cat <<EOF
+          ## Pocket AGY for Android v${VERSION_NAME} (Build ${VERSION_CODE})
+
+          - **Direct Sideload / Obtainium:** Download \`$(basename "${APK_ASSET}")\` below.
+          - **Google Play Closed Testing:** The signed \`.aab\` bundle and R8 \`mapping.txt\` are attached to the corresponding GitHub Actions workflow artifact.
+          - **Compliance:** Targets Android 16 (API 36), R8 minified, 16 KB ELF page-size verified.
+          - **Privacy Policy:** https://github.com/venciallee/PocketAntigravity/blob/main/PRIVACY.md
+          EOF
+          )
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${APK_ASSET}" "${SUMS_ASSET}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${APK_ASSET}" "${SUMS_ASSET}" \
+              --title "Pocket AGY Android v${VERSION_NAME} (Build ${VERSION_CODE})" \
+              --notes "${NOTES}"
+          fi

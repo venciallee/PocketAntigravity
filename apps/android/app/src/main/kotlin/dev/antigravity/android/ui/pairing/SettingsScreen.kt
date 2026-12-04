@@ -2,6 +2,7 @@ package dev.antigravity.android.ui.pairing
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.LaptopMac
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonChecked
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -64,12 +67,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.android.BuildConfig
+import dev.antigravity.android.R
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -93,6 +101,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private const val PRIVACY_POLICY_URL: String =
+    "https://github.com/venciallee/PocketAntigravity/blob/main/PRIVACY.md"
+
 /**
  * Flattened Material 3 Mobile Settings screen (`UE15_SETTINGS`) aligned with
  * `docs/ue/android/and-settings.png` and `docs/ue/android/and-settings-more.png`.
@@ -102,6 +113,7 @@ fun SettingsAndCustomizationsScreen(
     coordinator: AntigravityCoreCoordinator,
     onOpenPairing: () -> Unit,
     onScanNewQr: () -> Unit = onOpenPairing,
+    onExitDemoMode: () -> Unit = onOpenPairing,
     onBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -122,14 +134,15 @@ fun SettingsAndCustomizationsScreen(
 
     val appearance = settingsState.appearance
     val activeHost = connectionState.activeHost
+    val isDemoMode = connectionState.isDemoMode
     val isNoInternet = !coordinator.isVerificationMode &&
         connectionState.hasPairedBackend &&
         !connectionState.isDeviceNetworkReachable
     val isConnectingHero = !coordinator.isVerificationMode &&
         connectionState.isDeviceNetworkReachable &&
         (connectionState.isConnecting || connectionState.lifecyclePhase is ConnectionLifecyclePhase.Connecting)
-    val isOnlineConnected = coordinator.isVerificationMode ||
-        (connectionState.isDeviceNetworkReachable && connectionState.isConnected && (activeHost?.isOnline == true))
+    val isOnlineConnected = (coordinator.isVerificationMode && !isDemoMode) ||
+        (!isDemoMode && connectionState.isDeviceNetworkReachable && connectionState.isConnected && (activeHost?.isOnline == true))
     val isCloudOnlyOnline = !coordinator.isVerificationMode &&
         !isOnlineConnected &&
         connectionState.isCloudOnlyOnline
@@ -207,11 +220,16 @@ fun SettingsAndCustomizationsScreen(
             coordinator = coordinator,
             appearance = appearance,
             activePermissionPreset = settingsState.localPermissionPreset,
+            isDemoMode = isDemoMode,
             onBack = { showMoreSubpage = false },
             onDisconnect = {
-                scope.launch {
-                    runCatching { coordinator.disconnectAndClearCredentials() }
-                    onOpenPairing()
+                if (isDemoMode) {
+                    onExitDemoMode()
+                } else {
+                    scope.launch {
+                        runCatching { coordinator.disconnectAndClearCredentials() }
+                        onOpenPairing()
+                    }
                 }
             },
             modifier = modifier,
@@ -294,6 +312,7 @@ fun SettingsAndCustomizationsScreen(
 
         // 1. Connected Host Hero Card
         val heroTint = when {
+            isDemoMode -> colors.accentPeriwinkle
             isOnlineConnected -> colors.statusDone
             isCloudOnlyOnline -> colors.accentPeriwinkle
             isConnectingHero -> colors.accentPeriwinkle
@@ -336,6 +355,7 @@ fun SettingsAndCustomizationsScreen(
                         } else {
                             Icon(
                                 imageVector = when {
+                                    isDemoMode -> Icons.Rounded.PlayArrow
                                     isOnlineConnected -> Icons.Rounded.LaptopMac
                                     isCloudOnlyOnline -> Icons.Rounded.CloudDone
                                     isGoogleAuthExpired -> Icons.Rounded.Warning
@@ -353,6 +373,7 @@ fun SettingsAndCustomizationsScreen(
                     ) {
                         val hostDisplayName = activeHost?.hostname ?: "MacBook Pro"
                         val heroTitle = when {
+                            isDemoMode -> tr("Offline Demo Mode", "离线演示模式")
                             isOnlineConnected -> tr("Connected: $hostDisplayName", "已连接：$hostDisplayName")
                             isCloudOnlyOnline -> tr("Connected: Antigravity Cloud", "已连接：Antigravity Cloud")
                             isConnectingHero -> tr("Connecting: $hostDisplayName", "正在连接：$hostDisplayName")
@@ -401,6 +422,10 @@ fun SettingsAndCustomizationsScreen(
                             }
                         }
                         val heroSubtitle = when {
+                            isDemoMode -> tr(
+                                "Sample workspace · Zero network activity",
+                                "本地示例工作区 · 零网络请求",
+                            )
                             isOnlineConnected -> tr(
                                 "$channelLabel · ${latencyMs}ms · $sessionCount sessions",
                                 "$channelLabel · ${latencyMs}ms · $sessionCount 个会话",
@@ -456,7 +481,62 @@ fun SettingsAndCustomizationsScreen(
                     }
                 }
 
-                if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isOnlineConnected && !isConnectingHero && !isNoInternet) {
+                if (isDemoMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onExitDemoMode,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("btn-settings-exit-demo"),
+                            shape = RoundedCornerShape(100.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.accentPeriwinkle.copy(alpha = 0.18f),
+                                contentColor = colors.accentPeriwinkle,
+                            ),
+                        ) {
+                            Text(
+                                text = tr("Exit Demo & Pair", "退出演示并配对"),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onScanNewQr,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("btn-scan-new-qr"),
+                            shape = RoundedCornerShape(100.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = colors.surfaceSelectionTint,
+                                contentColor = colors.inkReading,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = null,
+                                tint = colors.inkReading,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = tr("Scan QR", "扫描二维码"),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+                    }
+                } else if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isOnlineConnected && !isConnectingHero && !isNoInternet) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -956,12 +1036,14 @@ private fun SettingsMoreSubpage(
     coordinator: AntigravityCoreCoordinator,
     appearance: dev.antigravity.shared.model.AppAppearancePreferences,
     activePermissionPreset: AgentPermissionPreset,
+    isDemoMode: Boolean = false,
     onBack: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
+    val uriHandler = LocalUriHandler.current
 
     Column(
         modifier = modifier
@@ -1185,7 +1267,11 @@ private fun SettingsMoreSubpage(
             ),
         ) {
             Text(
-                text = tr("Sign out & disconnect host", "退出登录并断开主机"),
+                text = if (isDemoMode) {
+                    tr("Exit Offline Demo Mode", "退出离线演示模式")
+                } else {
+                    tr("Sign out & disconnect host", "退出登录并断开主机")
+                },
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
             )
         }
@@ -1197,7 +1283,7 @@ private fun SettingsMoreSubpage(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("card-about-copyright"),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 text = tr("About", "关于"),
@@ -1207,7 +1293,17 @@ private fun SettingsMoreSubpage(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_brand_badge),
+                    contentDescription = "Pocket AGY",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(11.dp)),
+                )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Pocket AGY",
@@ -1221,9 +1317,35 @@ private fun SettingsMoreSubpage(
                     )
                 }
                 Text(
-                    text = "v2.0.0 (1)",
+                    text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = colors.inkSecondary,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { runCatching { uriHandler.openUri(PRIVACY_POLICY_URL) } }
+                    .padding(vertical = 8.dp)
+                    .testTag("btn-privacy-policy"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = tr("Privacy Policy", "隐私政策"),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colors.accentPeriwinkle,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = colors.accentPeriwinkle,
+                    modifier = Modifier.size(16.dp),
                 )
             }
             Text(

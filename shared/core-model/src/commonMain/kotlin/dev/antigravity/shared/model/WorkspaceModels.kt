@@ -1062,29 +1062,8 @@ public data class CascadeModelConfig(
     public val canonicalDisplayName: String
         get() = canonicalDisplayName(displayName)
 
-    public fun resolvedDisabledBadge(language: AppLanguage = AppLanguage.ENGLISH): String {
-        val explicit = badgeTag?.trim()?.takeIf { it.isNotEmpty() && !it.equals("New", ignoreCase = true) }
-        if (explicit != null) {
-            return when (explicit.lowercase()) {
-                "paid pro" -> language.t("Paid Pro", "付费 Pro")
-                "paid ultra" -> language.t("Paid Ultra", "付费 Ultra")
-                "paid", "pro / ultra", "pro/ultra" -> language.t("Paid Pro", "需付费订阅")
-                "upgrade", "upgrade required" -> language.t("Upgrade", "需升级")
-                "unavailable", "disabled", "locked" -> language.t("Unavailable", "已禁用")
-                else -> explicit
-            }
-        }
-        return if (requiresPaidPlan || requiresUpgradeNote != null) {
-            val note = requiresUpgradeNote?.lowercase().orEmpty()
-            if (note.contains("ultra") && !note.contains("pro")) {
-                language.t("Paid Ultra", "付费 Ultra")
-            } else {
-                language.t("Paid Pro", "付费 Pro")
-            }
-        } else {
-            language.t("Unavailable", "已禁用")
-        }
-    }
+    public fun resolvedDisabledBadge(language: AppLanguage = AppLanguage.ENGLISH): String =
+        language.t("Unavailable", "不可用")
 
     public val shortOrchestratorRoleLabel: String
         get() {
@@ -1692,22 +1671,17 @@ public object OfficialGoogleSubscriptionLinks {
     public const val ANDROID_GOOGLE_APP_PLAY_STORE_URL: String =
         "https://play.google.com/store/apps/details?id=com.google.android.googlequicksearchbox"
 
-    public fun paidModelsSectionHeader(language: AppLanguage, hasPaidPlanRestriction: Boolean): String =
-        if (hasPaidPlanRestriction) {
-            language.t(
-                "Available on paid Google AI Pro and Ultra plans. Not included with your current plan.",
-                "需订阅 Google AI Pro 或 Ultra 付费套餐，当前账号套餐暂不包含。",
-            )
-        } else {
-            language.t(
-                "Currently unavailable on your account or remote host.",
-                "当前账号或远程主机暂不可用以下模型。",
-            )
-        }
+    public fun paidModelsSectionHeader(
+        language: AppLanguage,
+        @Suppress("UNUSED_PARAMETER") hasPaidPlanRestriction: Boolean = false,
+    ): String = language.t(
+        "Unavailable on your current account",
+        "当前账号暂不可用",
+    )
 
     public fun thirdPartyPurchaseNotice(language: AppLanguage): String = language.t(
-        "This is a third-party app and does not support purchasing subscriptions. Download the official Google or Google One app to subscribe to Google AI Pro or Ultra, then tap Refresh.",
-        "本应用为第三方客户端，不支持应用内购买。请下载官方 Google 或 Google One 应用购买 Google AI Pro / Ultra 订阅，开通后点击刷新即可同步。",
+        "This is a third-party app and does not support purchases. To use this model, please download the official Google or Google One app to subscribe, then tap Refresh.",
+        "本 App 是第三方应用，不支持购买。如需使用此模型，请下载官方 Google 或 Google One 应用购买，开通后点击刷新即可同步。",
     )
 }
 

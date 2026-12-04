@@ -1,10 +1,10 @@
 package dev.antigravity.android.ui.pairing
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,9 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Router
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +34,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -46,12 +47,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.antigravity.android.R
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -95,7 +100,7 @@ fun WelcomeAndPairingScreen(
     ) {
         Spacer(modifier = Modifier.height(24.dp))
 
-        // Brand Identity Badge
+        // Brand Identity Badge (Original Pocket AGY Icon)
         Surface(
             modifier = Modifier.size(80.dp),
             shape = RoundedCornerShape(22.dp),
@@ -103,14 +108,14 @@ fun WelcomeAndPairingScreen(
             border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.35f)),
             tonalElevation = 2.dp,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Terminal,
-                    contentDescription = "Pocket AGY",
-                    tint = colors.accentPeriwinkle,
-                    modifier = Modifier.size(36.dp),
-                )
-            }
+            Image(
+                painter = painterResource(id = R.drawable.ic_brand_badge),
+                contentDescription = "Pocket AGY",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(22.dp)),
+            )
         }
 
         Column(
@@ -396,16 +401,49 @@ fun WelcomeAndPairingScreen(
             }
         }
 
-        TextButton(
-            onClick = onContinueDemo,
-            modifier = Modifier
-                .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                .testTag("btn-welcome-demo"),
+        // Prominent Offline Interactive Demo Mode Entry (no paired PC required)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            OutlinedButton(
+                onClick = onContinueDemo,
+                enabled = !isConnecting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 50.dp)
+                    .testTag("btn-welcome-demo"),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = colors.surfaceCard.copy(alpha = 0.65f),
+                    contentColor = colors.accentPeriwinkle,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = colors.accentPeriwinkle,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = tr("Try Offline Demo", "离线体验演示模式"),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            }
             Text(
-                text = tr("Continue in Offline Demo Mode", "以离线演示模式继续"),
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.accentPeriwinkle,
+                text = tr(
+                    "Explore sample agents, plans & diffs without a paired PC",
+                    "无需连接电脑，本地离线体验示例代理、计划审阅与代码 Diff",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkMuted,
+                textAlign = TextAlign.Center,
             )
         }
 

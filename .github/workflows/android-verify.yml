@@ -80,17 +80,22 @@ jobs:
           set -euo pipefail
           python3 verification/verify_compat_guardrails.py
 
-      - name: Assemble Debug APK, Lint, Roborazzi Capture & JVM Unit/Compose E2E Tests
+      - name: Assemble Debug & R8 Release Builds, Lint, Roborazzi Capture & JVM Unit/Compose E2E Tests
         if: github.event_name != 'pull_request' || steps.plan.outputs.android_unit_and_roborazzi == 'true'
         run: |
           set -euo pipefail
           chmod +x ./gradlew
           ./gradlew \
             :apps:android:app:assembleDebug \
+            :apps:android:app:assembleRelease \
+            :apps:android:app:bundleRelease \
             :apps:android:app:lintDebug \
             :apps:android:app:recordRoborazziDebug \
             :apps:android:app:testDebugUnitTest --rerun \
             --no-daemon
+          python3 scripts/verify-android-16kb.py \
+            apps/android/app/build/outputs/bundle/release/app-release.aab \
+            apps/android/app/build/outputs/apk/release/app-release*.apk
 
       - name: Generate Android UE vs Compose Side-by-Side Visual Comparisons
         if: github.event_name != 'pull_request' || steps.plan.outputs.android_unit_and_roborazzi == 'true'

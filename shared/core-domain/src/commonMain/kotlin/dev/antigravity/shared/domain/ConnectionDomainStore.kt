@@ -56,6 +56,7 @@ public data class ConnectionState(
     public val requiresCloudSignIn: Boolean = false,
     public val isCloudOnline: Boolean = false,
     public val nextReconnectAtEpochMs: Long? = null,
+    public val isDemoMode: Boolean = false,
 ) {
     /**
      * `true` when at least one paired local Desktop host (Mac/PC) is currently reachable.
@@ -494,6 +495,7 @@ public class ConnectionDomainStore(
                     isConnected = handshake.isSelectedHostOnline,
                     isCloudOnline = handshake.isSelectedHostOnline,
                     isConnecting = false,
+                    isDemoMode = false,
                     requiresCloudSignIn = false,
                     lifecyclePhase = ConnectionLifecyclePhase.OnlineIdle,
                     nextReconnectAtEpochMs = null,
@@ -677,6 +679,7 @@ public class ConnectionDomainStore(
                     isConnected = handshake.isSelectedHostOnline,
                     isCloudOnline = cloudOnline,
                     isConnecting = false,
+                    isDemoMode = false,
                     requiresCloudSignIn = false,
                     lifecyclePhase = phase,
                     nextReconnectAtEpochMs = nextRetryAt,
@@ -1540,6 +1543,7 @@ public class ConnectionDomainStore(
         userDisplayName: String? = "Alex",
         isCloudOnline: Boolean = activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY &&
             !activeHost.endpointUrl.contains("127.0.0.1"),
+        isDemoMode: Boolean = false,
     ) {
         _state.update {
             it.copy(
@@ -1547,6 +1551,7 @@ public class ConnectionDomainStore(
                 isConnected = true,
                 isCloudOnline = isCloudOnline,
                 isConnecting = false,
+                isDemoMode = isDemoMode,
                 lifecyclePhase = ConnectionLifecyclePhase.OnlineIdle,
                 statusText = statusText,
                 errorText = null,
@@ -1556,6 +1561,10 @@ public class ConnectionDomainStore(
                 lastPingLatencyMs = activeHost.latencyMs,
             )
         }
+    }
+
+    public fun clearDemoState() {
+        _state.value = ConnectionState()
     }
 
     public fun cancelPendingConnectionAttempt() {

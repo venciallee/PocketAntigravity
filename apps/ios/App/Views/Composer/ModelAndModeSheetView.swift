@@ -67,10 +67,6 @@ public struct ModelAndModeSheetView: View {
         CascadeModelConfig.disabledModels(catalogModels)
     }
 
-    private var hasPaidPlanDisabledModels: Bool {
-        disabledModels.contains(where: \.requiresPaidPlan)
-    }
-
     private var refreshTaskKey: String {
         "\(store.hasPairedBackend)-\(store.isLiveBackendConnected)-\(store.isCloudOnline)-\(store.activeHost.instanceId)"
     }
@@ -498,136 +494,71 @@ public struct ModelAndModeSheetView: View {
         }
     }
 
-    // MARK: - Disabled / Paid-Plan Models & Third-Party Upgrade Guidance
+    // MARK: - Unavailable Models & Third-Party Info Sheet
 
     private var disabledModelsCard: some View {
         let locked = disabledModels
-        let hasPaidRestriction = hasPaidPlanDisabledModels
 
         return VStack(alignment: .leading, spacing: 0) {
-            Text(OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(
-                language: lang,
-                hasPaidPlanRestriction: hasPaidRestriction
-            ))
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(AntigravityTheme.inkSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
+            Text(OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(language: lang))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(AntigravityTheme.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
 
             Divider().overlay(AntigravityTheme.subtleDivider)
 
             ForEach(Array(locked.enumerated()), id: \.element.modelId) { idx, model in
-                Button {
-                    selectedLockedModelForNotice = model
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.inkMuted)
+                HStack(spacing: 10) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
 
-                        Text(model.canonicalDisplayName)
-                            .font(.system(size: 15.5, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .lineLimit(1)
+                    Text(model.canonicalDisplayName)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
 
-                        Text(model.resolvedDisabledBadge(language: lang))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(AntigravityTheme.surfaceElevated)
-                            )
+                    Text(model.resolvedDisabledBadge(language: lang))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(AntigravityTheme.surfaceElevated)
+                        )
 
-                        Spacer()
+                    Spacer()
 
+                    Button {
+                        selectedLockedModelForNotice = model
+                    } label: {
                         Image(systemName: "info.circle")
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.inkMuted)
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Why unavailable", "查看不可用说明"))
+                    .accessibilityIdentifier("btn-disabled-model-info-\(model.modelId)")
                 }
-                .buttonStyle(.plain)
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    selectedLockedModelForNotice = model
+                }
                 .accessibilityIdentifier("model-row-disabled-\(model.modelId)")
 
                 if idx < locked.count - 1 {
                     Divider().overlay(AntigravityTheme.subtleDivider)
                 }
             }
-
-            Divider().overlay(AntigravityTheme.subtleDivider)
-
-            // Third-Party App Disclosure + Official Google / Google One App Store buttons
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        .padding(.top, 1)
-
-                    Text(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: lang))
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack(spacing: 8) {
-                    Button {
-                        if let url = OfficialGoogleSubscriptionLinks.iosGoogleOneAppStoreURL {
-                            openURL(url)
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(lang.t("Google One", "下载 Google One"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity)
-                        .background(AntigravityTheme.accentPeriwinkle.opacity(0.14))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("btn-open-google-one")
-
-                    Button {
-                        if let url = OfficialGoogleSubscriptionLinks.iosGoogleAppStoreURL {
-                            openURL(url)
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(lang.t("Google App", "下载 Google"))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity)
-                        .background(AntigravityTheme.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("btn-open-google-app")
-                }
-            }
-            .padding(14)
-            .background(AntigravityTheme.surfaceObsidian.opacity(0.45))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("third-party-upgrade-notice-card")
         }
         .background(AntigravityTheme.surfaceSheetGroup)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -642,7 +573,7 @@ public struct ModelAndModeSheetView: View {
     private func thirdPartySubscriptionSheet(for lockedModel: CascadeModelConfig) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
-                Image(systemName: "lock.circle.fill")
+                Image(systemName: "info.circle.fill")
                     .font(.system(size: 26))
                     .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                 VStack(alignment: .leading, spacing: 2) {
@@ -662,13 +593,6 @@ public struct ModelAndModeSheetView: View {
                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                 }
                 .buttonStyle(.plain)
-            }
-
-            if let reason = lockedModel.disabledReason, !reason.isEmpty {
-                Text(reason)
-                    .font(.system(size: 14, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: lang))
@@ -726,7 +650,7 @@ public struct ModelAndModeSheetView: View {
                         await store.refreshModelCatalog(forceRefresh: true)
                     }
                 } label: {
-                    Text(lang.t("Already subscribed? Refresh models", "已购买订阅？刷新模型列表"))
+                    Text(lang.t("Already subscribed? Refresh models", "已购买？刷新模型列表"))
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                         .frame(maxWidth: .infinity, minHeight: 40)

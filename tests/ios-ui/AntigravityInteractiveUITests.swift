@@ -784,6 +784,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(localEnvBadge.frame.width, 20.0)
         XCTAssertLessThanOrEqual(localEnvBadge.frame.width, 36.0)
+        XCTAssertFalse(
+            app.descendants(matching: .any)["chat-header-cloud-divider"].exists,
+            "Local conversation header must keep the default neutral divider rather than the Cloud Periwinkle divider"
+        )
         XCTAssertTrue(
             app.buttons["btn-back-sessions"].waitForExistence(timeout: 5),
             "CascadeChatViewController must render top-left back button (btn-back-sessions)"
@@ -1095,6 +1099,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(cloudEnvBadge.frame.width, 20.0)
         XCTAssertLessThanOrEqual(cloudEnvBadge.frame.width, 36.0)
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chat-header-cloud-divider"].firstMatch.waitForExistence(timeout: 5),
+            "Cloud conversation header must render the subtle 1pt Periwinkle divider (chat-header-cloud-divider)"
+        )
     }
 
     /// Domain: Sidebar Drawer Swipe Open/Close (`UE01B`) + Direct Project Collapse/Expand + Conversation Navigation & Left-Edge Swipe-Back.

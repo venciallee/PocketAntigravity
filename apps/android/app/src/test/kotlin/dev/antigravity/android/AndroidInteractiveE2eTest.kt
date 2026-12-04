@@ -459,17 +459,18 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Enabled Hydrogen is selected; disabled Paid Pro models render in locked section with third-party guidance
+        // Enabled Hydrogen is selected; disabled models show clean Unavailable badge with zero inline Paid Pro / upgrade card clutter
         composeRule.onNodeWithTag("model-row-MODEL_HYDROGEN_HIGH").assertIsDisplayed()
         composeRule.onNodeWithTag("disabled-models-section").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("third-party-upgrade-notice-card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-open-google-one").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-open-google-app").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Paid Pro").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("third-party-upgrade-notice-card").fetchSemanticsNodes().size)
 
-        // Tapping a disabled Paid Pro model does NOT switch selectedModelId and opens third-party guidance dialog
-        composeRule.onNodeWithTag("model-row-disabled-MODEL_CARBON_PRO").performScrollTo().performClick()
+        // Tapping (i) on a disabled model does NOT switch selectedModelId and opens the third-party Google / Google One guidance dialog
+        composeRule.onNodeWithTag("btn-disabled-model-info-MODEL_CARBON_PRO").performScrollTo().performClick()
         assertEquals("MODEL_HYDROGEN_HIGH", coordinator.settingsStore.state.value.selectedModelId)
         composeRule.onNodeWithTag("third-party-subscription-dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sheet-google-one").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sheet-google-app").assertIsDisplayed()
     }
 
     @Test
@@ -3714,6 +3715,9 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("chat-env-badge")
             .assertIsDisplayed()
             .assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("chat-header-divider")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("local"))
         val localBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
         assertTrue(
             "Local environment icon badge should stay compact without text label (got ${localBadgeBounds.right - localBadgeBounds.left})",
@@ -3724,6 +3728,9 @@ class AndroidInteractiveE2eTest {
         coordinator.chatStore.setActiveCascade(cloudCid)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("chat-header-divider")
             .assertIsDisplayed()
             .assert(hasStateDescription("cloud"))
         val cloudBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
@@ -3752,6 +3759,35 @@ class AndroidInteractiveE2eTest {
         assertEquals(1, reconnectClicks)
         composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
         assertEquals(2, reconnectClicks)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun welcomeTryOfflineDemoEntersHomeWithDemoBannerAndExitsBackToPairing() {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        composeRule.setContent {
+            AntigravityAppRoot(coordinator = coordinator)
+        }
+        composeRule.waitForIdle()
+
+        // 1. Fresh unpaired launch starts on Welcome & Pairing with prominent Demo button
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-demo").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // 2. Interactive Demo Mode opens Home with sample data and Demo banner
+        assertTrue(coordinator.isInteractiveDemoMode)
+        assertTrue(coordinator.isVerificationMode)
+        assertTrue(coordinator.syncState.value.summaries.isNotEmpty())
+        composeRule.onNodeWithTag("home-demo-mode-banner").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // 3. Tapping the Demo banner cleanly exits Demo Mode and returns to Pairing ready for real hosts
+        assertFalse(coordinator.isInteractiveDemoMode)
+        assertFalse(coordinator.isVerificationMode)
+        assertFalse(coordinator.connectionState.value.hasPairedBackend)
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

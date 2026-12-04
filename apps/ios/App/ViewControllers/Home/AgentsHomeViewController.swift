@@ -411,6 +411,47 @@ public struct AgentsHomeViewController: View {
                 ZStack(alignment: .bottom) {
                     // Background Layer: Status/Error Banners + Centered Hero Greeting (`Main.png`)
                     VStack(spacing: 0) {
+                        if store.isInteractiveDemoMode {
+                            Button {
+                                Task {
+                                    await store.exitInteractiveDemoMode()
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(AntigravityTheme.accentPeriwinkle)
+                                        .frame(width: 8, height: 8)
+                                    Text(lang.t("Offline Demo · Sample data", "离线演示模式 · 本地示例数据"))
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(AntigravityTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Text(lang.t("Pair Host", "配对主机"))
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                        .accessibilityIdentifier("btn-exit-demo-mode")
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(AntigravityTheme.surfaceCard)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.35), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .accessibilityIdentifier("home-demo-mode-banner")
+                        }
+
                         if usesLiveStoreData && isConnectingToHost {
                             HStack(spacing: 8) {
                                 ProgressView()
