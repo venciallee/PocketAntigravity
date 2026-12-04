@@ -113,11 +113,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -992,8 +995,10 @@ fun CascadeChatScreen(
                     }
                 }
 
-                // Docked Material 3 Chat Composer (Antigravity Remote Control aligned)
+                // Docked Material 3 Chat Composer (Antigravity Remote Control & Browser Popover aligned)
+                var showModelPopover by remember(activeCascadeId) { mutableStateOf(false) }
                 ChatComposerCard(
+                    coordinator = coordinator,
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
                         voiceController.handleUserDraftChanged(updated)
@@ -1003,16 +1008,26 @@ fun CascadeChatScreen(
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
                     modelParts = modelPillParts,
+                    showModelPopover = showModelPopover,
+                    onToggleModelPopover = { showModelPopover = !showModelPopover },
+                    onDismissModelPopover = { showModelPopover = false },
                     permissionLabel = permissionLabel,
                     voiceController = voiceController,
                     voiceContextHint = voiceContextHint,
                     isCascadeStreaming = isCascadeStreaming,
                     isMidTurnStreaming = isMidTurnStreaming,
                     defaultMidTurnIsSteer = defaultMidTurnIsSteer,
-                    onAddContext = onOpenAddContext,
+                    onAddContext = {
+                        showModelPopover = false
+                        onOpenAddContext()
+                    },
                     onOpenModelAndMode = onOpenModelAndMode,
-                    onOpenPermissionsPreset = onOpenPermissionsPreset,
+                    onOpenPermissionsPreset = {
+                        showModelPopover = false
+                        onOpenPermissionsPreset()
+                    },
                     onOpenVoice = {
+                        showModelPopover = false
                         voiceController.toggleRecording(
                             existingDraft = coordinator.chatState.value.draftInputText,
                             appLanguage = lang,
@@ -1022,6 +1037,7 @@ fun CascadeChatScreen(
                         }
                     },
                     onStop = {
+                        showModelPopover = false
                         voiceController.stopRecording()
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             try {
@@ -1037,6 +1053,7 @@ fun CascadeChatScreen(
                         }
                     },
                     onSendWithStrategy = { overrideStrategy ->
+                        showModelPopover = false
                         submitComposerDraft(overrideStrategy)
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -4253,11 +4270,15 @@ private fun VoiceSummaryCard(summary: VoiceCallTranscriptSummary) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatComposerCard(
+    coordinator: AntigravityCoreCoordinator,
     draftText: String,
     onDraftChange: (String) -> Unit,
     chips: List<ComposerAttachmentChip>,
     onRemoveChip: (String) -> Unit,
     modelParts: ComposerModelPillParts,
+    showModelPopover: Boolean,
+    onToggleModelPopover: () -> Unit,
+    onDismissModelPopover: () -> Unit,
     permissionLabel: String,
     voiceController: VoiceDictationController,
     voiceContextHint: String? = null,
@@ -4274,6 +4295,8 @@ private fun ChatComposerCard(
 ) {
     val colors = LocalAntigravityColors.current
     val appLanguage = LocalAppLanguage.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val isVoiceRecording = voiceController.isRecording
     val isVoiceStarting = voiceController.isStarting
     val voiceErrorMessage = voiceController.errorMessage
@@ -4375,7 +4398,7 @@ private fun ChatComposerCard(
                         )
                     }
 
-                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`)
+                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) with anchored browser-style popover
                     Box(
                         modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.CenterStart,
@@ -4383,8 +4406,13 @@ private fun ChatComposerCard(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onOpenModelAndMode)
-                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .background(if (showModelPopover) colors.surfaceElevated else Color.Transparent)
+                                .clickable {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    onToggleModelPopover()
+                                }
+                                .padding(horizontal = if (showModelPopover) 6.dp else 4.dp, vertical = 6.dp)
                                 .testTag("composer-pill-model"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -4416,9 +4444,17 @@ private fun ChatComposerCard(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = tr("Select model", "选择模型"),
                                 tint = colors.inkSecondary,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .rotate(if (showModelPopover) 180f else 0f),
                             )
                         }
+
+                        ComposerModelPopoverPopup(
+                            coordinator = coordinator,
+                            expanded = showModelPopover,
+                            onDismiss = onDismissModelPopover,
+                        )
                     }
 
                     // Compact Permissions Preset shield trigger (`🛡`)

@@ -848,9 +848,10 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Single-line model pill must show model name without stacked "Extra High" / "High" text in Home composer
+        // Single-line model pill shows model name + inline effort label on Home composer (aligned with Antigravity Browser)
         composeRule.onNodeWithTag("btn-model-picker").assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodes(androidx.compose.ui.test.hasText("Extra High")).fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Gemini 4 Neon", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Extra High", useUnmergedTree = true).assertIsDisplayed()
 
         // Adding a photo renders the thumbnail chip on Home even with empty draft text, and enables image-only send
         coordinator.workspaceStore.addComposerChip(photoChip)
@@ -3596,6 +3597,83 @@ class AndroidInteractiveE2eTest {
             useUnmergedTree = true,
         ).assertIsDisplayed()
 
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc58_browserStyleComposerModelAndUsagePopoversWorkOnHomeAndChat() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Tap Home composer model pill -> opens floating browser-style Model popover anchored above composer
+        composeRule.onNodeWithTag("btn-model-picker").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-model-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-model-row-gemini-4-neon").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-model-row-gemini-4-carbon").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-model-row-gemini-4-hydrogen").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-model-row-orchestrator").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-model-row-claude-opus").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-model-row-claude-sonnet").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-view-usage").assertIsDisplayed()
+
+        // 2. Tap View Usage -> opens cascading Usage popover with Gemini + Claude & GPT pools & reset countdowns
+        composeRule.onNodeWithTag("composer-btn-view-usage").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-usage-popover").assertIsDisplayed()
+        composeRule.onNodeWithText("Gemini Models", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Claude and GPT models", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("usage-gemini-weekly").assertIsDisplayed()
+        composeRule.onNodeWithTag("usage-gemini-5h").assertIsDisplayed()
+        composeRule.onNodeWithTag("usage-partner-weekly").assertIsDisplayed()
+        composeRule.onNodeWithTag("usage-partner-5h").assertIsDisplayed()
+        composeRule.onNodeWithText("Resets in 6d 16h", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("48% left", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(2, composeRule.onAllNodesWithText("72% left", useUnmergedTree = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("84% left", useUnmergedTree = true).assertIsDisplayed()
+
+        // 3. Close Usage sub-popover -> returns cleanly to Model popover
+        composeRule.onNodeWithTag("composer-btn-close-usage").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-usage-popover").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("composer-model-popover").assertIsDisplayed()
+
+        // 4. Switch thinking effort on Gemini 4 Neon -> updates store & auto-dismisses popover
+        composeRule.onNodeWithTag("composer-effort-chip-high").performClick()
+        composeRule.waitForIdle()
+        assertEquals(ThinkingEffortLevel.HIGH, coordinator.settingsStore.state.value.selectedEffort)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-model-popover").fetchSemanticsNodes().size)
+
+        // 5. Re-open -> select Orchestrator -> select Carbon planner preset -> updates store & closes popover
+        composeRule.onNodeWithTag("btn-model-picker").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-model-row-orchestrator").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-orchestrator-chip-carbon").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals("MODEL_ORCHESTRATOR_CARBON", coordinator.settingsStore.state.value.selectedModelId)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-model-popover").fetchSemanticsNodes().size)
+
+        // 6. Navigate into Cascade Chat -> composer-pill-model opens the exact same browser-style popover
+        composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-model-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-model-row-claude-opus").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-effort-chip-extra").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("composer-effort-chip-medium").performClick()
+        composeRule.waitForIdle()
+        assertEquals("MODEL_CLAUDE_5_5_OPUS_THINKING", coordinator.settingsStore.state.value.selectedModelId)
+        assertEquals(ThinkingEffortLevel.MEDIUM, coordinator.settingsStore.state.value.selectedEffort)
+        assertEquals(0, composeRule.onAllNodesWithTag("composer-model-popover").fetchSemanticsNodes().size)
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 

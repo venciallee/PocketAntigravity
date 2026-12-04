@@ -713,14 +713,26 @@ public struct ModelAndModeSheetView: View {
             }
 
             if showUsageExpanded {
-                HStack {
-                    Text(lang.t("Plan: \(resolvedPlanName)", "套餐：\(resolvedPlanName)"))
-                    Spacer()
-                    Text(lang.t("5h: \(fiveHourPct)% · Partner: \(store.usageQuota.partnerFiveHourPercent)%", "5 小时：\(fiveHourPct)% · 合作方：\(store.usageQuota.partnerFiveHourPercent)%"))
+                VStack(alignment: .leading, spacing: 12) {
+                    ModelUsageBreakdownContent(quota: store.usageQuota, language: lang)
+
+                    HStack {
+                        Text(lang.t("Plan: \(resolvedPlanName)", "套餐：\(resolvedPlanName)"))
+                        Spacer()
+                        Text(lang.t("5h: \(fiveHourPct)% · Partner: \(store.usageQuota.partnerFiveHourPercent)%", "5 小时：\(fiveHourPct)% · 合作方：\(store.usageQuota.partnerFiveHourPercent)%"))
+                    }
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(AntigravityTheme.inkMuted)
                 }
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(AntigravityTheme.inkMuted)
-                .padding(.top, 2)
+                .padding(14)
+                .background(AntigravityTheme.surfaceSheetGroup, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                )
+                .padding(.top, 4)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("model-usage-expanded-card")
             } else if isLivePairedMode, let plan = store.accountPlanDisplayName, !plan.isEmpty {
                 HStack {
                     Text(lang.t("\(plan) Quota", "\(plan) 额度"))
