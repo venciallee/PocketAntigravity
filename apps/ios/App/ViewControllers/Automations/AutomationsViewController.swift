@@ -175,7 +175,7 @@ public struct AutomationsViewController: View {
             )
         }
         .alert(
-            lang.t("Delete Automation?", "删除自动化任务？"),
+            lang.t("Delete Task", "删除任务"),
             isPresented: Binding(
                 get: { deletingAutomation != nil },
                 set: { if !$0 { deletingAutomation = nil } }
@@ -192,8 +192,8 @@ public struct AutomationsViewController: View {
         } message: { target in
             Text(
                 lang.t(
-                    "This removes \"\(target.title)\" from \(store.activeHost.hostname). Existing conversation history will remain intact.",
-                    "这将从 \(store.activeHost.hostname) 移除“\(target.title)”。已有对话记录将保留。"
+                    "Are you sure you want to delete \"\(target.title)\"? Existing conversation history will remain intact.",
+                    "确定要删除“\(target.title)”吗？已有对话记录将保留。"
                 )
             )
         }
@@ -411,28 +411,28 @@ public struct AutomationsViewController: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            scheduledAutomations[index].lastRunText = lang.t("Running · just now", "运行中 · 刚刚")
-                            scheduledAutomations[index].needsReview = false
-                        } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                .frame(
-                                    width: AntigravityTheme.minTouchTargetPt,
-                                    height: AntigravityTheme.minTouchTargetPt
-                                )
-                                .background(
-                                    Circle()
-                                        .fill(AntigravityTheme.surfaceSelectionTint)
-                                )
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.20), lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier(item.playAccessibilityId)
+                        automationRowActionControls(
+                            title: item.title,
+                            showRunButton: true,
+                            isEnabled: true,
+                            isRunningNow: false,
+                            showRestartAction: false,
+                            runAccessibilityId: item.playAccessibilityId,
+                            overflowAccessibilityId: "btn-overflow-\(item.id)",
+                            toggleAccessibilityId: "toggle-automation-\(item.id)",
+                            onRunNow: {
+                                scheduledAutomations[index].lastRunText = lang.t("Running · just now", "运行中 · 刚刚")
+                                scheduledAutomations[index].needsReview = false
+                            },
+                            onToggleEnabled: { enabled in
+                                if !enabled {
+                                    scheduledAutomations.remove(at: index)
+                                }
+                            },
+                            onDelete: {
+                                scheduledAutomations.remove(at: index)
+                            }
+                        )
                     }
 
                     HStack(spacing: 9) {
@@ -593,25 +593,21 @@ public struct AutomationsViewController: View {
 
                 Spacer()
 
-                Button {
-                    isPausedResumed.toggle()
-                } label: {
-                    Text(isPausedResumed ? lang.t("Active", "运行中") : lang.t("Resume", "恢复"))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.textPrimary)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                        .background(
-                            Capsule()
-                                .fill(AntigravityTheme.surfaceBadge)
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("btn-resume-paused")
+                automationRowActionControls(
+                    title: "Bundle size watch",
+                    showRunButton: true,
+                    isEnabled: isPausedResumed,
+                    isRunningNow: false,
+                    showRestartAction: false,
+                    runAccessibilityId: "btn-run-auto-bundle-size",
+                    overflowAccessibilityId: "btn-overflow-auto-bundle-size",
+                    toggleAccessibilityId: "btn-resume-paused",
+                    onRunNow: {},
+                    onToggleEnabled: { enabled in
+                        isPausedResumed = enabled
+                    },
+                    onDelete: {}
+                )
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -928,6 +924,94 @@ public struct AutomationsViewController: View {
         )
     }
 
+    /// Antigravity Web-aligned trailing card controls:
+    /// outlined `▷` Run Now (disabled when paused) + vertical `⋮` Actions menu (Delete only for
+    /// scheduled/paused, Restart + Delete for Always On listeners) + native enable/pause Toggle switch.
+    private func automationRowActionControls(
+        title: String,
+        showRunButton: Bool,
+        isEnabled: Bool,
+        isRunningNow: Bool,
+        showRestartAction: Bool,
+        runAccessibilityId: String,
+        overflowAccessibilityId: String,
+        toggleAccessibilityId: String,
+        onRunNow: @escaping () -> Void,
+        onToggleEnabled: @escaping (Bool) -> Void,
+        onRestart: (() -> Void)? = nil,
+        onDelete: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 4) {
+            if showRunButton {
+                let runDisabled = !isEnabled || isRunningNow
+                Button(action: onRunNow) {
+                    Group {
+                        if isRunningNow {
+                            ProgressView()
+                                .tint(AntigravityTheme.accentPeriwinkle)
+                                .scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "play")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                        }
+                    }
+                    .frame(width: 34, height: 38)
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(runDisabled)
+                .opacity(runDisabled && !isRunningNow ? 0.35 : 1.0)
+                .accessibilityLabel(lang.t("Run \(title) now", "立即运行 \(title)"))
+                .accessibilityIdentifier(runAccessibilityId)
+            }
+
+            Menu {
+                if showRestartAction, let onRestart {
+                    Button(action: onRestart) {
+                        Label(lang.t("Restart", "重启"), systemImage: "arrow.clockwise")
+                    }
+                    Divider()
+                }
+                Button(role: .destructive, action: onDelete) {
+                    Label(lang.t("Delete", "删除"), systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .rotationEffect(.degrees(90))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.textSecondary)
+                    .frame(width: 32, height: 38)
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .accessibilityLabel(lang.t("Actions", "更多操作"))
+            .accessibilityIdentifier(overflowAccessibilityId)
+
+            Toggle(
+                isOn: Binding(
+                    get: { isEnabled },
+                    set: { next in
+                        if next != isEnabled {
+                            onToggleEnabled(next)
+                        }
+                    }
+                )
+            ) {
+                EmptyView()
+            }
+            .labelsHidden()
+            .tint(AntigravityTheme.accentPeriwinkle)
+            .scaleEffect(0.82)
+            .frame(width: 44, height: 38)
+            .accessibilityLabel(
+                isEnabled
+                    ? lang.t("Pause \(title)", "暂停 \(title)")
+                    : lang.t("Resume \(title)", "恢复 \(title)")
+            )
+            .accessibilityIdentifier(toggleAccessibilityId)
+        }
+    }
+
     private func liveScheduledCard(_ item: AutomationItem) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .center, spacing: 8) {
@@ -949,74 +1033,29 @@ public struct AutomationsViewController: View {
                 }
                 .buttonStyle(.plain)
 
-                Button {
-                    store.triggerAutomationNow(item.id)
-                } label: {
-                    Group {
-                        if item.isRunningNow {
-                            ProgressView()
-                                .tint(AntigravityTheme.accentPeriwinkle)
-                                .scaleEffect(0.75)
-                        } else {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        }
-                    }
-                    .frame(
-                        width: AntigravityTheme.minTouchTargetPt,
-                        height: AntigravityTheme.minTouchTargetPt
-                    )
-                    .background(
-                        Circle()
-                            .fill(AntigravityTheme.surfaceSelectionTint)
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.20), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(item.isRunningNow)
-
-                Menu {
-                    Button {
+                automationRowActionControls(
+                    title: item.title,
+                    showRunButton: true,
+                    isEnabled: true,
+                    isRunningNow: item.isRunningNow,
+                    showRestartAction: false,
+                    runAccessibilityId: "btn-run-\(item.id)",
+                    overflowAccessibilityId: "btn-overflow-\(item.id)",
+                    toggleAccessibilityId: "toggle-automation-\(item.id)",
+                    onRunNow: {
                         store.triggerAutomationNow(item.id)
-                    } label: {
-                        Label(lang.t("Run Now", "立即运行"), systemImage: "play.fill")
-                    }
-                    if item.isScheduleBuiltin {
-                        Button {
-                            editingAutomation = item
-                            isShowingEditorSheet = true
-                        } label: {
-                            Label(lang.t("Edit Schedule & Prompt", "编辑计划与提示词"), systemImage: "pencil")
+                    },
+                    onToggleEnabled: { enabled in
+                        if enabled {
+                            store.resumeAutomation(item.id)
+                        } else {
+                            store.pauseAutomation(item.id)
                         }
-                    }
-                    if let cid = item.lastRunCascadeId, !cid.isEmpty {
-                        Button {
-                            store.selectCascade(cid)
-                        } label: {
-                            Label(lang.t("Open Last Run", "打开上次运行"), systemImage: "bubble.left.and.text.bubble.right")
-                        }
-                    }
-                    Button {
-                        store.pauseAutomation(item.id)
-                    } label: {
-                        Label(lang.t("Pause", "暂停"), systemImage: "pause.circle")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
+                    },
+                    onDelete: {
                         deletingAutomation = item
-                    } label: {
-                        Label(lang.t("Delete", "删除"), systemImage: "trash")
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .frame(width: 34, height: AntigravityTheme.minTouchTargetPt)
-                }
+                )
             }
 
             HStack(spacing: 9) {
@@ -1132,59 +1171,52 @@ public struct AutomationsViewController: View {
                     .frame(width: 9.5, height: 9.5)
             }
 
-            VStack(alignment: .leading, spacing: 2.5) {
-                Text(item.title)
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.textPrimary)
-                    .lineLimit(2)
-                Text(item.scheduleSummary)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                    .lineLimit(1)
-                Text(item.lastRunText)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(item.needsReview ? AntigravityTheme.statusWaiting : AntigravityTheme.textBody)
-                    .lineLimit(1)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if let cid = item.lastRunCascadeId, !cid.isEmpty {
-                    store.selectCascade(cid)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Menu {
-                if let cid = item.lastRunCascadeId, !cid.isEmpty {
-                    Button {
-                        store.selectCascade(cid)
-                    } label: {
-                        Label(lang.t("Open Last Run", "打开上次运行"), systemImage: "bubble.left.and.text.bubble.right")
-                    }
-                }
-                Button {
-                    store.restartAutomation(item.id)
-                } label: {
-                    Label(lang.t("Restart", "重启"), systemImage: "arrow.clockwise")
-                }
-                Button {
-                    store.pauseAutomation(item.id)
-                } label: {
-                    Label(lang.t("Pause", "暂停"), systemImage: "pause.circle")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    deletingAutomation = item
-                } label: {
-                    Label(lang.t("Delete", "删除"), systemImage: "trash")
-                }
+            Button {
+                triggerOpenAutomationDetail(item.id)
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                    .frame(width: 34, height: AntigravityTheme.minTouchTargetPt)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(item.title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.textPrimary)
+                        .lineLimit(2)
+                    Text(item.scheduleSummary)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .lineLimit(1)
+                    Text(item.lastRunText)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(item.needsReview ? AntigravityTheme.statusWaiting : AntigravityTheme.textBody)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+
+            automationRowActionControls(
+                title: item.title,
+                showRunButton: false,
+                isEnabled: true,
+                isRunningNow: item.isRunningNow,
+                showRestartAction: true,
+                runAccessibilityId: "btn-run-\(item.id)",
+                overflowAccessibilityId: "btn-overflow-\(item.id)",
+                toggleAccessibilityId: "toggle-automation-\(item.id)",
+                onRunNow: {},
+                onToggleEnabled: { enabled in
+                    if enabled {
+                        store.resumeAutomation(item.id)
+                    } else {
+                        store.pauseAutomation(item.id)
+                    }
+                },
+                onRestart: {
+                    store.restartAutomation(item.id)
+                },
+                onDelete: {
+                    deletingAutomation = item
+                }
+            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -1199,64 +1231,44 @@ public struct AutomationsViewController: View {
     }
 
     private func livePausedCard(_ item: AutomationItem) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                    .lineLimit(2)
-                Text(item.scheduleSummary)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.textMuted)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-
+        HStack(spacing: 8) {
             Button {
-                store.resumeAutomation(item.id)
+                triggerOpenAutomationDetail(item.id)
             } label: {
-                Text(lang.t("Resume", "恢复"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.textPrimary)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                    .background(
-                        Capsule()
-                            .fill(AntigravityTheme.surfaceBadge)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
-                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .lineLimit(2)
+                    Text(item.scheduleSummary)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.textMuted)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Menu {
-                Button {
-                    store.resumeAutomation(item.id)
-                } label: {
-                    Label(lang.t("Resume", "恢复"), systemImage: "play.circle")
-                }
-                if item.isScheduleBuiltin {
-                    Button {
-                        editingAutomation = item
-                        isShowingEditorSheet = true
-                    } label: {
-                        Label(lang.t("Edit Schedule & Prompt", "编辑计划与提示词"), systemImage: "pencil")
+            automationRowActionControls(
+                title: item.title,
+                showRunButton: item.isScheduleBuiltin,
+                isEnabled: false,
+                isRunningNow: false,
+                showRestartAction: false,
+                runAccessibilityId: "btn-run-\(item.id)",
+                overflowAccessibilityId: "btn-overflow-\(item.id)",
+                toggleAccessibilityId: "toggle-automation-\(item.id)",
+                onRunNow: {},
+                onToggleEnabled: { enabled in
+                    if enabled {
+                        store.resumeAutomation(item.id)
                     }
-                }
-                Divider()
-                Button(role: .destructive) {
+                },
+                onDelete: {
                     deletingAutomation = item
-                } label: {
-                    Label(lang.t("Delete", "删除"), systemImage: "trash")
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.textMuted)
-                    .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
-            }
+            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

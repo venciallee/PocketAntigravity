@@ -606,6 +606,67 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
+    fun alwaysOnAutomationPauseResumeAndRestartPreserveSectionAndSendSidecarAction() = runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val actions = mutableListOf<String>()
+            val engine = io.ktor.client.engine.mock.MockEngine { req ->
+                val bodyText = when (val b = req.body) {
+                    is io.ktor.http.content.ByteArrayContent -> b.bytes().decodeToString()
+                    is io.ktor.http.content.TextContent -> b.text
+                    else -> ""
+                }
+                actions.add("${req.url.encodedPath}:$bodyText")
+                respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val client = dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                host = dev.antigravity.shared.model.RemoteHostInstance(
+                    instanceId = "host-local-sidecar",
+                    hostname = "demo-mac",
+                    endpointUrl = "http://127.0.0.1:42100",
+                    channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                    isOnline = true,
+                ),
+                httpClientOverride = io.ktor.client.HttpClient(engine),
+            )
+            val ws = WorkspaceAndAutomationStore()
+            ws.seedFixture(
+                projects = emptyList(),
+                automations = listOf(
+                    dev.antigravity.shared.model.AutomationItem(
+                        id = "auto-pr-listener",
+                        title = "PR Listener",
+                        projectSlug = "sample-svc",
+                        scheduleSummary = "sample-svc · Always On · listener",
+                        section = AutomationSectionKind.ALWAYS_ON,
+                        nextRunText = "Listening",
+                        lastRunText = "Active",
+                        isEnabled = true,
+                        isScheduleBuiltin = false,
+                        originInstanceUuid = "11111111-2222-3333-4444-555555555555",
+                    ),
+                ),
+                availableRepos = emptyList(),
+                contextCandidates = emptyList(),
+            )
+
+            ws.pauseAutomation(client = client, automationId = "auto-pr-listener")
+            assertEquals(AutomationSectionKind.PAUSED, ws.state.value.automations.single().section)
+
+            ws.resumeAutomation(client = client, automationId = "auto-pr-listener")
+            assertEquals(AutomationSectionKind.ALWAYS_ON, ws.state.value.automations.single().section)
+            assertEquals("Listening", ws.state.value.automations.single().nextRunText)
+
+            ws.restartAutomation(client = client, automationId = "auto-pr-listener")
+            assertEquals("Restarting...", ws.state.value.automations.single().lastRunText)
+            assertTrue(actions.any { it.contains("ManageSidecar") && it.contains("SIDECAR_ACTION_RESTART") })
+        }
+    }
+
+    @Test
     fun liveGitHubPrResolutionUpdatesOnForegroundAndSkipsVerificationMode() = runTest {
         var mergedOnGitHub = false
         var apiCalls = 0

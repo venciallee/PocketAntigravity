@@ -2026,6 +2026,37 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertFalse(decodedAlwaysOn.isScheduleBuiltin)
         XCTAssertEqual(decodedAlwaysOn.projectSlug, "All projects")
 
+        // Unresolved raw UUID projectId must not leak into scheduleSummary; fall back to workspace basename or "This Computer".
+        let rawUuidProjectObj: [String: JSONValue] = [
+            "sidecarId": .string("hydration-reminder"),
+            "status": .string("SIDECAR_STATUS_RUNNING"),
+            "config": .object([
+                "builtin": .string("schedule"),
+                "displayName": .string("Hydration Reminder"),
+                "args": .array([
+                    .string("CRON_TZ=UTC 0 21 * * *"),
+                    .string("agentapi"),
+                    .string("new-conversation"),
+                    .string("--"),
+                    .string("Remind me to drink water")
+                ])
+            ]),
+            "userConfig": .object([
+                "enabled": .bool(true),
+                "projectId": .string("11111111-2222-3333-4444-555555555555")
+            ])
+        ]
+        let decodedRawUuid = try XCTUnwrap(
+            AntigravityRPCClient.decodeSidecarStatusInfo(
+                rawUuidProjectObj,
+                projectNameById: [:],
+                now: fixedNow
+            )
+        )
+        XCTAssertEqual(decodedRawUuid.projectSlug, "This Computer")
+        XCTAssertFalse(decodedRawUuid.scheduleSummary.contains("11111111-2222"))
+        XCTAssertTrue(decodedRawUuid.scheduleSummary.hasPrefix("This Computer · "))
+
         // 5. `GetSidecarEvents` decoding & `ManageSidecar` payload building
         let eventObj: [String: JSONValue] = [
             "timestampMs": .string("1763625600000"),

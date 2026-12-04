@@ -369,13 +369,18 @@ public class WorkspaceAndAutomationStore(
             prev.copy(
                 automations = prev.automations.map { item ->
                     if (item.id == automationId) {
+                        val restoredSection = if (item.isScheduleBuiltin) {
+                            AutomationSectionKind.SCHEDULED
+                        } else {
+                            AutomationSectionKind.ALWAYS_ON
+                        }
                         item.copy(
-                            section = AutomationSectionKind.SCHEDULED,
+                            section = restoredSection,
                             isEnabled = true,
-                            nextRunText = if (item.nextRunText.equals("Paused", ignoreCase = true)) {
-                                "Tomorrow, 08:00"
-                            } else {
-                                item.nextRunText
+                            nextRunText = when {
+                                restoredSection == AutomationSectionKind.ALWAYS_ON -> "Listening"
+                                item.nextRunText.equals("Paused", ignoreCase = true) -> "Tomorrow, 08:00"
+                                else -> item.nextRunText
                             },
                             lastRunText = "Resumed",
                         )
@@ -435,6 +440,41 @@ public class WorkspaceAndAutomationStore(
             rpc.setAutomationPaused(
                 automationId = automationId,
                 paused = true,
+                instanceUuidOverride = targetOrigin,
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun restartAutomation(
+        client: AntigravityKmpRpcClient?,
+        automationId: String,
+    ) {
+        val previous = _state.value.automations
+        _state.update { prev ->
+            prev.copy(
+                automations = prev.automations.map { item ->
+                    if (item.id == automationId) {
+                        item.copy(
+                            lastRunText = "Restarting...",
+                            needsReview = false,
+                        )
+                    } else {
+                        item
+                    }
+                },
+                lastCapabilityError = null,
+            )
+        }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
+        performLiveCapabilityWrite(
+            client = client,
+            capability = HostCapability.SIDECAR_AUTOMATIONS,
+            onUnsupported = ::recordCapabilityError,
+            rollback = { _state.update { it.copy(automations = previous) } },
+        ) { rpc ->
+            rpc.restartAutomation(
+                automationId = automationId,
                 instanceUuidOverride = targetOrigin,
             )
         }

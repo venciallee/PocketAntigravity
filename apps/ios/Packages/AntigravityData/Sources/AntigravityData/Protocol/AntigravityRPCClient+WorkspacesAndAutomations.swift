@@ -647,11 +647,9 @@ extension AntigravityRPCClient {
         let agentPerms = cfg["agentPermissions"]?.objectValue ?? cfg["agent_permissions"]?.objectValue
         let permWorkspaceUris = (agentPerms?["workspaceUris"] ?? agentPerms?["workspace_uris"])?.arrayValue?.compactMap(\.stringValue) ?? []
         let projectSlug: String = {
-            if let pid = userProjectId, !pid.isEmpty {
-                if let resolved = projectNameById[pid], !resolved.isEmpty {
-                    return resolved
-                }
-                return pid
+            if let pid = userProjectId, !pid.isEmpty,
+               let resolved = projectNameById[pid], !resolved.isEmpty {
+                return resolved
             }
             if let firstUri = permWorkspaceUris.first, !firstUri.isEmpty {
                 let cleaned = firstUri.replacingOccurrences(of: "file://", with: "")
@@ -659,6 +657,11 @@ extension AntigravityRPCClient {
                 if !base.isEmpty && base != "/" {
                     return base
                 }
+            }
+            if let pid = userProjectId, !pid.isEmpty,
+               UUID(uuidString: pid) == nil,
+               AntigravityCloudDetector.nonSentinelCloudProjectId(pid) != nil {
+                return pid
             }
             return allProjects ? "All projects" : "This Computer"
         }()

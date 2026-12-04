@@ -5860,4 +5860,56 @@ class AdaptiveTrajectorySyncTest {
             assertTrue(lock.withLock { ensureBodies.first().contains(createdCid) })
         }
     }
+
+    @Test
+    fun localSidecarDecodingAvoidsRawUuidProjectIdAndFormatsCronTzSummary() = runTest {
+        withContext(Dispatchers.Default) {
+            assertEquals("Daily 21:00", DirectOnePlatformCodec.humanCronSummary("CRON_TZ=UTC 0 21 * * *"))
+            assertEquals("Hourly", DirectOnePlatformCodec.humanCronSummary("CRON_TZ=UTC 0 * * * *"))
+            assertEquals("Weekdays 09:30", DirectOnePlatformCodec.humanCronSummary("30 9 * * 1-5"))
+
+            val sidecarsJson = """
+                {
+                  "sidecars": [
+                    {
+                      "sidecarId": "hydration-reminder",
+                      "status": "SIDECAR_STATUS_RUNNING",
+                      "config": {
+                        "builtin": "schedule",
+                        "displayName": "Hydration Reminder",
+                        "args": ["CRON_TZ=UTC 0 21 * * *", "agentapi", "new-conversation", "--", "Remind me to drink water"]
+                      },
+                      "userConfig": {
+                        "enabled": true,
+                        "projectId": "11111111-2222-3333-4444-555555555555"
+                      }
+                    }
+                  ]
+                }
+            """.trimIndent()
+            val engine = MockEngine { req ->
+                if (req.url.encodedPath.endsWith("/GetSidecars")) {
+                    respond(sidecarsJson, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                } else {
+                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            val client = AntigravityKmpRpcClient(
+                host = RemoteHostInstance(
+                    instanceId = "local-dev",
+                    hostname = "demo-mac",
+                    channel = RemoteConnectionChannel.DIRECT_HOST,
+                    endpointUrl = "http://127.0.0.1:42100",
+                    isOnline = true,
+                ),
+                httpClientOverride = HttpClient(engine),
+            )
+
+            val automations = client.listAutomations()
+            val item = assertNotNull(automations.firstOrNull { it.id == "hydration-reminder" })
+            assertEquals("This Computer", item.projectSlug)
+            assertFalse(item.scheduleSummary.contains("11111111-2222"))
+            assertEquals("This Computer · Daily 21:00 · Flash", item.scheduleSummary)
+        }
+    }
 }

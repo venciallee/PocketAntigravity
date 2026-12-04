@@ -22,28 +22,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,6 +59,8 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,6 +73,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -79,7 +82,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.StatusDot
@@ -134,6 +136,7 @@ fun AutomationsScreen(
     var expandedMenuAutomationId by remember(initialExpandedMenuAutomationId) {
         mutableStateOf(initialExpandedMenuAutomationId)
     }
+    var deletingAutomation by remember { mutableStateOf<AutomationItem?>(null) }
 
     val automations = workspaceState.automations
     val scheduledItems = remember(automations) {
@@ -366,8 +369,27 @@ fun AutomationsScreen(
                 scheduledItems.forEach { item ->
                     ScheduledAutomationCard(
                         item = item,
+                        isMenuExpanded = expandedMenuAutomationId == item.id,
                         onOpenDetail = { onOpenAutomationDetail(item.id) },
+                        onRunNow = {
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
+                                coordinator.workspaceStore.runAutomationNow(client = rpc, automationId = item.id)
+                            }
+                        },
                         onOpenOverflow = { expandedMenuAutomationId = item.id },
+                        onDismissOverflow = { expandedMenuAutomationId = null },
+                        onToggleEnabled = { enabled ->
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
+                                if (enabled) {
+                                    coordinator.workspaceStore.resumeAutomation(client = rpc, automationId = item.id)
+                                } else {
+                                    coordinator.workspaceStore.pauseAutomation(client = rpc, automationId = item.id)
+                                }
+                            }
+                        },
+                        onRequestDelete = { deletingAutomation = item },
                     )
                 }
             }
@@ -393,11 +415,16 @@ fun AutomationsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            StatusDot(
+                                color = if (item.needsReview) colors.statusWaiting else colors.statusDone,
+                                size = 9.dp,
+                                glow = false,
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.titleMedium.copy(
@@ -405,24 +432,44 @@ fun AutomationsScreen(
                                         fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = colors.inkReading,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "${item.scheduleSummary} · ${item.lastRunText}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                                     color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Surface(
-                                shape = RoundedCornerShape(100.dp),
-                                color = colors.statusDone.copy(alpha = 0.14f),
-                            ) {
-                                Text(
-                                    text = tr("Listening", "监听中"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.statusDone,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
-                            }
+                            AutomationRowActionControls(
+                                item = item,
+                                showRunButton = false,
+                                isEnabled = true,
+                                showRestartAction = true,
+                                isMenuExpanded = expandedMenuAutomationId == item.id,
+                                onRunNow = {},
+                                onOpenOverflow = { expandedMenuAutomationId = item.id },
+                                onDismissOverflow = { expandedMenuAutomationId = null },
+                                onToggleEnabled = { enabled ->
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
+                                        if (enabled) {
+                                            coordinator.workspaceStore.resumeAutomation(client = rpc, automationId = item.id)
+                                        } else {
+                                            coordinator.workspaceStore.pauseAutomation(client = rpc, automationId = item.id)
+                                        }
+                                    }
+                                },
+                                onRestart = {
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
+                                        coordinator.workspaceStore.restartAutomation(client = rpc, automationId = item.id)
+                                    }
+                                },
+                                onRequestDelete = { deletingAutomation = item },
+                            )
                         }
                     }
                 }
@@ -449,140 +496,74 @@ fun AutomationsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
                                     text = item.title,
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
-                                    color = colors.inkReading,
+                                    color = colors.inkSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = item.scheduleSummary,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                                    color = colors.inkSecondary,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                        val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                                        coordinator.workspaceStore.resumeAutomation(client = rpc, automationId = item.id)
+                            AutomationRowActionControls(
+                                item = item,
+                                showRunButton = item.isScheduleBuiltin,
+                                isEnabled = false,
+                                showRestartAction = false,
+                                isMenuExpanded = expandedMenuAutomationId == item.id,
+                                onRunNow = {},
+                                onOpenOverflow = { expandedMenuAutomationId = item.id },
+                                onDismissOverflow = { expandedMenuAutomationId = null },
+                                onToggleEnabled = { enabled ->
+                                    if (enabled) {
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
+                                            coordinator.workspaceStore.resumeAutomation(client = rpc, automationId = item.id)
+                                        }
                                     }
                                 },
-                                modifier = Modifier.testTag("btn-resume-${item.id}"),
-                                shape = RoundedCornerShape(100.dp),
-                                border = BorderStroke(1.dp, colors.cardBorder),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = tr("Resume", "恢复"),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.accentPeriwinkle,
-                                )
-                            }
+                                onRestart = {},
+                                onRequestDelete = { deletingAutomation = item },
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Anchored M3 Overflow Menu (`and-automations.png`: Run Now, Edit Schedule & Prompt, Pause, Restart, Delete)
-        val menuTargetId = expandedMenuAutomationId
-        if (menuTargetId != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { expandedMenuAutomationId = null },
+        val pendingDelete = deletingAutomation
+        if (pendingDelete != null) {
+            DeleteAutomationConfirmDialog(
+                title = pendingDelete.title,
+                onDismiss = { deletingAutomation = null },
+                onConfirm = {
+                    val targetId = pendingDelete.id
+                    deletingAutomation = null
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            coordinator.deleteAutomation(automationId = targetId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Rollback & error surfaced via coordinator.workspaceStore
+                        }
+                    }
+                },
             )
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 310.dp, end = 24.dp)
-                    .width(248.dp)
-                    .zIndex(12f)
-                    .testTag("automation-overflow-menu"),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surfacePopover,
-                border = BorderStroke(1.dp, colors.cardBorder),
-                shadowElevation = 10.dp,
-            ) {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                    OverflowMenuRow(
-                        icon = Icons.Rounded.PlayArrow,
-                        label = tr("Run Now", "立即运行"),
-                        onClick = {
-                            expandedMenuAutomationId = null
-                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                                coordinator.workspaceStore.runAutomationNow(client = rpc, automationId = menuTargetId)
-                            }
-                        },
-                        modifier = Modifier.testTag("menu-run-now"),
-                    )
-                    OverflowMenuRow(
-                        icon = Icons.Rounded.Edit,
-                        label = tr("Edit Schedule &\nPrompt", "编辑计划与\n提示词"),
-                        onClick = {
-                            expandedMenuAutomationId = null
-                            onEditAutomation(menuTargetId)
-                        },
-                        modifier = Modifier.testTag("menu-edit-automation"),
-                    )
-                    OverflowMenuRow(
-                        icon = Icons.Rounded.Pause,
-                        label = tr("Pause", "暂停"),
-                        onClick = {
-                            expandedMenuAutomationId = null
-                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                                coordinator.workspaceStore.pauseAutomation(client = rpc, automationId = menuTargetId)
-                            }
-                        },
-                        modifier = Modifier.testTag("menu-pause-automation"),
-                    )
-                    OverflowMenuRow(
-                        icon = Icons.Rounded.Refresh,
-                        label = tr("Restart", "重新运行"),
-                        onClick = {
-                            expandedMenuAutomationId = null
-                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                                coordinator.workspaceStore.runAutomationNow(client = rpc, automationId = menuTargetId)
-                            }
-                        },
-                        modifier = Modifier.testTag("menu-restart-automation"),
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 6.dp),
-                        color = colors.subtleDivider,
-                    )
-                    OverflowMenuRow(
-                        icon = Icons.Rounded.DeleteOutline,
-                        label = tr("Delete", "删除"),
-                        tint = colors.statusError,
-                        onClick = {
-                            expandedMenuAutomationId = null
-                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                try {
-                                    coordinator.deleteAutomation(automationId = menuTargetId)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Throwable) {
-                                    // Rollback & error surfaced via coordinator.workspaceStore
-                                }
-                            }
-                        },
-                        modifier = Modifier.testTag("menu-delete-automation"),
-                    )
-                }
-            }
         }
     }
 }
@@ -626,10 +607,207 @@ private fun AutomationFilterChip(
 }
 
 @Composable
+private fun AutomationRowActionControls(
+    item: AutomationItem,
+    showRunButton: Boolean,
+    isEnabled: Boolean,
+    showRestartAction: Boolean,
+    isMenuExpanded: Boolean,
+    onRunNow: () -> Unit,
+    onOpenOverflow: () -> Unit,
+    onDismissOverflow: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onRestart: () -> Unit,
+    onRequestDelete: () -> Unit,
+) {
+    val colors = MaterialTheme.antigravityColors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (showRunButton) {
+            val runDisabled = !isEnabled || item.isRunningNow
+            IconButton(
+                onClick = onRunNow,
+                enabled = !runDisabled,
+                modifier = Modifier
+                    .size(38.dp)
+                    .alpha(if (runDisabled && !item.isRunningNow) 0.35f else 1f)
+                    .testTag("btn-run-${item.id}"),
+            ) {
+                if (item.isRunningNow) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accentPeriwinkle,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = tr("Run ${item.title} now", "立即运行 ${item.title}"),
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        Box {
+            IconButton(
+                onClick = onOpenOverflow,
+                modifier = Modifier
+                    .size(38.dp)
+                    .background(
+                        color = if (isMenuExpanded) colors.surfaceElevated else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                    .testTag("btn-overflow-${item.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = tr("Actions", "更多操作"),
+                    tint = if (isMenuExpanded) colors.inkReading else colors.inkSecondary,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+
+            DropdownMenu(
+                expanded = isMenuExpanded,
+                onDismissRequest = onDismissOverflow,
+                containerColor = colors.surfacePopover,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .width(168.dp)
+                    .testTag("automation-overflow-menu"),
+            ) {
+                if (showRestartAction) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = tr("Restart", "重启"),
+                                color = colors.inkReading,
+                                maxLines = 1,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            onDismissOverflow()
+                            onRestart()
+                        },
+                        modifier = Modifier.testTag("menu-restart-automation"),
+                    )
+                    HorizontalDivider(color = colors.subtleDivider)
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = tr("Delete", "删除"),
+                            color = colors.statusError,
+                            maxLines = 1,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = colors.statusError,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        onDismissOverflow()
+                        onRequestDelete()
+                    },
+                    modifier = Modifier.testTag("menu-delete-automation"),
+                )
+            }
+        }
+
+        Switch(
+            checked = isEnabled,
+            onCheckedChange = onToggleEnabled,
+            modifier = Modifier
+                .scale(0.8f)
+                .testTag("toggle-automation-${item.id}"),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.inkOnPrimaryCta,
+                checkedTrackColor = colors.accentPeriwinkle,
+                uncheckedThumbColor = colors.inkSecondary,
+                uncheckedTrackColor = colors.surfaceElevated,
+                uncheckedBorderColor = colors.cardBorder,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun DeleteAutomationConfirmDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = MaterialTheme.antigravityColors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("dialog-delete-automation"),
+        containerColor = colors.surfacePopover,
+        titleContentColor = colors.inkReading,
+        textContentColor = colors.inkSecondary,
+        title = {
+            Text(
+                text = tr("Delete Task", "删除任务"),
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+            )
+        },
+        text = {
+            Text(
+                text = tr(
+                    "Are you sure you want to delete \"$title\"? Existing conversation history will remain intact.",
+                    "确定要删除“$title”吗？已有对话记录将保留。",
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("btn-cancel-delete-automation"),
+            ) {
+                Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("btn-confirm-delete-automation"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.statusError,
+                    contentColor = Color.White,
+                ),
+            ) {
+                Text(tr("Delete", "删除"))
+            }
+        },
+    )
+}
+
+@Composable
 private fun ScheduledAutomationCard(
     item: AutomationItem,
+    isMenuExpanded: Boolean,
     onOpenDetail: () -> Unit,
+    onRunNow: () -> Unit,
     onOpenOverflow: () -> Unit,
+    onDismissOverflow: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     val colors = MaterialTheme.antigravityColors
     Surface(
@@ -649,8 +827,8 @@ private fun ScheduledAutomationCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
@@ -660,35 +838,31 @@ private fun ScheduledAutomationCard(
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = colors.inkReading,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = item.scheduleSummary,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                         color = colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                Surface(
-                    onClick = onOpenOverflow,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("btn-overflow-${item.id}"),
-                    shape = CircleShape,
-                    color = colors.surfaceElevated,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = tr("Automation actions", "自动化操作"),
-                            tint = colors.inkReading,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
+                AutomationRowActionControls(
+                    item = item,
+                    showRunButton = true,
+                    isEnabled = true,
+                    showRestartAction = false,
+                    isMenuExpanded = isMenuExpanded,
+                    onRunNow = onRunNow,
+                    onOpenOverflow = onOpenOverflow,
+                    onDismissOverflow = onDismissOverflow,
+                    onToggleEnabled = onToggleEnabled,
+                    onRestart = {},
+                    onRequestDelete = onRequestDelete,
+                )
             }
 
             Row(
@@ -729,31 +903,6 @@ private fun ScheduledAutomationCard(
     }
 }
 
-@Composable
-private fun OverflowMenuRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: Color = MaterialTheme.antigravityColors.inkReading,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
-            color = tint,
-        )
-    }
-}
-
 /**
  * UE06B_AUTOMATION_DETAIL (`and-automation-detail.png`): Full-screen Automation Detail view
  * showing status badges, Run now / Pause primary pills, Prompt card, Next run & Runs on metadata,
@@ -781,6 +930,8 @@ fun AutomationDetailScreen(
         return
     }
     val isPaused = automation.section == AutomationSectionKind.PAUSED
+    var detailMenuExpanded by remember { mutableStateOf(false) }
+    var showDetailDeleteConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -828,12 +979,68 @@ fun AutomationDetailScreen(
                 Icon(Icons.Rounded.Description, contentDescription = tr("Edit automation", "编辑自动化"), tint = colors.inkReading, modifier = Modifier.size(21.dp))
             }
 
-            IconButton(
-                onClick = { onEdit(automation.id) },
-                modifier = Modifier.size(AntigravityDesignTokens.MinTouchTarget),
-            ) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = tr("More options", "更多选项"), tint = colors.inkReading)
+            Box {
+                IconButton(
+                    onClick = { detailMenuExpanded = true },
+                    modifier = Modifier
+                        .size(AntigravityDesignTokens.MinTouchTarget)
+                        .testTag("btn-detail-overflow-automation"),
+                ) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = tr("Actions", "更多操作"), tint = colors.inkReading)
+                }
+                DropdownMenu(
+                    expanded = detailMenuExpanded,
+                    onDismissRequest = { detailMenuExpanded = false },
+                    containerColor = colors.surfacePopover,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .width(168.dp)
+                        .testTag("automation-detail-overflow-menu"),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = tr("Delete", "删除"),
+                                color = colors.statusError,
+                                maxLines = 1,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = colors.statusError,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            detailMenuExpanded = false
+                            showDetailDeleteConfirm = true
+                        },
+                        modifier = Modifier.testTag("menu-detail-delete-automation"),
+                    )
+                }
             }
+        }
+
+        if (showDetailDeleteConfirm) {
+            DeleteAutomationConfirmDialog(
+                title = automation.title,
+                onDismiss = { showDetailDeleteConfirm = false },
+                onConfirm = {
+                    showDetailDeleteConfirm = false
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            coordinator.deleteAutomation(automationId = automation.id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Rollback & error surfaced via coordinator.workspaceStore
+                        }
+                    }
+                    onBack()
+                },
+            )
         }
 
         Column(
