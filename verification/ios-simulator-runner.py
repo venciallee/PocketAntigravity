@@ -8,8 +8,8 @@ Supports both:
     UE screenshots (`UE01`..`UE13`), skipping unaffected cases and avoiding Simulator boot
     entirely in `build-only` mode.
   - **Full / Release Mode (`--mode full|release`, or default when invoked without scope flags)**:
-    Assembles KMP `AntigravityShared.xcframework` if absent, compiles `AGPocket.app`
-    (+ extensions + `AGPocketUITests`), runs ALL modular XCUITests, verifies Live
+    Assembles KMP `AntigravityShared.xcframework` if absent, compiles `PocketAGY.app`
+    (+ extensions + `PocketAGYUITests`), runs ALL modular XCUITests, verifies Live
     Connect-RPC App Handshake, and captures ALL 13 native SwiftUI screens (`UE01`..`UE13`)
     + composite overview board + Light/Dark appearance comparison sheet.
 
@@ -43,10 +43,10 @@ PREFERRED_IPHONES = [
     "iPhone 15",
 ]
 
-APP_SCHEME = "AGPocket"
+APP_SCHEME = "PocketAGY"
 APP_BUNDLE_ID = "com.thousandtimes.pocketagy"
-APP_WRAPPER = "AGPocket.app"
-UITEST_TARGET = "AGPocketUITests"
+APP_WRAPPER = "PocketAGY.app"
+UITEST_TARGET = "PocketAGYUITests"
 UITEST_TARGET_CLASS = f"{UITEST_TARGET}/AntigravityInteractiveUITests"
 
 # Additional Light & Dark Mode visual verification captures run in full/release mode
@@ -436,11 +436,11 @@ def verify_local_signing_xcconfig(repo_root: Path) -> None:
     """Verify apps/ios/Config/LocalSigning.xcconfig defaults & optional gitignored local.signing.xcconfig overrides."""
     local_xc = repo_root / "local.signing.xcconfig"
     expected_targets = {
-        "AGPocket": "",
-        "AGPocketWatch": ".watchkitapp",
-        "AGPocketWatchWidgets": ".watchkitapp.widgets",
-        "AGPocketLiveActivity": ".LiveActivity",
-        "AGPocketShare": ".Share",
+        "PocketAGY": "",
+        "PocketAGYWatch": ".watchkitapp",
+        "PocketAGYWatchWidgets": ".watchkitapp.widgets",
+        "PocketAGYLiveActivity": ".LiveActivity",
+        "PocketAGYShare": ".Share",
     }
 
     if local_xc.exists():
@@ -585,7 +585,7 @@ def main() -> None:
 
     derived = repo_root / ".build" / "DerivedData"
 
-    # Fast path: build-only (compiles AGPocket.app + Extensions for iOS Simulator WITHOUT booting Simulator!)
+    # Fast path: build-only (compiles PocketAGY.app + Extensions for iOS Simulator WITHOUT booting Simulator!)
     if cfg["simMode"] == "build-only":
         t_build = time.monotonic()
         host_arch = platform.machine() or "arm64"

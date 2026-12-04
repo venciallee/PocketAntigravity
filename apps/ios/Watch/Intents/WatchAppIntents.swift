@@ -65,7 +65,7 @@ public struct OpenWatchPendingApprovalIntent: AppIntent {
     }
 }
 
-/// Registers system-discoverable Siri & Action Button shortcuts for `AGPocketWatch`.
+/// Registers system-discoverable Siri & Action Button shortcuts for `PocketAGYWatch`.
 public struct PocketAGYWatchShortcuts: AppShortcutsProvider {
     public static var appShortcuts: [AppShortcut] {
         AppShortcut(

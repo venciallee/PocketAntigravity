@@ -391,7 +391,7 @@ fun SettingsAndCustomizationsScreen(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        val hostDisplayName = activeHost?.hostname ?: "MacBook Pro"
+                        val hostDisplayName = activeHost?.hostname?.takeIf { it.isNotBlank() } ?: tr("Desktop", "桌面设备")
                         val heroTitle = when {
                             isDemoMode -> tr("Offline Demo Mode", "离线演示模式")
                             isOnlineConnected -> tr("Connected: $hostDisplayName", "已连接：$hostDisplayName")

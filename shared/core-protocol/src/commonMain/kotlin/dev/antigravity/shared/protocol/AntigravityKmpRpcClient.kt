@@ -30,6 +30,7 @@ import dev.antigravity.shared.model.ModelUsageQuota
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.PlanInlineComment
 import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.ProjectSourceKind
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
@@ -1528,6 +1529,7 @@ public class AntigravityKmpRpcClient(
             it.isNotEmpty() &&
                 !it.equals("Antigravity Desktop", ignoreCase = true) &&
                 !it.equals("MacBook Pro", ignoreCase = true) &&
+                !it.equals("Desktop", ignoreCase = true) &&
                 !isWildcardRelayIdentifier(it) &&
                 !it.equals(rawTarget, ignoreCase = true)
         }
@@ -2913,6 +2915,7 @@ public class AntigravityKmpRpcClient(
                                 it.isNotBlank() &&
                                     !it.equals("Antigravity Desktop", ignoreCase = true) &&
                                     !it.equals("MacBook Pro", ignoreCase = true) &&
+                                    !it.equals("Desktop", ignoreCase = true) &&
                                     !isWildcardRelayIdentifier(it)
                             }.orEmpty()
                         }
@@ -10857,17 +10860,31 @@ public class AntigravityKmpRpcClient(
         return V233RpcPayloadCodec.parseCloudGitHubRepos(resp)
     }
 
+    @Throws(Throwable::class)
     public suspend fun createProjectWorkspace(draft: NewProjectDraft): ProjectWorkspace {
-        val repoName = draft.selectedRepo?.fullName ?: draft.projectName
-        if (channel == RemoteConnectionChannel.CLOUD_RELAY && draft.runsOn == ProjectRuntimeTarget.CLOUD) {
+        val isCloud = draft.runsOn == ProjectRuntimeTarget.CLOUD
+        val slug = draft.resolvedProjectName()
+        val effectiveGithubRepo = when {
+            !isCloud -> null
+            draft.source == ProjectSourceKind.NONE || draft.source == ProjectSourceKind.DRIVE_FOLDER -> null
+            else -> draft.selectedRepo
+        }
+        val effectiveDriveLinks = when {
+            !isCloud -> emptyList()
+            draft.source == ProjectSourceKind.NONE -> emptyList()
+            draft.source == ProjectSourceKind.GITHUB_REPO && draft.driveResourceLinks.isEmpty() -> emptyList()
+            else -> draft.driveResourceLinks.map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        val repoName = effectiveGithubRepo?.fullName ?: slug
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isCloud) {
             val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
             val newProjectId = randomUuidV4()
             val directReq = DirectOnePlatformCodec.encodeCreateProjectRequest(
                 projectId = newProjectId,
-                title = draft.projectName,
+                title = slug,
                 setupScript = draft.envSetupScript,
-                githubRepoFullName = draft.selectedRepo?.fullName,
-                driveLinks = draft.driveResourceLinks,
+                githubRepoFullName = effectiveGithubRepo?.fullName,
+                driveLinks = effectiveDriveLinks,
             )
             val failReason: String? = when (
                 val directRes = callDirectOnePlatformUnary(
@@ -10881,12 +10898,12 @@ public class AntigravityKmpRpcClient(
                     val cloudUri = "cloud://$repoName"
                     val created = decoded ?: ProjectWorkspace(
                         id = newProjectId,
-                        name = draft.projectName,
+                        name = slug,
                         pathDisplay = cloudUri,
                         workspaceUri = cloudUri,
                         runtime = ProjectRuntimeTarget.CLOUD,
                         hostName = "Antigravity",
-                        activeBranch = draft.selectedRepo?.defaultBranch ?: "main",
+                        activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
                         cloudProjectId = newProjectId,
                         originInstanceUuid = null,
                     )
@@ -10905,7 +10922,7 @@ public class AntigravityKmpRpcClient(
                 )
             }
             val resourceEntries = buildJsonArray {
-                draft.selectedRepo?.let { repo ->
+                effectiveGithubRepo?.let { repo ->
                     add(
                         buildJsonObject {
                             put(
@@ -10919,27 +10936,24 @@ public class AntigravityKmpRpcClient(
                         }
                     )
                 }
-                for (link in draft.driveResourceLinks) {
-                    val trimmed = link.trim()
-                    if (trimmed.isNotEmpty()) {
-                        add(
-                            buildJsonObject {
-                                put(
-                                    "remoteResource",
-                                    buildJsonObject {
-                                        put("type", "google_drive")
-                                        put("name", trimmed)
-                                        put("displayName", trimmed)
-                                    },
-                                )
-                            }
-                        )
-                    }
+                for (link in effectiveDriveLinks) {
+                    add(
+                        buildJsonObject {
+                            put(
+                                "remoteResource",
+                                buildJsonObject {
+                                    put("type", "google_drive")
+                                    put("name", link)
+                                    put("displayName", link)
+                                },
+                            )
+                        }
+                    )
                 }
             }
             val projectObj = buildJsonObject {
                 put("id", newProjectId)
-                put("name", draft.projectName)
+                put("name", slug)
                 put("backendType", "BACKEND_TYPE_REMOTE_AICODE")
                 if (resourceEntries.isNotEmpty()) {
                     put("projectResources", buildJsonObject { put("resources", resourceEntries) })
@@ -10958,7 +10972,7 @@ public class AntigravityKmpRpcClient(
             )
             val returnedProj = res["project"] as? JsonObject
             val finalId = (returnedProj?.get("id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: newProjectId
-            val finalName = (returnedProj?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: draft.projectName
+            val finalName = (returnedProj?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: slug
             val cloudUri = "cloud://$repoName"
             val created = ProjectWorkspace(
                 id = finalId,
@@ -10967,7 +10981,7 @@ public class AntigravityKmpRpcClient(
                 workspaceUri = cloudUri,
                 runtime = ProjectRuntimeTarget.CLOUD,
                 hostName = "Antigravity",
-                activeBranch = draft.selectedRepo?.defaultBranch ?: "main",
+                activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
                 cloudProjectId = finalId,
                 originInstanceUuid = currentResolvedInstanceUuid(),
             )
@@ -10975,33 +10989,50 @@ public class AntigravityKmpRpcClient(
             return created
         }
 
+        val targetInstanceOverride = if (isCloud) null else draft.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
         val body = buildJsonObject {
-            put("name", draft.projectName)
-            put("runtime", if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "cloud" else "macbook_pro")
-            put("source", draft.source.displayTitle)
-            put("repository", repoName)
-            put("branchWorktree", draft.branchWorktree)
-            if (draft.driveResourceLinks.isNotEmpty()) {
-                put("googleDriveLinks", buildJsonArray { draft.driveResourceLinks.forEach { add(JsonPrimitive(it)) } })
-            }
-            if (draft.uploadedFilePaths.isNotEmpty()) {
-                put("uploadedFilePaths", buildJsonArray { draft.uploadedFilePaths.forEach { add(JsonPrimitive(it)) } })
-            }
-            if (draft.envSetupScript.isNotBlank()) {
-                put("envSetupScript", draft.envSetupScript)
+            put("name", slug)
+            put("runtime", if (isCloud) "cloud" else "local")
+            if (isCloud) {
+                put("source", draft.source.displayTitle)
+                put("repository", repoName)
+                if (effectiveDriveLinks.isNotEmpty()) {
+                    put("googleDriveLinks", buildJsonArray { effectiveDriveLinks.forEach { add(JsonPrimitive(it)) } })
+                }
+                if (draft.uploadedFilePaths.isNotEmpty()) {
+                    put("uploadedFilePaths", buildJsonArray { draft.uploadedFilePaths.forEach { add(JsonPrimitive(it)) } })
+                }
+                if (draft.envSetupScript.isNotBlank()) {
+                    put("envSetupScript", draft.envSetupScript)
+                }
+            } else {
+                val trimmedFolder = draft.localFolderPath.trim()
+                if (trimmedFolder.isNotEmpty()) {
+                    put("folderPath", trimmedFolder)
+                }
             }
         }
-        val res = callUnaryJson("CreateProjectWorkspace", body)
+        val res = callUnaryJson(
+            method = "CreateProjectWorkspace",
+            body = body,
+            instanceUuidOverride = targetInstanceOverride,
+        )
         val workspaceUri = (res["workspaceUri"] as? JsonPrimitive)?.contentOrNull
-            ?: if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "cloud://$repoName" else "file:///Users/dev/code/${draft.projectName}"
+            ?: if (isCloud) "cloud://$repoName" else draft.resolvedLocalWorkspaceUri(slug)
+        val resolvedHostName = if (isCloud) {
+            "Antigravity"
+        } else {
+            draft.targetHostName.trim().ifBlank { host.hostname }
+        }
         return ProjectWorkspace(
-            id = draft.projectName,
-            name = draft.projectName,
-            pathDisplay = if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "cloud://$repoName" else "~/code/${draft.projectName}",
+            id = slug,
+            name = slug,
+            pathDisplay = if (isCloud) "cloud://$repoName" else draft.resolvedLocalPathDisplay(slug),
             workspaceUri = workspaceUri,
             runtime = draft.runsOn,
-            hostName = if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "Antigravity" else host.hostname,
-            activeBranch = draft.selectedRepo?.defaultBranch ?: "main",
+            hostName = resolvedHostName,
+            activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
+            originInstanceUuid = if (isCloud) null else (targetInstanceOverride ?: currentResolvedInstanceUuid()),
         )
     }
 

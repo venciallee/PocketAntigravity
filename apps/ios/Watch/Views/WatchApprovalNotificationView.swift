@@ -629,7 +629,7 @@ private final class WatchNotificationSessionFallbackDelegate: NSObject, WCSessio
 }
 #endif
 
-/// watchOS custom Long-Look Notification controller for `AGPOCKET_APPROVAL_REQUEST`.
+/// watchOS custom Long-Look Notification controller for `POCKETAGY_APPROVAL_REQUEST`.
 public final class WatchApprovalNotificationController: WKUserNotificationHostingController<WatchApprovalNotificationSceneView> {
     public override class var isInteractive: Bool { true }
 

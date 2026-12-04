@@ -272,7 +272,7 @@ fun AgentsHomeScreen(
                 }
             }
             is AgentsHostFilterScope.LocalHost -> {
-                val baseName = hostScope.name.ifBlank { "MacBook Pro" }
+                val baseName = hostScope.name.ifBlank { lang.t("Desktop", "桌面设备") }
                 if (!coordinator.isVerificationMode && connectionState.hasPairedBackend && !isConnectingToHost && !isHostOnline) {
                     lang.t("$baseName · Offline", "$baseName · 离线")
                 } else {
@@ -281,7 +281,7 @@ fun AgentsHomeScreen(
             }
             AgentsHostFilterScope.AllHosts -> {
                 if (coordinator.isVerificationMode) {
-                    connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: "MacBook Pro"
+                    connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: lang.t("Desktop", "桌面设备")
                 } else if (connectionState.hasPairedBackend) {
                     if (!isConnectingToHost && isCloudOnlyOnline) {
                         lang.t("Cloud Only", "仅云端")
@@ -292,7 +292,7 @@ fun AgentsHomeScreen(
                             lang.t("All Hosts · Offline", "全部主机 · 离线")
                         }
                     } else {
-                        val activeName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: "MacBook Pro"
+                        val activeName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: lang.t("Desktop", "桌面设备")
                         if (isConnectingToHost || isHostOnline) {
                             activeName
                         } else {
@@ -300,7 +300,7 @@ fun AgentsHomeScreen(
                         }
                     }
                 } else {
-                    "MacBook Pro"
+                    lang.t("Desktop", "桌面设备")
                 }
             }
         }

@@ -54,6 +54,7 @@ import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -4403,6 +4404,173 @@ class AndroidInteractiveE2eTest {
         assertEquals("inst-online-a", createdSummary.originInstanceUuid)
         assertEquals("online-mac", createdSummary.originHostName)
         composeRule.onNodeWithText("Recents · online-mac", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc65_createProjectHidesOfflineDevicesShowsRealHostnamesAndSimplifiesForm() {
+        // 1. All desktop devices offline + Cloud online -> never shows "MacBook Pro" or local segment
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val winHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "win-pc-1",
+            hostname = "Windows-Workstation",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = winHost,
+            knownHosts = listOf(winHost),
+            statusText = "Cloud Only",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "win-pc-1",
+                        name = "Windows-Workstation",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+                latencyMs = 28,
+                succeededInstanceUuids = emptyList(),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // No fake MacBook Pro, no local desktop toggle, no env-setup or branch/worktree clutter
+        assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("runtime-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("input-project-branch").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("switch-new-worktree").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("runtime-cloud").assertIsDisplayed()
+
+        // Submit disabled until a name is typed; Cloud project can be created with just a name (resources optional)
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsNotEnabled()
+        composeRule.onNodeWithTag("input-project-name").performTextInput("cloud-notes")
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled()
+
+        // Selecting Drive hides GitHub search & repo rows and shows only Drive URL input
+        composeRule.onNodeWithTag("source-drive").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("input-drive-url").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("input-repo-search").fetchSemanticsNodes().size)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc66_createProjectMultiOnlineHostsSwitchAndSubmitDesktopWorkspace() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val winHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "win-pc-1",
+            hostname = "Windows-Workstation",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+            isOnline = true,
+        )
+        val linuxHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "linux-box-2",
+            hostname = "Linux-DevBox",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/linux-box-2",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = winHost,
+            knownHosts = listOf(winHost, linuxHost),
+            statusText = "Connected",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "win-pc-1",
+                        name = "Windows-Workstation",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "linux-box-2",
+                        name = "Linux-DevBox",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "offline-laptop",
+                        name = "Offline-Laptop",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+                latencyMs = 22,
+                succeededInstanceUuids = listOf("win-pc-1", "linux-box-2"),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Defaults to first online host ("Windows-Workstation") and hides all Cloud-only fields
+        composeRule.onNodeWithText("Windows-Workstation").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("source-github").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("source-drive").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("input-local-folder-path").assertIsDisplayed()
+
+        // Tap active local segment to open multi-device switcher -> Offline-Laptop is absent; switch to Linux-DevBox
+        composeRule.onNodeWithTag("runtime-local").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("host-option-linux-box-2").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("host-option-offline-laptop").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("host-option-linux-box-2").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Linux-DevBox").assertIsDisplayed()
+
+        // Typing only a folder path enables Create and derives the project name cleanly
+        composeRule.onNodeWithTag("input-local-folder-path").performScrollTo().performTextInput("/Users/dev/code/sample-svc")
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val created = coordinator.workspaceStore.state.value.projects.firstOrNull { it.name == "sample-svc" }
+        assertNotNull(created)
+        assertEquals("Linux-DevBox", created?.hostName)
+        assertEquals("linux-box-2", created?.originInstanceUuid)
+        assertEquals("file:///Users/dev/code/sample-svc", created?.workspaceUri)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

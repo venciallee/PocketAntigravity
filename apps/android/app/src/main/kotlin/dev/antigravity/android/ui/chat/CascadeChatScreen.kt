@@ -244,7 +244,7 @@ fun CascadeChatScreen(
     val headerTitle = if (rawTitle == "Add rate limiter to /transfers") "Add rate limiter" else rawTitle
     val rawHostLabel = activeSummary?.originHostName
         ?: connectionState.activeHost?.hostname
-        ?: "MacBook Pro"
+        ?: "Desktop"
     val cleanHostLabel = rawHostLabel
         .removePrefix("Offline · ")
         .removePrefix("Connecting · ")
