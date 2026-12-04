@@ -1177,7 +1177,7 @@ class ExtendedDomainStoresTest {
         val client = dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
             host = host,
             csrfToken = "demo-csrf",
-            httpClient = io.ktor.client.HttpClient(mockEngine),
+            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
         )
         val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
         val store = SettingsAndCustomizationStore(preferencesStore = prefs)

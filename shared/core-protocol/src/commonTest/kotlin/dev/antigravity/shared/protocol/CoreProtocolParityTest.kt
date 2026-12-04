@@ -601,7 +601,10 @@ class CoreProtocolParityTest {
         val summaryJson = Json.parseToJsonElement(
             """{"summary":"Synced Perms Chat","stepCount":3,"status":"CASCADE_RUN_STATUS_IDLE","annotations":{"pinned":true,"permissionPreset":2}}""",
         ) as kotlinx.serialization.json.JsonObject
-        val decodedSummary = JsonStepAndSummaryDecoder.decodeSummary("cid-perm-1", summaryJson)
+        val decodedSummary = JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+            cascadeId = "cid-perm-1",
+            value = summaryJson,
+        )
         assertEquals(dev.antigravity.shared.model.AgentPermissionPreset.REQUEST_REVIEW, decodedSummary?.permissionPreset)
     }
 

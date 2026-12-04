@@ -1783,25 +1783,25 @@ class AndroidInteractiveE2eTest {
         composeRule.setContent {
             AntigravityAppRoot(
                 coordinator = coordinator,
-                initialVerifyScene = EsddVerifySceneCase.REMOTE_PAIRING,
+                initialVerifyScene = EsddVerifySceneCase.SETTINGS,
             )
         }
 
-        composeRule.onNodeWithTag("settings-more-row").performClick()
+        composeRule.onNodeWithTag("row-settings-more").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings-permissions-scope-local").assertIsDisplayed()
-        composeRule.onNodeWithTag("settings-permissions-scope-remote").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-permissions-scope-local").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().assertIsDisplayed()
 
         // Local tab updates global localPermissionPreset
-        composeRule.onNodeWithTag("permission-preset-auto").performClick()
+        composeRule.onNodeWithTag("permission-preset-auto").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
 
         // Switching to Remote tab shows 3 Remote presets (no Auto) and updates remotePermissionPreset
-        composeRule.onNodeWithTag("settings-permissions-scope-remote").performClick()
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag("permission-preset-remote-auto").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("permission-preset-remote-request_review").performClick()
+        composeRule.onNodeWithTag("permission-preset-remote-request_review").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(AgentPermissionPreset.REQUEST_REVIEW, coordinator.settingsStore.state.value.remotePermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
