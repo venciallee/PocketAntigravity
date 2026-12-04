@@ -12,11 +12,10 @@ Runs in GitHub Actions (`.github/workflows/doc-hygiene.yml`) alongside determini
   4. `DIRECTORY_STRUCTURE`: Directory trees, folder-layout diagrams, nested READMEs, or
      file-path mapping tables.
 
-Zero external dependencies (pure Python 3 standard library). Provider priority:
-  1. `GEMINI_API_KEY` -> Google Gemini API (`gemini-2.5-flash` by default)
-  2. `OPENAI_API_KEY` -> OpenAI-compatible Chat Completions API (`gpt-4o-mini` by default)
-  3. `GITHUB_TOKEN` (with `models: read` in GitHub Actions, non-fork PR) -> GitHub Models API
-     (`openai/gpt-4o-mini` by default — zero external API key required!)
+Zero external dependencies (pure Python 3 standard library). Supported providers (priority order):
+  1. `GEMINI_API_KEY`    -> Google Gemini API (default `gemini-2.5-flash`)
+  2. `OPENAI_API_KEY`    -> OpenAI or OpenAI-compatible API (`OPENAI_BASE_URL`, default `gpt-4o-mini`)
+  3. `ANTHROPIC_API_KEY` -> Anthropic Messages API (default `claude-haiku-4-5`)
 """
 from __future__ import annotations
 
@@ -34,6 +33,7 @@ from typing import Any, Callable, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STICKY_COMMENT_MARKER = "<!-- pocketagy-ai-doc-hygiene -->"
+USER_AGENT = "PocketAntigravity-DocHygiene/1.0"
 
 ENDURING_DOCS = (
     "README.md",
@@ -58,11 +58,6 @@ IGNORED_DOC_PREFIXES = ("verification/output/",)
 
 MAX_DIFF_CHARS = 32_000
 MAX_ENDURING_DOCS_CHARS = 18_000
-
-# GitHub Models free tier caps input around ~8,000 tokens; keep budget comfortably under ~5,000 tokens.
-GITHUB_MODELS_MAX_DIFF_CHARS = 9_500
-GITHUB_MODELS_MAX_ENDURING_DOCS_CHARS = 7_000
-USER_AGENT = "PocketAntigravity-DocHygiene/1.0"
 
 SYSTEM_PROMPT = """You are a strict, low-noise Documentation Hygiene Reviewer running in GitHub Actions CI before PR merge for `PocketAntigravity`.
 
@@ -227,9 +222,6 @@ def build_user_prompt(
     base_ref: str,
     head_ref: str,
     pr_title: str = "",
-    *,
-    max_diff_chars: int = MAX_DIFF_CHARS,
-    max_enduring_docs_chars: int = MAX_ENDURING_DOCS_CHARS,
 ) -> str:
     status_lines: list[str] = []
     md_paths: list[str] = []
@@ -250,20 +242,19 @@ def build_user_prompt(
     # Prioritize added/modified Markdown diffs first (so deletions don't drown them out)
     md_diff = _git_unified_diff(repo_root, base_ref, head_ref, md_paths) if md_paths else ""
     code_diff = ""
-    remaining_budget = max_diff_chars - len(md_diff)
+    remaining_budget = MAX_DIFF_CHARS - len(md_diff)
     if remaining_budget > 1500 and other_paths:
-        # Only pull non-deleted code/config diffs relevant to staleness checking
         interesting = [
             p
             for p in other_paths
             if p in DOC_IMPACTING_EXACT_FILES
             or any(p.startswith(pref) for pref in DOC_IMPACTING_PATH_PREFIXES)
-        ][:10]
+        ][:12]
         if interesting:
             code_diff = _git_unified_diff(repo_root, base_ref, head_ref, interesting)[:remaining_budget]
 
-    if len(md_diff) > max_diff_chars:
-        md_diff = md_diff[:max_diff_chars] + "\n... [Markdown diff truncated] ...\n"
+    if len(md_diff) > MAX_DIFF_CHARS:
+        md_diff = md_diff[:MAX_DIFF_CHARS] + "\n... [Markdown diff truncated] ...\n"
 
     enduring_blocks: list[str] = []
     used_chars = 0
@@ -274,10 +265,10 @@ def build_user_prompt(
         content = p.read_text(encoding="utf-8", errors="ignore")
         numbered = "\n".join(f"{i}: {ln}" for i, ln in enumerate(content.splitlines(), start=1))
         block = f"=== {rel} ===\n{numbered}\n"
-        if used_chars >= max_enduring_docs_chars:
+        if used_chars >= MAX_ENDURING_DOCS_CHARS:
             break
-        if used_chars + len(block) > max_enduring_docs_chars:
-            block = block[: max(0, max_enduring_docs_chars - used_chars)] + "\n... [truncated] ...\n"
+        if used_chars + len(block) > MAX_ENDURING_DOCS_CHARS:
+            block = block[: max(0, MAX_ENDURING_DOCS_CHARS - used_chars)] + "\n... [truncated] ...\n"
         enduring_blocks.append(block)
         used_chars += len(block)
 
@@ -314,6 +305,9 @@ def select_provider(
     is_fork: bool = False,
 ) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """Returns (provider_name, model_name, token) in priority order."""
+    if is_fork:
+        return None, None, None
+
     custom_model = env.get("DOC_CHECK_MODEL", "").strip()
     gemini_key = env.get("GEMINI_API_KEY", "").strip()
     if gemini_key:
@@ -325,10 +319,10 @@ def select_provider(
         model = custom_model or "gpt-4o-mini"
         return "openai", model, openai_key
 
-    gh_token = env.get("GITHUB_TOKEN", "").strip()
-    if gh_token and not is_fork:
-        model = custom_model or "openai/gpt-4o-mini"
-        return "github-models", model, gh_token
+    anthropic_key = env.get("ANTHROPIC_API_KEY", "").strip()
+    if anthropic_key:
+        model = custom_model or "claude-haiku-4-5"
+        return "anthropic", model, anthropic_key
 
     return None, None, None
 
@@ -387,40 +381,49 @@ def call_ai_provider(
         parts = candidates[0].get("content", {}).get("parts") or []
         return "".join(str(p.get("text", "")) for p in parts)
 
-    if provider == "github-models":
-        url = "https://models.github.ai/inference/chat/completions"
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": USER_AGENT,
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
-    elif provider == "openai":
-        base_url = env.get("OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions").strip()
-        url = base_url
+    if provider == "openai":
+        url = env.get("OPENAI_BASE_URL", "https://api.openai.com/v1/chat/completions").strip()
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
-            "User-Agent": USER_AGENT,
         }
-    else:
-        raise ValueError(f"Unsupported provider: {provider}")
+        payload = {
+            "model": model,
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        data = http_post(url, headers, payload, 60)
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"OpenAI-compatible endpoint returned no choices: {data}")
+        return str(choices[0].get("message", {}).get("content", ""))
 
-    payload = {
-        "model": model,
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    data = http_post(url, headers, payload, 60)
-    choices = data.get("choices") or []
-    if not choices:
-        raise RuntimeError(f"{provider} returned no choices: {data}")
-    return str(choices[0].get("message", {}).get("content", ""))
+    if provider == "anthropic":
+        url = "https://api.anthropic.com/v1/messages"
+        headers = {
+            "x-api-key": token,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "max_tokens": 2048,
+            "temperature": 0.1,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        data = http_post(url, headers, payload, 60)
+        content = data.get("content") or []
+        texts = [str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        if not texts:
+            raise RuntimeError(f"Anthropic returned no text content: {data}")
+        return "".join(texts)
+
+    raise ValueError(f"Unsupported provider: {provider}")
 
 
 def parse_ai_json_response(raw_text: str, provider: str, model: str, trigger_reason: str) -> AiDocReviewResult:
@@ -490,7 +493,7 @@ def render_markdown_report(result: AiDocReviewResult) -> str:
         "PASS": "✅ PASSED",
         "WARN": "⚠️ PASSED WITH WARNINGS",
         "FAIL": "❌ FAILED (Blocking Documentation Hygiene Findings)",
-        "SKIPPED": "⏭️ SKIPPED",
+        "SKIPPED": "ℹ️ SKIPPED",
         "ERROR_FALLBACK": "⚠️ AI REVIEW UNAVAILABLE (Fallback to Deterministic Gate)",
     }.get(result.status, result.status)
 
@@ -610,8 +613,9 @@ def run_review(
     provider, model, token = select_provider(cur_env, is_fork=is_fork)
     if not provider or not model or not token:
         msg = (
-            "No AI provider credential available (configure `GEMINI_API_KEY`, `OPENAI_API_KEY`, "
-            "or run on non-fork PR with `models: read` GitHub Models); relying on deterministic doc hygiene gate."
+            "AI semantic doc review skipped: configure `GEMINI_API_KEY` (recommended, free Google AI Studio tier), "
+            "`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` under Settings → Secrets and variables → Actions. "
+            "Layer 1 deterministic doc hygiene gate remains active."
         )
         return AiDocReviewResult(
             status="FAIL" if strict_ai else "SKIPPED",
@@ -621,17 +625,7 @@ def run_review(
             trigger_reason=reason,
         )
 
-    max_diff = GITHUB_MODELS_MAX_DIFF_CHARS if provider == "github-models" else MAX_DIFF_CHARS
-    max_docs = GITHUB_MODELS_MAX_ENDURING_DOCS_CHARS if provider == "github-models" else MAX_ENDURING_DOCS_CHARS
-    user_prompt = build_user_prompt(
-        repo_root,
-        name_status,
-        base_ref,
-        head_ref,
-        pr_title=pr_title,
-        max_diff_chars=max_diff,
-        max_enduring_docs_chars=max_docs,
-    )
+    user_prompt = build_user_prompt(repo_root, name_status, base_ref, head_ref, pr_title=pr_title)
     try:
         raw_reply = call_ai_provider(
             provider,
@@ -649,12 +643,7 @@ def run_review(
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
         except Exception:
             pass
-        hint = (
-            " (add repository secret `GEMINI_API_KEY` if GitHub Models is disabled/rate-limited)"
-            if provider == "github-models"
-            else ""
-        )
-        msg = f"AI provider `{provider}` returned HTTP {exc.code}{hint}: {err_body}"
+        msg = f"AI provider `{provider}` returned HTTP {exc.code}: {err_body}"
         return AiDocReviewResult(
             status="FAIL" if strict_ai else "ERROR_FALLBACK",
             provider=provider,
@@ -684,17 +673,18 @@ def _run_self_test() -> int:
     run4, _ = should_run_ai_review([("M", "verification/output/report.md", None)])
     assert run4 is False
 
-    # 2. Provider selection priority
-    assert select_provider({"GEMINI_API_KEY": "g", "OPENAI_API_KEY": "o", "GITHUB_TOKEN": "t"})[0] == "gemini"
-    assert select_provider({"OPENAI_API_KEY": "o", "GITHUB_TOKEN": "t"})[0] == "openai"
-    assert select_provider({"GITHUB_TOKEN": "t"}, is_fork=False)[0] == "github-models"
-    assert select_provider({"GITHUB_TOKEN": "t"}, is_fork=True)[0] is None
+    # 2. Provider selection priority & fork isolation
+    assert select_provider({"GEMINI_API_KEY": "g", "OPENAI_API_KEY": "o", "ANTHROPIC_API_KEY": "a"})[0] == "gemini"
+    assert select_provider({"OPENAI_API_KEY": "o", "ANTHROPIC_API_KEY": "a"})[0] == "openai"
+    assert select_provider({"ANTHROPIC_API_KEY": "a"})[0] == "anthropic"
+    assert select_provider({"GEMINI_API_KEY": "g"}, is_fork=True)[0] is None
+    assert select_provider({})[0] is None
 
     # 3. JSON response parsing (clean PASS + fenced BLOCK FAIL)
     pass_res = parse_ai_json_response(
         '{"verdict": "PASS", "summary": "Docs are clean.", "findings": []}',
-        "github-models",
-        "openai/gpt-4o-mini",
+        "gemini",
+        "gemini-2.5-flash",
         "1 modified md",
     )
     assert pass_res.status == "PASS" and not pass_res.findings
@@ -712,36 +702,46 @@ def _run_self_test() -> int:
     md_out = render_markdown_report(fail_res)
     assert STICKY_COMMENT_MARKER in md_out and "REDUNDANT_TECH_PLAN" in md_out
 
-    # 4. Mocked end-to-end provider call
-    def fake_post(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int) -> dict[str, Any]:
-        assert "models.github.ai" in url
+    # 4. Mocked Gemini & Anthropic provider calls
+    def fake_gemini(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+        assert "generativelanguage.googleapis.com" in url
         return {
-            "choices": [
+            "candidates": [
                 {
-                    "message": {
-                        "content": json.dumps(
-                            {
-                                "verdict": "PASS",
-                                "summary": "Mocked review clean.",
-                                "findings": [],
-                            }
-                        )
+                    "content": {
+                        "parts": [
+                            {"text": '{"verdict": "PASS", "summary": "Mocked Gemini review clean.", "findings": []}'}
+                        ]
                     }
                 }
             ]
         }
 
     reply = call_ai_provider(
-        "github-models",
-        "openai/gpt-4o-mini",
-        "fake-token",
+        "gemini",
+        "gemini-2.5-flash",
+        "fake-key",
         SYSTEM_PROMPT,
         "test prompt",
         env={},
-        http_post=fake_post,
+        http_post=fake_gemini,
     )
-    parsed = parse_ai_json_response(reply, "github-models", "openai/gpt-4o-mini", "self-test")
-    assert parsed.status == "PASS"
+    assert parse_ai_json_response(reply, "gemini", "gemini-2.5-flash", "self-test").status == "PASS"
+
+    def fake_anthropic(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+        assert "api.anthropic.com" in url
+        return {"content": [{"type": "text", "text": '{"verdict": "PASS", "summary": "Clean.", "findings": []}'}]}
+
+    reply2 = call_ai_provider(
+        "anthropic",
+        "claude-haiku-4-5",
+        "fake-key",
+        SYSTEM_PROMPT,
+        "test prompt",
+        env={},
+        http_post=fake_anthropic,
+    )
+    assert parse_ai_json_response(reply2, "anthropic", "claude-haiku-4-5", "self-test").status == "PASS"
 
     print("ai_doc_review.py --self-test PASSED")
     return 0
