@@ -5932,6 +5932,108 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun createLocalDraftConversationPreservesActiveHostWhenOfflineHostOwnsRecents() = runTest {
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = InMemoryPreferencesStore(),
+            projectionStorage = InMemoryProjectionStorage(),
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val onlineHost = RemoteHostInstance(
+            instanceId = "inst-online-a",
+            hostname = "online-mac",
+            version = "2.36.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-online-a",
+            isOnline = true,
+        )
+        val offlineHost = RemoteHostInstance(
+            instanceId = "inst-offline-b",
+            hostname = "offline-mac",
+            version = "2.36.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-offline-b",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · online-mac",
+        )
+        coordinator.connectionStore.selectHostScope(AgentsHostFilterScope.AllHosts)
+
+        val offlineRecents = ProjectWorkspace(
+            id = "Recents",
+            name = "Recents",
+            pathDisplay = "Unassigned · offline-mac",
+            workspaceUri = "",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "offline-mac",
+            activeBranch = "",
+            originInstanceUuid = "inst-offline-b",
+        )
+        val cloudRecents = ProjectWorkspace(
+            id = "cloud:Recents",
+            name = "Recents",
+            pathDisplay = "Antigravity Cloud · Unassigned",
+            workspaceUri = "",
+            runtime = ProjectRuntimeTarget.CLOUD,
+            hostName = "Cloud",
+            activeBranch = "",
+        )
+        val offlineRepo = ProjectWorkspace(
+            id = "host:inst-offline-b:sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "offline-mac",
+            activeBranch = "main",
+            originInstanceUuid = "inst-offline-b",
+        )
+        val onlineRepo = ProjectWorkspace(
+            id = "host:inst-online-a:sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "online-mac",
+            activeBranch = "main",
+            originInstanceUuid = "inst-online-a",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(offlineRecents, cloudRecents, offlineRepo, onlineRepo),
+            summaries = emptyList(),
+        )
+
+        // 1. Unscoped "Recents" must NOT resolve to offline-mac's Recents project
+        assertNull(coordinator.resolveTargetProjectForDraft(projectSlug = "Recents"))
+        val recentsDraftId = coordinator.createLocalDraftConversation(projectSlug = "Recents")
+        val recentsDraft = coordinator.syncState.value.summaries.first { it.cascadeId == recentsDraftId }
+        assertFalse(recentsDraft.isCloud)
+        assertEquals("inst-online-a", recentsDraft.originInstanceUuid)
+        assertEquals("online-mac", recentsDraft.originHostName)
+
+        // 2. Same-name repo "sample-svc" resolves to active online-mac, not first-listed offline-mac
+        val resolvedSameName = coordinator.resolveTargetProjectForDraft(projectSlug = "sample-svc", isCloud = false)
+        assertEquals("host:inst-online-a:sample-svc", resolvedSameName?.id)
+        val repoDraftId = coordinator.createLocalDraftConversation(projectSlug = "sample-svc", isCloud = false)
+        val repoDraft = coordinator.syncState.value.summaries.first { it.cascadeId == repoDraftId }
+        assertEquals("inst-online-a", repoDraft.originInstanceUuid)
+        assertEquals("online-mac", repoDraft.originHostName)
+
+        // 3. Blank projectSlug under LocalHost(online-mac) never falls back to offline-mac's project
+        coordinator.connectionStore.selectHostScope(AgentsHostFilterScope.LocalHost("inst-online-a", "online-mac"))
+        val blankDraftId = coordinator.createLocalDraftConversation(projectSlug = "")
+        val blankDraft = coordinator.syncState.value.summaries.first { it.cascadeId == blankDraftId }
+        assertEquals("inst-online-a", blankDraft.originInstanceUuid)
+        assertEquals("online-mac", blankDraft.originHostName)
+
+        coordinator.close()
+    }
 }
 
 
