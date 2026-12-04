@@ -54,6 +54,7 @@ import dev.antigravity.shared.protocol.HostReachabilityProbeResult
 import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.RelayInstanceInfo
 import dev.antigravity.shared.protocol.RelayInstanceStatus
+import dev.antigravity.shared.protocol.SapisidHashGenerator
 import dev.antigravity.shared.protocol.TlsEngineConfig
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
@@ -4800,11 +4801,12 @@ public class AntigravityCoreCoordinator(
             } catch (_: Throwable) {
                 null
             } ?: return@withLock null
-            if (outcome.requiresInteractiveSignIn || outcome.cookieHeader.isNullOrBlank()) {
+            val renewedCookie = outcome.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+            if (outcome.requiresInteractiveSignIn || renewedCookie == null) {
                 return@withLock null
             }
             val applied = client.applyRenewedSession(
-                cookieHeader = outcome.cookieHeader,
+                cookieHeader = renewedCookie,
                 relayApiKey = outcome.relayApiKey,
                 authUser = outcome.authUser,
             )

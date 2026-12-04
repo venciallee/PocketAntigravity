@@ -549,11 +549,12 @@ public class ConnectionDomainStore(
             } catch (_: Throwable) {
                 null
             }
+            val silentCookieHeader = silentOutcome?.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
             if (silentOutcome != null &&
                 !silentOutcome.requiresInteractiveSignIn &&
-                !silentOutcome.cookieHeader.isNullOrBlank()
+                silentCookieHeader != null
             ) {
-                val sanitizedSilent = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(silentOutcome.cookieHeader)
+                val sanitizedSilent = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(silentCookieHeader)
                 if (SapisidHashGenerator.hasRequiredGoogleAuthCookies(sanitizedSilent)) {
                     trimmedCookie = sanitizedSilent
                     silentRenewedApiKey = silentOutcome.relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
