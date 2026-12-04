@@ -1061,6 +1061,122 @@ class ExtendedDomainStoresTest {
         assertEquals(null, prefs.getString(SettingsAndCustomizationStore.KEY_CACHED_MODEL_CATALOG))
     }
 
+    @Test
+    fun newProjectTargetResolverFollowsZeroOneMultiOnlineDeviceRulesAndPathResolution() {
+        // 0 online devices + Cloud online -> defaults to Cloud, never a fake "MacBook Pro"
+        val offlineStateCloudOnline = ConnectionState(
+            hasPairedBackend = true,
+            isConnected = false,
+            isDeviceNetworkReachable = true,
+            isCloudOnline = true,
+            activeHost = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "win-pc-1",
+                hostname = "Windows-Workstation",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+                isOnline = false,
+            ),
+            availableRelayInstances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "win-pc-1",
+                    name = "Windows-Workstation",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
+            ),
+        )
+        val res0 = offlineStateCloudOnline.resolveNewProjectTargets(isVerificationMode = false)
+        assertTrue(res0.onlineHosts.isEmpty())
+        assertTrue(res0.isCloudAvailable)
+        assertTrue(res0.hasAnyAvailableTarget)
+        assertEquals(ProjectRuntimeTarget.CLOUD, res0.defaultRuntime)
+        assertEquals(null, res0.defaultHost)
+
+        // 0 online devices + Cloud offline -> no targets available
+        val allOffline = offlineStateCloudOnline.copy(isCloudOnline = false)
+        val resNone = allOffline.resolveNewProjectTargets(isVerificationMode = false)
+        assertFalse(resNone.hasAnyAvailableTarget)
+        assertEquals(null, resNone.defaultRuntime)
+
+        // 1 online Windows device + 1 offline device -> selects the single online Windows device by default
+        val singleOnlineState = offlineStateCloudOnline.copy(
+            availableRelayInstances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "win-pc-1",
+                    name = "Windows-Workstation",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                ),
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "old-laptop",
+                    name = "Old-Laptop",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
+            ),
+            selectedHostScope = dev.antigravity.shared.model.AgentsHostFilterScope.AllHosts,
+        )
+        val res1 = singleOnlineState.resolveNewProjectTargets(isVerificationMode = false)
+        assertEquals(1, res1.onlineHosts.size)
+        assertEquals("Windows-Workstation", res1.onlineHosts.first().displayName)
+        assertEquals(ProjectRuntimeTarget.MAC_BOOK_PRO, res1.defaultRuntime)
+        assertEquals("win-pc-1", res1.defaultHost?.instanceId)
+        assertFalse(res1.canSwitchLocalHosts)
+
+        // Scoped to Cloud with 1 online device -> honors Cloud default while keeping online device switchable
+        val res1CloudScope = singleOnlineState.copy(
+            selectedHostScope = dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud,
+        ).resolveNewProjectTargets(isVerificationMode = false)
+        assertEquals(ProjectRuntimeTarget.CLOUD, res1CloudScope.defaultRuntime)
+        assertEquals("Windows-Workstation", res1CloudScope.defaultHost?.displayName)
+
+        // Multiple online devices -> defaults to scoped online device (or first), switchable among online hosts only
+        val multiOnlineState = singleOnlineState.copy(
+            availableRelayInstances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "win-pc-1",
+                    name = "Windows-Workstation",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                ),
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "linux-box-2",
+                    name = "Linux-DevBox",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                ),
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "offline-3",
+                    name = "Offline-Desktop",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
+            ),
+            selectedHostScope = dev.antigravity.shared.model.AgentsHostFilterScope.LocalHost(
+                id = "linux-box-2",
+                name = "Linux-DevBox",
+            ),
+        )
+        val resMulti = multiOnlineState.resolveNewProjectTargets(isVerificationMode = false)
+        assertEquals(listOf("Windows-Workstation", "Linux-DevBox"), resMulti.onlineHosts.map { it.displayName })
+        assertTrue(resMulti.canSwitchLocalHosts)
+        assertEquals(ProjectRuntimeTarget.MAC_BOOK_PRO, resMulti.defaultRuntime)
+        assertEquals("linux-box-2", resMulti.defaultHost?.instanceId)
+
+        // Draft path & name resolution for Windows and Unix folder paths
+        val winDraft = NewProjectDraft(
+            runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            projectName = "",
+            localFolderPath = """C:\Users\dev\repos\sample-svc""",
+            targetHostId = "win-pc-1",
+            targetHostName = "Windows-Workstation",
+        )
+        assertEquals("sample-svc", winDraft.resolvedProjectName())
+        assertEquals("file:///C:/Users/dev/repos/sample-svc", winDraft.resolvedLocalWorkspaceUri())
+
+        val unixDraft = NewProjectDraft(
+            runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            projectName = "",
+            localFolderPath = "/Users/dev/code/demo-agent/",
+        )
+        assertEquals("demo-agent", unixDraft.resolvedProjectName())
+        assertEquals("file:///Users/dev/code/demo-agent/", unixDraft.resolvedLocalWorkspaceUri())
+    }
+
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =
         displayOptions.filterScopeLabel
 }

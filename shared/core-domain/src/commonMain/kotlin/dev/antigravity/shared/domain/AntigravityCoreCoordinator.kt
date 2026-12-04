@@ -377,7 +377,7 @@ public class AntigravityCoreCoordinator(
         endpointUrlString: String,
         csrfToken: String,
         certSha256: String? = null,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         isRestoringSavedSession: Boolean = false,
         startSummaryStream: Boolean = true,
     ): BackendHandshakeResult {
@@ -3789,7 +3789,7 @@ public class AntigravityCoreCoordinator(
                 LiveProgressAgentSummary(
                     id = summary.cascadeId,
                     title = summary.title,
-                    subtitle = "${summary.projectSlug} · ${summary.originHostName ?: "MacBook Pro"}",
+                    subtitle = "${summary.projectSlug} · ${summary.originHostName ?: "Desktop"}",
                     phase = itemPhase,
                     trailingLabel = trailing,
                 )
@@ -3798,7 +3798,7 @@ public class AntigravityCoreCoordinator(
         return LiveProgressSnapshot(
             cascadeId = target.cascadeId,
             cascadeTitle = target.title,
-            hostName = target.originHostName ?: connectionStore.state.value.activeHost?.hostname ?: "MacBook Pro",
+            hostName = target.originHostName ?: connectionStore.state.value.activeHost?.hostname ?: "Desktop",
             workspaceName = target.projectSlug.ifBlank { "workspace" },
             branchName = target.branchName.ifBlank { "main" },
             phase = phase,

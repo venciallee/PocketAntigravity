@@ -5990,6 +5990,96 @@ final class AntigravityProtocolTests: XCTestCase {
             XCTFail("Expected .unauthorized HTTP 403, got \(error)")
         }
     }
+
+    @MainActor
+    func testNewProjectTargetResolutionHandlesZeroOneMultiOnlineDevicesAndRealHostnames() {
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("new-proj-\(UUID().uuidString)")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let winHost = RemoteHostInstance(
+            instanceId: "win-pc-1",
+            hostname: "Windows-Workstation",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/win-pc-1")!,
+            isOnline: false
+        )
+        store.hosts = [winHost]
+        store.activeHost = winHost
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isCloudOnline = true
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "win-pc-1", name: "Windows-Workstation", version: "2.37.0", status: .disconnected)
+        ]
+
+        // 0 online devices + Cloud online -> defaults to Cloud, never exposes a fake "MacBook Pro"
+        let res0 = store.resolveNewProjectTargets()
+        XCTAssertTrue(res0.onlineHosts.isEmpty)
+        XCTAssertTrue(res0.isCloudAvailable)
+        XCTAssertEqual(res0.defaultRuntime, .cloud)
+        XCTAssertNil(res0.defaultHost)
+
+        // 0 online devices + Cloud offline -> no targets available
+        store.isCloudOnline = false
+        let resNone = store.resolveNewProjectTargets()
+        XCTAssertFalse(resNone.hasAnyAvailableTarget)
+        XCTAssertNil(resNone.defaultRuntime)
+
+        // 1 online Windows device + 1 offline device -> selects the single online Windows device by default
+        store.isCloudOnline = true
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "win-pc-1", name: "Windows-Workstation", version: "2.37.0", status: .connected),
+            RelayInstanceInfo(uuid: "old-laptop", name: "Old-Laptop", version: "2.36.0", status: .disconnected)
+        ]
+        store.selectedHostScope = .allHosts
+        let res1 = store.resolveNewProjectTargets()
+        XCTAssertEqual(res1.onlineHosts.map(\.displayName), ["Windows-Workstation"])
+        XCTAssertEqual(res1.defaultRuntime, .macBookPro)
+        XCTAssertEqual(res1.defaultHost?.instanceId, "win-pc-1")
+        XCTAssertFalse(res1.canSwitchLocalHosts)
+
+        // Multiple online devices -> switchable among online devices only, honors active local scope
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "win-pc-1", name: "Windows-Workstation", version: "2.37.0", status: .connected),
+            RelayInstanceInfo(uuid: "linux-box-2", name: "Linux-DevBox", version: "2.37.0", status: .connected),
+            RelayInstanceInfo(uuid: "offline-3", name: "Offline-Desktop", version: "2.36.0", status: .disconnected)
+        ]
+        store.selectedHostScope = .localHost(id: "linux-box-2", name: "Linux-DevBox")
+        let resMulti = store.resolveNewProjectTargets()
+        XCTAssertEqual(resMulti.onlineHosts.map(\.displayName), ["Windows-Workstation", "Linux-DevBox"])
+        XCTAssertTrue(resMulti.canSwitchLocalHosts)
+        XCTAssertEqual(resMulti.defaultRuntime, .macBookPro)
+        XCTAssertEqual(resMulti.defaultHost?.instanceId, "linux-box-2")
+
+        // Creating a local project records the real target host name, instance UUID, and Windows path cleanly
+        let createdLocal = store.createNewProject(
+            name: "",
+            runtime: .macBookPro,
+            source: .noResource,
+            targetHostId: "win-pc-1",
+            targetHostName: "Windows-Workstation",
+            localFolderPath: #"C:\Users\dev\repos\sample-svc"#
+        )
+        XCTAssertEqual(createdLocal.name, "sample-svc")
+        XCTAssertEqual(createdLocal.hostName, "Windows-Workstation")
+        XCTAssertEqual(createdLocal.originInstanceUuid, "win-pc-1")
+        XCTAssertEqual(createdLocal.workspaceUri, "file:///C:/Users/dev/repos/sample-svc")
+
+        // Creating a Cloud project with no attached resource works cleanly (mirrors browser Skip -> Name -> Create)
+        let createdCloud = store.createNewProject(
+            name: "cloud-scratch",
+            runtime: .cloud,
+            source: .noResource
+        )
+        XCTAssertEqual(createdCloud.name, "cloud-scratch")
+        XCTAssertEqual(createdCloud.runtime, .cloud)
+        XCTAssertEqual(createdCloud.hostName, "Antigravity")
+        XCTAssertEqual(createdCloud.workspaceUri, "cloud://cloud-scratch")
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {

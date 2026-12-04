@@ -336,7 +336,7 @@ public struct AntigravityWelcomeView: View {
             let onConnectedCallback = onConnected
             if let comps = URLComponents(string: trimmed),
                let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value {
-                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "MacBook Pro"
+                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "Desktop"
                 activeStore.beginOptimisticConnectingSession(
                     hostName: name,
                     channel: .directHost,

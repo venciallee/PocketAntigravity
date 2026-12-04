@@ -418,7 +418,7 @@ extension AntigravitySessionStore {
         guard !isVerificationMode else { return }
         let trimmedHost = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayHost = trimmedHost.isEmpty
-            ? (channel == .cloudRelay ? "Antigravity Desktop" : "MacBook Pro")
+            ? (channel == .cloudRelay ? "Antigravity Desktop" : "Desktop")
             : trimmedHost
         let fallbackURL = URL(string: SAPISIDHashGenerator.defaultOrigin)!
         let resolvedURL = URL(string: endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallbackURL
@@ -501,7 +501,7 @@ extension AntigravitySessionStore {
            !backendURL.isEmpty {
             let hostName = environment["ANTIGRAVITY_HOST_NAME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             beginOptimisticConnectingSession(
-                hostName: (hostName?.isEmpty == false ? hostName! : "MacBook Pro"),
+                hostName: (hostName?.isEmpty == false ? hostName! : "Desktop"),
                 channel: .directHost,
                 endpointURLString: backendURL,
                 isRestoringSaved: false
@@ -642,7 +642,7 @@ extension AntigravitySessionStore {
            let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value {
             let csrf = comps.queryItems?.first(where: { $0.name == "csrf" })?.value ?? ""
             let sha256 = comps.queryItems?.first(where: { $0.name == "sha256" })?.value
-            let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "MacBook Pro"
+            let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "Desktop"
             return await connectDirectLAN(
                 endpointURLString: targetURL,
                 csrfToken: csrf,
@@ -681,7 +681,7 @@ extension AntigravitySessionStore {
         endpointURLString: String,
         csrfToken: String,
         certSHA256: String? = nil,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         isRestoringSavedSession: Bool = false
     ) async -> Bool {
         let wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
@@ -1792,7 +1792,7 @@ extension AntigravitySessionStore {
                     var copy = proj
                     if copy.runtime != .cloud && copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = shard.instanceId ?? offlineHost.instanceId
-                        if copy.hostName.isEmpty || copy.hostName == "MacBook Pro" {
+                        if copy.hostName.isEmpty || copy.hostName == "MacBook Pro" || copy.hostName == "Desktop" {
                             copy.hostName = shard.hostname.isEmpty ? offlineHost.hostname : shard.hostname
                         }
                     }

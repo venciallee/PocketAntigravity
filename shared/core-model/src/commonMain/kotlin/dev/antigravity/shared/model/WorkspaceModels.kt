@@ -99,12 +99,18 @@ public data class AgentDisplayOptions(
 
 @Serializable(with = ProjectRuntimeTargetSerializer::class)
 public enum class ProjectRuntimeTarget(public val displayTitle: String) {
-    MAC_BOOK_PRO("MacBook Pro"),
+    MAC_BOOK_PRO("Desktop"),
     CLOUD("Cloud");
+
+    public val isLocalDevice: Boolean
+        get() = this == MAC_BOOK_PRO
+
+    public val isCloud: Boolean
+        get() = this == CLOUD
 
     public val descriptionText: String
         get() = when (this) {
-            MAC_BOOK_PRO -> "Runs locally on your paired workstation with direct filesystem access."
+            MAC_BOOK_PRO -> "Runs locally on your paired desktop device with direct filesystem access."
             CLOUD -> "Runs in its own cloud VM and keeps working while your computer sleeps."
         }
 }
@@ -117,6 +123,7 @@ public object ProjectRuntimeTargetSerializer : ResilientEnumSerializer<ProjectRu
 
 @Serializable(with = ProjectSourceKindSerializer::class)
 public enum class ProjectSourceKind(public val displayTitle: String) {
+    NONE("None"),
     GITHUB_REPO("GitHub repository"),
     DRIVE_FOLDER("Drive folder"),
 }
@@ -138,15 +145,112 @@ public data class GitHubRepoItem(
 @Serializable
 public data class NewProjectDraft(
     public val runsOn: ProjectRuntimeTarget = ProjectRuntimeTarget.CLOUD,
-    public val source: ProjectSourceKind = ProjectSourceKind.GITHUB_REPO,
+    public val source: ProjectSourceKind = ProjectSourceKind.NONE,
     public val repoSearchQuery: String = "",
     public val selectedRepo: GitHubRepoItem? = null,
-    public val branchWorktree: String = "main · New worktree",
-    public val projectName: String = "ledger-svc-cloud",
+    public val branchWorktree: String = "",
+    public val projectName: String = "",
     public val driveResourceLinks: List<String> = emptyList(),
     public val uploadedFilePaths: List<String> = emptyList(),
     public val envSetupScript: String = "",
+    public val targetHostId: String? = null,
+    public val targetHostName: String = "",
+    public val localFolderPath: String = "",
+) {
+    public fun resolvedProjectName(): String {
+        val explicit = projectName.trim()
+        if (explicit.isNotEmpty()) return explicit
+        if (runsOn == ProjectRuntimeTarget.MAC_BOOK_PRO) {
+            val pathName = localFolderPath.trim()
+                .trimEnd('/', '\\')
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .trim()
+            if (pathName.isNotEmpty()) return pathName
+        }
+        val repoSlug = selectedRepo?.fullName?.substringAfterLast('/')?.trim().orEmpty()
+        if (repoSlug.isNotEmpty()) return repoSlug
+        return "new-project"
+    }
+
+    public fun resolvedLocalPathDisplay(slug: String = resolvedProjectName()): String {
+        val explicitPath = localFolderPath.trim()
+        return if (explicitPath.isNotEmpty()) explicitPath else "~/code/$slug"
+    }
+
+    public fun resolvedLocalWorkspaceUri(slug: String = resolvedProjectName()): String {
+        val explicitPath = localFolderPath.trim()
+        if (explicitPath.isEmpty()) return "file:///Users/dev/code/$slug"
+        if (explicitPath.startsWith("file://", ignoreCase = true)) return explicitPath
+        val normalizedSlashes = explicitPath.replace('\\', '/')
+        return when {
+            normalizedSlashes.startsWith("/") -> "file://$normalizedSlashes"
+            normalizedSlashes.startsWith("~/") -> "file:///Users/dev/${normalizedSlashes.removePrefix("~/")}"
+            normalizedSlashes.length >= 2 && normalizedSlashes[1] == ':' -> "file:///$normalizedSlashes"
+            else -> "file:///Users/dev/code/$normalizedSlashes"
+        }
+    }
+}
+
+public data class NewProjectOnlineHost(
+    public val instanceId: String,
+    public val displayName: String,
 )
+
+public data class NewProjectTargetResolution(
+    public val onlineHosts: List<NewProjectOnlineHost>,
+    public val isCloudAvailable: Boolean,
+    public val defaultRuntime: ProjectRuntimeTarget?,
+    public val defaultHost: NewProjectOnlineHost?,
+) {
+    public val hasAnyAvailableTarget: Boolean
+        get() = onlineHosts.isNotEmpty() || isCloudAvailable
+
+    public val canSwitchLocalHosts: Boolean
+        get() = onlineHosts.size > 1
+}
+
+public object NewProjectTargetResolver {
+    public fun resolve(
+        onlineHosts: List<NewProjectOnlineHost>,
+        isCloudAvailable: Boolean,
+        preferredHostScope: AgentsHostFilterScope,
+    ): NewProjectTargetResolution {
+        val dedupedHosts = onlineHosts
+            .filter { it.instanceId.isNotBlank() && it.displayName.isNotBlank() }
+            .distinctBy { it.instanceId }
+
+        if (dedupedHosts.isEmpty()) {
+            return NewProjectTargetResolution(
+                onlineHosts = emptyList(),
+                isCloudAvailable = isCloudAvailable,
+                defaultRuntime = if (isCloudAvailable) ProjectRuntimeTarget.CLOUD else null,
+                defaultHost = null,
+            )
+        }
+
+        val preferredLocalHost = when (preferredHostScope) {
+            is AgentsHostFilterScope.LocalHost -> dedupedHosts.firstOrNull {
+                it.instanceId == preferredHostScope.id ||
+                    it.displayName.equals(preferredHostScope.name, ignoreCase = true)
+            } ?: dedupedHosts.first()
+            else -> dedupedHosts.first()
+        }
+
+        val defaultRuntime = if (preferredHostScope is AgentsHostFilterScope.AntigravityCloud && isCloudAvailable) {
+            ProjectRuntimeTarget.CLOUD
+        } else {
+            ProjectRuntimeTarget.MAC_BOOK_PRO
+        }
+
+        return NewProjectTargetResolution(
+            onlineHosts = dedupedHosts,
+            isCloudAvailable = isCloudAvailable,
+            defaultRuntime = defaultRuntime,
+            defaultHost = preferredLocalHost,
+        )
+    }
+}
 
 /**
  * Pure Kotlin Multiplatform detector & URI normalizer for Antigravity Cloud VM (`Jetski Remote Agents`),
@@ -419,7 +523,7 @@ public data class ProjectWorkspace(
     public val pathDisplay: String,
     public val workspaceUri: String,
     public val runtime: ProjectRuntimeTarget = ProjectRuntimeTarget.MAC_BOOK_PRO,
-    public val hostName: String = "MacBook Pro",
+    public val hostName: String = "Desktop",
     public val activeBranch: String = "main",
     public val worktrees: List<String> = listOf("main"),
     public val isExpandedInHome: Boolean = true,

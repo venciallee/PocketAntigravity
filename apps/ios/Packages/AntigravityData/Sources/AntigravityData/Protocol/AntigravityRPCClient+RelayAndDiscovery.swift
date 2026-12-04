@@ -239,6 +239,7 @@ extension AntigravityRPCClient {
             guard !trimmed.isEmpty,
                   trimmed.caseInsensitiveCompare("Antigravity Desktop") != .orderedSame,
                   trimmed.caseInsensitiveCompare("MacBook Pro") != .orderedSame,
+                  trimmed.caseInsensitiveCompare("Desktop") != .orderedSame,
                   !Self.isWildcardRelayIdentifier(trimmed),
                   trimmed.caseInsensitiveCompare(rawTarget) != .orderedSame else {
                 return nil

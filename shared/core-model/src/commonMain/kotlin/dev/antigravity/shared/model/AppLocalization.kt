@@ -30,14 +30,14 @@ public fun ConversationSortField.localizedTitle(language: AppLanguage): String =
 }
 
 public fun ProjectRuntimeTarget.localizedTitle(language: AppLanguage): String = when (this) {
-    ProjectRuntimeTarget.MAC_BOOK_PRO -> displayTitle
+    ProjectRuntimeTarget.MAC_BOOK_PRO -> language.t("Desktop", "桌面设备")
     ProjectRuntimeTarget.CLOUD -> language.t("Cloud", "云端")
 }
 
 public fun ProjectRuntimeTarget.localizedDescription(language: AppLanguage): String = when (this) {
     ProjectRuntimeTarget.MAC_BOOK_PRO -> language.t(
-        "Runs locally on your paired workstation with direct filesystem access.",
-        "在已配对的本地工作站运行，可直接访问本地文件系统。",
+        "Runs locally on your paired desktop device with direct filesystem access.",
+        "在已配对的桌面设备上本地运行，可直接访问本地文件系统。",
     )
     ProjectRuntimeTarget.CLOUD -> language.t(
         "Runs in its own cloud VM and keeps working while your computer sleeps.",
@@ -46,8 +46,9 @@ public fun ProjectRuntimeTarget.localizedDescription(language: AppLanguage): Str
 }
 
 public fun ProjectSourceKind.localizedTitle(language: AppLanguage): String = when (this) {
-    ProjectSourceKind.GITHUB_REPO -> language.t("GitHub repository", "GitHub 仓库")
-    ProjectSourceKind.DRIVE_FOLDER -> language.t("Drive folder", "云端硬盘文件夹")
+    ProjectSourceKind.NONE -> language.t("None", "不关联")
+    ProjectSourceKind.GITHUB_REPO -> language.t("GitHub", "GitHub")
+    ProjectSourceKind.DRIVE_FOLDER -> language.t("Google Drive", "Google Drive")
 }
 
 public fun ThinkingEffortLevel.localizedTitle(language: AppLanguage): String = when (this) {
