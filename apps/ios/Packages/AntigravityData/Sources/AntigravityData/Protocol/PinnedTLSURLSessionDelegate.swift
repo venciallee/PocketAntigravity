@@ -49,6 +49,7 @@ public struct BackendHandshakeResult: Sendable, Equatable {
     public let hostCapabilities: HostCapabilityProfile
     public let succeededInstanceUuids: [String]
     public let initialSyncCompleted: Bool
+    public let hasMoreCloudPages: Bool
 
     public init(
         latencyMs: Int,
@@ -65,7 +66,8 @@ public struct BackendHandshakeResult: Sendable, Equatable {
         isCloudReachable: Bool = false,
         hostCapabilities: HostCapabilityProfile = HostCapabilityProfile(),
         succeededInstanceUuids: [String] = [],
-        initialSyncCompleted: Bool = true
+        initialSyncCompleted: Bool = true,
+        hasMoreCloudPages: Bool = false
     ) {
         self.latencyMs = latencyMs
         self.workspaces = workspaces
@@ -82,6 +84,7 @@ public struct BackendHandshakeResult: Sendable, Equatable {
         self.hostCapabilities = hostCapabilities
         self.succeededInstanceUuids = succeededInstanceUuids
         self.initialSyncCompleted = initialSyncCompleted
+        self.hasMoreCloudPages = hasMoreCloudPages
     }
 }
 
@@ -126,6 +129,7 @@ public struct ScopedWorkspaceSyncResult: Sendable, Equatable {
     public let refreshedCloud: Bool
     public let targetReachable: Bool
     public let latencyMs: Int
+    public let hasMoreCloudPages: Bool
 
     public init(
         workspaces: [WorkspaceInfo],
@@ -137,7 +141,8 @@ public struct ScopedWorkspaceSyncResult: Sendable, Equatable {
         refreshedLocalHostNames: Set<String> = [],
         refreshedCloud: Bool = false,
         targetReachable: Bool = true,
-        latencyMs: Int = 0
+        latencyMs: Int = 0,
+        hasMoreCloudPages: Bool = false
     ) {
         self.workspaces = workspaces
         self.summaries = summaries
@@ -149,6 +154,7 @@ public struct ScopedWorkspaceSyncResult: Sendable, Equatable {
         self.refreshedCloud = refreshedCloud
         self.targetReachable = targetReachable
         self.latencyMs = latencyMs
+        self.hasMoreCloudPages = hasMoreCloudPages
     }
 }
 

@@ -99,6 +99,7 @@ public data class BackendHandshakeResult(
     public val isCloudReachable: Boolean = false,
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val initialSyncCompleted: Boolean = true,
+    public val hasMoreCloudPages: Boolean = false,
 )
 
 @Serializable
@@ -122,6 +123,7 @@ public data class FederatedWorkspaceSyncResult(
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val cloudSucceeded: Boolean = false,
     public val latencyMs: Int = 0,
+    public val hasMoreCloudPages: Boolean = false,
 )
 
 @Serializable
@@ -598,7 +600,39 @@ public class AntigravityKmpRpcClient(
         delay(expMs + jitterMs)
     }
 
-    private fun toDirectCloudRpcError(
+    private suspend fun hasDirectCloudSessionBeenVerified(): Boolean =
+        stateMutex.withLock { lastDirectCloudVerifiedAtMs != null }
+
+    private fun isExplicitSessionAuthExpired403Reason(reason: String): Boolean {
+        val lower = reason.lowercase()
+        return lower.contains("unauthenticated") ||
+            lower.contains("not signed in") ||
+            lower.contains("sign in") ||
+            lower.contains("session expired") ||
+            lower.contains("login required") ||
+            lower.contains("invalid credentials") ||
+            lower.contains("authuser")
+    }
+
+    private fun formatDirectCloud403ConversationError(
+        operation: String,
+        reason: String,
+    ): String {
+        val detail = reason.substringAfter(':', "").trim()
+        val lower = detail.lowercase()
+        val isGenericPermissionDenied = detail.isEmpty() ||
+            lower == "permission_denied" ||
+            lower == "permission denied" ||
+            lower == "the caller does not have permission" ||
+            lower == "the caller does not have permission."
+        return if (!isGenericPermissionDenied) {
+            "Antigravity Cloud denied access (403) while $operation: $detail"
+        } else {
+            "This Cloud conversation is no longer accessible or may have been deleted (403). Pull to refresh conversations."
+        }
+    }
+
+    private suspend fun toDirectCloudRpcError(
         operation: String,
         reason: String,
         timedOut: Boolean = false,
@@ -609,6 +643,15 @@ public class AntigravityKmpRpcClient(
             )
         }
         if (reason.startsWith("auth-403")) {
+            // Once the Google Cloud session has been verified (e.g. ListConversations/ListProjects succeeded),
+            // a 403 PERMISSION_DENIED on a single conversation/resource is resource-level (e.g. deleted trigger
+            // or inaccessible conversation) and must NEVER kick the user out globally.
+            if (hasDirectCloudSessionBeenVerified() && !isExplicitSessionAuthExpired403Reason(reason)) {
+                return AntigravityRpcError.HttpError(
+                    403,
+                    formatDirectCloud403ConversationError(operation, reason),
+                )
+            }
             return AntigravityRpcError.Unauthorized(
                 "Google Cloud permission denied (403) while trying to $operation ($reason). Please sign in again.",
             )
@@ -2070,6 +2113,7 @@ public class AntigravityKmpRpcClient(
                             availableRelayInstances = allRelayInstances,
                             cloudSucceeded = prewarmSucceeded,
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
+                            hasMoreCloudPages = prewarmSucceeded && hasPendingCloudConversationsPage(),
                         )
                     }
                 } finally {
@@ -2130,6 +2174,7 @@ public class AntigravityKmpRpcClient(
             isCloudReachable = cloudReachable,
             succeededInstanceUuids = federated.succeededInstanceUuids,
             initialSyncCompleted = initialSyncCompleted,
+            hasMoreCloudPages = federated.hasMoreCloudPages,
         )
     }
 
@@ -3401,14 +3446,17 @@ public class AntigravityKmpRpcClient(
             }
         }
         val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
+        val resolvedCloudSucceeded = includeCloud &&
+            (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud })
         return FederatedWorkspaceSyncResult(
             workspaces = enrichedMergedWorkspaces,
             summaries = sortedSummaries,
             cloudProjects = cloudProjects,
             availableRelayInstances = latestRelaySnapshot,
             succeededInstanceUuids = succeededUuids,
-            cloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud }),
+            cloudSucceeded = resolvedCloudSucceeded,
             latencyMs = elapsedMs,
+            hasMoreCloudPages = resolvedCloudSucceeded && hasPendingCloudConversationsPage(),
         )
     }
 
@@ -6360,8 +6408,18 @@ public class AntigravityKmpRpcClient(
                     }
                     if (!shouldFallbackCloudToDesktopRelay()) {
                         if (reason.startsWith("auth-403")) {
-                            throw AntigravityRpcError.Unauthorized(
-                                "Google Cloud permission denied (403) while loading this conversation. Please sign in to Google again.",
+                            // Google OnePlatform returns HTTP 401 (UNAUTHENTICATED) for expired sessions/cookies,
+                            // whereas HTTP 403 (PERMISSION_DENIED) on GetConversation indicates resource-level denial
+                            // (e.g. deleted Cloud Automation/conversation or mismatched ID). Do NOT trigger global re-auth
+                            // unless the session has never been verified AND the error explicitly states auth expiration.
+                            if (!hasDirectCloudSessionBeenVerified() && isExplicitSessionAuthExpired403Reason(reason)) {
+                                throw AntigravityRpcError.Unauthorized(
+                                    "Google Cloud session authorization failed (403) while loading this conversation. Please sign in to Google again.",
+                                )
+                            }
+                            throw AntigravityRpcError.HttpError(
+                                403,
+                                formatDirectCloud403ConversationError("loading this conversation", reason),
                             )
                         }
                         if (reason.startsWith("http-404") || reason == "not-found") {
