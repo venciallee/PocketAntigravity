@@ -1,10 +1,22 @@
 package dev.antigravity.android.ui.pairing
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,129 +25,163 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.R
-import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
-import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.model.AppLocalizationFormatter
+import kotlin.math.roundToInt
 
 /**
- * Material 3 Onboarding & Pairing Screen supporting Remote Control QR/link pairing,
- * Google Cloud Relay WebView sign-in, Direct LAN / Tailscale manual pairing,
- * live connecting progress with Cancel, clear auth/network error diagnostics,
- * and offline ESDD demo exploration.
+ * Minimalist Material 3 Welcome & Onboarding Screen aligned 1:1 with iOS `AntigravityWelcomeView`:
+ * - Clean centered hero with Pocket AGY icon, concise two-sentence introduction, and a single
+ *   compact `Get Started` pill CTA.
+ * - Floating bottom `Connect to Remote Host` rounded card (`Pair via QR Code` + subtle
+ *   `Try Offline Demo`, zero manual host setup clutter).
+ * - Bottom-left floating circular Settings button so theme & language can be configured before pairing.
  */
 @Composable
 fun WelcomeAndPairingScreen(
     onScanQr: () -> Unit = {},
     onCloudRelaySignIn: () -> Unit = {},
-    onConnectDirectLan: (endpointUrl: String, csrfToken: String) -> Unit = { _, _ -> },
+    onOpenSettings: () -> Unit = {},
     onContinueDemo: () -> Unit = {},
     isConnecting: Boolean = false,
     statusText: String? = null,
     errorText: String? = null,
+    isSessionExpired: Boolean = false,
     onCancelConnecting: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
-    var directLanExpanded by rememberSaveable { mutableStateOf(false) }
-    var endpointUrl by rememberSaveable { mutableStateOf("https://192.168.1.42:42100") }
-    var csrfToken by rememberSaveable { mutableStateOf("") }
+    var showConnectSheet by rememberSaveable { mutableStateOf(false) }
+    var sheetDragOffsetPx by remember { mutableFloatStateOf(0f) }
 
-    Column(
+    val resolvedExpired = isSessionExpired ||
+        (statusText?.contains("Expired", ignoreCase = true) == true) ||
+        (errorText?.contains("unauthorized", ignoreCase = true) == true) ||
+        (errorText?.contains("expired", ignoreCase = true) == true)
+
+    LaunchedEffect(isConnecting) {
+        if (isConnecting && showConnectSheet) {
+            showConnectSheet = false
+            sheetDragOffsetPx = 0f
+        }
+    }
+
+    BackHandler(enabled = showConnectSheet) {
+        showConnectSheet = false
+        sheetDragOffsetPx = 0f
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.canvasObsidian)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 28.dp)
             .testTag("welcome-pairing-screen"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Brand Identity Badge (Original Pocket AGY Icon)
-        Surface(
-            modifier = Modifier.size(80.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = colors.surfaceCard,
-            border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.35f)),
-            tonalElevation = 2.dp,
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_brand_badge),
-                contentDescription = "Pocket AGY",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(22.dp)),
-            )
-        }
-
+        // Centered Hero Stack (optical balance slightly above vertical midpoint)
         Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = "Pocket AGY",
-                style = MaterialTheme.typography.displaySmall,
-                color = colors.inkReading,
-            )
-            Text(
-                text = tr("Companion for Antigravity", "Antigravity 移动伴侣客户端"),
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.accentPeriwinkle,
-            )
+            Spacer(modifier = Modifier.weight(0.92f))
+
+            // Pocket AGY App Icon Badge
+            Surface(
+                modifier = Modifier.size(84.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.24f)),
+                shadowElevation = if (colors.isDark) 10.dp else 12.dp,
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_brand_badge),
+                    contentDescription = "Pocket AGY",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(22.dp)),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Sentence 1: Clear product identity
             Text(
                 text = tr(
-                    "Scan the Remote Control QR code in Antigravity Desktop or sign in with Google Cloud Relay to steer your agents over Wi-Fi or 5G.",
-                    "扫描 Antigravity Desktop 中的远程控制二维码，或通过 Google 云中继登录，随时随地用 Wi-Fi / 5G 指挥你的代理。",
+                    "Your Personal Dev Agent with Antigravity.",
+                    "你的 Antigravity 个人开发代理。",
+                ),
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 24.sp,
+                    lineHeight = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                ),
+                color = colors.inkReading,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 304.dp),
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Sentence 2: Clear action guidance
+            Text(
+                text = tr(
+                    "Connect to Antigravity on your Mac or PC to continue your sessions.",
+                    "连接电脑端的 Antigravity，随时继续你的会话。",
                 ),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 14.5.sp,
@@ -143,331 +189,437 @@ fun WelcomeAndPairingScreen(
                 ),
                 color = colors.inkSecondary,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier.widthIn(max = 292.dp),
             )
-        }
 
-        if (isConnecting) {
-            AntigravitySurfaceCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("welcome-connecting-card"),
-                borderColor = colors.accentPeriwinkle.copy(alpha = 0.45f),
-                contentPadding = PaddingValues(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Spacer(modifier = Modifier.height(28.dp))
+
+            // Action Area: Connecting / Expired Pill / Compact "Get Started" Capsule
+            if (isConnecting) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.testTag("welcome-connecting-card"),
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = colors.accentPeriwinkle,
-                    )
-                    Text(
-                        text = statusText?.takeIf { it.isNotBlank() }
-                            ?.let { AppLocalizationFormatter.localizeConnectionStatus(it, lang) }
-                            ?: tr("Connecting to Antigravity host...", "正在连接 Antigravity 主机…"),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkReading,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.2.dp,
+                                color = colors.accentPeriwinkle,
+                            )
+                            Text(
+                                text = statusText?.takeIf { it.isNotBlank() }
+                                    ?.let { AppLocalizationFormatter.localizeConnectionStatus(it, lang) }
+                                    ?: tr("Connecting to Antigravity...", "正在连接 Antigravity…"),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
                     TextButton(
                         onClick = onCancelConnecting,
                         modifier = Modifier.testTag("btn-welcome-cancel-connecting"),
                     ) {
-                        Text(tr("Cancel", "取消"), color = colors.accentPeriwinkle)
+                        Text(
+                            text = tr("Cancel", "取消"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.inkSecondary,
+                        )
                     }
                 }
-            }
-        } else if (!errorText.isNullOrBlank()) {
-            AntigravitySurfaceCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("welcome-error-banner"),
-                containerColor = colors.surfaceAmberTint,
-                borderColor = colors.statusWaiting.copy(alpha = 0.45f),
-                contentPadding = PaddingValues(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Warning,
-                        contentDescription = null,
-                        tint = colors.statusWaiting,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(18.dp),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = errorText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkReading,
-                        )
-                        if (errorText.contains("401") ||
-                            errorText.contains("403") ||
-                            errorText.contains("404") ||
-                            errorText.contains("504") ||
-                            errorText.contains("timed out", ignoreCase = true) ||
-                            errorText.contains("cookie", ignoreCase = true) ||
-                            errorText.contains("sign", ignoreCase = true) ||
-                            errorText.contains("auth", ignoreCase = true)
+                    if (resolvedExpired) {
+                        Surface(
+                            onClick = {
+                                sheetDragOffsetPx = 0f
+                                showConnectSheet = true
+                            },
+                            shape = CircleShape,
+                            color = colors.surfaceAmberTint,
+                            border = BorderStroke(1.dp, colors.statusWaiting.copy(alpha = 0.34f)),
+                            modifier = Modifier.testTag("badge-welcome-session-expired"),
                         ) {
-                            TextButton(
-                                onClick = onCloudRelaySignIn,
-                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(tr("Sign in with Google again", "重新使用 Google 登录"), color = colors.statusWaiting)
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = colors.statusWaiting,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = tr("Session expired", "登录已过期"),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.statusWaiting,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    } else if (!errorText.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceErrorCardTint,
+                            border = BorderStroke(1.dp, colors.borderErrorCard),
+                            modifier = Modifier
+                                .widthIn(max = 312.dp)
+                                .testTag("welcome-error-banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = colors.statusError,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = errorText,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = colors.statusError,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
-                }
-            }
-        }
 
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // Primary CTA: Scan Remote Control QR
-        Button(
-            onClick = onScanQr,
-            enabled = !isConnecting,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 54.dp)
-                .testTag("btn-welcome-scan-qr"),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accentPeriwinkle,
-                contentColor = colors.inkOnPrimaryCta,
-            ),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.QrCodeScanner,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = tr("Scan Remote Control QR", "扫描远程控制二维码"),
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-            )
-        }
-
-        // Secondary CTA: Google Cloud Relay WebView Sign-In
-        FilledTonalButton(
-            onClick = onCloudRelaySignIn,
-            enabled = !isConnecting,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 52.dp)
-                .testTag("btn-welcome-cloud-relay"),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = colors.surfaceElevated,
-                contentColor = colors.inkReading,
-            ),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Cloud,
-                contentDescription = null,
-                tint = colors.accentPeriwinkle,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = tr("Sign in with Google Cloud Relay", "使用 Google 云中继登录"),
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-            )
-        }
-
-        // Collapsible Direct LAN / Tailscale Entry Card
-        AntigravitySurfaceCard(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(0.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 52.dp)
-                    .clickable { directLanExpanded = !directLanExpanded }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .testTag("btn-welcome-direct-lan"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Router,
-                    contentDescription = null,
-                    tint = colors.inkLabel,
-                    modifier = Modifier.size(20.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = tr("Direct LAN / Tailscale", "局域网 / Tailscale 直连"),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkReading,
-                    )
-                    Text(
-                        text = tr("Manual endpoint URL & CSRF token", "手动填写端点地址与 CSRF 令牌"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
-                    )
-                }
-                Icon(
-                    imageVector = if (directLanExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            if (directLanExpanded) {
-                HorizontalDivider(color = colors.subtleDivider)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedTextField(
-                        value = endpointUrl,
-                        onValueChange = { endpointUrl = it },
-                        label = { Text(tr("Host Endpoint URL", "主机端点 URL")) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input-direct-lan-url"),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            color = colors.inkReading,
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = colors.surfaceInput,
-                            unfocusedContainerColor = colors.surfaceInput,
-                            focusedBorderColor = colors.accentPeriwinkle,
-                            unfocusedBorderColor = colors.cardBorder,
-                        ),
-                    )
-                    OutlinedTextField(
-                        value = csrfToken,
-                        onValueChange = { csrfToken = it },
-                        label = { Text(tr("CSRF Token (x-codeium-csrf-token)", "CSRF 令牌（x-codeium-csrf-token）")) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input-direct-lan-csrf"),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            color = colors.inkReading,
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = colors.surfaceInput,
-                            unfocusedContainerColor = colors.surfaceInput,
-                            focusedBorderColor = colors.accentPeriwinkle,
-                            unfocusedBorderColor = colors.cardBorder,
-                        ),
-                    )
                     Button(
-                        onClick = { onConnectDirectLan(endpointUrl.trim(), csrfToken.trim()) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
-                            .testTag("btn-submit-direct-lan"),
-                        shape = RoundedCornerShape(12.dp),
+                        onClick = {
+                            sheetDragOffsetPx = 0f
+                            showConnectSheet = true
+                        },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 34.dp, vertical = 14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accentPeriwinkle,
                             contentColor = colors.inkOnPrimaryCta,
                         ),
+                        elevation = ButtonDefaults.buttonElevation(
+                            defaultElevation = if (colors.isDark) 4.dp else 6.dp,
+                            pressedElevation = 2.dp,
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 176.dp, minHeight = 52.dp)
+                            .testTag("btn-welcome-get-started"),
                     ) {
                         Text(
-                            text = tr("Connect Host", "连接主机"),
-                            style = MaterialTheme.typography.labelLarge,
+                            text = tr("Get Started", "开始使用"),
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
                         )
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.weight(1.18f))
         }
 
-        // Prominent Offline Interactive Demo Mode Entry (no paired PC required)
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        // Bottom-Left Floating Circular Settings Button
+        Surface(
+            onClick = onOpenSettings,
+            shape = CircleShape,
+            color = colors.surfaceCard,
+            border = BorderStroke(1.dp, colors.cardBorder),
+            shadowElevation = if (colors.isDark) 6.dp else 4.dp,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, bottom = 16.dp)
+                .size(48.dp)
+                .testTag("btn-welcome-settings"),
         ) {
-            OutlinedButton(
-                onClick = onContinueDemo,
-                enabled = !isConnecting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 50.dp)
-                    .testTag("btn-welcome-demo"),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.45f)),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = colors.surfaceCard.copy(alpha = 0.65f),
-                    contentColor = colors.accentPeriwinkle,
-                ),
-            ) {
+            Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = colors.accentPeriwinkle,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = tr("Try Offline Demo", "离线体验演示模式"),
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = tr("Settings", "设置"),
+                    tint = colors.inkReading,
+                    modifier = Modifier.size(21.dp),
                 )
             }
-            Text(
-                text = tr(
-                    "Explore sample agents, plans & diffs without a paired PC",
-                    "无需连接电脑，本地离线体验示例代理、计划审阅与代码 Diff",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkMuted,
-                textAlign = TextAlign.Center,
+        }
+
+        // Dimmed Scrim Overlay
+        AnimatedVisibility(
+            visible = showConnectSheet,
+            enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+        ) {
+            val scrimAlpha = if (colors.isDark) 0.58f else 0.30f
+            val scrimInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .clickable(
+                        interactionSource = scrimInteraction,
+                        indication = null,
+                        onClick = {
+                            showConnectSheet = false
+                            sheetDragOffsetPx = 0f
+                        },
+                    )
+                    .testTag("welcome-connect-scrim"),
             )
         }
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        // Floating "Connect to Remote Host" Card Sheet
+        AnimatedVisibility(
+            visible = showConnectSheet,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                initialOffsetY = { it },
+            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+            exit = slideOutVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.92f,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                targetOffsetY = { it },
+            ) + fadeOut(animationSpec = tween(durationMillis = 150)),
         ) {
-            Text(
-                text = tr(
-                    "Open Antigravity on Mac / PC → Remote Control",
-                    "在 Mac / PC 打开 Antigravity → 远程控制",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkMuted,
-            )
-            Text(
-                text = tr(
-                    "Independent third-party companion · Not affiliated with Google LLC",
-                    "独立第三方伴侣客户端 · 与 Google LLC 无隶属关系",
-                ),
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.SansSerif),
-                color = colors.inkMuted.copy(alpha = 0.8f),
-                textAlign = TextAlign.Center,
-            )
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surfaceSheet,
+                border = BorderStroke(1.dp, colors.cardBorder),
+                shadowElevation = if (colors.isDark) 16.dp else 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset { IntOffset(0, sheetDragOffsetPx.coerceAtLeast(0f).roundToInt()) }
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, dragAmount ->
+                                sheetDragOffsetPx = (sheetDragOffsetPx + dragAmount).coerceAtLeast(0f)
+                            },
+                            onDragEnd = {
+                                if (sheetDragOffsetPx > 140f) {
+                                    showConnectSheet = false
+                                }
+                                sheetDragOffsetPx = 0f
+                            },
+                            onDragCancel = {
+                                sheetDragOffsetPx = 0f
+                            },
+                        )
+                    }
+                    .testTag("sheet-connect-remote-host"),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp)
+                        .padding(top = 14.dp, bottom = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Subtle Material 3 drag handle
+                    Box(
+                        modifier = Modifier
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(colors.sheetHandle),
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = tr("Connect to Remote Host", "连接远程主机"),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                        ),
+                        color = colors.inkReading,
+                        textAlign = TextAlign.Center,
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = if (resolvedExpired) {
+                            tr(
+                                "Sign in with Google again, or scan a new QR code.",
+                                "请重新登录 Google，或扫描新的配对二维码。",
+                            )
+                        } else {
+                            tr(
+                                "Open Antigravity → Remote Control on your computer and scan its QR code.",
+                                "在电脑上打开 Antigravity → 远程控制，扫描配对二维码。",
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        color = colors.inkSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+
+                    Spacer(modifier = Modifier.height(22.dp))
+
+                    if (resolvedExpired) {
+                        Button(
+                            onClick = {
+                                showConnectSheet = false
+                                sheetDragOffsetPx = 0f
+                                onCloudRelaySignIn()
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentPeriwinkle,
+                                contentColor = colors.inkOnPrimaryCta,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .testTag("btn-welcome-google-signin"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = tr("Sign in with Google", "使用 Google 登录"),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                showConnectSheet = false
+                                sheetDragOffsetPx = 0f
+                                onScanQr()
+                            },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = colors.surfaceCard,
+                                contentColor = colors.inkReading,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 50.dp)
+                                .testTag("btn-welcome-scan-qr"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = tr("Pair via QR Code", "扫描二维码配对"),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                showConnectSheet = false
+                                sheetDragOffsetPx = 0f
+                                onScanQr()
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentPeriwinkle,
+                                contentColor = colors.inkOnPrimaryCta,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .testTag("btn-welcome-scan-qr"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = tr("Pair via QR Code", "扫描二维码配对"),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    TextButton(
+                        onClick = {
+                            showConnectSheet = false
+                            sheetDragOffsetPx = 0f
+                            onContinueDemo()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("btn-welcome-demo"),
+                    ) {
+                        Text(
+                            text = tr("Try Offline Demo", "体验离线演示模式"),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkSecondary,
+                        )
+                    }
+                }
+            }
         }
     }
 }
