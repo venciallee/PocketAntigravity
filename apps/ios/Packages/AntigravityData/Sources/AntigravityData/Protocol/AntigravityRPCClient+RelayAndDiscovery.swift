@@ -2434,20 +2434,24 @@ extension AntigravityRPCClient {
             merged.originHostName = "Antigravity"
         }
 
-        // 6. Annotations (`isPinned`, `isArchived`, `lastUserViewTime`, `isUnread`)
+        // 6. Annotations (`isPinned`, `isArchived`, `permissionPreset`, `lastUserViewTime`, `isUnread`)
         if resolved.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations {
             merged.isPinned = resolved.isPinned
             merged.isArchived = resolved.isArchived
+            merged.permissionPreset = resolved.permissionPreset
         } else if existing.hasAuthoritativeAnnotations && !resolved.hasAuthoritativeAnnotations {
             merged.isPinned = existing.isPinned
             merged.isArchived = existing.isArchived
+            merged.permissionPreset = existing.permissionPreset
         } else if resolved.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations {
             let preferResolved = resolved.stepCount >= existing.stepCount && resolved.updatedAt >= existing.updatedAt
             merged.isPinned = preferResolved ? resolved.isPinned : existing.isPinned
             merged.isArchived = preferResolved ? resolved.isArchived : existing.isArchived
+            merged.permissionPreset = preferResolved ? resolved.permissionPreset : existing.permissionPreset
         } else {
             merged.isPinned = existing.isPinned || resolved.isPinned
             merged.isArchived = existing.isArchived || resolved.isArchived
+            merged.permissionPreset = resolved.permissionPreset ?? existing.permissionPreset
         }
         merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolved.hasAuthoritativeAnnotations
         let latestViewed = [existing.lastUserViewTime, resolved.lastUserViewTime].compactMap { $0 }.max()

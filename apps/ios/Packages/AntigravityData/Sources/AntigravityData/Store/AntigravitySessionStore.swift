@@ -174,6 +174,15 @@ public final class AntigravitySessionStore {
     public var upgradeSubscriptionUri: String? = nil
     public var localPermissionPreset: AgentPermissionPreset = .defaultPolicy
     public var remotePermissionPreset: AgentPermissionPreset = .turbo
+    public var draftLocalPermissionOverride: AgentPermissionPreset? = nil
+    public var draftRemotePermissionOverride: AgentPermissionPreset? = nil
+    public var isSyncingPermissions: Bool = false
+    public var isUpdatingLocalPermission: Bool = false
+    public var isUpdatingRemotePermission: Bool = false
+    public var localPermissionSyncedFromHost: Bool = false
+    public var remotePermissionSyncedFromHost: Bool = false
+    public var syncedPermissionHostName: String? = nil
+    public var permissionSyncError: String? = nil
     public var isSlashPopupDismissedManually: Bool = false
 
     internal static let localPermissionDefaultsKey = "antigravity.ios.permissionPreset.local"
@@ -1311,6 +1320,10 @@ public final class AntigravitySessionStore {
                             existingArchived: existing.isArchived,
                             incoming: incoming
                         )
+                        merged.permissionPreset = self.resolveMergedPermissionPreset(
+                            existingPreset: existing.permissionPreset,
+                            incoming: incoming
+                        )
                         merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || incoming.hasAuthoritativeAnnotations
                         merged.stepCount = max(existing.stepCount, incoming.stepCount)
                         merged.currentStepIndex = max(1, merged.stepCount)
@@ -1587,6 +1600,13 @@ public final class AntigravitySessionStore {
         incoming: CascadeSummary
     ) -> Bool {
         incoming.hasAuthoritativeAnnotations ? incoming.isArchived : (existingArchived || incoming.isArchived)
+    }
+
+    internal func resolveMergedPermissionPreset(
+        existingPreset: AgentPermissionPreset?,
+        incoming: CascadeSummary
+    ) -> AgentPermissionPreset? {
+        incoming.hasAuthoritativeAnnotations ? incoming.permissionPreset : (incoming.permissionPreset ?? existingPreset)
     }
 
     internal func syncAutoPinToBackend(

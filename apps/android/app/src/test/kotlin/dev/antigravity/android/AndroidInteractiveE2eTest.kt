@@ -692,7 +692,13 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-turbo").performClick()
-        assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.activePermissionPreset)
+        composeRule.waitForIdle()
+        assertEquals(
+            AgentPermissionPreset.TURBO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+        // Composer popover updates the draft/conversation override without mutating global Settings
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, coordinator.settingsStore.state.value.localPermissionPreset)
 
         // Open Slash Menu from composer
         val coordinator2 = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
@@ -1800,19 +1806,24 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover and updates composer pill
+        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover, shows `From settings`, and updates draft without mutating global Settings
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Permissions for this conversation", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("From settings", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").performClick()
+        composeRule.waitForIdle()
 
-        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
-        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.activePermissionPreset)
+        assertEquals(
+            AgentPermissionPreset.AUTO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, coordinator.settingsStore.state.value.localPermissionPreset)
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
         composeRule.onNodeWithContentDescription("Permissions Auto", useUnmergedTree = true).assertIsDisplayed()
 
-        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote preset
+        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote draft override
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
         composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
@@ -1821,7 +1832,45 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Remote Permissions", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("preset-option-auto").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("preset-option-request_review").performClick()
+        composeRule.waitForIdle()
 
+        assertEquals(
+            AgentPermissionPreset.REQUEST_REVIEW,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = true),
+        )
+        assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
+        assertEquals(
+            AgentPermissionPreset.AUTO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+    }
+
+    @Test
+    fun atc32b_settingsPermissionsProvidesThisComputerAndRemoteTabsWithOfflineSyncGuard() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SETTINGS,
+            )
+        }
+
+        composeRule.onNodeWithTag("row-settings-more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-permissions-scope-local").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().assertIsDisplayed()
+
+        // Local tab updates global localPermissionPreset
+        composeRule.onNodeWithTag("permission-preset-auto").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
+
+        // Switching to Remote tab shows 3 Remote presets (no Auto) and updates remotePermissionPreset
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("permission-preset-remote-auto").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("permission-preset-remote-request_review").performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals(AgentPermissionPreset.REQUEST_REVIEW, coordinator.settingsStore.state.value.remotePermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
     }

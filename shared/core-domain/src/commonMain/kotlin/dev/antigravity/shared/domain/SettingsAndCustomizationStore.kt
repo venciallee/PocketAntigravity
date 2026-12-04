@@ -5,11 +5,14 @@ import dev.antigravity.shared.model.AppAppearancePreferences
 import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeModelConfig
+import dev.antigravity.shared.model.CascadeSummary
 import dev.antigravity.shared.model.CustomizationsCatalog
 import dev.antigravity.shared.model.CustomizationsLoadPhase
 import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.ModelUsageQuota
+import dev.antigravity.shared.model.PermissionPresetWriteResult
 import dev.antigravity.shared.model.PermissionRuleEntry
+import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.KeyValuePreferencesStore
@@ -51,6 +54,16 @@ public data class SettingsState(
     public val activePermissionPreset: AgentPermissionPreset = AgentPermissionPreset.DEFAULT_POLICY,
     public val localPermissionPreset: AgentPermissionPreset = AgentPermissionPreset.DEFAULT_POLICY,
     public val remotePermissionPreset: AgentPermissionPreset = AgentPermissionPreset.TURBO,
+    public val conversationPermissionPresets: Map<String, AgentPermissionPreset> = emptyMap(),
+    public val draftLocalPermissionOverride: AgentPermissionPreset? = null,
+    public val draftRemotePermissionOverride: AgentPermissionPreset? = null,
+    public val isSyncingPermissions: Boolean = false,
+    public val isUpdatingLocalPermission: Boolean = false,
+    public val isUpdatingRemotePermission: Boolean = false,
+    public val localPermissionSyncedFromHost: Boolean = false,
+    public val remotePermissionSyncedFromHost: Boolean = false,
+    public val syncedPermissionHostName: String? = null,
+    public val permissionSyncError: String? = null,
     public val permissionRules: List<PermissionRuleEntry> = emptyList(),
     public val customizations: CustomizationsCatalog = CustomizationsCatalog.empty,
     public val customizationsLoadPhase: CustomizationsLoadPhase = CustomizationsLoadPhase.IDLE,
@@ -67,9 +80,54 @@ public data class SettingsState(
     public val upgradeSubscriptionUri: String? = null,
     public val lastCapabilityError: String? = null,
 ) {
-    /** Effective runtime-scoped permission preset (`Auto` is supported for local projects; remote defaults to `Turbo`). */
+    /** Global synced permission preset for the target runtime (`Auto` is local-only; remote defaults to `Turbo`). */
     public fun permissionPresetFor(isRemote: Boolean): AgentPermissionPreset =
         (if (isRemote) remotePermissionPreset else localPermissionPreset).resolveForRuntime(isRemote = isRemote)
+
+    /**
+     * Effective permission preset for an active conversation or new-conversation draft:
+     * 1. Explicit per-conversation override (`conversationPermissionPresets[cascadeId]` or `summaryOverride`),
+     * 2. Explicit new-conversation draft override (`draftLocalPermissionOverride` / `draftRemotePermissionOverride`),
+     * 3. Synced global preset (`permissionPresetFor(isRemote)`).
+     */
+    public fun effectivePermissionPresetFor(
+        cascadeId: String?,
+        isRemote: Boolean,
+        summaryOverride: AgentPermissionPreset? = null,
+    ): AgentPermissionPreset {
+        val cid = cascadeId?.trim().orEmpty()
+        val isDraftCid = cid.isEmpty() || cid.startsWith("cas-") || cid.startsWith("cascade-new-")
+        if (cid.isNotEmpty()) {
+            val explicit = conversationPermissionPresets[cid] ?: summaryOverride
+            if (explicit != null && explicit != AgentPermissionPreset.INHERIT_GLOBAL) {
+                return explicit.resolveForRuntime(isRemote = isRemote)
+            }
+        }
+        if (isDraftCid) {
+            val draft = if (isRemote) draftRemotePermissionOverride else draftLocalPermissionOverride
+            if (draft != null && draft != AgentPermissionPreset.INHERIT_GLOBAL) {
+                return draft.resolveForRuntime(isRemote = isRemote)
+            }
+        }
+        return permissionPresetFor(isRemote = isRemote)
+    }
+
+    /** Returns `true` when the target conversation/draft explicitly overrides its global Settings preset. */
+    public fun hasConversationPermissionOverride(
+        cascadeId: String?,
+        isRemote: Boolean,
+        summaryOverride: AgentPermissionPreset? = null,
+    ): Boolean {
+        val cid = cascadeId?.trim().orEmpty()
+        val globalPreset = permissionPresetFor(isRemote = isRemote)
+        val explicit = if (cid.isNotEmpty()) {
+            conversationPermissionPresets[cid] ?: summaryOverride
+        } else {
+            if (isRemote) draftRemotePermissionOverride else draftLocalPermissionOverride
+        }
+        if (explicit == null || explicit == AgentPermissionPreset.INHERIT_GLOBAL) return false
+        return explicit.resolveForRuntime(isRemote = isRemote) != globalPreset
+    }
 
     public val selectedModel: CascadeModelConfig?
         get() {
@@ -169,6 +227,16 @@ public class SettingsAndCustomizationStore(
                 accountPlanDisplayName = null,
                 isStarterOrFreeTier = false,
                 upgradeSubscriptionUri = null,
+                conversationPermissionPresets = emptyMap(),
+                draftLocalPermissionOverride = null,
+                draftRemotePermissionOverride = null,
+                isSyncingPermissions = false,
+                isUpdatingLocalPermission = false,
+                isUpdatingRemotePermission = false,
+                localPermissionSyncedFromHost = false,
+                remotePermissionSyncedFromHost = false,
+                syncedPermissionHostName = null,
+                permissionSyncError = null,
             )
         }
         if (persistPreferences) {
@@ -306,6 +374,348 @@ public class SettingsAndCustomizationStore(
             preferencesStore.putString(KEY_LOCAL_PERMISSION_PRESET, resolved.rawValue)
             persistAppearanceIfEnabled(_state.value.appearance)
         }
+    }
+
+    public fun clearPermissionSyncError() {
+        _state.update { it.copy(permissionSyncError = null) }
+    }
+
+    public fun applySyncedPermissionSnapshot(snapshot: SyncedPermissionSettingsSnapshot) {
+        var nextLocalToPersist: AgentPermissionPreset? = null
+        var nextRemoteToPersist: AgentPermissionPreset? = null
+        var nextAppearanceToPersist: AppAppearancePreferences? = null
+        _state.update { prev ->
+            val resolvedLocal = snapshot.localPreset?.resolveForRuntime(isRemote = false)
+            val resolvedRemote = snapshot.remotePreset?.resolveForRuntime(isRemote = true)
+            val nextLocal = if (snapshot.localSyncedFromHost && resolvedLocal != null) {
+                nextLocalToPersist = resolvedLocal
+                resolvedLocal
+            } else {
+                prev.localPermissionPreset
+            }
+            val nextRemote = if (snapshot.remoteSyncedFromHost && resolvedRemote != null) {
+                nextRemoteToPersist = resolvedRemote
+                resolvedRemote
+            } else {
+                prev.remotePermissionPreset
+            }
+            val nextAppearance = if (nextLocal != prev.appearance.globalPermissionPreset) {
+                prev.appearance.copy(globalPermissionPreset = nextLocal).also { nextAppearanceToPersist = it }
+            } else {
+                prev.appearance
+            }
+            prev.copy(
+                activePermissionPreset = nextLocal,
+                localPermissionPreset = nextLocal,
+                remotePermissionPreset = nextRemote,
+                appearance = nextAppearance,
+                isSyncingPermissions = false,
+                localPermissionSyncedFromHost = snapshot.localSyncedFromHost || prev.localPermissionSyncedFromHost,
+                remotePermissionSyncedFromHost = snapshot.remoteSyncedFromHost || prev.remotePermissionSyncedFromHost,
+                syncedPermissionHostName = snapshot.hostName?.takeIf { it.isNotBlank() } ?: prev.syncedPermissionHostName,
+                permissionSyncError = if (snapshot.localSyncedFromHost || snapshot.remoteSyncedFromHost) null else prev.permissionSyncError,
+            )
+        }
+        if (persistPreferences) {
+            nextLocalToPersist?.let { preferencesStore.putString(KEY_LOCAL_PERMISSION_PRESET, it.rawValue) }
+            nextRemoteToPersist?.let { preferencesStore.putString(KEY_REMOTE_PERMISSION_PRESET, it.rawValue) }
+            nextAppearanceToPersist?.let(::persistAppearanceIfEnabled)
+        }
+    }
+
+    public fun markPermissionsHostDisconnected() {
+        _state.update {
+            it.copy(
+                isSyncingPermissions = false,
+                localPermissionSyncedFromHost = false,
+                remotePermissionSyncedFromHost = false,
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun refreshPermissionSettingsFromHost(
+        client: AntigravityKmpRpcClient?,
+        instanceUuidOverride: String? = null,
+        originHostName: String? = null,
+    ): SyncedPermissionSettingsSnapshot? {
+        if (client == null) {
+            markPermissionsHostDisconnected()
+            return null
+        }
+        _state.update { it.copy(isSyncingPermissions = true, permissionSyncError = null) }
+        return try {
+            val snapshot = client.fetchSyncedPermissionSettings(
+                instanceUuidOverride = instanceUuidOverride,
+                originHostName = originHostName,
+            )
+            applySyncedPermissionSnapshot(snapshot)
+            snapshot
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            _state.update {
+                it.copy(
+                    isSyncingPermissions = false,
+                    permissionSyncError = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),
+                )
+            }
+            throw e
+        }
+    }
+
+    /**
+     * Updates the global `This Computer` (`isRemote = false`) or `Remote` (`isRemote = true`)
+     * permission preset. In live mode, writes to the paired PC via `JetboxWriteState` or
+     * `UpdatePermissionSettings` and rolls back with a transparent error if the PC is offline or rejects the write.
+     */
+    @Throws(Throwable::class)
+    public suspend fun updateGlobalPermissionPreset(
+        client: AntigravityKmpRpcClient?,
+        preset: AgentPermissionPreset,
+        isRemote: Boolean,
+        instanceUuidOverride: String? = null,
+        isHostOnline: Boolean = true,
+        isLiveMode: Boolean = true,
+    ): PermissionPresetWriteResult {
+        val resolved = preset.resolveForRuntime(isRemote = isRemote)
+        if (!isLiveMode) {
+            selectPermissionPreset(preset = resolved, isRemote = isRemote)
+            _state.update { it.copy(permissionSyncError = null) }
+            return PermissionPresetWriteResult(succeeded = true)
+        }
+        if (!isHostOnline || client == null) {
+            val lang = _state.value.appearance.language
+            val offlineMsg = lang.t(
+                "Paired Mac/PC is offline. Connect it to sync permission settings.",
+                "已配对的 Mac/PC 当前离线，连接后才能同步修改权限设置。",
+            )
+            _state.update { it.copy(permissionSyncError = offlineMsg) }
+            recordCapabilityError(offlineMsg)
+            return PermissionPresetWriteResult(succeeded = false, errorMessage = offlineMsg)
+        }
+
+        val previousState = _state.value
+        var updatedAppearance: AppAppearancePreferences? = null
+        _state.update { prev ->
+            if (isRemote) {
+                prev.copy(
+                    remotePermissionPreset = resolved,
+                    isUpdatingRemotePermission = true,
+                    permissionSyncError = null,
+                    lastCapabilityError = null,
+                )
+            } else {
+                val nextApp = prev.appearance.copy(globalPermissionPreset = resolved)
+                updatedAppearance = nextApp
+                prev.copy(
+                    activePermissionPreset = resolved,
+                    localPermissionPreset = resolved,
+                    appearance = nextApp,
+                    isUpdatingLocalPermission = true,
+                    permissionSyncError = null,
+                    lastCapabilityError = null,
+                )
+            }
+        }
+
+        var rolledBack = false
+        var failureMessage: String? = null
+        performLiveCapabilityWrite(
+            client = client,
+            capability = HostCapability.PERMISSION_PRESET,
+            onUnsupported = { msg ->
+                failureMessage = msg
+                _state.update { it.copy(permissionSyncError = msg) }
+                recordCapabilityError(msg)
+            },
+            rollback = {
+                rolledBack = true
+                _state.update { prev ->
+                    prev.copy(
+                        activePermissionPreset = previousState.activePermissionPreset,
+                        localPermissionPreset = previousState.localPermissionPreset,
+                        remotePermissionPreset = previousState.remotePermissionPreset,
+                        appearance = previousState.appearance,
+                        isUpdatingLocalPermission = false,
+                        isUpdatingRemotePermission = false,
+                    )
+                }
+            },
+        ) { rpc ->
+            if (isRemote) {
+                rpc.writeRemotePermissionPreset(
+                    preset = resolved,
+                    instanceUuidOverride = instanceUuidOverride,
+                )
+            } else {
+                rpc.writeLocalPermissionPreset(
+                    preset = resolved,
+                    instanceUuidOverride = instanceUuidOverride,
+                )
+            }
+        }
+
+        if (!rolledBack) {
+            _state.update { prev ->
+                prev.copy(
+                    isUpdatingLocalPermission = if (isRemote) prev.isUpdatingLocalPermission else false,
+                    isUpdatingRemotePermission = if (isRemote) false else prev.isUpdatingRemotePermission,
+                    localPermissionSyncedFromHost = if (isRemote) prev.localPermissionSyncedFromHost else true,
+                    remotePermissionSyncedFromHost = if (isRemote) true else prev.remotePermissionSyncedFromHost,
+                    permissionSyncError = null,
+                )
+            }
+            if (persistPreferences) {
+                if (isRemote) {
+                    preferencesStore.putString(KEY_REMOTE_PERMISSION_PRESET, resolved.rawValue)
+                } else {
+                    preferencesStore.putString(KEY_LOCAL_PERMISSION_PRESET, resolved.rawValue)
+                    updatedAppearance?.let(::persistAppearanceIfEnabled)
+                }
+            }
+        }
+        return PermissionPresetWriteResult(
+            succeeded = !rolledBack,
+            errorMessage = if (rolledBack) (failureMessage ?: _state.value.permissionSyncError) else null,
+        )
+    }
+
+    /**
+     * Selects a per-conversation override for a not-yet-created draft (in memory only, never mutates global Settings).
+     */
+    public fun selectDraftPermissionOverride(
+        preset: AgentPermissionPreset,
+        isRemote: Boolean,
+    ) {
+        val resolved = preset.resolveForRuntime(isRemote = isRemote)
+        _state.update { prev ->
+            val globalPreset = prev.permissionPresetFor(isRemote = isRemote)
+            val overrideVal = if (resolved == globalPreset) null else resolved
+            if (isRemote) {
+                prev.copy(draftRemotePermissionOverride = overrideVal, permissionSyncError = null)
+            } else {
+                prev.copy(draftLocalPermissionOverride = overrideVal, permissionSyncError = null)
+            }
+        }
+    }
+
+    public fun clearDraftPermissionOverride(isRemote: Boolean) {
+        _state.update { prev ->
+            if (isRemote) prev.copy(draftRemotePermissionOverride = null)
+            else prev.copy(draftLocalPermissionOverride = null)
+        }
+    }
+
+    public fun recordConversationPermissionOverride(
+        cascadeId: String,
+        preset: AgentPermissionPreset?,
+    ) {
+        if (cascadeId.isBlank()) return
+        val normalized = preset?.takeUnless { it == AgentPermissionPreset.INHERIT_GLOBAL }
+        _state.update { prev ->
+            val next = if (normalized == null) {
+                prev.conversationPermissionPresets - cascadeId
+            } else {
+                prev.conversationPermissionPresets + (cascadeId to normalized)
+            }
+            prev.copy(conversationPermissionPresets = next)
+        }
+    }
+
+    /**
+     * Ingests authoritative `annotations.permissionPreset` values from live `CascadeSummary` updates
+     * (`JetboxSubscribeToSummaries` / `GetAllCascadeTrajectories`) so PC-set per-conversation presets appear on mobile.
+     */
+    public fun syncConversationPermissionPresetsFromSummaries(summaries: List<CascadeSummary>) {
+        if (summaries.isEmpty()) return
+        _state.update { prev ->
+            var mutated = false
+            val next = prev.conversationPermissionPresets.toMutableMap()
+            for (summary in summaries) {
+                if (!summary.hasAuthoritativeAnnotations && summary.permissionPreset == null) continue
+                val incoming = summary.permissionPreset?.takeUnless { it == AgentPermissionPreset.INHERIT_GLOBAL }
+                if (incoming != null) {
+                    if (next[summary.cascadeId] != incoming) {
+                        next[summary.cascadeId] = incoming
+                        mutated = true
+                    }
+                } else if (summary.hasAuthoritativeAnnotations && summary.cascadeId in next) {
+                    next.remove(summary.cascadeId)
+                    mutated = true
+                }
+            }
+            if (!mutated) prev else prev.copy(conversationPermissionPresets = next)
+        }
+    }
+
+    /**
+     * Updates the permission preset for a specific conversation (or new-conversation draft) without
+     * mutating global Settings (`This Computer` / `Remote`).
+     * - Draft (`cascadeId.isBlank()` or optimistic draft ID): stored in memory until `StartCascade`.
+     * - Existing conversation: writes `UpdateConversationAnnotations(annotations.permissionPreset)`
+     *   (`0 / UNSPECIFIED` when matching global default) with rollback on live write failure.
+     */
+    @Throws(Throwable::class)
+    public suspend fun updateConversationPermissionPreset(
+        client: AntigravityKmpRpcClient?,
+        cascadeId: String?,
+        preset: AgentPermissionPreset,
+        isRemote: Boolean,
+        instanceUuidOverride: String? = null,
+        isLiveMode: Boolean = true,
+        onOptimisticApply: ((String, AgentPermissionPreset?) -> Unit)? = null,
+    ): PermissionPresetWriteResult {
+        val resolved = preset.resolveForRuntime(isRemote = isRemote)
+        val cid = cascadeId?.trim().orEmpty()
+        val isDraft = cid.isEmpty() || cid.startsWith("cas-") || cid.startsWith("cascade-new-")
+        if (isDraft) {
+            selectDraftPermissionOverride(preset = resolved, isRemote = isRemote)
+            if (cid.isNotEmpty()) {
+                val globalPreset = _state.value.permissionPresetFor(isRemote = isRemote)
+                val overrideOrNull = if (resolved == globalPreset) null else resolved
+                recordConversationPermissionOverride(cid, overrideOrNull)
+                onOptimisticApply?.invoke(cid, overrideOrNull)
+            }
+            return PermissionPresetWriteResult(succeeded = true)
+        }
+
+        val globalPreset = _state.value.permissionPresetFor(isRemote = isRemote)
+        val nextOverride: AgentPermissionPreset? = if (resolved == globalPreset) null else resolved
+        val previousOverride = _state.value.conversationPermissionPresets[cid]
+        recordConversationPermissionOverride(cid, nextOverride)
+        onOptimisticApply?.invoke(cid, nextOverride)
+
+        if (!isLiveMode || client == null) {
+            return PermissionPresetWriteResult(succeeded = true)
+        }
+
+        var rolledBack = false
+        var failureMessage: String? = null
+        performLiveCapabilityWrite(
+            client = client,
+            capability = HostCapability.CONVERSATION_ANNOTATIONS,
+            onUnsupported = { msg ->
+                failureMessage = msg
+                _state.update { it.copy(permissionSyncError = msg) }
+                recordCapabilityError(msg)
+            },
+            rollback = {
+                rolledBack = true
+                recordConversationPermissionOverride(cid, previousOverride)
+                onOptimisticApply?.invoke(cid, previousOverride)
+            },
+        ) { rpc ->
+            rpc.setConversationPermissionPresetAnnotation(
+                cascadeId = cid,
+                preset = nextOverride,
+                instanceUuidOverride = instanceUuidOverride,
+            )
+        }
+        return PermissionPresetWriteResult(
+            succeeded = !rolledBack,
+            errorMessage = if (rolledBack) (failureMessage ?: _state.value.permissionSyncError) else null,
+        )
     }
 
     public fun addPermissionRule(rule: PermissionRuleEntry) {

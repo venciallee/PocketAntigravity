@@ -2325,6 +2325,191 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testDesktopAndRemotePermissionSettingsBidirectionalSyncAndConversationAnnotations() async throws {
+        // 1. Protojson decoding (int + prefixed/unprefixed string + fallback autoExecutionPolicy)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawInt: 1), .defaultPolicy)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawString: "AGENT_PERMISSION_PRESET_REQUEST_REVIEW"), .requestReview)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawString: "PERMISSION_PRESET_TURBO"), .turbo)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawInt: 6), .auto)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawString: "AGENT_PERMISSION_PRESET_VETTED"), .auto)
+        XCTAssertNil(AgentPermissionPreset.fromProtoValue(rawInt: 0))
+        XCTAssertNil(AgentPermissionPreset.fromProtoValue(rawString: "AGENT_PERMISSION_PRESET_UNSPECIFIED"))
+
+        let explicitUserCfg = try JSONDecoder().decode(
+            [String: JSONValue].self,
+            from: Data(#"{"userConfig":{"userSettings":{"permissionPreset":"AGENT_PERMISSION_PRESET_AUTO","autoExecutionPolicy":1}}}"#.utf8)
+        )
+        XCTAssertEqual(AntigravityRPCClient.decodeLocalPermissionPresetFromUserConfig(explicitUserCfg), .auto)
+
+        let fallbackReviewCfg = try JSONDecoder().decode(
+            [String: JSONValue].self,
+            from: Data(#"{"userConfig":{"userSettings":{"enableTerminalSandbox":false,"autoExecutionPolicy":"CASCADE_COMMANDS_AUTO_EXECUTION_OFF"}}}"#.utf8)
+        )
+        XCTAssertEqual(AntigravityRPCClient.decodeLocalPermissionPresetFromUserConfig(fallbackReviewCfg), .requestReview)
+
+        let remoteEmpty = try JSONDecoder().decode([String: JSONValue].self, from: Data("{}".utf8))
+        XCTAssertEqual(AntigravityRPCClient.decodeRemotePermissionPresetFromSettings(remoteEmpty), .turbo)
+
+        // Summary annotations.permissionPreset decoding
+        let summaryVal = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data(#"{"summary":"Perm Sync Chat","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","annotations":{"pinned":true,"permissionPreset":2}}"#.utf8)
+        )
+        let decodedSum = AntigravityRPCClient.decodeTrajectorySummaryEntry(cascadeId: "cid-perm-sync", value: summaryVal)
+        XCTAssertEqual(decodedSum?.permissionPreset, .requestReview)
+
+        // 2. Live bidirectional sync via MockRelayURLProtocol
+        final class PermSyncBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var jetboxWrites: [String] = []
+            var remoteWrites: [String] = []
+            var annotationWrites: [String] = []
+            var failWrites = false
+            var serverLocalPresetInt = 6 // AUTO
+            var serverRemotePresetInt = 1 // DEFAULT
+
+            func withLock<T>(_ body: (PermSyncBox) -> T) -> T {
+                lock.lock()
+                defer { lock.unlock() }
+                return body(self)
+            }
+        }
+        let box = PermSyncBox()
+        MockRelayURLProtocol.state.setResponder { urlString, _, body in
+            let bodyText = String(data: body, encoding: .utf8) ?? ""
+            if urlString.hasSuffix("/JetboxReadUserConfig") {
+                let p = box.withLock { $0.serverLocalPresetInt }
+                let json = #"{"userConfig":{"userSettings":{"enableTerminalSandbox":true,"autoExecutionPolicy":2,"nonWorkspaceFileAccessPolicy":2,"permissionPreset":\#(p)}}}"#
+                return (200, ["Content-Type": "application/json"], Data(json.utf8))
+            }
+            if urlString.hasSuffix("/GetPermissionSettings") {
+                let p = box.withLock { $0.serverRemotePresetInt }
+                return (200, ["Content-Type": "application/json"], Data(#"{"globalPreset":\#(p)}"#.utf8))
+            }
+            if urlString.hasSuffix("/JetboxWriteState") {
+                let shouldFail = box.withLock { state -> Bool in
+                    if state.failWrites { return true }
+                    state.jetboxWrites.append(bodyText)
+                    if bodyText.contains("\"permissionPreset\":3") { state.serverLocalPresetInt = 3 }
+                    return false
+                }
+                if shouldFail {
+                    return (500, ["Content-Type": "application/json"], Data(#"{"message":"desktop write failed"}"#.utf8))
+                }
+                return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+            }
+            if urlString.hasSuffix("/UpdatePermissionSettings") {
+                let shouldFail = box.withLock { state -> Bool in
+                    if state.failWrites { return true }
+                    state.remoteWrites.append(bodyText)
+                    if bodyText.contains("\"preset\":2") { state.serverRemotePresetInt = 2 }
+                    return false
+                }
+                if shouldFail {
+                    return (500, ["Content-Type": "application/json"], Data(#"{"message":"remote write failed"}"#.utf8))
+                }
+                return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+            }
+            if urlString.hasSuffix("/UpdateConversationAnnotations") {
+                let shouldFail = box.withLock { state -> Bool in
+                    if state.failWrites { return true }
+                    state.annotationWrites.append(bodyText)
+                    return false
+                }
+                if shouldFail {
+                    return (500, ["Content-Type": "application/json"], Data(#"{"message":"annotation rejected"}"#.utf8))
+                }
+                return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+            }
+            return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+        }
+        defer { MockRelayURLProtocol.state.setResponder(nil) }
+
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.protocolClasses = [MockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: sessionCfg)
+
+        let host = RemoteHostInstance(
+            instanceId: "demo-host-ios",
+            hostname: "demo-mac",
+            version: "2.37.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            csrfToken: "demo-csrf",
+            urlSession: mockSession
+        )
+        let prefs = InMemoryPreferencesStore()
+        let store = AntigravitySessionStore.makeLiveStore(preferencesStore: prefs)
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost = host
+        store.rpcClient = client
+
+        // Pull from PC (local = AUTO, remote = DEFAULT)
+        await store.refreshPermissionSettings()
+        XCTAssertTrue(store.localPermissionSyncedFromHost)
+        XCTAssertTrue(store.remotePermissionSyncedFromHost)
+        XCTAssertEqual(store.localPermissionPreset, .auto)
+        XCTAssertEqual(store.remotePermissionPreset, .defaultPolicy)
+        XCTAssertEqual(store.syncedPermissionHostName, "demo-mac")
+
+        // Write Local (This Computer) -> Turbo sends 4 sequential JetboxWriteState requests
+        let localWriteOk = await store.updateGlobalPermissionPreset(.turbo, isRemote: false)
+        XCTAssertTrue(localWriteOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertEqual(box.withLock { $0.jetboxWrites.count }, 4)
+
+        // Write Remote -> Request Review sends UpdatePermissionSettings({"preset":2})
+        let remoteWriteOk = await store.updateGlobalPermissionPreset(.requestReview, isRemote: true)
+        XCTAssertTrue(remoteWriteOk)
+        XCTAssertEqual(store.remotePermissionPreset, .requestReview)
+        XCTAssertEqual(box.withLock { $0.remoteWrites.count }, 1)
+        XCTAssertTrue(box.withLock { $0.remoteWrites[0].contains("\"preset\":2") })
+
+        // Write failure rolls back local preset and surfaces transparent permissionSyncError
+        box.withLock { $0.failWrites = true }
+        let failedOk = await store.updateGlobalPermissionPreset(.requestReview, isRemote: false)
+        XCTAssertFalse(failedOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertNotNil(store.permissionSyncError)
+
+        // Offline host rejects global write without silently mutating
+        box.withLock { $0.failWrites = false }
+        store.isLiveBackendConnected = false
+        store.activeHost.isOnline = false
+        let offlineOk = await store.updateGlobalPermissionPreset(.auto, isRemote: false)
+        XCTAssertFalse(offlineOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+
+        // Restore online: draft override does NOT mutate global Settings; existing conversation writes UpdateConversationAnnotations
+        store.isLiveBackendConnected = true
+        store.activeHost.isOnline = true
+        let draftOk = await store.updateConversationPermissionPreset(.auto, for: "", isRemoteOverride: false)
+        XCTAssertTrue(draftOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertEqual(store.effectivePermissionPreset(for: "", isRemoteOverride: false), .auto)
+        XCTAssertEqual(box.withLock { $0.annotationWrites.count }, 0)
+
+        let convOk = await store.updateConversationPermissionPreset(.requestReview, for: "conv-ios-sync-1", isRemoteOverride: false)
+        XCTAssertTrue(convOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertEqual(store.effectivePermissionPreset(for: "conv-ios-sync-1", isRemoteOverride: false), .requestReview)
+        XCTAssertEqual(box.withLock { $0.annotationWrites.count }, 1)
+        XCTAssertTrue(box.withLock { $0.annotationWrites[0].contains("\"permissionPreset\":2") })
+
+        let clearOk = await store.updateConversationPermissionPreset(.turbo, for: "conv-ios-sync-1", isRemoteOverride: false)
+        XCTAssertTrue(clearOk)
+        XCTAssertFalse(store.hasConversationPermissionOverride(for: "conv-ios-sync-1", isRemoteOverride: false))
+        XCTAssertEqual(box.withLock { $0.annotationWrites.count }, 2)
+        XCTAssertTrue(box.withLock { $0.annotationWrites[1].contains("\"permissionPreset\":0") })
+    }
+
+    @MainActor
     func testOpenBoqStreamingParserCloudSyncStatusPriorityAndUnreadReconciliation() throws {
         // 1. Google Boq open infinite outer array (`[[["<b64>", headers]],[["<b64_2>"]],` with NO outer closing `]`)
         let cloudFrame1 = ConnectEnvelope.encode(

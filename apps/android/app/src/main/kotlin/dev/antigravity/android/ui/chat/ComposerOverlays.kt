@@ -36,6 +36,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,13 +72,26 @@ fun PermissionsPresetOverlayScreen(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit = {},
     isRemote: Boolean = false,
+    cascadeId: String? = null,
     showHomeBackdrop: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
+    val scope = rememberCoroutineScope()
     val settingsState by coordinator.settingsStore.state.collectAsState()
-    val activePreset = settingsState.permissionPresetFor(isRemote = isRemote)
+    val syncState by coordinator.syncState.collectAsState()
+    val targetCascadeId = if (showHomeBackdrop) null else cascadeId?.takeIf { it.isNotBlank() }
+    val activeSummary = remember(syncState.summaries, targetCascadeId) {
+        if (targetCascadeId == null) null
+        else syncState.summaries.firstOrNull { it.cascadeId == targetCascadeId }
+    }
+    val globalPreset = settingsState.permissionPresetFor(isRemote = isRemote)
+    val activePreset = settingsState.effectivePermissionPresetFor(
+        cascadeId = targetCascadeId,
+        isRemote = isRemote,
+        summaryOverride = activeSummary?.permissionPreset,
+    )
 
     val presets = AgentPermissionPreset.availablePresets(isRemote = isRemote).map { preset ->
         Triple(
@@ -141,15 +156,25 @@ fun PermissionsPresetOverlayScreen(
 
                 presets.forEachIndexed { idx, (preset, title, subtitle) ->
                     val selected = activePreset == preset
+                    val isFromSettings = preset == globalPreset
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (selected) Color.White.copy(alpha = 0.06f) else Color.Transparent)
                             .clickable {
-                                coordinator.settingsStore.selectPermissionPreset(
-                                    preset = preset,
-                                    isRemote = isRemote,
-                                )
+                                scope.launch {
+                                    try {
+                                        coordinator.updateConversationPermissionPreset(
+                                            cascadeId = targetCascadeId,
+                                            preset = preset,
+                                            isRemote = isRemote,
+                                        )
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        // Rolled back & surfaced via settingsStore
+                                    }
+                                }
                                 onDismiss()
                             }
                             .padding(horizontal = 18.dp, vertical = 11.dp)
@@ -158,11 +183,32 @@ fun PermissionsPresetOverlayScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                                color = colors.inkReading,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                                    color = colors.inkReading,
+                                )
+                                if (isFromSettings) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.inkSecondary.copy(alpha = 0.16f),
+                                    ) {
+                                        Text(
+                                            text = tr("From settings", "来自设置"),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = colors.inkSecondary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),

@@ -178,6 +178,14 @@ class MockServerState:
         self.interactions = []
         self.messages = []
         self.reviews = []
+        self.user_settings = {
+            "enableTerminalSandbox": True,
+            "autoExecutionPolicy": 2,  # AUTO
+            "nonWorkspaceFileAccessPolicy": 2,  # ASK
+            "permissionPreset": 6,  # AUTO
+        }
+        self.remote_permission_preset = 3  # TURBO
+        self.conversation_annotations = {}
 
     def record(self, method: str, payload: dict):
         with self.lock:
@@ -1053,6 +1061,56 @@ class LiveMockServer:
                             ],
                         },
                     )
+                    return
+
+                if method == "JetboxReadUserConfig":
+                    outer_state.record(method, req)
+                    with outer_state.lock:
+                        settings_copy = dict(outer_state.user_settings)
+                    self._send_json(200, {"userConfig": {"userSettings": settings_copy}})
+                    return
+
+                if method == "JetboxWriteState":
+                    outer_state.record(method, req)
+                    incoming_settings = (
+                        (req.get("userConfig") or {}).get("userSettings")
+                        if isinstance(req, dict)
+                        else None
+                    )
+                    if isinstance(incoming_settings, dict):
+                        with outer_state.lock:
+                            outer_state.user_settings.update(incoming_settings)
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if method == "GetPermissionSettings":
+                    outer_state.record(method, req)
+                    with outer_state.lock:
+                        preset_val = outer_state.remote_permission_preset
+                    self._send_json(200, {"globalPreset": preset_val})
+                    return
+
+                if method == "UpdatePermissionSettings":
+                    outer_state.record(method, req)
+                    if isinstance(req, dict) and "preset" in req:
+                        with outer_state.lock:
+                            outer_state.remote_permission_preset = req["preset"]
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if method == "UpdateConversationAnnotations":
+                    outer_state.record(method, req)
+                    if isinstance(req, dict):
+                        cids = list(req.get("cascadeIds") or [])
+                        if req.get("cascadeId"):
+                            cids.append(req["cascadeId"])
+                        ann = req.get("annotations")
+                        if isinstance(ann, dict):
+                            with outer_state.lock:
+                                for cid in cids:
+                                    cur = outer_state.conversation_annotations.setdefault(cid, {})
+                                    cur.update(ann)
+                    self._send_json(200, {"ok": True, "method": method})
                     return
 
                 if method in (

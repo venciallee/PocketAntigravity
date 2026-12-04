@@ -16,6 +16,7 @@ import dev.antigravity.shared.platform.InMemorySecretStore
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.StaticPowerStateProvider
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import okio.ByteString.Companion.encodeUtf8
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -501,6 +502,110 @@ class CoreProtocolParityTest {
             "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER",
             (turboCmdCfg?.get("autoExecutionPolicy") as? kotlinx.serialization.json.JsonPrimitive)?.content,
         )
+    }
+
+    @Test
+    fun testPermissionSettingsProtoDecodingAndJetboxWriteStatePayloads() {
+        // 1. AgentPermissionPreset protojson int + prefixed/unprefixed string decoding
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.DEFAULT_POLICY,
+            dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawInt = 1),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.REQUEST_REVIEW,
+            dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawString = "AGENT_PERMISSION_PRESET_REQUEST_REVIEW"),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.TURBO,
+            dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawString = "PERMISSION_PRESET_TURBO"),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.AUTO,
+            dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawInt = 6),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.AUTO,
+            dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawString = "AGENT_PERMISSION_PRESET_VETTED"),
+        )
+        assertNull(dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawInt = 0))
+        assertNull(dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawString = "AGENT_PERMISSION_PRESET_UNSPECIFIED"))
+        assertNull(dev.antigravity.shared.model.AgentPermissionPreset.fromProtoValue(rawInt = 5))
+
+        // 2. JetboxReadUserConfig / JetboxSubscribeToState decoding (explicit permissionPreset + autoExecutionPolicy fallback)
+        val explicitAutoJson = Json.parseToJsonElement(
+            """{"userConfig":{"userSettings":{"permissionPreset":"AGENT_PERMISSION_PRESET_AUTO","autoExecutionPolicy":1}}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.AUTO,
+            JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(explicitAutoJson),
+        )
+        val fallbackReviewJson = Json.parseToJsonElement(
+            """{"userConfig":{"userSettings":{"enableTerminalSandbox":false,"autoExecutionPolicy":"CASCADE_COMMANDS_AUTO_EXECUTION_OFF"}}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.REQUEST_REVIEW,
+            JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(fallbackReviewJson),
+        )
+        val fallbackDefaultJson = Json.parseToJsonElement(
+            """{"userConfig":{"userSettings":{"enableTerminalSandbox":true,"autoExecutionPolicy":4}}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.DEFAULT_POLICY,
+            JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(fallbackDefaultJson),
+        )
+        val fallbackTurboJson = Json.parseToJsonElement(
+            """{"state":{"userConfig":{"userSettings":{"autoExecutionPolicy":"CASCADE_COMMANDS_AUTO_EXECUTION_EAGER"}}}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.TURBO,
+            JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(fallbackTurboJson),
+        )
+
+        // 3. GetPermissionSettings (Remote) decoding (mirrors Antigravity Web Dec)
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.REQUEST_REVIEW,
+            JsonStepAndSummaryDecoder.decodeRemotePermissionPresetFromSettings(
+                Json.parseToJsonElement("""{"globalPreset":2}""") as kotlinx.serialization.json.JsonObject,
+            ),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.DEFAULT_POLICY,
+            JsonStepAndSummaryDecoder.decodeRemotePermissionPresetFromSettings(
+                Json.parseToJsonElement("""{"globalPreset":"AGENT_PERMISSION_PRESET_AUTO"}""") as kotlinx.serialization.json.JsonObject,
+            ),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.AgentPermissionPreset.TURBO,
+            JsonStepAndSummaryDecoder.decodeRemotePermissionPresetFromSettings(
+                Json.parseToJsonElement("""{}""") as kotlinx.serialization.json.JsonObject,
+            ),
+        )
+
+        // 4. JetboxWriteState sequential single-field payloads match Antigravity Web WN[preset].prefValues
+        val autoPayloads = AntigravityKmpRpcClient.buildJetboxUserSettingsPayloads(
+            dev.antigravity.shared.model.AgentPermissionPreset.AUTO,
+        )
+        assertEquals(
+            listOf("enableTerminalSandbox", "autoExecutionPolicy", "nonWorkspaceFileAccessPolicy", "permissionPreset"),
+            autoPayloads.map { it.first },
+        )
+        val autoPresetNode = ((autoPayloads[3].second["userConfig"] as kotlinx.serialization.json.JsonObject)["userSettings"] as kotlinx.serialization.json.JsonObject)["permissionPreset"] as kotlinx.serialization.json.JsonPrimitive
+        assertEquals("6", autoPresetNode.content)
+        val defaultPayloads = AntigravityKmpRpcClient.buildJetboxUserSettingsPayloads(
+            dev.antigravity.shared.model.AgentPermissionPreset.DEFAULT_POLICY,
+        )
+        val defaultExecNode = ((defaultPayloads[1].second["userConfig"] as kotlinx.serialization.json.JsonObject)["userSettings"] as kotlinx.serialization.json.JsonObject)["autoExecutionPolicy"] as kotlinx.serialization.json.JsonPrimitive
+        assertEquals("4", defaultExecNode.content)
+
+        // 5. CascadeSummary decodes annotations.permissionPreset
+        val summaryJson = Json.parseToJsonElement(
+            """{"summary":"Synced Perms Chat","stepCount":3,"status":"CASCADE_RUN_STATUS_IDLE","annotations":{"pinned":true,"permissionPreset":2}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val decodedSummary = JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+            cascadeId = "cid-perm-1",
+            value = summaryJson,
+        )
+        assertEquals(dev.antigravity.shared.model.AgentPermissionPreset.REQUEST_REVIEW, decodedSummary?.permissionPreset)
     }
 
     @Test
