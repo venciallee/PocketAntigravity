@@ -456,17 +456,18 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // Enabled Hydrogen is selected; disabled Paid Pro models render in locked section with third-party guidance
+        // Enabled Hydrogen is selected; disabled models show clean Unavailable badge with zero inline Paid Pro / upgrade card clutter
         composeRule.onNodeWithTag("model-row-MODEL_HYDROGEN_HIGH").assertIsDisplayed()
         composeRule.onNodeWithTag("disabled-models-section").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("third-party-upgrade-notice-card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-open-google-one").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-open-google-app").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Paid Pro").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("third-party-upgrade-notice-card").fetchSemanticsNodes().size)
 
-        // Tapping a disabled Paid Pro model does NOT switch selectedModelId and opens third-party guidance dialog
-        composeRule.onNodeWithTag("model-row-disabled-MODEL_CARBON_PRO").performScrollTo().performClick()
+        // Tapping (i) on a disabled model does NOT switch selectedModelId and opens the third-party Google / Google One guidance dialog
+        composeRule.onNodeWithTag("btn-disabled-model-info-MODEL_CARBON_PRO").performScrollTo().performClick()
         assertEquals("MODEL_HYDROGEN_HIGH", coordinator.settingsStore.state.value.selectedModelId)
         composeRule.onNodeWithTag("third-party-subscription-dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sheet-google-one").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-sheet-google-app").assertIsDisplayed()
     }
 
     @Test

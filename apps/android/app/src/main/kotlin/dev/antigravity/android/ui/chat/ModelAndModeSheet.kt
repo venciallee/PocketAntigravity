@@ -21,7 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -118,9 +117,6 @@ fun ModelAndModeSheetScreen(
     val extraModels = partitioned.second
     val disabledModels = remember(catalogModels) {
         CascadeModelConfig.disabledModels(catalogModels)
-    }
-    val hasPaidPlanRestriction = remember(disabledModels) {
-        disabledModels.any { it.requiresPaidPlan }
     }
 
     LaunchedEffect(
@@ -462,10 +458,7 @@ fun ModelAndModeSheetScreen(
                             .testTag("disabled-models-section"),
                     ) {
                         Text(
-                            text = OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(
-                                language = lang,
-                                hasPaidPlanRestriction = hasPaidPlanRestriction,
-                            ),
+                            text = OfficialGoogleSubscriptionLinks.paidModelsSectionHeader(language = lang),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
@@ -479,14 +472,14 @@ fun ModelAndModeSheetScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { selectedLockedModelForNotice = lockedModel }
-                                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                                    .padding(start = 24.dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
                                     .testTag("model-row-disabled-${lockedModel.modelId}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
-                                    contentDescription = tr("Unavailable", "已禁用"),
+                                    contentDescription = tr("Unavailable", "不可用"),
                                     tint = colors.inkMuted,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -512,135 +505,18 @@ fun ModelAndModeSheetScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     )
                                 }
-                                Icon(
-                                    imageVector = Icons.Rounded.Info,
-                                    contentDescription = tr("Subscription details", "订阅说明"),
-                                    tint = colors.inkMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-
-                        // Third-Party App Disclosure & Official Google / Google One Store Guidance
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 8.dp)
-                                .testTag("third-party-upgrade-notice-card"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.cardBorder),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.Top,
+                                IconButton(
+                                    onClick = { selectedLockedModelForNotice = lockedModel },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("btn-disabled-model-info-${lockedModel.modelId}"),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Info,
-                                        contentDescription = null,
-                                        tint = colors.accentPeriwinkle,
-                                        modifier = Modifier
-                                            .padding(top = 2.dp)
-                                            .size(16.dp),
+                                        contentDescription = tr("Why unavailable", "查看不可用说明"),
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(18.dp),
                                     )
-                                    Text(
-                                        text = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(lang),
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 18.sp,
-                                        ),
-                                        color = colors.inkSecondary,
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Surface(
-                                        onClick = {
-                                            openPlayStoreApp(
-                                                context = context,
-                                                packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PACKAGE,
-                                                fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_ONE_PLAY_STORE_URL,
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("btn-open-google-one"),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = colors.accentPeriwinkle.copy(alpha = 0.16f),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                contentDescription = null,
-                                                tint = colors.accentPeriwinkle,
-                                                modifier = Modifier
-                                                    .padding(end = 5.dp)
-                                                    .size(14.dp),
-                                            )
-                                            Text(
-                                                text = tr("Google One", "下载 Google One"),
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                ),
-                                                color = colors.accentPeriwinkle,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-
-                                    Surface(
-                                        onClick = {
-                                            openPlayStoreApp(
-                                                context = context,
-                                                packageName = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PACKAGE,
-                                                fallbackUrl = OfficialGoogleSubscriptionLinks.ANDROID_GOOGLE_APP_PLAY_STORE_URL,
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("btn-open-google-app"),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = colors.surfaceSheet,
-                                        border = BorderStroke(1.dp, colors.cardBorder),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                                contentDescription = null,
-                                                tint = colors.inkReading,
-                                                modifier = Modifier
-                                                    .padding(end = 5.dp)
-                                                    .size(14.dp),
-                                            )
-                                            Text(
-                                                text = tr("Google App", "下载 Google"),
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                ),
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -729,13 +605,6 @@ fun ModelAndModeSheetScreen(
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        activeLockedModel.disabledReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                            Text(
-                                text = reason,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.inkSecondary,
-                            )
-                        }
                         Text(
                             text = OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(lang),
                             style = MaterialTheme.typography.bodyMedium,
