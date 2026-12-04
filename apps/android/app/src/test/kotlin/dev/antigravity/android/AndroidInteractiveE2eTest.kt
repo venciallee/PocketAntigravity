@@ -4134,7 +4134,7 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertTrue(coordinator.isProjectPinned("ledger-svc"))
         composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
-        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(
             "Pinned project must appear once (in Pinned) and never duplicate in Projects",
             1,
