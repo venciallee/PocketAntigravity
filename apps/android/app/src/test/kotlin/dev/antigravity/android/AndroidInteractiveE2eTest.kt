@@ -4136,9 +4136,9 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
         composeRule.onNodeWithTag("project-pinned-badge-ledger-svc").assertIsDisplayed()
         assertEquals(
+            "Pinned project must appear once (in Pinned) and never duplicate in Projects",
             1,
             composeRule.onAllNodesWithTag("project-header-ledger-svc").fetchSemanticsNodes().size,
-            "Pinned project must appear once (in Pinned) and never duplicate in Projects",
         )
 
         // 2. Long-press a conversation inside the pinned project -> shows Unpin Project + Pin This Conversation + Copy >
@@ -4150,49 +4150,49 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("action-pin-project").assertIsDisplayed()
         composeRule.onNodeWithTag("action-unread").assertIsDisplayed()
         composeRule.onNodeWithTag("action-copy").assertIsDisplayed()
-        composeRule.onNodeWithTag("action-archive").assertIsDisplayed()
-        composeRule.onNodeWithTag("action-delete").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-archive").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-delete").performScrollTo().assertIsDisplayed()
 
         // Expand Copy submenu -> verifies all 3 browser-aligned copy targets
-        composeRule.onNodeWithTag("action-copy").performClick()
+        composeRule.onNodeWithTag("action-copy").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("action-copy-name").assertIsDisplayed()
-        composeRule.onNodeWithTag("action-copy-id").assertIsDisplayed()
-        composeRule.onNodeWithTag("action-copy-project").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy-name").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy-id").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy-project").performScrollTo().assertIsDisplayed()
 
         // Unpin Entire Project from conversation context sheet -> project returns to Projects
-        composeRule.onNodeWithTag("action-pin-project").performClick()
+        composeRule.onNodeWithTag("action-pin-project").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertFalse(coordinator.isProjectPinned("ledger-svc"))
 
         // 3. Long-press running conversation -> exposes contextual Stop & Rename dialog
-        composeRule.onNodeWithTag("conversation-row-cas-dark-mode-cloud").performTouchInput { longClick() }
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("action-stop").assertIsDisplayed()
-        composeRule.onNodeWithTag("action-rename").performClick()
+        composeRule.onNodeWithTag("action-stop").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-rename").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("rename-dialog-input").performTextReplacement("Renamed Dark Mode Task")
+        composeRule.onNodeWithTag("rename-dialog-input").performTextReplacement("Renamed Rate Limiter Task")
         composeRule.onNodeWithTag("rename-dialog-save").performClick()
         composeRule.waitForIdle()
         assertEquals(
-            "Renamed Dark Mode Task",
-            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-dark-mode-cloud" }.title,
+            "Renamed Rate Limiter Task",
+            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-rate-limiter" }.title,
         )
 
         // Stop active conversation from context menu
-        composeRule.onNodeWithTag("conversation-row-cas-dark-mode-cloud").performTouchInput { longClick() }
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("action-stop").performClick()
+        composeRule.onNodeWithTag("action-stop").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(
             CortexStepStatus.CANCELLED,
-            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-dark-mode-cloud" }.status,
+            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-rate-limiter" }.status,
         )
 
         // 4. Delete requires explicit confirmation (Safety by Default)
         composeRule.onNodeWithTag("conversation-row-cas-upgrade-go").performTouchInput { longClick() }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("action-delete").performClick()
+        composeRule.onNodeWithTag("action-delete").performScrollTo().performClick()
         composeRule.waitForIdle()
         // Not deleted yet until confirmed
         assertTrue(coordinator.syncState.value.summaries.any { it.cascadeId == "cas-upgrade-go" })
