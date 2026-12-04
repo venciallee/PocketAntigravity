@@ -671,14 +671,17 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_screens"] = ["UE13_LIVE_ACTIVITY_SPEC"]
         return res
 
-    if norm == "apps/ios/App/Services/WatchConnectivityBridge.swift":
-        res = _empty_impact("watchos-bridge", "iPhone <-> Apple Watch WatchConnectivity bridge changed")
+    if norm in {
+        "apps/ios/App/Services/WatchConnectivityBridge.swift",
+        "apps/ios/App/Services/WatchVoiceTranscriptionService.swift",
+    }:
+        res = _empty_impact("watchos-bridge", "iPhone <-> Apple Watch WatchConnectivity bridge or Path A STT changed")
         res["gate3_ios_build"] = True
         res["watchos_sim"] = True
         return res
 
-    if norm.startswith("apps/ios/Watch/"):
-        res = _empty_impact("watchos-app", "Native watchOS companion app changed")
+    if norm.startswith(("apps/ios/Watch/", "apps/ios/WatchWidgets/")):
+        res = _empty_impact("watchos-app", "Native watchOS companion app or Watch complications changed")
         res["gate3_ios_build"] = True
         res["watchos_sim"] = True
         return res

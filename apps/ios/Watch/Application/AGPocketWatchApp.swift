@@ -11,6 +11,12 @@ public struct AGPocketWatchApp: App {
         WindowGroup {
             WatchRootContainerView(store: store)
                 .preferredColorScheme(.dark)
+                .onAppear {
+                    WatchLaunchRouteCoordinator.shared.attach(store: store)
+                }
+                .onOpenURL { url in
+                    store.handleDeepLinkURL(url)
+                }
         }
 
         #if os(watchOS)
@@ -33,15 +39,32 @@ public struct WatchRootContainerView: View {
     public var body: some View {
         ZStack(alignment: .bottom) {
             if let approval = store.activeApprovalSheet {
+                let alwaysAllowAction: (@MainActor () -> Void)? = approval.allowsAlwaysAllow
+                    ? { @MainActor in store.approveCommand(approval, scope: .always) }
+                    : nil
+                let voiceConfirmAction: (@MainActor () -> Void)? = approval.allowsVoiceConfirmation
+                    ? { @MainActor in
+                        if store.isApprovalVoiceListening {
+                            store.stopApprovalVoiceConfirmation()
+                        } else {
+                            store.startApprovalVoiceConfirmation(for: approval)
+                        }
+                    }
+                    : nil
                 WatchApprovalNotificationView(
                     approval: approval,
-                    onAllow: { store.approveCommand(approval) },
+                    isVoiceConfirmListening: store.isApprovalVoiceListening,
+                    voiceConfirmCountdownSeconds: store.voiceApprovalCountdownSecondsRemaining,
+                    onAllow: { store.approveCommand(approval, scope: .once) },
+                    onAlwaysAllow: alwaysAllowAction,
                     onDeny: { store.denyCommand(approval) },
-                    onReplyByVoice: { store.replyByVoice(for: approval) }
+                    onReplyByVoice: { store.replyByVoice(for: approval) },
+                    onStartVoiceConfirm: voiceConfirmAction,
+                    onCancelVoiceCountdown: { store.cancelVoiceApprovalCountdown() }
                 )
             } else if store.isVoiceSheetPresented {
                 WatchVoiceInputView(store: store) {
-                    store.isVoiceSheetPresented = false
+                    store.dismissVoiceInput()
                 }
             } else {
                 NavigationStack(path: $store.navigationPath) {
