@@ -42,12 +42,19 @@ public final class VoiceInputManager {
     public var isRecording: Bool = false
     public var isStarting: Bool = false
     public var isRefining: Bool = false
+    public var isFinishingForSend: Bool = false
+    public var waveformSamples: [Float] = VoiceWaveformNormalizer.initialSamples()
     public var liveTranscript: String = ""
     public var errorMessage: String? = nil
     public var authorizationGranted: Bool = false
     public var preferredLanguage: VoiceDictationLanguage
     public var activeLocaleIdentifier: String? = nil
     public var lastDetectedLocaleIdentifier: String? = nil
+
+    /// Whether the in-place recording toolbar should be presented in the composer.
+    public var isVoiceSessionUIActive: Bool {
+        isRecording || isStarting || isFinishingForSend
+    }
 
     #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
     private var speechRecognizer: SFSpeechRecognizer?
@@ -71,6 +78,8 @@ public final class VoiceInputManager {
     private var finalWaitContinuation: CheckedContinuation<Void, Never>? = nil
     private var watchdogTask: Task<Void, Never>? = nil
     private var refineTask: Task<Void, Never>? = nil
+    private var waveformTask: Task<Void, Never>? = nil
+    private var smoothedWaveformLevel: Float = 0.0
     #endif
 
     private var activeAppLanguage: AppLanguage = .english
@@ -82,7 +91,7 @@ public final class VoiceInputManager {
     private var recordingSessionToken: UUID = UUID()
 
     public var hasActiveOrFinalizingSession: Bool {
-        isRecording || isStarting || isRefining || draftSession.isActive
+        isRecording || isStarting || isRefining || isFinishingForSend || draftSession.isActive
     }
 
     public init() {
@@ -194,6 +203,8 @@ public final class VoiceInputManager {
             activeDraftSessionId = draftSessionId
             isStarting = true
             isRefining = false
+            isFinishingForSend = false
+            waveformSamples = VoiceWaveformNormalizer.initialSamples()
             errorMessage = nil
             liveTranscript = ""
             activeAppLanguage = appLanguage
@@ -224,6 +235,8 @@ public final class VoiceInputManager {
         activeDraftSessionId = draftSessionId
         isStarting = true
         isRefining = false
+        isFinishingForSend = false
+        waveformSamples = VoiceWaveformNormalizer.initialSamples()
         errorMessage = nil
         liveTranscript = ""
         activeAppLanguage = appLanguage
@@ -436,6 +449,7 @@ public final class VoiceInputManager {
             )
 
             isRecording = true
+            startWaveformSampling(sessionToken: sessionToken)
 
             if preferredLanguage == .auto, alternateLocaleIdentifier != nil {
                 startAutoDetectWatchdog(
@@ -467,10 +481,81 @@ public final class VoiceInputManager {
         startTask = nil
         isStarting = false
         isRefining = false
+        isFinishingForSend = false
         liveTranscript = ""
         activeDraftUpdateCallback = nil
+        resetWaveformSamples()
         tearDownActiveAudio()
         isRecording = false
+    }
+
+    /// Cancels the active dictation session and restores the exact pre-dictation draft text,
+    /// discarding only speech recognized during this session without losing previously typed text.
+    public func cancelRecordingAndRestoreDraft() {
+        let restoreCallback = activeDraftUpdateCallback
+        let restoredDraft = draftSession.cancelAndRestoreDraft()
+        recordingSessionToken = UUID()
+        startTask?.cancel()
+        startTask = nil
+        isStarting = false
+        isRefining = false
+        isFinishingForSend = false
+        liveTranscript = ""
+        activeDraftUpdateCallback = nil
+        resetWaveformSamples()
+        tearDownActiveAudio()
+        isRecording = false
+        if let restoredDraft, let restoreCallback {
+            restoreCallback(restoredDraft)
+        }
+    }
+
+    /// Stops microphone capture while preserving transcribed text in the composer for further editing.
+    public func stopRecordingAndKeepDraft() {
+        if isRecording {
+            #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
+            finishRecordingGracefully()
+            #else
+            stopRecording()
+            #endif
+        } else if isStarting {
+            stopRecording()
+        }
+    }
+
+    /// Stops microphone capture, briefly waits for `SFSpeechRecognizer` to flush trailing words
+    /// (preventing clipped endings), and then invokes `onReadyToSend` unless cancelled via `×`.
+    public func finishRecordingAndSend(onReadyToSend: @escaping @MainActor () -> Void) {
+        if isFinishingForSend {
+            return
+        }
+        if isRecording {
+            #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
+            finishRecordingGracefully(
+                alreadyReceivedFinal: false,
+                maxFinalWaitNanoseconds: 420_000_000,
+                skipOfflineAlternateProbe: true,
+                onComplete: onReadyToSend
+            )
+            #else
+            stopRecording()
+            onReadyToSend()
+            #endif
+        } else if isStarting {
+            stopRecording()
+            onReadyToSend()
+        } else {
+            onReadyToSend()
+        }
+    }
+
+    private func resetWaveformSamples() {
+        #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
+        waveformTask?.cancel()
+        waveformTask = nil
+        smoothedWaveformLevel = 0.0
+        #endif
+        waveformSamples = VoiceWaveformNormalizer.initialSamples()
     }
 
     #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
@@ -747,25 +832,64 @@ public final class VoiceInputManager {
         return true
     }
 
+    private func startWaveformSampling(sessionToken: UUID) {
+        waveformTask?.cancel()
+        smoothedWaveformLevel = 0.0
+        waveformSamples = VoiceWaveformNormalizer.initialSamples()
+        waveformTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 55_000_000)
+                guard !Task.isCancelled,
+                      let self,
+                      self.recordingSessionToken == sessionToken,
+                      self.isRecording else {
+                    return
+                }
+                let rawRms = self.audioCaptureStore?.consumeLatestPeakRms() ?? 0.0
+                let normalized = VoiceWaveformNormalizer.normalizeLinearRms(rawRms)
+                let smoothed = VoiceWaveformNormalizer.smoothLevel(
+                    previous: self.smoothedWaveformLevel,
+                    incoming: normalized
+                )
+                self.smoothedWaveformLevel = smoothed
+                self.waveformSamples = VoiceWaveformNormalizer.appendSample(
+                    to: self.waveformSamples,
+                    sample: smoothed
+                )
+            }
+        }
+    }
+
     /// Stops microphone capture immediately while letting `SFSpeechRecognizer` flush final words
     /// and (in `.auto` mode) verifying against the alternate language using buffered PCM if needed.
-    private func finishRecordingGracefully(alreadyReceivedFinal: Bool = false) {
+    private func finishRecordingGracefully(
+        alreadyReceivedFinal: Bool = false,
+        maxFinalWaitNanoseconds: UInt64 = 650_000_000,
+        skipOfflineAlternateProbe: Bool = false,
+        onComplete: (@MainActor () -> Void)? = nil
+    ) {
         let sessionToken = recordingSessionToken
         let draftSessionId = activeDraftSessionId
         guard !isFinalizingGracefully else { return }
+        let isForDirectSend = onComplete != nil
         isFinalizingGracefully = true
+        isFinishingForSend = isForDirectSend
         didReceiveFinalForGracefulStop = alreadyReceivedFinal
         isRecording = false
         isStarting = false
         watchdogTask?.cancel()
         watchdogTask = nil
+        resetWaveformSamples()
 
         // Stop mic hardware immediately so the iOS orange mic dot turns off right away.
         stopAudioCaptureEngineOnly()
 
         let capturedLocale = activeLocaleIdentifier ?? "en-US"
         let altLocale = alternateLocaleIdentifier
-        let allowAutoProbe = (preferredLanguage == .auto && !hasSwitchedLiveToAlternate && altLocale != nil)
+        let allowAutoProbe = !skipOfflineAlternateProbe
+            && preferredLanguage == .auto
+            && !hasSwitchedLiveToAlternate
+            && altLocale != nil
         let captureSnapshot: (buffers: [AVAudioPCMBuffer], activeSpeechMs: Int) =
             audioCaptureStore?.snapshotBuffersForOfflineProbe() ?? (buffers: [], activeSpeechMs: 0)
 
@@ -775,20 +899,25 @@ public final class VoiceInputManager {
         refineTask?.cancel()
         refineTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            var shouldRunCompletion = false
             defer {
                 if self.recordingSessionToken == sessionToken {
                     self.isRefining = false
+                    self.isFinishingForSend = false
                     self.isFinalizingGracefully = false
                     self.didReceiveFinalForGracefulStop = false
                     self.activeDraftUpdateCallback = nil
                     self.draftSession.finishSession(sessionId: draftSessionId)
                     self.cleanUpRecognitionObjectsOnly()
+                    if shouldRunCompletion {
+                        onComplete?()
+                    }
                 }
             }
 
             if !self.didReceiveFinalForGracefulStop, self.recognitionTask != nil {
                 let waitTimeout = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 650_000_000)
+                    try? await Task.sleep(nanoseconds: maxFinalWaitNanoseconds)
                     self?.resumeFinalWaitContinuationIfNeeded()
                 }
                 await withCheckedContinuation { continuation in
@@ -851,6 +980,7 @@ public final class VoiceInputManager {
                             )
                         }
                     }
+                    shouldRunCompletion = true
                     return
                 }
             }
@@ -859,6 +989,7 @@ public final class VoiceInputManager {
             if !finalText.isEmpty {
                 self.rememberDetectedLocale(fromTranscript: finalText, activeLocale: capturedLocale)
             }
+            shouldRunCompletion = true
         }
     }
 
@@ -977,6 +1108,9 @@ public final class VoiceInputManager {
 
     private func tearDownActiveAudio() {
         #if canImport(Speech) && canImport(AVFoundation) && os(iOS)
+        waveformTask?.cancel()
+        waveformTask = nil
+        smoothedWaveformLevel = 0.0
         watchdogTask?.cancel()
         watchdogTask = nil
         refineTask?.cancel()
@@ -1112,6 +1246,7 @@ public final class VoiceInputManager {
         private var buffers: [AVAudioPCMBuffer] = []
         private var bufferedDurationSeconds: Double = 0.0
         private var activeSpeechDurationSeconds: Double = 0.0
+        private var latestPeakRms: Double = 0.0
         private let maxBufferedSeconds: Double = 12.0
         private let speechRmsThreshold: Double = 0.015
 
@@ -1126,6 +1261,9 @@ public final class VoiceInputManager {
 
             lock.lock()
             let targetBox = currentRequestBox
+            if rms > latestPeakRms {
+                latestPeakRms = rms
+            }
             if rms >= speechRmsThreshold && frameDuration > 0 {
                 activeSpeechDurationSeconds += frameDuration
             }
@@ -1137,6 +1275,14 @@ public final class VoiceInputManager {
             lock.unlock()
 
             targetBox?.append(buffer)
+        }
+
+        func consumeLatestPeakRms() -> Double {
+            lock.lock()
+            let peak = latestPeakRms
+            latestPeakRms = 0.0
+            lock.unlock()
+            return peak
         }
 
         func currentActiveSpeechMs() -> Int {
@@ -1173,6 +1319,7 @@ public final class VoiceInputManager {
             buffers.removeAll()
             bufferedDurationSeconds = 0.0
             activeSpeechDurationSeconds = 0.0
+            latestPeakRms = 0.0
             lock.unlock()
         }
 

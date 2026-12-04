@@ -514,6 +514,32 @@ public object AntigravityCloudDetector {
         if ('/' in a && '/' !in b) return a
         return b.ifEmpty { a }
     }
+
+    /** Returns `true` when [raw] is a standard 36-character hyphenated UUID (`8-4-4-4-12` hex). */
+    public fun isStandardHyphenatedUuid(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length != 36) return false
+        for (idx in trimmed.indices) {
+            val ch = trimmed[idx]
+            if (idx == 8 || idx == 13 || idx == 18 || idx == 23) {
+                if (ch != '-') return false
+            } else {
+                val isHex = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                if (!isHex) return false
+            }
+        }
+        return true
+    }
+
+    /** Returns `true` when [rawUri] is a synthetic `cloud://<uuid>` URI (optionally matching [matchingId]). */
+    public fun isSyntheticUuidCloudUri(rawUri: String, matchingId: String? = null): Boolean {
+        val trimmed = rawUri.trim()
+        if (!trimmed.startsWith("cloud://", ignoreCase = true)) return false
+        val tail = trimmed.drop("cloud://".length).trim('/')
+        if (!isStandardHyphenatedUuid(tail)) return false
+        val expected = matchingId?.trim()
+        return expected.isNullOrEmpty() || tail.equals(expected, ignoreCase = true)
+    }
 }
 
 @Serializable

@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -82,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.antigravityColors
@@ -90,6 +90,7 @@ import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationRunStatus
 import dev.antigravity.shared.model.AutomationSectionKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -569,8 +570,13 @@ fun AutomationsScreen(
                         onClick = {
                             expandedMenuAutomationId = null
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                                coordinator.workspaceStore.deleteAutomation(client = rpc, automationId = menuTargetId)
+                                try {
+                                    coordinator.deleteAutomation(automationId = menuTargetId)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // Rollback & error surfaced via coordinator.workspaceStore
+                                }
                             }
                         },
                         modifier = Modifier.testTag("menu-delete-automation"),
@@ -794,14 +800,10 @@ fun AutomationDetailScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton(
+            AntigravityBackButton(
                 onClick = onBack,
-                modifier = Modifier
-                    .size(AntigravityDesignTokens.MinTouchTarget)
-                    .testTag("btn-back"),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr("Back", "返回"), tint = colors.inkReading)
-            }
+                modifier = Modifier.testTag("btn-back"),
+            )
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
@@ -848,7 +850,7 @@ fun AutomationDetailScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isPaused) colors.surfaceElevated else Color(0xFF15291E),
+                    color = if (isPaused) colors.surfaceElevated else colors.statusDone.copy(alpha = if (colors.isDark) 0.18f else 0.14f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1428,8 +1430,13 @@ fun AutomationEditScreen(
             TextButton(
                 onClick = {
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                        coordinator.workspaceStore.deleteAutomation(client = rpc, automationId = automationId)
+                        try {
+                            coordinator.deleteAutomation(automationId = automationId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Rollback & error surfaced via coordinator.workspaceStore
+                        }
                     }
                     onDeleted()
                 },

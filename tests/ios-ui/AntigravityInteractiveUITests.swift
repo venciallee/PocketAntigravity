@@ -641,25 +641,44 @@ final class AntigravityInteractiveUITests: XCTestCase {
         let server = try EmbeddedDesktopMockServer()
         defer { server.stop() }
 
-        // 0. Verify cold launch enters the Conversations screen immediately with inline loading instead of stalling on Welcome screen
+        // 0. Verify cold launch enters the Conversations screen immediately with a single inline
+        //    connecting indicator in the top host switcher pill (no duplicate connecting banner below it)
+        //    instead of stalling on the Welcome screen.
         server.setHandshakePaused(true)
         defer { server.setHandshakePaused(false) }
         let app = launchLiveApp(serverPort: server.port)
-        let inlineLoadingCard = app.descendants(matching: .any)["agents-loading-conversations"].firstMatch
-        XCTAssertTrue(
-            inlineLoadingCard.waitForExistence(timeout: 6),
-            "Conversations screen must display inline loading state while backend handshake is in progress"
-        )
         let hostPill = app.buttons["host-switcher-pill"]
         XCTAssertTrue(
-            hostPill.waitForExistence(timeout: 4),
+            hostPill.waitForExistence(timeout: 6),
             "Cold launch must enter the Conversations screen immediately without blocking on the Welcome screen"
+        )
+        let connectingValuePredicate = NSPredicate(format: "value == %@", "Connecting")
+        let connectingExpectation = XCTNSPredicateExpectation(predicate: connectingValuePredicate, object: hostPill)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [connectingExpectation], timeout: 6),
+            .completed,
+            "Host switcher pill must display the single inline connecting state while backend handshake is in progress (saw value: \(String(describing: hostPill.value)))"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["agents-loading-conversations"].firstMatch.exists,
+            "Home screen must not render a second duplicate connecting banner beneath the host switcher pill"
+        )
+        XCTAssertFalse(
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Connecting to ")).firstMatch.exists,
+            "Home screen must not display a duplicate 'Connecting to ...' pill while host switcher pill is already spinning"
         )
         XCTAssertFalse(
             app.descendants(matching: .any)["welcome-screen"].firstMatch.exists,
             "Launch/Welcome screen must not block the user while connecting"
         )
         server.setHandshakePaused(false)
+        let onlineValuePredicate = NSPredicate(format: "value == %@", "Online")
+        let onlineExpectation = XCTNSPredicateExpectation(predicate: onlineValuePredicate, object: hostPill)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [onlineExpectation], timeout: 10),
+            .completed,
+            "Host switcher pill must transition from Connecting to Online once handshake finishes (saw value: \(String(describing: hostPill.value)))"
+        )
 
         // 1. Open Sidebar Drawer (`UE01B`) and verify live Desktop + Cloud sessions load, running indicator is present, and synthetic probe / 0-step placeholder are filtered out
         let sidebarButton = app.buttons["btn-sidebar"]
@@ -697,24 +716,55 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud project conversation 'Antigravity iOS App Architecture Research' must render inside Sidebar Drawer"
         )
         let localProjectsSection = app.descendants(matching: .any)["sidebar-projects-section-local"].firstMatch
-        XCTAssertTrue(
-            localProjectsSection.waitForExistence(timeout: 5),
-            "Sidebar Drawer Projects list must display a 'Local' runtime section header"
-        )
         let cloudProjectsSection = app.descendants(matching: .any)["sidebar-projects-section-cloud"].firstMatch
-        XCTAssertTrue(
-            cloudProjectsSection.waitForExistence(timeout: 5),
-            "Sidebar Drawer Projects list must display a 'Cloud' runtime section header"
+        // Default mode (`Group By: Project`) omits Local/Cloud headers and tags each project row with its runtime icon
+        XCTAssertFalse(
+            localProjectsSection.exists,
+            "Default Sidebar Drawer (`Group By: Project`) must not display a 'Local' section header"
+        )
+        XCTAssertFalse(
+            cloudProjectsSection.exists,
+            "Default Sidebar Drawer (`Group By: Project`) must not display a 'Cloud' section header"
         )
         let sampleLocalHeader = app.buttons["project-header-sample_app_ai"]
         XCTAssertTrue(
             sampleLocalHeader.waitForExistence(timeout: 5),
             "Local project header 'sample_app_ai' must render inside Sidebar Drawer"
         )
+        XCTAssertEqual(
+            sampleLocalHeader.value as? String,
+            "local",
+            "Local project row must expose local runtime semantics"
+        )
         let iosCloudHeader = app.buttons["project-header-iOSAntigravity"]
         XCTAssertTrue(
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
+        )
+        XCTAssertEqual(
+            iosCloudHeader.value as? String,
+            "cloud",
+            "Cloud project row must expose cloud runtime semantics"
+        )
+
+        // Switch `Group By` to `Local / Cloud` via Display Options and verify grouped headers + nested indentation
+        let displayOptionsButton = app.buttons["btn-display-options"]
+        XCTAssertTrue(displayOptionsButton.waitForExistence(timeout: 5))
+        displayOptionsButton.tap()
+        let groupByRow = app.buttons["row-group-by"]
+        XCTAssertTrue(groupByRow.waitForExistence(timeout: 5))
+        groupByRow.tap()
+        let doneButton = app.buttons["sheet-done-btn"]
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 5))
+        doneButton.tap()
+
+        XCTAssertTrue(
+            localProjectsSection.waitForExistence(timeout: 5),
+            "Grouped Sidebar Drawer (`Group By: Local / Cloud`) must display a 'Local' runtime section header"
+        )
+        XCTAssertTrue(
+            cloudProjectsSection.waitForExistence(timeout: 5),
+            "Grouped Sidebar Drawer (`Group By: Local / Cloud`) must display a 'Cloud' runtime section header"
         )
         XCTAssertLessThan(
             localProjectsSection.frame.minY,
@@ -730,6 +780,28 @@ final class AntigravityInteractiveUITests: XCTestCase {
             cloudProjectsSection.frame.minY,
             iosCloudHeader.frame.minY,
             "Cloud section header must appear above Cloud project rows"
+        )
+        XCTAssertGreaterThan(
+            sampleLocalHeader.frame.minX,
+            localProjectsSection.frame.minX,
+            "Local project row must be visually indented under the Local section header"
+        )
+        XCTAssertGreaterThan(
+            iosCloudHeader.frame.minX,
+            cloudProjectsSection.frame.minX,
+            "Cloud project row must be visually indented under the Cloud section header"
+        )
+
+        // Reset Display Options back to default `Project` grouping before continuing
+        displayOptionsButton.tap()
+        let resetButton = app.buttons["sheet-reset-btn"]
+        XCTAssertTrue(resetButton.waitForExistence(timeout: 5))
+        resetButton.tap()
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 5))
+        doneButton.tap()
+        XCTAssertFalse(
+            localProjectsSection.exists,
+            "Resetting Display Options must return Sidebar Drawer to flat default project list"
         )
         let recentsHeader = app.buttons["project-header-Recents"]
         XCTAssertTrue(
@@ -1488,7 +1560,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
         dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 1.5, subsequentTimeout: 1.0)
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         XCTAssertEqual(app.state, .runningForeground, "Tapping composer mic button must never crash AGPocket")
-        XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Composer mic button must stay responsive after tapping voice")
+        let voiceStopButton = app.buttons["composer-btn-voice-stop"]
+        let voiceCancelButton = app.buttons["composer-btn-voice-cancel"]
+        XCTAssertTrue(
+            micButton.waitForExistence(timeout: 5) || voiceStopButton.exists || voiceCancelButton.exists,
+            "Composer voice controls must stay responsive after tapping voice"
+        )
         XCTAssertFalse(
             app.descendants(matching: .any)["composer-voice-listening-bar"].firstMatch.exists,
             "Tapping mic must not show Listening / Auto language switcher bar above composer"
@@ -1497,7 +1574,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
             app.descendants(matching: .any)["composer-voice-language-menu"].firstMatch.exists,
             "Tapping mic must not display Auto language picker chip in composer"
         )
-        if micButton.label == "Stop dictation" {
+        if voiceCancelButton.exists {
+            voiceCancelButton.tap()
+            XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Cancelling dictation must restore idle composer toolbar")
+        } else if voiceStopButton.exists {
+            voiceStopButton.tap()
+            XCTAssertTrue(micButton.waitForExistence(timeout: 5), "Stopping dictation must restore idle composer toolbar")
+        } else if micButton.label == "Stop dictation" {
             micButton.tap()
         }
         let voiceErrorBanner = app.descendants(matching: .any)["composer-voice-error"].firstMatch
@@ -1795,11 +1878,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Tapping appearance-mode-light must switch back to Light Mode"
         )
 
-        // 6. Close Settings -> Open Sidebar -> Open Cascade Chat in Light Mode and verify Permissions sync
-        let closeSettingsBtn = app.buttons["btn-settings-close"]
-        scrollUntilHittable(closeSettingsBtn, in: app, maxSwipes: 6)
-        XCTAssertTrue(closeSettingsBtn.waitForExistence(timeout: 5))
-        closeSettingsBtn.tap()
+        // 6. Navigate back from Settings via top-left Liquid Glass Back button (never X close) -> Open Sidebar -> Open Cascade Chat in Light Mode and verify Permissions sync
+        let settingsBackBtn = app.buttons["btn-settings-back"]
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Pushed Settings screen must render floating top-left Liquid Glass back button (btn-settings-back)"
+        )
+        XCTAssertFalse(
+            app.buttons["btn-settings-close"].exists,
+            "Settings must use a secondary Back button rather than a top-right X close button"
+        )
+        XCTAssertTrue(
+            settingsBackBtn.isHittable,
+            "Pinned Liquid Glass back button in Settings must remain hittable without scrolling back to top"
+        )
+        settingsBackBtn.tap()
 
         XCTAssertTrue(sidebarButton.waitForExistence(timeout: 5))
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
@@ -1859,6 +1952,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             waitForAppearanceOptionSelected(systemButton, timeout: 4),
             "Restoring System appearance mode must mark appearance-mode-system as selected"
+        )
+
+        // 9. Verify native iOS left-edge interactive swipe-back pops pushed Settings back to Home
+        performEdgeSwipeBack(in: app)
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 5),
+            "Left-edge interactive swipe-back on pushed Settings must pop cleanly back to Agents Home"
         )
     }
 

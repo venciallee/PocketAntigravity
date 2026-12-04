@@ -501,6 +501,9 @@ extension AntigravitySessionStore {
         backgroundPollCounter += 1
         let isRelay = (activeHost.channel == .cloudRelay)
         let effectiveScope = targetScope ?? selectedHostScope
+        if isRelay && forceFullSync && effectiveScope == .antigravityCloud {
+            await clearDirectCloudNegativeCacheAndResetClient()
+        }
         let syncTimeout: TimeInterval = isRelay ? 14.0 : 3.5
         let useLightweight = !forceFullSync && isRelay && (backgroundPollCounter % 4 != 1) && isSummaryStreamHealthy
         let allowCrossHostFallback = (effectiveScope == .allHosts || effectiveScope == .antigravityCloud)
@@ -584,7 +587,8 @@ extension AntigravitySessionStore {
                 cloudWarmingUp: Bool,
                 availableRelayInstances: [RelayInstanceInfo],
                 succeededInstanceUuids: Set<String>,
-                cloudSucceeded: Bool
+                cloudSucceeded: Bool,
+                hasMoreCloudPages: Bool
             )
             if let kmpEngine {
                 let kmpSync = try await kmpEngine.refreshWorkspacesAndSummaries(
@@ -598,10 +602,11 @@ extension AntigravitySessionStore {
                     cloudWarmingUp: kmpSync.cloudWarmingUp,
                     availableRelayInstances: kmpSync.availableRelayInstances,
                     succeededInstanceUuids: Set(kmpSync.succeededInstanceUuids),
-                    cloudSucceeded: kmpSync.cloudSucceeded
+                    cloudSucceeded: kmpSync.cloudSucceeded,
+                    hasMoreCloudPages: kmpSync.hasMoreCloudPages
                 )
             } else {
-                federated = try await client.fetchFederatedWorkspacesAndSummaries(
+                let raw = try await client.fetchFederatedWorkspacesAndSummaries(
                     timeoutInterval: syncTimeout,
                     lightweightPoll: useLightweight,
                     skipRelayListRefresh: didRefreshRelayList,
@@ -609,8 +614,28 @@ extension AntigravitySessionStore {
                     includeLocal: includeLocal,
                     includeCloud: includeCloud
                 )
+                let hasMoreCloudPages: Bool
+                if includeCloud && raw.cloudSucceeded {
+                    hasMoreCloudPages = await client.hasPendingCloudConversationsPage()
+                } else {
+                    hasMoreCloudPages = false
+                }
+                federated = (
+                    workspaces: raw.workspaces,
+                    summaries: raw.summaries,
+                    cloudProjects: raw.cloudProjects,
+                    cloudWarmingUp: raw.cloudWarmingUp,
+                    availableRelayInstances: raw.availableRelayInstances,
+                    succeededInstanceUuids: raw.succeededInstanceUuids,
+                    cloudSucceeded: raw.cloudSucceeded,
+                    hasMoreCloudPages: hasMoreCloudPages
+                )
             }
             guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
+
+            if isRelay {
+                await recordDirectCloudNegativeCacheIfObserved(from: client)
+            }
 
             if isRelay && !federated.availableRelayInstances.isEmpty {
                 syncRelayInstancesToHosts(
@@ -831,7 +856,8 @@ extension AntigravitySessionStore {
                         hydratingCascadeIds.remove(copy.cascadeId)
                         settledEmptyTitleCascadeIds.remove(copy.cascadeId)
                     }
-                    if existing.isCloud && !copy.isCloud {
+                    let existingWasMisclassifiedLocal = Self.isMisclassifiedLocalSummary(existing, comparedTo: remote)
+                    if existing.isCloud && !copy.isCloud && !existingWasMisclassifiedLocal {
                         copy.isCloud = true
                         copy.originHostName = "Antigravity"
                     }
@@ -849,7 +875,10 @@ extension AntigravitySessionStore {
                     copy.stepCount = max(existing.stepCount, remote.stepCount)
                     copy.currentStepIndex = max(1, copy.stepCount)
                     copy.totalSteps = max(1, copy.stepCount)
-                    copy.cloudProjectId = remote.cloudProjectId ?? existing.cloudProjectId
+                    copy.cloudProjectId = existingWasMisclassifiedLocal
+                        ? nil
+                        : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                            ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
                     copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                     if copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = existing.originInstanceUuid
@@ -901,8 +930,10 @@ extension AntigravitySessionStore {
             }
 
             let remoteIds = Set(mergedList.map(\.cascadeId))
-            let returnedCloudCount = mergedList.filter(\.isCloud).count
-            let oldestReturnedCloudDate = returnedCloudCount >= 20
+            // Only preserve older cached Cloud summaries beyond the returned page boundary when
+            // `ListConversations` actually has a non-empty `nextPageToken` (`hasMoreCloudPages`).
+            // Otherwise, deleted Cloud conversations/automations would linger in cache indefinitely.
+            let oldestReturnedCloudDate = (federated.cloudSucceeded && federated.hasMoreCloudPages)
                 ? mergedList.filter(\.isCloud).map(\.updatedAt).min()
                 : nil
 
@@ -1577,7 +1608,34 @@ extension AntigravitySessionStore {
                     automationId: automationId,
                     instanceUuidOverride: originUuid
                 )
-                await self?.refreshAutomations(silent: true)
+                let isCloudTrigger = DirectOnePlatformCodec.isCloudTriggerAutomationId(
+                    removed.id,
+                    originInstanceUuid: originUuid
+                )
+                if let self {
+                    if isCloudTrigger,
+                       let linkedCid = removed.lastRunCascadeId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !linkedCid.isEmpty {
+                        let matchingIds = self.summaries
+                            .filter { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, linkedCid) }
+                            .map(\.cascadeId)
+                        if !matchingIds.isEmpty {
+                            let matchSet = Set(matchingIds)
+                            self.summaries.removeAll { matchSet.contains($0.cascadeId) }
+                            for cid in matchSet {
+                                self.stepsByCascadeId.removeValue(forKey: cid)
+                                self.recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
+                            }
+                            await storeRef.saveProjectedSummaries(self.summaries)
+                        }
+                    }
+                    await self.refreshAutomations(silent: true)
+                    await self.refreshWorkspacesAndSummaries(
+                        forceFullSync: true,
+                        skipRelayMetadataProbe: true,
+                        targetScope: isCloudTrigger ? .antigravityCloud : nil
+                    )
+                }
             } catch {
                 guard let self else { return }
                 let insertIdx = min(idx, self.automations.count)

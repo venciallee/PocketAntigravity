@@ -389,12 +389,18 @@ public object DirectOnePlatformCodec {
             ?: primaryWorkspaceUri
                 .takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(it) && !AntigravityCloudDetector.isPlaygroundScratchUri(it) }
                 ?.let { AntigravityCloudDetector.normalizeWorkspaceUri(it, isCloud = true) }
+                ?.takeUnless { AntigravityCloudDetector.isSyntheticUuidCloudUri(it) }
             ?: ""
 
         val effectiveProjectSlug = matchedProject?.name
             ?: effectiveWorkspaceUri.takeIf { it.isNotEmpty() }?.let { uri ->
                 AntigravityCloudDetector.extractCloudLocationLabel(uri)
-                    ?: uri.substringAfterLast('/').takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(it) }
+                    ?.takeUnless { AntigravityCloudDetector.isStandardHyphenatedUuid(it) }
+                    ?: uri.substringAfterLast('/').takeIf {
+                        it.isNotEmpty() &&
+                            !AntigravityCloudDetector.isNoProjectSlug(it) &&
+                            !AntigravityCloudDetector.isStandardHyphenatedUuid(it)
+                    }
             }
             ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         val isUnassigned = matchedProject == null &&

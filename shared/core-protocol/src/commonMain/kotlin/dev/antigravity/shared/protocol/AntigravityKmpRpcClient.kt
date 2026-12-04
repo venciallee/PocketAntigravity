@@ -100,6 +100,7 @@ public data class BackendHandshakeResult(
     public val isCloudReachable: Boolean = false,
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val initialSyncCompleted: Boolean = true,
+    public val hasMoreCloudPages: Boolean = false,
 )
 
 @Serializable
@@ -123,6 +124,7 @@ public data class FederatedWorkspaceSyncResult(
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val cloudSucceeded: Boolean = false,
     public val latencyMs: Int = 0,
+    public val hasMoreCloudPages: Boolean = false,
 )
 
 @Serializable
@@ -196,6 +198,13 @@ public class AntigravityKmpRpcClient(
 
         public fun extractUnknownProtoFieldName(message: String): String? =
             ProtocolCompatibilityEngine.extractUnknownProtoFieldName(message)
+
+        internal fun isExplicitRemoteAgentUnavailableError(statusCode: Int, statusMessage: String): Boolean {
+            if (statusCode != 403) return false
+            val lower = statusMessage.lowercase()
+            return lower.contains("remote_agent_not_available") ||
+                lower.contains("remote agents are not available")
+        }
 
         public fun buildToolConfigForPermissionPreset(preset: AgentPermissionPreset): JsonObject = buildJsonObject {
             put("code", buildJsonObject { put("allowEditGitignore", true) })
@@ -527,7 +536,27 @@ public class AntigravityKmpRpcClient(
     internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
 
     private var directOnePlatformCloudUnsupported: Boolean = false
+    @kotlin.concurrent.Volatile
+    private var observedDirectCloudAccountUnavailable: Boolean = false
     private var lastDirectCloudVerifiedAtMs: Long? = null
+
+    public fun hasObservedDirectCloudAccountUnavailable(): Boolean = observedDirectCloudAccountUnavailable
+
+    @Throws(Throwable::class)
+    public suspend fun seedDirectCloudAccountUnavailable(unavailable: Boolean) {
+        stateMutex.withLock {
+            directOnePlatformCloudUnsupported = unavailable
+            observedDirectCloudAccountUnavailable = unavailable
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun clearDirectCloudAccountUnavailable() {
+        stateMutex.withLock {
+            directOnePlatformCloudUnsupported = false
+            observedDirectCloudAccountUnavailable = false
+        }
+    }
     private val unsupportedDirectOnePlatformMethods: MutableSet<String> = linkedSetOf()
     private var preferredCloudConversationPrefix: String? = null
     private val qualifiedCloudIdByBareId: LinkedHashMap<String, String> = linkedMapOf()
@@ -572,7 +601,39 @@ public class AntigravityKmpRpcClient(
         delay(expMs + jitterMs)
     }
 
-    private fun toDirectCloudRpcError(
+    private suspend fun hasDirectCloudSessionBeenVerified(): Boolean =
+        stateMutex.withLock { lastDirectCloudVerifiedAtMs != null }
+
+    private fun isExplicitSessionAuthExpired403Reason(reason: String): Boolean {
+        val lower = reason.lowercase()
+        return lower.contains("unauthenticated") ||
+            lower.contains("not signed in") ||
+            lower.contains("sign in") ||
+            lower.contains("session expired") ||
+            lower.contains("login required") ||
+            lower.contains("invalid credentials") ||
+            lower.contains("authuser")
+    }
+
+    private fun formatDirectCloud403ConversationError(
+        operation: String,
+        reason: String,
+    ): String {
+        val detail = reason.substringAfter(':', "").trim()
+        val lower = detail.lowercase()
+        val isGenericPermissionDenied = detail.isEmpty() ||
+            lower == "permission_denied" ||
+            lower == "permission denied" ||
+            lower == "the caller does not have permission" ||
+            lower == "the caller does not have permission."
+        return if (!isGenericPermissionDenied) {
+            "Antigravity Cloud denied access (403) while $operation: $detail"
+        } else {
+            "This Cloud conversation is no longer accessible or may have been deleted (403). Pull to refresh conversations."
+        }
+    }
+
+    private suspend fun toDirectCloudRpcError(
         operation: String,
         reason: String,
         timedOut: Boolean = false,
@@ -583,6 +644,15 @@ public class AntigravityKmpRpcClient(
             )
         }
         if (reason.startsWith("auth-403")) {
+            // Once the Google Cloud session has been verified (e.g. ListConversations/ListProjects succeeded),
+            // a 403 PERMISSION_DENIED on a single conversation/resource is resource-level (e.g. deleted trigger
+            // or inaccessible conversation) and must NEVER kick the user out globally.
+            if (hasDirectCloudSessionBeenVerified() && !isExplicitSessionAuthExpired403Reason(reason)) {
+                return AntigravityRpcError.HttpError(
+                    403,
+                    formatDirectCloud403ConversationError(operation, reason),
+                )
+            }
             return AntigravityRpcError.Unauthorized(
                 "Google Cloud permission denied (403) while trying to $operation ($reason). Please sign in again.",
             )
@@ -1720,6 +1790,7 @@ public class AntigravityKmpRpcClient(
     private suspend fun markDirectCloudVerified(nowMs: Long = currentTimeMillis()) {
         stateMutex.withLock {
             lastDirectCloudVerifiedAtMs = nowMs
+            observedDirectCloudAccountUnavailable = false
         }
     }
 
@@ -2044,6 +2115,7 @@ public class AntigravityKmpRpcClient(
                             availableRelayInstances = allRelayInstances,
                             cloudSucceeded = prewarmSucceeded,
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
+                            hasMoreCloudPages = prewarmSucceeded && hasPendingCloudConversationsPage(),
                         )
                     }
                 } finally {
@@ -2104,6 +2176,7 @@ public class AntigravityKmpRpcClient(
             isCloudReachable = cloudReachable,
             succeededInstanceUuids = federated.succeededInstanceUuids,
             initialSyncCompleted = initialSyncCompleted,
+            hasMoreCloudPages = federated.hasMoreCloudPages,
         )
     }
 
@@ -3376,14 +3449,17 @@ public class AntigravityKmpRpcClient(
             }
         }
         val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
+        val resolvedCloudSucceeded = includeCloud &&
+            (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud })
         return FederatedWorkspaceSyncResult(
             workspaces = enrichedMergedWorkspaces,
             summaries = sortedSummaries,
             cloudProjects = cloudProjects,
             availableRelayInstances = latestRelaySnapshot,
             succeededInstanceUuids = succeededUuids,
-            cloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud }),
+            cloudSucceeded = resolvedCloudSucceeded,
             latencyMs = elapsedMs,
+            hasMoreCloudPages = resolvedCloudSucceeded && hasPendingCloudConversationsPage(),
         )
     }
 
@@ -4926,10 +5002,14 @@ public class AntigravityKmpRpcClient(
                 return DirectOnePlatformUnaryResult.Unavailable("auth-401$msgTag")
             }
             if (statusCode == 403) {
-                if (shouldFallbackCloudToDesktopRelay()) {
+                val isExplicitAccountGate = isExplicitRemoteAgentUnavailableError(statusCode, statusMsg)
+                if (shouldFallbackCloudToDesktopRelay() || isExplicitAccountGate) {
                     stateMutex.withLock {
                         if (authoritativeCloudIds.isEmpty()) {
                             directOnePlatformCloudUnsupported = true
+                            if (isExplicitAccountGate) {
+                                observedDirectCloudAccountUnavailable = true
+                            }
                         }
                     }
                 }
@@ -6331,8 +6411,18 @@ public class AntigravityKmpRpcClient(
                     }
                     if (!shouldFallbackCloudToDesktopRelay()) {
                         if (reason.startsWith("auth-403")) {
-                            throw AntigravityRpcError.Unauthorized(
-                                "Google Cloud permission denied (403) while loading this conversation. Please sign in to Google again.",
+                            // Google OnePlatform returns HTTP 401 (UNAUTHENTICATED) for expired sessions/cookies,
+                            // whereas HTTP 403 (PERMISSION_DENIED) on GetConversation indicates resource-level denial
+                            // (e.g. deleted Cloud Automation/conversation or mismatched ID). Do NOT trigger global re-auth
+                            // unless the session has never been verified AND the error explicitly states auth expiration.
+                            if (!hasDirectCloudSessionBeenVerified() && isExplicitSessionAuthExpired403Reason(reason)) {
+                                throw AntigravityRpcError.Unauthorized(
+                                    "Google Cloud session authorization failed (403) while loading this conversation. Please sign in to Google again.",
+                                )
+                            }
+                            throw AntigravityRpcError.HttpError(
+                                403,
+                                formatDirectCloud403ConversationError("loading this conversation", reason),
                             )
                         }
                         if (reason.startsWith("http-404") || reason == "not-found") {
