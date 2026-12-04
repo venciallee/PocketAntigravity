@@ -84,6 +84,7 @@ public actor AntigravityRPCClient {
 
     internal func markDirectCloudVerified(now: Date = Date()) {
         lastDirectCloudVerifiedAt = now
+        observedDirectCloudAccountUnavailable = false
     }
 
     internal func invalidateDirectCloudVerification() {
@@ -347,7 +348,29 @@ public actor AntigravityRPCClient {
 
     internal var preferredCloudBackendFieldByHostAndMethod: [String: CloudTrajectoryBackendField] = [:]
     internal var directOnePlatformCloudUnsupported: Bool = false
+    internal var observedDirectCloudAccountUnavailable: Bool = false
     internal var unsupportedDirectOnePlatformMethods: Set<String> = []
+
+    internal static func isExplicitRemoteAgentUnavailableError(statusCode: Int, statusMessage: String) -> Bool {
+        guard statusCode == 403 else { return false }
+        let lower = statusMessage.lowercased()
+        return lower.contains("remote_agent_not_available")
+            || lower.contains("remote agents are not available")
+    }
+
+    public func hasObservedDirectCloudAccountUnavailable() -> Bool {
+        observedDirectCloudAccountUnavailable
+    }
+
+    public func seedDirectCloudAccountUnavailable(_ unavailable: Bool) {
+        directOnePlatformCloudUnsupported = unavailable
+        observedDirectCloudAccountUnavailable = unavailable
+    }
+
+    public func clearDirectCloudAccountUnavailable() {
+        directOnePlatformCloudUnsupported = false
+        observedDirectCloudAccountUnavailable = false
+    }
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
     internal var authoritativeCloudIds: Set<String> = []

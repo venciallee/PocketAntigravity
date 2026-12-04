@@ -5990,6 +5990,200 @@ final class AntigravityProtocolTests: XCTestCase {
             XCTFail("Expected .unauthorized HTTP 403, got \(error)")
         }
     }
+
+    @MainActor
+    func testColdStartRestoreDeduplicatesCookieReadAndNegativeCachesRemoteAgentNotAvailable() async throws {
+        let validKey = "AI" + "zaSySWIFTCOLDSTARTKEY00000000000000"
+        let instUuid = "c01d57a7-0002-4000-8000-000000000002-v2"
+
+        // 1. Verify AntigravityRPCClient marks observedDirectCloudAccountUnavailable on explicit 403 REMOTE_AGENT_NOT_AVAILABLE
+        //    even with default allowCloudDesktopRelayFallback == false, and skips subsequent aicode calls.
+        let aicodeCalls = AtomicTestInt(0)
+        let msgBytes = Data("remote agents are not available for this account yet [REMOTE_AGENT_NOT_AVAILABLE]".utf8)
+        let statusProto: Data = {
+            var data = Data([0x08, 0x07, 0x12, UInt8(msgBytes.count)])
+            data.append(msgBytes)
+            return data
+        }()
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [RelayDiscoveryMockURLProtocol.self]
+        let mockSession = URLSession(configuration: cfg)
+        RelayDiscoveryMockURLProtocol.setHandler { req in
+            let url = req.url ?? URL(string: "https://antigravity.google.com")!
+            if url.host == "aicode.clients6.google.com" {
+                aicodeCalls.increment()
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 403,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/x-protobuf"]
+                )!
+                return (resp, statusProto)
+            }
+            if url.path.hasSuffix("/ListInstances") {
+                let body = Data("""
+                [[["\(instUuid)",["MacBook-Dev","2.34.0",true],1,[1740000000,0]]],5]
+                """.utf8)
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: nil,
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (resp, body)
+            }
+            let b64 = Data(#"{"workspaces":[],"trajectorySummaries":{}}"#.utf8).base64EncodedString()
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json+protobuf"]
+            )!
+            return (resp, Data("""
+            ["\(b64)",[["content-type","application/json"]]]
+            """.utf8))
+        }
+        defer { RelayDiscoveryMockURLProtocol.setHandler(nil) }
+
+        let client1 = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: instUuid,
+                hostname: "MacBook-Dev",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(instUuid)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: validKey,
+            urlSession: mockSession
+        )
+        _ = try await client1.verifyConnection(allowCrossHostFallback: true)
+        let observed = await client1.hasObservedDirectCloudAccountUnavailable()
+        XCTAssertTrue(observed, "Explicit 403 REMOTE_AGENT_NOT_AVAILABLE must set observedDirectCloudAccountUnavailable even without Desktop Relay fallback")
+        let callsAfterFirstVerify = aicodeCalls.get()
+        XCTAssertGreaterThanOrEqual(callsAfterFirstVerify, 1)
+
+        // Subsequent federated refresh on same client must skip aicode completely
+        _ = try await client1.fetchFederatedWorkspacesAndSummaries(
+            skipRelayListRefresh: true,
+            includeLocal: false,
+            includeCloud: true,
+            includeJetboxSnapshot: false
+        )
+        XCTAssertEqual(aicodeCalls.get(), callsAfterFirstVerify, "In-session refreshes must skip aicode once REMOTE_AGENT_NOT_AVAILABLE is observed")
+
+        // A freshly constructed cold-start client seeded from persistent negative cache makes 0 aicode calls
+        aicodeCalls.set(0)
+        let client2 = AntigravityRPCClient(
+            host: RemoteHostInstance(
+                instanceId: instUuid,
+                hostname: "MacBook-Dev",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/\(instUuid)")!,
+                isOnline: true
+            ),
+            sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+            relayApiKey: validKey,
+            urlSession: mockSession
+        )
+        await client2.seedDirectCloudAccountUnavailable(true)
+        _ = try await client2.verifyConnection(allowCrossHostFallback: true)
+        XCTAssertEqual(aicodeCalls.get(), 0, "Cold-start client seeded with negative cache must make 0 calls to aicode.clients6.google.com")
+
+        // 2. Verify AntigravitySessionStore persists/clears 24h negative cache and calls liveCookieReader only ONCE on connectSavedCredentials
+        let prefs = InMemoryPreferencesStore()
+        let secrets = InMemorySecretStore(
+            initialCredentials: SavedBackendCredentials(
+                endpointURLString: "https://antigravity.google.com/r/\(instUuid)",
+                channel: .cloudRelay,
+                hostname: "MacBook-Dev",
+                sessionCookie: "SAPISID=test_sapisid; SID=test_sid",
+                authUser: "0",
+                resolvedInstanceUuid: instUuid,
+                relayApiKey: validKey
+            )
+        )
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-cold-start-opt-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projStore = LocalProjectionStore(storageDirectory: tempDir)
+        await projStore.saveHostProjections([
+            HostProjectionSnapshot(
+                hostKey: "host:\(instUuid)",
+                instanceId: instUuid,
+                hostname: "MacBook-Dev",
+                isCloud: false,
+                summaries: [
+                    CascadeSummary(
+                        cascadeId: "cid-cold-1",
+                        title: "Cached Thread",
+                        projectSlug: "demo",
+                        workspaceUri: "file:///Users/dev/demo",
+                        status: .done,
+                        stepCount: 1,
+                        originInstanceUuid: instUuid,
+                        originHostName: "MacBook-Dev"
+                    )
+                ],
+                projects: []
+            )
+        ])
+        await projStore.saveProjectedSteps(
+            [CascadeStep(cascadeId: "cid-cold-1", stepIndex: 0, type: .userInput, status: .done, userInput: "Hi")],
+            for: "cid-cold-1"
+        )
+
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projStore,
+            secretStore: secrets,
+            preferencesStore: prefs
+        )
+        let readerCalls = AtomicTestInt(0)
+        store.liveCookieReader = { _ in
+            readerCalls.increment()
+            return "SAPISID=test_sapisid; SID=test_sid"
+        }
+
+        // Deferred step warmup returns immediately with summaries hydrated and warms steps in background
+        let hydrated = await store.hydrateSavedSessionFromDisk(deferStepWarmup: true)
+        XCTAssertNotNil(hydrated)
+        XCTAssertTrue(store.hasPairedBackend)
+        XCTAssertEqual(store.summaries.map(\.cascadeId), ["cid-cold-1"])
+        let warmDeadline = Date().addingTimeInterval(2.0)
+        while (store.stepsByCascadeId["cid-cold-1"]?.isEmpty ?? true) && Date() < warmDeadline {
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
+        XCTAssertEqual(store.stepsByCascadeId["cid-cold-1"]?.count, 1)
+
+        // Persisted negative cache honors 24h TTL and clears cleanly on disconnect / manual reset
+        let now = Date()
+        store.recordDirectCloudAccountUnavailable(originURLString: "https://antigravity.google.com", authUser: "0", now: now)
+        XCTAssertTrue(store.isDirectCloudAccountNegativeCached(originURLString: "https://antigravity.google.com", authUser: "0", now: now.addingTimeInterval(3600)))
+        XCTAssertFalse(store.isDirectCloudAccountNegativeCached(originURLString: "https://antigravity.google.com", authUser: "0", now: now.addingTimeInterval(25 * 3600)))
+
+        store.recordDirectCloudAccountUnavailable(originURLString: "https://antigravity.google.com", authUser: "0", now: now)
+        await store.disconnectBackendAndClearKeychain()
+        XCTAssertFalse(store.isDirectCloudAccountNegativeCached(originURLString: "https://antigravity.google.com", authUser: "0", now: now))
+
+        // Deduplicated liveCookieReader on connectSavedCredentials (even when connection fails immediately on empty cookie)
+        let missingCookieCreds = SavedBackendCredentials(
+            endpointURLString: "https://antigravity.google.com/r/\(instUuid)",
+            channel: .cloudRelay,
+            hostname: "MacBook-Dev",
+            sessionCookie: nil,
+            authUser: "0",
+            resolvedInstanceUuid: instUuid,
+            relayApiKey: validKey
+        )
+        store.liveCookieReader = { _ in
+            readerCalls.increment()
+            return nil
+        }
+        readerCalls.set(0)
+        _ = await store.connectSavedCredentials(missingCookieCreds)
+        XCTAssertEqual(readerCalls.get(), 1, "connectSavedCredentials must read liveCookieReader at most once (never twice inside connectCloudRelay)")
+    }
 }
 
 private final class AtomicTestInt: @unchecked Sendable {
