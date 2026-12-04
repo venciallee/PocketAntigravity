@@ -231,6 +231,7 @@ fun SettingsAndCustomizationsScreen(
             appearance = appearance,
             activePermissionPreset = settingsState.localPermissionPreset,
             isDemoMode = isDemoMode,
+            showDisconnectAction = connectionState.hasPairedBackend || isDemoMode || coordinator.isVerificationMode,
             onBack = { showMoreSubpage = false },
             onDisconnect = {
                 if (isDemoMode) {
@@ -322,8 +323,13 @@ fun SettingsAndCustomizationsScreen(
         }
 
         // 1. Connected Host Hero Card
+        val isUnpaired = !coordinator.isVerificationMode &&
+            !connectionState.hasPairedBackend &&
+            !isDemoMode &&
+            !isConnectingHero
         val heroTint = when {
             isDemoMode -> colors.accentPeriwinkle
+            isUnpaired -> colors.accentPeriwinkle
             isOnlineConnected -> colors.statusDone
             isCloudOnlyOnline -> colors.accentPeriwinkle
             isConnectingHero -> colors.accentPeriwinkle
@@ -338,7 +344,7 @@ fun SettingsAndCustomizationsScreen(
             color = colors.surfaceCard,
             border = BorderStroke(
                 1.dp,
-                if (isOnlineConnected) colors.cardBorder.copy(alpha = 0.7f) else heroTint.copy(alpha = 0.45f),
+                if (isOnlineConnected || isUnpaired) colors.cardBorder.copy(alpha = 0.7f) else heroTint.copy(alpha = 0.45f),
             ),
         ) {
             Column(
@@ -367,6 +373,7 @@ fun SettingsAndCustomizationsScreen(
                             Icon(
                                 imageVector = when {
                                     isDemoMode -> Icons.Rounded.PlayArrow
+                                    isUnpaired -> Icons.Rounded.QrCodeScanner
                                     isOnlineConnected -> Icons.Rounded.LaptopMac
                                     isCloudOnlyOnline -> Icons.Rounded.CloudDone
                                     isGoogleAuthExpired -> Icons.Rounded.Warning
@@ -436,6 +443,10 @@ fun SettingsAndCustomizationsScreen(
                             isDemoMode -> tr(
                                 "Sample workspace · Zero network activity",
                                 "本地示例工作区 · 零网络请求",
+                            )
+                            isUnpaired -> tr(
+                                "Open Antigravity on Mac/PC → Remote Control",
+                                "在 Mac/PC 上打开 Antigravity → 远程控制",
                             )
                             isOnlineConnected -> tr(
                                 "$channelLabel · ${latencyMs}ms · $sessionCount sessions",
@@ -641,7 +652,11 @@ fun SettingsAndCustomizationsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = tr("Scan New QR", "扫描新二维码"),
+                            text = if (isUnpaired) {
+                                tr("Pair via QR Code", "扫描二维码配对")
+                            } else {
+                                tr("Scan New QR", "扫描新二维码")
+                            },
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1050,6 +1065,7 @@ private fun SettingsMoreSubpage(
     appearance: dev.antigravity.shared.model.AppAppearancePreferences,
     activePermissionPreset: AgentPermissionPreset,
     isDemoMode: Boolean = false,
+    showDisconnectAction: Boolean = true,
     onBack: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1267,28 +1283,30 @@ private fun SettingsMoreSubpage(
             }
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        if (showDisconnectAction) {
+            Spacer(modifier = Modifier.height(18.dp))
 
-        FilledTonalButton(
-            onClick = onDisconnect,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("btn-sign-out-disconnect"),
-            shape = RoundedCornerShape(100.dp),
-            colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = colors.statusError.copy(alpha = 0.16f),
-                contentColor = colors.statusError,
-            ),
-        ) {
-            Text(
-                text = if (isDemoMode) {
-                    tr("Exit Offline Demo Mode", "退出离线演示模式")
-                } else {
-                    tr("Sign out & disconnect host", "退出登录并断开主机")
-                },
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-            )
+            FilledTonalButton(
+                onClick = onDisconnect,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("btn-sign-out-disconnect"),
+                shape = RoundedCornerShape(100.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = colors.statusError.copy(alpha = 0.16f),
+                    contentColor = colors.statusError,
+                ),
+            ) {
+                Text(
+                    text = if (isDemoMode) {
+                        tr("Exit Offline Demo Mode", "退出离线演示模式")
+                    } else {
+                        tr("Sign out & disconnect host", "退出登录并断开主机")
+                    },
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))

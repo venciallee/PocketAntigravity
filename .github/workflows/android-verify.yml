@@ -12,6 +12,7 @@ on:
       - "gradle.properties"
       - "specs/android/**"
       - "verification/android_visual_compare.py"
+      - "verification/android-emulator-screenshots.py"
       - "verification/mock_language_server.py"
       - ".github/workflows/android-verify.yml"
   pull_request:
@@ -24,6 +25,7 @@ on:
       - "gradle.properties"
       - "specs/android/**"
       - "verification/android_visual_compare.py"
+      - "verification/android-emulator-screenshots.py"
       - "verification/mock_language_server.py"
       - ".github/workflows/android-verify.yml"
   release:
@@ -152,7 +154,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           chmod +x ./gradlew
 
-      - name: Run Android Instrumented E2E on KVM Emulator
+      - name: Run Android Instrumented E2E & Real Emulator Screenshots on KVM Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -161,4 +163,16 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: ./gradlew :apps:android:app:connectedDebugAndroidTest --no-daemon
+          script: |
+            ./gradlew :apps:android:app:connectedDebugAndroidTest --no-daemon
+            python3 verification/android-emulator-screenshots.py --self-test
+            python3 verification/android-emulator-screenshots.py --apk apps/android/app/build/outputs/apk/debug/app-debug.apk --out-dir verification/output/android-emulator
+
+      - name: Upload Real Android Emulator Screenshots Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-emulator-screenshots
+          path: verification/output/android-emulator/
+          if-no-files-found: warn
+          retention-days: 14

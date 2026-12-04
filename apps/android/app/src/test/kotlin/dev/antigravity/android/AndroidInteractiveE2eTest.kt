@@ -895,8 +895,17 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
-        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-welcome-scan-qr").performClick()
+        composeRule.onNodeWithText("Your Personal Dev Agent with Antigravity.").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect to Antigravity on your Mac or PC to continue your sessions.").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-direct-lan").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect to Remote Host").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-scan-qr").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
     }
@@ -1746,12 +1755,12 @@ class AndroidInteractiveE2eTest {
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.activePermissionPreset)
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
-        composeRule.onNodeWithText("Auto", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Permissions Auto", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote preset
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
-        composeRule.onNodeWithText("Turbo", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Remote Permissions", useUnmergedTree = true).assertIsDisplayed()
@@ -3676,7 +3685,7 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
-    fun atc58_browserStyleComposerModelAndUsagePopoversWorkOnHomeAndChat() {
+    fun atc58_claudeStyleModelSheetAndUsageDrillDownWorkOnHomeAndChat() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
             AntigravityAppRoot(
@@ -3686,22 +3695,20 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Tap Home composer model pill -> opens floating browser-style Model popover anchored above composer
+        // 1. Tap Home composer model pill -> opens Claude-style native full-width Model bottom sheet
         composeRule.onNodeWithTag("btn-model-picker").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-model-popover").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-model-row-gemini-4-neon").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-model-row-gemini-4-carbon").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-model-row-gemini-4-hydrogen").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-model-row-orchestrator").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-model-row-claude-opus").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-model-row-claude-sonnet").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-btn-view-usage").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-row-orchestrator").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-row-MODEL_GOOGLE_GEMINI_4_NEON").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-row-MODEL_GOOGLE_GEMINI_4_CARBON").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-row-MODEL_CLAUDE_5_5_OPUS_THINKING").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-view-usage").performScrollTo().assertIsDisplayed()
 
-        // 2. Tap View Usage -> opens cascading Usage popover with Gemini + Claude & GPT pools & reset countdowns
-        composeRule.onNodeWithTag("composer-btn-view-usage").performClick()
+        // 2. Tap View Usage -> drills into spacious in-sheet Usage page with Gemini + Claude & GPT pools & reset countdowns
+        composeRule.onNodeWithTag("btn-view-usage").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-usage-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-usage-page").assertIsDisplayed()
         composeRule.onNodeWithText("Gemini Models", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Claude and GPT models", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("usage-gemini-weekly").assertIsDisplayed()
@@ -3713,42 +3720,44 @@ class AndroidInteractiveE2eTest {
         assertEquals(2, composeRule.onAllNodesWithText("72% left", useUnmergedTree = true).fetchSemanticsNodes().size)
         composeRule.onNodeWithText("84% left", useUnmergedTree = true).assertIsDisplayed()
 
-        // 3. Close Usage sub-popover -> returns cleanly to Model popover
-        composeRule.onNodeWithTag("composer-btn-close-usage").performClick()
+        // 3. Tap `< Model` back button -> returns cleanly to the Model list inside the same sheet
+        composeRule.onNodeWithTag("btn-usage-back").performClick()
         composeRule.waitForIdle()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-usage-popover").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("composer-model-popover").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("model-usage-page").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
 
-        // 4. Switch thinking effort on Gemini 4 Neon -> updates store & auto-dismisses popover
-        composeRule.onNodeWithTag("composer-effort-chip-high").performClick()
+        // 4. Switch thinking effort on Gemini 4 Neon, then switch to Orchestrator Carbon planner, then Done
+        composeRule.onNodeWithTag("effort-chip-high").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(ThinkingEffortLevel.HIGH, coordinator.settingsStore.state.value.selectedEffort)
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-model-popover").fetchSemanticsNodes().size)
 
-        // 5. Re-open -> select Orchestrator -> select Carbon planner preset -> updates store & closes popover
-        composeRule.onNodeWithTag("btn-model-picker").performClick()
+        composeRule.onNodeWithTag("model-row-orchestrator").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-model-row-orchestrator").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-orchestrator-chip-carbon").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("orchestrator-chip-carbon").performScrollTo().assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals("MODEL_ORCHESTRATOR_CARBON", coordinator.settingsStore.state.value.selectedModelId)
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-model-popover").fetchSemanticsNodes().size)
 
-        // 6. Navigate into Cascade Chat -> composer-pill-model opens the exact same browser-style popover
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("model-picker-sheet").fetchSemanticsNodes().size)
+
+        // 5. Navigate into Cascade Chat -> composer-pill-model opens the exact same Claude-style bottom sheet
         composeRule.onNodeWithTag("home-needs-approval-banner").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("composer-model-popover").assertIsDisplayed()
-        composeRule.onNodeWithTag("composer-model-row-claude-opus").performClick()
+        composeRule.onNodeWithTag("model-picker-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("model-row-MODEL_CLAUDE_5_5_OPUS_THINKING").performScrollTo().performClick()
         composeRule.waitForIdle()
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-effort-chip-extra").fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("composer-effort-chip-medium").performClick()
+        assertEquals(0, composeRule.onAllNodesWithTag("effort-chip-extra").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("effort-chip-medium").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals("MODEL_CLAUDE_5_5_OPUS_THINKING", coordinator.settingsStore.state.value.selectedModelId)
         assertEquals(ThinkingEffortLevel.MEDIUM, coordinator.settingsStore.state.value.selectedEffort)
-        assertEquals(0, composeRule.onAllNodesWithTag("composer-model-popover").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("btn-model-done").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("model-picker-sheet").fetchSemanticsNodes().size)
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 
@@ -3924,8 +3933,11 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Fresh unpaired launch starts on Welcome & Pairing with prominent Demo button
+        // 1. Fresh unpaired launch starts on clean Welcome screen -> tap Get Started -> Try Offline Demo
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-welcome-demo").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -3943,6 +3955,54 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun welcomeBottomLeftSettingsOpensUnpairedSettingsAndReturnsToWelcome() {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        composeRule.setContent {
+            AntigravityAppRoot(coordinator = coordinator)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-settings").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Not Connected").assertIsDisplayed()
+        composeRule.onNodeWithText("Pair via QR Code").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn-settings-back").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun welcomeExpiredSessionShowsConciseSingleLineBadgeAndGoogleSignInSheet() {
+        var googleSignInTapped = false
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme(darkTheme = false) {
+                dev.antigravity.android.ui.pairing.WelcomeAndPairingScreen(
+                    isSessionExpired = true,
+                    onCloudRelaySignIn = { googleSignInTapped = true },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("badge-welcome-session-expired").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
+        composeRule.onNodeWithText("Session expired").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-google-signin").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(googleSignInTapped)
     }
 
     @Test
@@ -4109,6 +4169,90 @@ class AndroidInteractiveE2eTest {
         val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
         assertTrue(localSessionBounds.top > sidebarLocalDemo.top && localSessionBounds.top < sidebarCloudHeader.top)
         assertTrue(cloudSessionBounds.top > sidebarCloudDemo.top)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc62_recentsNewConversationUsesActiveOnlineHostWhenOfflinePeerOwnsRecents() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val onlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "inst-online-a",
+            hostname = "online-mac",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-online-a",
+            isOnline = true,
+        )
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "inst-offline-b",
+            hostname = "offline-mac",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-offline-b",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · online-mac",
+        )
+        coordinator.connectionStore.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AllHosts)
+        val offlineRecents = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "Recents",
+            name = "Recents",
+            pathDisplay = "Unassigned · offline-mac",
+            workspaceUri = "",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "offline-mac",
+            activeBranch = "",
+            originInstanceUuid = "inst-offline-b",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(offlineRecents),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = "cid-offline-recents-1",
+                    title = "Older offline recent chat",
+                    projectSlug = "Recents",
+                    workspaceUri = "",
+                    branchName = "",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = "inst-offline-b",
+                    originHostName = "offline-mac",
+                    hasResolvedTitle = true,
+                ),
+            ),
+        )
+        coordinator.isVerificationMode = false
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Open sidebar and tap `+` next to Recents
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-add-Recents").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Newly created Recents conversation must target online-mac, NOT offline-mac
+        val createdId = coordinator.chatState.value.activeCascadeId
+        val createdSummary = coordinator.syncState.value.summaries.first { it.cascadeId == createdId }
+        assertEquals("inst-online-a", createdSummary.originInstanceUuid)
+        assertEquals("online-mac", createdSummary.originHostName)
+        composeRule.onNodeWithText("Recents · online-mac", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
