@@ -11581,11 +11581,24 @@ public class AntigravityKmpRpcClient(
         } else {
             descriptionText.ifEmpty { displayName }
         }
-        val projectSlug = userProjectId?.let { projectNameById[it] ?: it }
+        val agentPerms = (cfg["agentPermissions"] ?: cfg["agent_permissions"]) as? JsonObject
+        val permWorkspaceUris = ((agentPerms?.get("workspaceUris") ?: agentPerms?.get("workspace_uris")) as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+            .orEmpty()
+        val firstWorkspaceName = permWorkspaceUris.firstOrNull()
+            ?.removePrefix("file://")
+            ?.trimEnd('/')
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() }
+        val projectSlug = userProjectId?.let { projectNameById[it]?.takeIf { n -> n.isNotBlank() } }
+            ?: firstWorkspaceName
+            ?: userProjectId?.takeIf { pid ->
+                !isRawUuidString(pid) && AntigravityCloudDetector.nonSentinelCloudProjectId(pid) != null
+            }
             ?: if (allProjects) "All projects" else "This Computer"
         val hasRuntimeError = statusRaw.contains("ERROR") || statusRaw.contains("BACKOFF") || lastError != null
         val scheduleLabel = if (isSchedule) {
-            if (cronExpr.isNotEmpty()) cronExpr else "Scheduled"
+            if (cronExpr.isNotEmpty()) DirectOnePlatformCodec.humanCronSummary(cronExpr) else "Scheduled"
         } else {
             "Always On"
         }
@@ -12183,6 +12196,37 @@ public class AntigravityKmpRpcClient(
             },
             instanceUuidOverride = relayUuid,
         )
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun restartAutomation(
+        automationId: String,
+        instanceUuidOverride: String? = null,
+    ) {
+        val relayUuid = instanceUuidOverride?.takeIf { it != "cloud:aicode" }
+        callUnaryJson(
+            method = "ManageSidecar",
+            body = buildJsonObject {
+                put("sidecarId", automationId)
+                put("action", SidecarManageAction.RESTART.wireValue)
+            },
+            instanceUuidOverride = relayUuid,
+        )
+    }
+
+    private fun isRawUuidString(raw: String): Boolean {
+        val s = raw.trim()
+        if (s.length != 36) return false
+        for (i in s.indices) {
+            val ch = s[i]
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                if (ch != '-') return false
+            } else {
+                val isHex = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                if (!isHex) return false
+            }
+        }
+        return true
     }
 
     // MARK: - 5-Byte Connect-RPC Server Streaming (`JetboxSubscribeToSummaries`, `StreamCascadeReactiveUpdates`)

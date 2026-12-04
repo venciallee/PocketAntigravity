@@ -2,7 +2,7 @@ import SwiftUI
 import AntigravityData
 
 @main
-public struct AGPocketWatchApp: App {
+public struct PocketAGYWatchApp: App {
     @State private var store = WatchAppStore()
 
     public init() {}

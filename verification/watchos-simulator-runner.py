@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """macOS Xcode + Apple Watch Simulator Native E2E Runner (`watchos-simulator-runner.py`).
 
-Compiles `AGPocketWatch` (Swift 6 / watchOS 11+) for both:
+Compiles `PocketAGYWatch` (Swift 6 / watchOS 11+) for both:
   1. Apple Watch Simulator (`watchsimulator` targeting Apple Watch Series 10 46mm / 416x496px @2x)
   2. Real Apple Watch Device (`generic/platform=watchOS`, `CODE_SIGNING_ALLOWED=NO`)
 
-Then boots a real watchOS Simulator, installs `AGPocketWatch.app`, launches all 8 deterministic
+Then boots a real watchOS Simulator, installs `PocketAGYWatch.app`, launches all 8 deterministic
 Watch verification scenes (`W01_SESSIONS` .. `W08_APPROVAL_NOTIFICATION`), captures each native
 SwiftUI screenshot via `xcrun simctl io screenshot`, and generates:
   - `WATCH_8_SCREENS_OVERVIEW.png`: 4x2 overview grid of all 8 compiled Watch screens
@@ -25,9 +25,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-WATCH_SCHEME = "AGPocketWatch"
+WATCH_SCHEME = "PocketAGYWatch"
 WATCH_BUNDLE_ID = "com.thousandtimes.pocketagy.watchkitapp"
-WATCH_WRAPPER = "AGPocketWatch.app"
+WATCH_WRAPPER = "PocketAGYWatch.app"
 
 PREFERRED_WATCHES = [
     "Apple Watch Series 10 (46mm)",
@@ -505,7 +505,7 @@ def main() -> int:
 
     t_build = time.monotonic()
     print(
-        f"=== [W2/6] Building {WATCH_SCHEME} + AGPocketWatchUITests for watchsimulator ({sim_build_dest}) ===",
+        f"=== [W2/6] Building {WATCH_SCHEME} + PocketAGYWatchUITests for watchsimulator ({sim_build_dest}) ===",
         flush=True,
     )
     sim_build_cmd = [
@@ -529,9 +529,9 @@ def main() -> int:
     print(f"  [PASS] Watch Simulator build-for-testing succeeded in {timings['watchSimBuild']}s.", flush=True)
 
     t_uitest = time.monotonic()
-    xcresult_path = out_dir / "AGPocketWatchUITests.xcresult"
+    xcresult_path = out_dir / "PocketAGYWatchUITests.xcresult"
     shutil.rmtree(xcresult_path, ignore_errors=True)
-    print(f"=== [W3/6] Running Real watchOS XCUITest E2E Suite (AGPocketWatchUITests) on {sim_name} ===", flush=True)
+    print(f"=== [W3/6] Running Real watchOS XCUITest E2E Suite (PocketAGYWatchUITests) on {sim_name} ===", flush=True)
     watch_uitest_cmd = [
         "xcodebuild",
         "test-without-building",
@@ -543,7 +543,7 @@ def main() -> int:
         f"platform=watchOS Simulator,id={udid}",
         "-derivedDataPath",
         str(derived_sim),
-        "-only-testing:AGPocketWatchUITests",
+        "-only-testing:PocketAGYWatchUITests",
         "-resultBundlePath",
         str(xcresult_path),
         "CODE_SIGN_IDENTITY=-",
@@ -575,8 +575,8 @@ def main() -> int:
     print(f"=== [W5/6] Capturing all {len(WATCH_SCENES)} Native watchOS SwiftUI Screens ===", flush=True)
     for scene_id, label in WATCH_SCENES:
         subprocess.run(["xcrun", "simctl", "terminate", udid, WATCH_BUNDLE_ID], check=False)
-        launch_env = {k: v for k, v in os.environ.items() if not k.startswith("SIMCTL_CHILD_AGPOCKET_")}
-        launch_env["SIMCTL_CHILD_AGPOCKET_WATCH_VERIFY"] = scene_id
+        launch_env = {k: v for k, v in os.environ.items() if not k.startswith("SIMCTL_CHILD_POCKETAGY_")}
+        launch_env["SIMCTL_CHILD_POCKETAGY_WATCH_VERIFY"] = scene_id
         subprocess.run(
             [
                 "xcrun",

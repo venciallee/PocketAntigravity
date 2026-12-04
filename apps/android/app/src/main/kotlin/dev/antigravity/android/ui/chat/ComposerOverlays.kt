@@ -157,10 +157,15 @@ fun PermissionsPresetOverlayScreen(
                 presets.forEachIndexed { idx, (preset, title, subtitle) ->
                     val selected = activePreset == preset
                     val isFromSettings = preset == globalPreset
+                    val presetAccent = if (preset == AgentPermissionPreset.TURBO) {
+                        colors.statusWaiting
+                    } else {
+                        colors.accentPeriwinkle
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (selected) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+                            .background(if (selected) presetAccent.copy(alpha = 0.08f) else Color.Transparent)
                             .clickable {
                                 scope.launch {
                                     try {
@@ -177,11 +182,27 @@ fun PermissionsPresetOverlayScreen(
                                 }
                                 onDismiss()
                             }
-                            .padding(horizontal = 18.dp, vertical = 11.dp)
+                            .padding(horizontal = 16.dp, vertical = 11.dp)
                             .testTag("preset-option-${preset.name.lowercase()}"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (selected) presetAccent.copy(alpha = 0.16f) else colors.surfaceSubtleBox,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = preset.semanticIcon.toMaterialIcon(),
+                                contentDescription = null,
+                                tint = if (selected) presetAccent else colors.inkSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -219,7 +240,7 @@ fun PermissionsPresetOverlayScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = tr("Selected", "已选"),
-                                tint = colors.accentPeriwinkle,
+                                tint = presetAccent,
                                 modifier = Modifier.size(19.dp),
                             )
                         }

@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// Credential-free Share Extension (`AGPocketShare`) that writes shared URLs, screenshots,
+/// Credential-free Share Extension (`PocketAGYShare`) that writes shared URLs, screenshots,
 /// or stack traces into `SharedAppGroupBridge` and wakes the main app via `pocketagy://share/<id>`.
 public struct AntigravityShareSheetView: View {
     public var sharedText: String

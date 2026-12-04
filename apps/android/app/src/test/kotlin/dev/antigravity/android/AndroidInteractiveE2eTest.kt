@@ -205,22 +205,83 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // First exercise & close the initial overflow menu via Run Now
-        composeRule.onNodeWithTag("automation-overflow-menu").assertIsDisplayed()
-        composeRule.onNodeWithTag("menu-run-now").performClick()
+        // 1. Trigger Run Now directly via the card's trailing ▷ button
+        composeRule.onNodeWithTag("btn-run-auto-nightly-audit").performClick()
         assertTrue(coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.isRunningNow)
 
-        // Create automation from natural-language prompt
+        // 2. Open vertical kebab (⋮) menu on Scheduled card: only Delete is present (zero duplicate items)
+        composeRule.onNodeWithTag("btn-overflow-auto-nightly-audit").performClick()
+        composeRule.onNodeWithTag("automation-overflow-menu").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-run-now").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-edit-automation").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-pause-automation").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-restart-automation").assertDoesNotExist()
+
+        // 3. Delete requires confirmation dialog; cancelling keeps the automation intact
+        composeRule.onNodeWithTag("menu-delete-automation").performClick()
+        composeRule.onNodeWithTag("dialog-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-delete-automation").performClick()
+        assertTrue(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        // 4. Toggle switch pauses Scheduled item (and disables its Run Now button)
+        composeRule.onNodeWithTag("toggle-automation-auto-nightly-audit").performClick()
+        assertEquals(
+            AutomationSectionKind.PAUSED,
+            coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.section,
+        )
+        composeRule.onNodeWithTag("btn-run-auto-nightly-audit").assertIsNotEnabled()
+
+        // 5. Create automation from natural-language prompt
         composeRule.onNodeWithTag("input-automation-prompt").performTextInput("Daily lint check")
         composeRule.onNodeWithTag("btn-create-automation").performClick()
         assertTrue(coordinator.workspaceStore.state.value.automations.any { it.title.contains("Daily lint check") })
 
-        // Resume paused automation
-        composeRule.onNodeWithTag("btn-resume-auto-bundle-size").performClick()
+        // 6. Resume paused automation directly via its trailing Switch toggle
+        composeRule.onNodeWithTag("toggle-automation-auto-bundle-size").performClick()
         assertEquals(
             AutomationSectionKind.SCHEDULED,
             coordinator.workspaceStore.state.value.automations.first { it.id == "auto-bundle-size" }.section,
         )
+
+        // 7. Confirming Delete inside the dialog removes the paused automation
+        composeRule.onNodeWithTag("btn-overflow-auto-nightly-audit").performClick()
+        composeRule.onNodeWithTag("menu-delete-automation").performClick()
+        composeRule.onNodeWithTag("btn-confirm-delete-automation").performClick()
+        assertFalse(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        // 8. Always On card menu offers Restart + Delete (and toggle pauses it)
+        composeRule.onNodeWithTag("btn-overflow-auto-pr-triage").performScrollTo().performClick()
+        composeRule.onNodeWithTag("menu-restart-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-restart-automation").performClick()
+        assertEquals(
+            "Restarting...",
+            coordinator.workspaceStore.state.value.automations.first { it.id == "auto-pr-triage" }.lastRunText,
+        )
+    }
+
+    @Test
+    fun atc06b_automationDetailOverflowDeleteRequiresConfirmation() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AUTOMATION_DETAIL,
+            )
+        }
+
+        composeRule.onNodeWithTag("btn-detail-overflow-automation").performClick()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").performClick()
+        composeRule.onNodeWithTag("dialog-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-delete-automation").performClick()
+        assertTrue(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        composeRule.onNodeWithTag("btn-detail-overflow-automation").performClick()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").performClick()
+        composeRule.onNodeWithTag("btn-confirm-delete-automation").performClick()
+        assertFalse(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
     }
 
     @Test
@@ -1808,6 +1869,7 @@ class AndroidInteractiveE2eTest {
         }
 
         // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover, shows `From settings`, and updates draft without mutating global Settings
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("default"))
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Permissions for this conversation", useUnmergedTree = true).assertIsDisplayed()
@@ -1822,11 +1884,13 @@ class AndroidInteractiveE2eTest {
         )
         assertEquals(AgentPermissionPreset.DEFAULT_POLICY, coordinator.settingsStore.state.value.localPermissionPreset)
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("auto"))
         composeRule.onNodeWithContentDescription("Permissions Auto", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote draft override
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("turbo"))
         composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
@@ -1844,6 +1908,7 @@ class AndroidInteractiveE2eTest {
             AgentPermissionPreset.AUTO,
             coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
         )
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("request_review"))
     }
 
     @Test
@@ -4687,6 +4752,48 @@ class AndroidInteractiveE2eTest {
             acceptThread.join(1_000L)
             kotlinx.coroutines.runBlocking { coordinator.close() }
         }
+    }
+
+    @Test
+    fun atc_chatComposerPermissionsIconReflectsActivePresetUpdates() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Starts in Default policy
+        composeRule.onNodeWithTag("composer-pill-permissions")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("default"))
+        composeRule.onNodeWithContentDescription("Permissions Default").assertIsDisplayed()
+
+        // Switch to Auto -> composer permissions trigger updates live
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("preset-option-auto").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("auto"))
+        composeRule.onNodeWithContentDescription("Permissions Auto").assertIsDisplayed()
+
+        // Switch to Turbo -> composer permissions trigger updates live
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("preset-option-turbo").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("turbo"))
+        composeRule.onNodeWithContentDescription("Permissions Turbo").assertIsDisplayed()
+
+        // Switch to Request Review -> composer permissions trigger updates live
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("preset-option-request_review").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("request_review"))
+        composeRule.onNodeWithContentDescription("Permissions Request Review").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
     }
 
     @Test

@@ -233,7 +233,7 @@ jobs:
           set -euo pipefail
           xcodebuild build \
             -project PocketAntigravity.xcodeproj \
-            -scheme AGPocket \
+            -scheme PocketAGY \
             -configuration Debug \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build/DerivedDataDeviceCI \

@@ -52,6 +52,27 @@ public struct AntigravityWelcomeView: View {
     }
 
     public var body: some View {
+        NavigationStack {
+            welcomeRootContent
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(isPresented: $isShowingSettingsSheet) {
+                    RemotePairingViewController(
+                        store: store,
+                        onConnected: {
+                            isShowingSettingsSheet = false
+                            onConnected?()
+                        },
+                        onBack: {
+                            isShowingSettingsSheet = false
+                        }
+                    )
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationBarBackButtonHidden(true)
+                }
+        }
+    }
+
+    private var welcomeRootContent: some View {
         ZStack {
             AntigravityTheme.canvasObsidian.ignoresSafeArea()
 
@@ -201,21 +222,6 @@ public struct AntigravityWelcomeView: View {
                 shouldClearGoogleCookiesOnSignIn = true
                 isShowingGoogleSignIn = true
             }
-        }
-        .sheet(isPresented: $isShowingSettingsSheet) {
-            RemotePairingViewController(
-                store: store,
-                onConnected: {
-                    isShowingSettingsSheet = false
-                    onConnected?()
-                },
-                onDismiss: {
-                    isShowingSettingsSheet = false
-                }
-            )
-            .environment(\.appLanguage, store.appearancePreferences.language)
-            .environment(\.locale, Locale(identifier: store.appearancePreferences.language.localeIdentifier))
-            .preferredColorScheme(resolvedSheetColorScheme)
         }
         .sheet(
             isPresented: $isShowingQRScanner,
@@ -518,14 +524,6 @@ public struct AntigravityWelcomeView: View {
     }
 
     // MARK: - Helpers
-
-    private var resolvedSheetColorScheme: ColorScheme? {
-        switch store.appearancePreferences.appearanceMode {
-        case .system: return nil
-        case .dark: return .dark
-        case .light: return .light
-        }
-    }
 
     private func presentConnectSheet() {
         triggerLightHaptic()

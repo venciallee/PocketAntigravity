@@ -30,7 +30,7 @@ public struct PendingLiveActivityAction: Codable, Sendable, Equatable, Identifia
     }
 }
 
-/// Payload persisted by `AGPocketShare` Extension and consumed by `AntigravityApp` via `pocketagy://share/<id>`.
+/// Payload persisted by `PocketAGYShare` Extension and consumed by `AntigravityApp` via `pocketagy://share/<id>`.
 public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var text: String
@@ -53,7 +53,7 @@ public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Credential-free shared queue bridging `AGPocketLiveActivity`, `AGPocketShare`, and the main app.
+/// Credential-free shared queue bridging `PocketAGYLiveActivity`, `PocketAGYShare`, and the main app.
 /// Uses the App Group suite when provisioned and gracefully falls back to a local file store in tests/simulator.
 public actor SharedAppGroupBridge {
     public static let shared = SharedAppGroupBridge()
@@ -158,7 +158,7 @@ public actor SharedAppGroupBridge {
     }
 }
 
-/// Synchronous, credential-free snapshot mirror shared between `AGPocketWatch` and `AGPocketWatchWidgets`
+/// Synchronous, credential-free snapshot mirror shared between `PocketAGYWatch` and `PocketAGYWatchWidgets`
 /// complications / Smart Stack cards. Uses the App Group suite when provisioned and gracefully falls back
 /// to `UserDefaults.standard` + local cache file in unprovisioned personal-team or simulator builds.
 public enum WatchComplicationSnapshotStore {
