@@ -871,6 +871,10 @@ extension AntigravitySessionStore {
                         existingArchived: existing.isArchived,
                         incoming: remote
                     )
+                    copy.permissionPreset = resolveMergedPermissionPreset(
+                        existingPreset: existing.permissionPreset,
+                        incoming: remote
+                    )
                     copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                     copy.stepCount = max(existing.stepCount, remote.stepCount)
                     copy.currentStepIndex = max(1, copy.stepCount)

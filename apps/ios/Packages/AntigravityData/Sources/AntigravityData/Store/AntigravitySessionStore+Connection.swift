@@ -1666,6 +1666,12 @@ extension AntigravitySessionStore {
             accountPlanDisplayName = nil
             isStarterOrFreeTier = false
             upgradeSubscriptionUri = nil
+            conversationPermissionPresets.removeAll()
+            draftLocalPermissionOverride = nil
+            draftRemotePermissionOverride = nil
+            markPermissionsHostDisconnected()
+            syncedPermissionHostName = nil
+            permissionSyncError = nil
         }
         preferencesStore.set(nil, forKey: Self.userDisplayNameDefaultsKey)
         _ = await projectionStore.drainOutbox()
@@ -1772,6 +1778,12 @@ extension AntigravitySessionStore {
             (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in
                 await self?.refreshUserProfile()
+            }
+        }
+        if !localPermissionSyncedFromHost &&
+            (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
+            Task { [weak self] in
+                await self?.refreshPermissionSettings()
             }
         }
         startSummarySubscriptionStream()
@@ -3125,6 +3137,10 @@ extension AntigravitySessionStore {
                     existingArchived: existing.isArchived,
                     incoming: remote
                 )
+                copy.permissionPreset = resolveMergedPermissionPreset(
+                    existingPreset: existing.permissionPreset,
+                    incoming: remote
+                )
                 copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
@@ -3274,6 +3290,7 @@ extension AntigravitySessionStore {
             }
             if hostOnline {
                 await self?.refreshUserProfile()
+                await self?.refreshPermissionSettings()
                 await self?.refreshModelCatalog()
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()
