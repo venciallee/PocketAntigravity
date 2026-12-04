@@ -188,6 +188,22 @@ public struct AgentsHomeViewController: View {
         }
     }
 
+    private var hostSwitcherAccessibilityValue: String {
+        if isConnectingToHost {
+            return lang.t("Connecting", "连接中")
+        }
+        if store.isRefreshingSelectedHost || store.isSwitchingHost {
+            return lang.t("Syncing", "同步中")
+        }
+        if store.hasPairedBackend && !store.isDeviceNetworkReachable {
+            return lang.t("No Network", "无网络")
+        }
+        if store.hasPairedBackend && !isSelectedHostOnline {
+            return lang.t("Offline", "离线")
+        }
+        return lang.t("Online", "在线")
+    }
+
     private var offlineMenuSummaryText: String? {
         guard !store.isVerificationMode, store.hasPairedBackend, !isSelectedHostOnline, !isConnectingToHost else {
             return nil
@@ -450,30 +466,6 @@ public struct AgentsHomeViewController: View {
                             .padding(.horizontal, 16)
                             .padding(.top, 10)
                             .accessibilityIdentifier("home-demo-mode-banner")
-                        }
-
-                        if usesLiveStoreData && isConnectingToHost {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .tint(AntigravityTheme.accentPeriwinkle)
-                                Text(lang.t("Connecting to \(selectedHostDisplayName)...", "正在连接 \(selectedHostDisplayName)..."))
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(AntigravityTheme.textSecondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(AntigravityTheme.surfaceCard))
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                            )
-                            .padding(.horizontal, 16)
-                            .padding(.top, 10)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("agents-loading-conversations")
                         }
 
                         if usesLiveStoreData
@@ -765,11 +757,13 @@ public struct AgentsHomeViewController: View {
                             .controlSize(.mini)
                             .tint(AntigravityTheme.accentPeriwinkle)
                             .fixedSize()
+                            .accessibilityHidden(true)
                     } else {
                         Circle()
                             .fill(hostSwitcherDotColor)
                             .frame(width: 8, height: 8)
                             .fixedSize()
+                            .accessibilityHidden(true)
                     }
                     Text(hostSwitcherLabelText)
                         .font(.system(size: 15, weight: .medium))
@@ -781,6 +775,7 @@ public struct AgentsHomeViewController: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.textSecondary)
                         .fixedSize()
+                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 38)
@@ -792,6 +787,7 @@ public struct AgentsHomeViewController: View {
                 .frame(minHeight: AntigravityTheme.minTouchTargetPt)
             }
             .accessibilityIdentifier("host-switcher-pill")
+            .accessibilityValue(hostSwitcherAccessibilityValue)
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .center)
 
             Button {

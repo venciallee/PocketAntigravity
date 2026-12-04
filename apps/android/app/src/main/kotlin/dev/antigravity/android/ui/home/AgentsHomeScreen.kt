@@ -101,6 +101,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -521,6 +522,18 @@ fun AgentsHomeScreen(
                             },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 40.dp)
+                                .semantics {
+                                    stateDescription = when {
+                                        isConnectingToHost -> lang.t("Connecting", "连接中")
+                                        !coordinator.isVerificationMode &&
+                                            connectionState.hasPairedBackend &&
+                                            !connectionState.isDeviceNetworkReachable -> lang.t("No Network", "无网络")
+                                        !coordinator.isVerificationMode &&
+                                            connectionState.hasPairedBackend &&
+                                            !isHostOnline -> lang.t("Offline", "离线")
+                                        else -> lang.t("Online", "在线")
+                                    }
+                                }
                                 .testTag("host-switcher-pill"),
                             shape = RoundedCornerShape(100.dp),
                             color = colors.surfaceCard,
@@ -535,7 +548,9 @@ fun AgentsHomeScreen(
                                     CircularProgressIndicator(
                                         strokeWidth = 1.8.dp,
                                         color = colors.accentPeriwinkle,
-                                        modifier = Modifier.size(10.dp),
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .testTag("host-switcher-loading-indicator"),
                                     )
                                 } else {
                                     StatusDot(
