@@ -25,6 +25,7 @@ private actor RecordingKmpEngineDouble: AntigravityKmpEnginePort {
     var refreshCalls: Int = 0
     var syncStepsCalls: [String] = []
     var sentMessages: [(cascadeId: String, message: String)] = []
+    var sentInstanceOverrides: [String?] = []
     var resolvedInteractions: [(cascadeId: String, stepIndex: Int)] = []
     var cancelledCascadeIds: [String] = []
     var disconnectCount: Int = 0
@@ -181,6 +182,7 @@ private actor RecordingKmpEngineDouble: AntigravityKmpEnginePort {
         isOptimisticDraft: Bool
     ) async throws -> KmpSendMessageResult {
         sentMessages.append((cascadeId, message))
+        sentInstanceOverrides.append(instanceUuidOverride)
         return KmpSendMessageResult(resolvedCascadeId: cascadeId, dispatchedLive: true, queuedInOutbox: false)
     }
 
@@ -2570,6 +2572,151 @@ final class KmpEnginePortTests: XCTestCase {
         XCTAssertGreaterThan(resetsAfterReconnect, resetsAfterFg, "User reconnectNow must force-reset URLSession pool")
         XCTAssertGreaterThan(kmpResetsAfterReconnect, kmpResetsBeforeReconnect, "User reconnectNow must force-reset KMP transport pool")
         store.suspendNetworkingForBackground()
+    }
+
+    /// Regression: Automations "Create with Prompt" (`openAutomationPromptDraft` -> `sendCurrentDraft`)
+    /// and `createConversationInProject("Recents")` must stay bound to the active online host even when
+    /// an offline peer host owns the first `Recents` (or same-name) project in `store.projects`.
+    @MainActor
+    func testAutomationPromptDraftAndRecentsKeepActiveHostAcrossMultiHostRelay() async throws {
+        let engine = RecordingKmpEngineDouble()
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+        store.kmpEngine = engine
+
+        let onlineHost = RemoteHostInstance(
+            instanceId: "inst-online-a",
+            hostname: "online-mac",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-online-a")!,
+            isOnline: true
+        )
+        let offlineHost = RemoteHostInstance(
+            instanceId: "inst-offline-b",
+            hostname: "offline-mac",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/inst-offline-b")!,
+            isOnline: false
+        )
+        store.activeHost = onlineHost
+        store.hosts = [onlineHost, offlineHost]
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "inst-online-a", name: "online-mac", version: "2.36.0", status: .connected),
+            RelayInstanceInfo(uuid: "inst-offline-b", name: "offline-mac", version: "2.36.0", status: .disconnected)
+        ]
+        store.selectedHostScope = .allHosts
+
+        let offlineRecents = ProjectWorkspace(
+            id: "Recents",
+            name: "Recents",
+            pathDisplay: "Unassigned · offline-mac",
+            workspaceUri: "",
+            runtime: .macBookPro,
+            hostName: "offline-mac",
+            activeBranch: "",
+            originInstanceUuid: "inst-offline-b"
+        )
+        let cloudRecents = ProjectWorkspace(
+            id: "cloud:Recents",
+            name: "Recents",
+            pathDisplay: "Antigravity Cloud · Unassigned",
+            workspaceUri: "",
+            runtime: .cloud,
+            hostName: "Cloud",
+            activeBranch: ""
+        )
+        let offlineSampleSvc = ProjectWorkspace(
+            id: "host:inst-offline-b:sample-svc",
+            name: "sample-svc",
+            pathDisplay: "/Users/dev/sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            runtime: .macBookPro,
+            hostName: "offline-mac",
+            activeBranch: "main",
+            originInstanceUuid: "inst-offline-b"
+        )
+        let onlineSampleSvc = ProjectWorkspace(
+            id: "host:inst-online-a:sample-svc",
+            name: "sample-svc",
+            pathDisplay: "/Users/dev/sample-svc",
+            workspaceUri: "file:///Users/dev/sample-svc",
+            runtime: .macBookPro,
+            hostName: "online-mac",
+            activeBranch: "main",
+            originInstanceUuid: "inst-online-a"
+        )
+        store.projects = [offlineRecents, cloudRecents, offlineSampleSvc, onlineSampleSvc]
+        store.summaries = [
+            CascadeSummary(
+                cascadeId: "cid-offline-recent",
+                title: "Older offline host recent",
+                projectSlug: "Recents",
+                workspaceUri: "",
+                branchName: "",
+                status: .done,
+                stepCount: 2,
+                updatedAt: Date().addingTimeInterval(-300),
+                isCloud: false,
+                originInstanceUuid: "inst-offline-b",
+                originHostName: "offline-mac"
+            )
+        ]
+
+        // 1. Open Automation prompt draft -> must bind explicitly to `online-mac` (`inst-online-a`)
+        store.openAutomationPromptDraft()
+        let draft = try XCTUnwrap(store.pendingDraftConversation)
+        XCTAssertEqual(draft.originInstanceUuid, "inst-online-a")
+        XCTAssertEqual(draft.originHostName, "online-mac")
+        XCTAssertFalse(draft.isCloud)
+
+        // 2. Tap Send -> materialized summary and live send RPC must target `inst-online-a`, NEVER `inst-offline-b`
+        store.sendCurrentDraft()
+        let materialized = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == store.activeCascadeId }))
+        XCTAssertEqual(materialized.originInstanceUuid, "inst-online-a")
+        XCTAssertEqual(materialized.originHostName, "online-mac")
+        XCTAssertFalse(materialized.isCloud)
+
+        for _ in 0..<40 {
+            let overrides = await engine.sentInstanceOverrides
+            if !overrides.isEmpty { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let firstOverrides = await engine.sentInstanceOverrides
+        XCTAssertEqual(firstOverrides.first ?? nil, "inst-online-a")
+
+        // 3. Switching draft project to same-name `sample-svc` picks `online-mac`, and switching back to `Recents` keeps `online-mac`
+        store.projects = [offlineRecents, cloudRecents, offlineSampleSvc, onlineSampleSvc]
+        store.openAutomationPromptDraft()
+        store.updatePendingDraftProject("sample-svc")
+        XCTAssertEqual(store.pendingDraftConversation?.projectSlug, "host:inst-online-a:sample-svc")
+        XCTAssertEqual(store.pendingDraftConversation?.originInstanceUuid, "inst-online-a")
+        store.updatePendingDraftProject("Recents")
+        XCTAssertEqual(store.pendingDraftConversation?.projectSlug, "Recents")
+        XCTAssertEqual(store.pendingDraftConversation?.originInstanceUuid, "inst-online-a")
+        XCTAssertEqual(store.pendingDraftConversation?.originHostName, "online-mac")
+
+        // 4. Even when `selectedHostScope == .antigravityCloud`, Automations "Create with Prompt" stays on local `online-mac`
+        store.selectedHostScope = .antigravityCloud
+        store.openAutomationPromptDraft()
+        store.sendCurrentDraft()
+        let cloudScopeAutomation = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == store.activeCascadeId }))
+        XCTAssertFalse(cloudScopeAutomation.isCloud)
+        XCTAssertEqual(cloudScopeAutomation.originInstanceUuid, "inst-online-a")
+        XCTAssertEqual(cloudScopeAutomation.originHostName, "online-mac")
+
+        // 5. Creating a new `Recents` conversation under `.allHosts` never borrows `offline-mac`'s `Recents` bucket
+        store.selectedHostScope = .allHosts
+        store.projects = [offlineRecents, cloudRecents, offlineSampleSvc, onlineSampleSvc]
+        let recentsCid = store.createConversationInProject("Recents")
+        let recentsSummary = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == recentsCid }))
+        XCTAssertFalse(recentsSummary.isCloud)
+        XCTAssertEqual(recentsSummary.originInstanceUuid, "inst-online-a")
+        XCTAssertEqual(recentsSummary.originHostName, "online-mac")
     }
 }
 

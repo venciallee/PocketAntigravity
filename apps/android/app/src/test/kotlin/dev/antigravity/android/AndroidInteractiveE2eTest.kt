@@ -99,7 +99,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-new-conversation").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer-automations").assertIsDisplayed()
-        composeRule.onNodeWithTag("drawer-customizations").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer-customizations").assertIsDisplayed().assertTextContains("Plugins")
         composeRule.onNodeWithTag("project-header-ledger-svc").assertIsDisplayed()
         composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer-settings").assertIsDisplayed()
@@ -841,6 +841,9 @@ class AndroidInteractiveE2eTest {
         )
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("customizations-title").assertIsDisplayed().assertTextContains("Plugins")
+        assertEquals(0, composeRule.onAllNodesWithText("Dev MacBook").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Showing installed plugins on Dev MacBook", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("plugin-row-github-tools").assertIsDisplayed()
         composeRule.onNodeWithTag("status-plugin-github-tools").assertIsDisplayed()
         composeRule.onNodeWithTag("plugin-row-antigravity-core").assertIsDisplayed()
@@ -4230,6 +4233,90 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals(0, coordinator.syncState.value.summaries.size)
         assertNull(coordinator.chatState.value.pendingDraftConversation)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc62_recentsNewConversationUsesActiveOnlineHostWhenOfflinePeerOwnsRecents() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val onlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "inst-online-a",
+            hostname = "online-mac",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-online-a",
+            isOnline = true,
+        )
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "inst-offline-b",
+            hostname = "offline-mac",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-offline-b",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · online-mac",
+        )
+        coordinator.connectionStore.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AllHosts)
+        val offlineRecents = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "Recents",
+            name = "Recents",
+            pathDisplay = "Unassigned · offline-mac",
+            workspaceUri = "",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "offline-mac",
+            activeBranch = "",
+            originInstanceUuid = "inst-offline-b",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(offlineRecents),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = "cid-offline-recents-1",
+                    title = "Older offline recent chat",
+                    projectSlug = "Recents",
+                    workspaceUri = "",
+                    branchName = "",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = "inst-offline-b",
+                    originHostName = "offline-mac",
+                    hasResolvedTitle = true,
+                ),
+            ),
+        )
+        coordinator.isVerificationMode = false
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Open sidebar and tap `+` next to Recents
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-add-Recents").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Newly created Recents conversation must target online-mac, NOT offline-mac
+        val createdId = coordinator.chatState.value.activeCascadeId
+        val createdSummary = coordinator.syncState.value.summaries.first { it.cascadeId == createdId }
+        assertEquals("inst-online-a", createdSummary.originInstanceUuid)
+        assertEquals("online-mac", createdSummary.originHostName)
+        composeRule.onNodeWithText("Recents · online-mac", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

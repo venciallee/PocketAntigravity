@@ -458,6 +458,117 @@ public class AntigravityCoreCoordinator(
     public fun lastHandshakeDiagnostic(): String =
         connectionStore.currentHandshakeDiagnostic()
 
+    private fun activeLocalOriginInstanceUuid(): String? {
+        val raw = connectionStore.state.value.activeHost?.instanceId?.trim().orEmpty()
+        return raw.takeIf { it.isNotEmpty() && it != "unpaired" && it != "auto" }
+    }
+
+    private fun localProjectMatchesHost(
+        project: ProjectWorkspace,
+        targetInstanceUuid: String?,
+        targetHostName: String?,
+    ): Boolean {
+        if (project.runtime == ProjectRuntimeTarget.CLOUD) return false
+        val projUuid = project.originInstanceUuid?.trim().orEmpty()
+        val reqUuid = targetInstanceUuid?.trim().orEmpty()
+        if (projUuid.isNotEmpty() && reqUuid.isNotEmpty()) {
+            return projUuid == reqUuid
+        }
+        val projHost = project.hostName.trim()
+        val reqHost = targetHostName?.trim().orEmpty()
+        if (projHost.isNotEmpty() && reqHost.isNotEmpty() && projHost != "Cloud") {
+            return projHost == reqHost
+        }
+        return projUuid.isEmpty()
+    }
+
+    /**
+     * Resolves a target [ProjectWorkspace] for a new/draft conversation without allowing an unscoped
+     * `"Recents"` / `"No Project"` slug (or same-name repo) to borrow another host's or runtime's bucket.
+     */
+    public fun resolveTargetProjectForDraft(
+        projectSlug: String,
+        workspaceUri: String = "",
+        isCloud: Boolean? = null,
+        originInstanceUuid: String? = null,
+        originHostName: String? = null,
+    ): ProjectWorkspace? {
+        val conn = connectionStore.state.value
+        val activeHost = conn.activeHost
+        val hostScope = conn.selectedHostScope
+        val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
+            .distinctBy { it.id }
+        val trimmedSlug = projectSlug.trim()
+        val trimmedWorkspace = workspaceUri.trim()
+
+        val targetLocalUuid = originInstanceUuid?.trim()?.takeIf { it.isNotEmpty() && it != "unpaired" && it != "auto" }
+            ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.id?.trim()?.takeIf { it.isNotEmpty() && it != "unpaired" && it != "auto" }
+            ?: activeLocalOriginInstanceUuid()
+        val targetLocalHostName = originHostName?.trim()?.takeIf { it.isNotEmpty() && it != "Cloud" }
+            ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: activeHost?.hostname?.trim().orEmpty()
+
+        val lowerSlug = trimmedSlug.lowercase()
+        val isExplicitHostScoped = lowerSlug.startsWith("host:")
+        val isExplicitCloudScoped = lowerSlug.startsWith("cloud:")
+        val isNoProjSlug = trimmedSlug.isNotEmpty() && AntigravityCloudDetector.isNoProjectSlug(trimmedSlug)
+
+        if (isExplicitHostScoped || isExplicitCloudScoped) {
+            return allProjects.firstOrNull { it.id == trimmedSlug }
+        }
+
+        if (isNoProjSlug) {
+            val wantCloud = isCloud ?: (hostScope is AgentsHostFilterScope.AntigravityCloud)
+            return if (wantCloud) {
+                allProjects.firstOrNull { it.isNoProject && it.runtime == ProjectRuntimeTarget.CLOUD }
+            } else {
+                allProjects.firstOrNull {
+                    it.isNoProject && localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
+                }
+            }
+        }
+
+        val namedCandidates = allProjects.filterNot { it.isNoProject }
+        val runtimeFiltered = if (isCloud != null) {
+            namedCandidates.filter { (it.runtime == ProjectRuntimeTarget.CLOUD) == isCloud }
+        } else {
+            namedCandidates
+        }
+
+        if (trimmedWorkspace.isNotEmpty()) {
+            runtimeFiltered.firstOrNull {
+                it.workspaceUri == trimmedWorkspace &&
+                    (it.runtime == ProjectRuntimeTarget.CLOUD || localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName))
+            }?.let { return it }
+            runtimeFiltered.firstOrNull { it.workspaceUri == trimmedWorkspace }?.let { return it }
+        }
+
+        if (trimmedSlug.isEmpty()) return null
+
+        val preferScopedLocal = isCloud == false ||
+            (isCloud == null && (hostScope is AgentsHostFilterScope.LocalHost || !originInstanceUuid.isNullOrBlank()))
+        if (preferScopedLocal) {
+            runtimeFiltered.firstOrNull {
+                (it.id == trimmedSlug || it.name.equals(trimmedSlug, ignoreCase = true)) &&
+                    localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
+            }?.let { return it }
+        }
+
+        if (isCloud == true || (isCloud == null && hostScope is AgentsHostFilterScope.AntigravityCloud)) {
+            runtimeFiltered.firstOrNull {
+                it.runtime == ProjectRuntimeTarget.CLOUD &&
+                    (it.id == trimmedSlug || it.name.equals(trimmedSlug, ignoreCase = true))
+            }?.let { return it }
+        }
+
+        runtimeFiltered.firstOrNull { it.id == trimmedSlug }?.let { return it }
+        runtimeFiltered.firstOrNull {
+            it.name.equals(trimmedSlug, ignoreCase = true) &&
+                localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
+        }?.let { return it }
+        return runtimeFiltered.firstOrNull { it.name.equals(trimmedSlug, ignoreCase = true) }
+    }
+
     /**
      * Creates an optimistic local conversation draft without prematurely firing `startConversation`
      * while the initial backend handshake is still connecting. The first `sendMessage(..., isOptimisticDraft = true)`
@@ -475,28 +586,55 @@ public class AntigravityCoreCoordinator(
         localProjectId: String? = null,
     ): String {
         val draftId = "cascade-new-${dev.antigravity.shared.protocol.currentTimeMillis()}"
-        val activeHost = connectionStore.state.value.activeHost
-        val allProjects = workspaceStore.state.value.projects + conversationSyncStore.state.value.projects
+        val conn = connectionStore.state.value
+        val activeHost = conn.activeHost
+        val hostScope = conn.selectedHostScope
+        val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
+            .distinctBy { it.id }
         val trimmedSlug = projectSlug.trim()
         val trimmedWorkspace = workspaceUri.trim()
-        val matchedProject = allProjects.firstOrNull { proj ->
-            (trimmedSlug.isNotEmpty() && proj.id == trimmedSlug) ||
-                (trimmedWorkspace.isNotEmpty() && proj.workspaceUri == trimmedWorkspace) ||
-                (trimmedSlug.isNotEmpty() && proj.name.equals(trimmedSlug, ignoreCase = true)) ||
-                (trimmedSlug.isNotEmpty() && AntigravityCloudDetector.isNoProjectSlug(trimmedSlug) && proj.isNoProject &&
-                    (isCloud == null || (proj.runtime == ProjectRuntimeTarget.CLOUD) == isCloud))
+
+        val targetLocalUuid = originInstanceUuid?.trim()?.takeIf { it.isNotEmpty() && it != "unpaired" && it != "auto" }
+            ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.id?.trim()?.takeIf { it.isNotEmpty() && it != "unpaired" && it != "auto" }
+            ?: activeLocalOriginInstanceUuid()
+        val targetLocalHostName = originHostName?.trim()?.takeIf { it.isNotEmpty() && it != "Cloud" }
+            ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: activeHost?.hostname?.trim().orEmpty()
+
+        val directMatched = resolveTargetProjectForDraft(
+            projectSlug = trimmedSlug,
+            workspaceUri = trimmedWorkspace,
+            isCloud = isCloud,
+            originInstanceUuid = originInstanceUuid,
+            originHostName = originHostName,
+        )
+        val scopedBlankFallback = if (trimmedSlug.isBlank() && directMatched == null) {
+            val scopedNamed = allProjects.filter { proj ->
+                !proj.isNoProject &&
+                    (isCloud == null || (proj.runtime == ProjectRuntimeTarget.CLOUD) == isCloud) &&
+                    projectMatchesHostScope(proj, hostScope)
+            }
+            scopedNamed.firstOrNull {
+                it.runtime == ProjectRuntimeTarget.CLOUD || localProjectMatchesHost(it, targetLocalUuid, targetLocalHostName)
+            } ?: scopedNamed.firstOrNull()
+        } else {
+            null
         }
+        val matchedProject = directMatched ?: scopedBlankFallback
         val rawResolvedProject = trimmedSlug.ifBlank {
-            matchedProject?.id
-                ?: allProjects.firstOrNull { !it.isNoProject }?.id
-                ?: allProjects.firstOrNull()?.id
-                ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+            matchedProject?.id ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         }
         val isUnassigned = (matchedProject?.isNoProject == true) ||
             (matchedProject == null && AntigravityCloudDetector.isNoProjectSlug(rawResolvedProject))
+        val resolvedIsCloud = isCloud
+            ?: ((matchedProject?.runtime == ProjectRuntimeTarget.CLOUD)
+                || AntigravityCloudDetector.isCloudWorkspaceUri(trimmedWorkspace)
+                || rawResolvedProject.lowercase().startsWith("cloud:")
+                || (matchedProject == null && hostScope is AgentsHostFilterScope.AntigravityCloud))
         val canonicalProject = when {
-            isUnassigned && rawResolvedProject.lowercase().startsWith("cloud:") ->
+            isUnassigned && (rawResolvedProject.lowercase().startsWith("cloud:") || resolvedIsCloud) ->
                 "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+            isUnassigned && matchedProject != null -> matchedProject.id
             isUnassigned -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
             matchedProject != null -> matchedProject.id
             else -> rawResolvedProject
@@ -509,10 +647,6 @@ public class AntigravityCoreCoordinator(
                     ?: allProjects.firstOrNull { it.id == canonicalProject }?.workspaceUri.orEmpty()
             }
         }
-        val resolvedIsCloud = isCloud
-            ?: ((matchedProject?.runtime == ProjectRuntimeTarget.CLOUD)
-                || AntigravityCloudDetector.isCloudWorkspaceUri(resolvedWorkspace)
-                || canonicalProject.lowercase().startsWith("cloud:"))
         val resolvedCloudProjectId = if (isUnassigned) {
             null
         } else {
@@ -525,17 +659,18 @@ public class AntigravityCoreCoordinator(
             localProjectId?.takeIf { it.isNotBlank() && !AntigravityCloudDetector.isNoProjectSlug(it) }
                 ?: matchedProject?.localProjectId
         }
-        val resolvedOriginUuid = originInstanceUuid?.takeIf { it.isNotBlank() }
+        val resolvedOriginUuid = originInstanceUuid?.takeIf { it.isNotBlank() && it != "unpaired" && it != "auto" }
             ?: if (resolvedIsCloud) {
                 matchedProject?.takeIf { it.runtime == ProjectRuntimeTarget.CLOUD }?.originInstanceUuid
             } else {
-                matchedProject?.originInstanceUuid ?: activeHost?.instanceId
+                matchedProject?.originInstanceUuid?.takeIf { it.isNotBlank() } ?: targetLocalUuid
             }
         val resolvedOriginHostName = originHostName?.takeIf { it.isNotBlank() }
             ?: if (resolvedIsCloud) {
                 "Antigravity"
             } else {
                 matchedProject?.hostName?.takeIf { it.isNotBlank() && it != "Cloud" }
+                    ?: targetLocalHostName.takeIf { it.isNotBlank() }
                     ?: activeHost?.hostname
             }
         val resolvedBranch = if (isUnassigned) {
@@ -642,11 +777,14 @@ public class AntigravityCoreCoordinator(
             AgentsHostFilterScope.AllHosts,
             AgentsHostFilterScope.AntigravityCloud,
             -> {
-                val onlineLocal = localHosts.firstOrNull { conn.isLocalHostOnline(it.instanceId, it.hostname) }
-                val fallback = onlineLocal
-                    ?: conn.activeHost?.takeIf {
-                        it.instanceId != "unpaired" && it.instanceId != "antigravity-cloud"
-                    }
+                val activeLocal = conn.activeHost?.takeIf {
+                    it.instanceId != "unpaired" &&
+                        it.instanceId != "antigravity-cloud" &&
+                        !it.hostname.equals("cloud", ignoreCase = true)
+                }
+                val fallback = activeLocal?.takeIf { conn.isLocalHostOnline(it.instanceId, it.hostname) }
+                    ?: localHosts.firstOrNull { conn.isLocalHostOnline(it.instanceId, it.hostname) }
+                    ?: activeLocal
                     ?: localHosts.firstOrNull()
                 fallback?.instanceId to (fallback?.hostname ?: "Desktop")
             }
@@ -712,9 +850,13 @@ public class AntigravityCoreCoordinator(
             }
             return
         }
-        val allProjects = (workspaceStore.state.value.projects + conversationSyncStore.state.value.projects)
-            .distinctBy { it.id }
-        val match = allProjects.firstOrNull { it.id == trimmed || it.name.equals(trimmed, ignoreCase = true) }
+        val isCloudSlug = trimmed.lowercase().startsWith("cloud:")
+        val match = resolveTargetProjectForDraft(
+            projectSlug = trimmed,
+            isCloud = if (isCloudSlug) true else null,
+            originInstanceUuid = current.originInstanceUuid,
+            originHostName = current.originHostName,
+        )
         chatStore.updatePendingDraftConversation { prev ->
             if (match != null && !match.isNoProject) {
                 val isCloudProj = match.runtime == ProjectRuntimeTarget.CLOUD
@@ -731,7 +873,7 @@ public class AntigravityCoreCoordinator(
                     projectId = trimmed,
                     projectName = trimmed,
                     workspaceUri = "",
-                    isCloud = false,
+                    isCloud = isCloudSlug,
                     cloudProjectId = null,
                     localProjectId = null,
                 )
@@ -4580,7 +4722,7 @@ public class AntigravityCoreCoordinator(
             settingsStore.setCustomizationsDisconnected(
                 scopeKey = scopeKey,
                 hostName = "Cloud",
-                message = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Customizations.",
+                message = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Plugins.",
             )
             return CustomizationsCatalog.empty
         }

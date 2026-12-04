@@ -2230,8 +2230,8 @@ final class AntigravityProtocolTests: XCTestCase {
         store.selectedHostScope = .allHosts
         let initialSummaryCount = store.summaries.count
         store.openAutomationPromptDraft()
-        XCTAssertEqual(store.pendingDraftConversation?.targetInstanceUuid, onlineUuid)
-        XCTAssertEqual(store.pendingDraftConversation?.targetHostName, "MacBook Pro")
+        XCTAssertEqual(store.pendingDraftConversation?.originInstanceUuid, onlineUuid)
+        XCTAssertEqual(store.pendingDraftConversation?.originHostName, "MacBook Pro")
         XCTAssertTrue(store.isPendingDraftTargetHostOnline)
         XCTAssertTrue(store.canSendCurrentDraft)
         XCTAssertEqual(store.summaries.count, initialSummaryCount)
@@ -2240,8 +2240,8 @@ final class AntigravityProtocolTests: XCTestCase {
         store.updatePendingDraftProject("mbp-repo")
         XCTAssertEqual(store.pendingDraftConversation?.projectSlug, "mbp-repo")
         store.updatePendingDraftHost(instanceId: offlineUuid, hostname: "Mac mini")
-        XCTAssertEqual(store.pendingDraftConversation?.targetInstanceUuid, offlineUuid)
-        XCTAssertEqual(store.pendingDraftConversation?.targetHostName, "Mac mini")
+        XCTAssertEqual(store.pendingDraftConversation?.originInstanceUuid, offlineUuid)
+        XCTAssertEqual(store.pendingDraftConversation?.originHostName, "Mac mini")
         XCTAssertEqual(
             store.pendingDraftConversation?.projectSlug,
             AntigravityCloudDetector.noProjectDisplayName,

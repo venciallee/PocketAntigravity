@@ -90,11 +90,11 @@ public struct CascadeChatViewController: View {
     }
 
     private var localSelectableProjects: [ProjectWorkspace] {
-        let targetId = activePendingDraft?.targetInstanceUuid ?? store.activeHost.instanceId
-        let targetName = activePendingDraft?.targetHostName ?? store.activeHost.hostname
+        let draftHostId = activePendingDraft?.originInstanceUuid ?? store.activeHost.instanceId
+        let draftHostName = activePendingDraft?.originHostName ?? store.activeHost.hostname
         let activeHostScope = AgentsHostFilterScope.localHost(
-            id: targetId,
-            name: targetName
+            id: draftHostId,
+            name: draftHostName
         )
         return store.projects.filter { proj in
             guard proj.runtime != .cloud && !proj.isNoProject else { return false }
@@ -111,11 +111,22 @@ public struct CascadeChatViewController: View {
                 return nil
             }
             return store.projects.first(where: { $0.id == draft.projectSlug })
+                ?? store.projects.first(where: {
+                    $0.name == draft.projectSlug
+                        && ($0.runtime == .cloud) == draft.isCloud
+                        && (draft.isCloud
+                            || draft.originInstanceUuid == nil
+                            || $0.originInstanceUuid == draft.originInstanceUuid)
+                })
                 ?? store.projects.first(where: { $0.name == draft.projectSlug && ($0.runtime == .cloud) == draft.isCloud })
                 ?? store.projects.first(where: { $0.name == draft.projectSlug })
         }
         if let summary = store.activeSummary {
             let summaryIsCloud = store.isSummaryCloudRuntime(summary)
+            if AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug)
+                && !summary.projectSlug.lowercased().hasPrefix("host:") {
+                return nil
+            }
             return store.projects.first(where: { $0.id == summary.projectSlug })
                 ?? store.projects.first(where: { $0.name == summary.projectSlug && ($0.runtime == .cloud) == summaryIsCloud })
                 ?? store.projects.first(where: { $0.name == summary.projectSlug })
@@ -143,10 +154,10 @@ public struct CascadeChatViewController: View {
             return store.isLiveBackendConnected && store.activeHost.isOnline
         }
         if !store.hasPairedBackend { return true }
-        let targetUuid = activePendingDraft?.targetInstanceUuid
+        let targetUuid = activePendingDraft?.originInstanceUuid
             ?? store.activeSummary?.originInstanceUuid
             ?? activeProjectWorkspace?.originInstanceUuid
-        let hostTitle = activePendingDraft?.targetHostName
+        let hostTitle = activePendingDraft?.originHostName
             ?? store.activeSummary?.originHostName
             ?? activeProjectWorkspace?.hostName
             ?? store.activeHost.hostname
@@ -175,12 +186,12 @@ public struct CascadeChatViewController: View {
             }
             return base
         }
-        let originUuid = activePendingDraft?.targetInstanceUuid
+        let originUuid = activePendingDraft?.originInstanceUuid
             ?? store.activeSummary?.originInstanceUuid
             ?? activeProjectWorkspace?.originInstanceUuid
         return store.resolvedHostName(
             forInstanceUuid: originUuid,
-            fallback: activePendingDraft?.targetHostName
+            fallback: activePendingDraft?.originHostName
                 ?? store.activeSummary?.originHostName
                 ?? activeProjectWorkspace?.hostName
         )
@@ -1061,8 +1072,8 @@ public struct CascadeChatViewController: View {
             let isAutomationDraft = (draft.workflowCommand?.lowercased() == "/automation")
             let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
             let hasAnotherOnlineLocalHost = store.pairedLocalHosts.contains { host in
-                let isCurrent = (draft.targetInstanceUuid == host.instanceId)
-                    || (draft.targetInstanceUuid == nil && host.instanceId == store.activeHost.instanceId)
+                let isCurrent = (draft.originInstanceUuid == host.instanceId)
+                    || (draft.originInstanceUuid == nil && host.instanceId == store.activeHost.instanceId)
                 return !isCurrent && store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -1489,7 +1500,7 @@ public struct CascadeChatViewController: View {
             Spacer(minLength: 8)
 
             let localHosts = store.pairedLocalHosts
-            let selectedHostId = draft.targetInstanceUuid ?? store.activeHost.instanceId
+            let selectedHostId = draft.originInstanceUuid ?? store.activeHost.instanceId
             let selectedHostOnline = !isPendingDraftSendBlocked
             let hostDotColor = selectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusWaiting
             let hostPillLabel = HStack(spacing: 6) {
@@ -1527,7 +1538,7 @@ public struct CascadeChatViewController: View {
                     Section(lang.t("Target Device", "目标设备")) {
                         ForEach(localHosts, id: \.instanceId) { host in
                             let isSelected = (host.instanceId == selectedHostId)
-                                || (draft.targetInstanceUuid == nil && host.hostname == activeHostDisplayName)
+                                || (draft.originInstanceUuid == nil && host.hostname == activeHostDisplayName)
                             let hostOnline = store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
                             Button {
                                 store.updatePendingDraftHost(instanceId: host.instanceId, hostname: host.hostname)

@@ -2735,8 +2735,8 @@ public struct PendingDraftConversation: Codable, Sendable, Equatable {
     public var isCloud: Bool
     public var workflowCommand: String?
     public var defaultGuidedPrompt: String?
-    public var targetInstanceUuid: String?
-    public var targetHostName: String?
+    public var originInstanceUuid: String?
+    public var originHostName: String?
 
     public init(
         title: String = "New Conversation",
@@ -2744,16 +2744,16 @@ public struct PendingDraftConversation: Codable, Sendable, Equatable {
         isCloud: Bool = false,
         workflowCommand: String? = nil,
         defaultGuidedPrompt: String? = nil,
-        targetInstanceUuid: String? = nil,
-        targetHostName: String? = nil
+        originInstanceUuid: String? = nil,
+        originHostName: String? = nil
     ) {
         self.title = title
         self.projectSlug = projectSlug
         self.isCloud = isCloud
         self.workflowCommand = workflowCommand
         self.defaultGuidedPrompt = defaultGuidedPrompt
-        self.targetInstanceUuid = targetInstanceUuid
-        self.targetHostName = targetHostName
+        self.originInstanceUuid = originInstanceUuid
+        self.originHostName = originHostName
     }
 }
 
