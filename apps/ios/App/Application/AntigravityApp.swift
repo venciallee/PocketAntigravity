@@ -261,6 +261,7 @@ public struct AntigravityApp: App {
             case "cascade", "c":
                 LiveActivityCoordinator.shared.setAppForeground(true, store: store)
                 if !pathId.isEmpty {
+                    NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: pathId)
                     store.selectCascade(pathId)
                 }
                 return
@@ -398,6 +399,12 @@ private struct WatchCompanionSyncModifier: ViewModifier {
             .onChange(of: store.activeTurnDiffs.count) { _, _ in
                 guard !isVerifyMode else { return }
                 WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.activeRoute) { _, newRoute in
+                guard !isVerifyMode else { return }
+                if case .cascadeChat(let cid) = newRoute, !cid.isEmpty {
+                    NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: cid)
+                }
             }
             .onChange(of: store.lastNotificationEvent?.id) { _, _ in
                 guard !isVerifyMode else { return }

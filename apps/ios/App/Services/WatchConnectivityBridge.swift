@@ -100,8 +100,11 @@ public final class WatchConnectivityBridge: NSObject {
             applyDeviceSelection(command.deviceId, in: store)
 
         case .approveCommand:
-            if let cascadeId = command.cascadeId, !cascadeId.isEmpty, store.activeCascadeId != cascadeId {
-                store.selectCascade(cascadeId)
+            if let cascadeId = command.cascadeId, !cascadeId.isEmpty {
+                NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: cascadeId)
+                if store.activeCascadeId != cascadeId {
+                    store.selectCascade(cascadeId)
+                }
             }
             let targetStepIdx = command.stepIndex ?? store.pendingWaitingStep?.stepIndex
             let pendingCmdText = store.pendingWaitingStep?.runCommand?.proposedCommandLine
@@ -128,8 +131,11 @@ public final class WatchConnectivityBridge: NSObject {
             }
 
         case .denyCommand:
-            if let cascadeId = command.cascadeId, !cascadeId.isEmpty, store.activeCascadeId != cascadeId {
-                store.selectCascade(cascadeId)
+            if let cascadeId = command.cascadeId, !cascadeId.isEmpty {
+                NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: cascadeId)
+                if store.activeCascadeId != cascadeId {
+                    store.selectCascade(cascadeId)
+                }
             }
             store.denyWaitingCommand(stepIndex: command.stepIndex)
 

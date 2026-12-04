@@ -8,7 +8,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dev.antigravity.android.AppGraph
@@ -26,9 +28,47 @@ import kotlinx.serialization.json.Json
  */
 class AgentProgressForegroundService : Service() {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var staleRunnable: Runnable? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onDestroy() {
+        cancelPendingStaleTransition()
+        super.onDestroy()
+    }
+
+    private fun cancelPendingStaleTransition() {
+        staleRunnable?.let { mainHandler.removeCallbacks(it) }
+        staleRunnable = null
+    }
+
+    private fun scheduleStaleTransition(snapshot: LiveProgressSnapshot) {
+        cancelPendingStaleTransition()
+        if (snapshot.phase == LiveProgressPhase.COMPLETED || snapshot.isStale) return
+        val runnable = Runnable {
+            val staleSnapshot = snapshot.copy(isStale = true)
+            val notification = AndroidLiveUpdateBuilder.buildNotification(
+                context = this,
+                snapshot = staleSnapshot,
+                contentIntent = buildContentPendingIntent(staleSnapshot),
+                dismissIntent = buildActionBroadcastPendingIntent(
+                    action = AndroidLiveUpdateBuilder.ACTION_DISMISSED,
+                    snapshot = staleSnapshot,
+                    requestCode = REQUEST_CODE_DISMISS,
+                ),
+            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, notification)
+            stopForeground(STOP_FOREGROUND_DETACH)
+            stopSelf()
+        }
+        staleRunnable = runnable
+        mainHandler.postDelayed(runnable, LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        cancelPendingStaleTransition()
         if (intent?.action == ACTION_STOP_SERVICE) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -70,7 +110,7 @@ class AgentProgressForegroundService : Service() {
             ),
         )
 
-        if (snapshot.phase == LiveProgressPhase.COMPLETED) {
+        if (snapshot.phase == LiveProgressPhase.COMPLETED || snapshot.isStale) {
             val manager = getSystemService(NotificationManager::class.java)
             manager?.notify(NOTIFICATION_ID, notification)
             stopForeground(STOP_FOREGROUND_DETACH)
@@ -82,6 +122,7 @@ class AgentProgressForegroundService : Service() {
                 0
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            scheduleStaleTransition(snapshot)
         }
 
         return START_NOT_STICKY

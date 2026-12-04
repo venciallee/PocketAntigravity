@@ -12,6 +12,12 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
         case completed
     }
 
+    public enum UserActionKind: String, Codable, Sendable, Hashable {
+        case approve
+        case deny
+        case stop
+    }
+
     public struct AgentSummaryItem: Codable, Sendable, Hashable, Identifiable {
         public var id: String
         public var title: String
@@ -49,6 +55,8 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
         public var startedAt: Date?
         public var focusTitle: String?
         public var focusCascadeId: String?
+        public var actionFeedback: String?
+        public var actionFeedbackIsError: Bool?
 
         public init(
             statusRaw: String,
@@ -64,7 +72,9 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             completedTaskCount: Int? = nil,
             startedAt: Date? = nil,
             focusTitle: String? = nil,
-            focusCascadeId: String? = nil
+            focusCascadeId: String? = nil,
+            actionFeedback: String? = nil,
+            actionFeedbackIsError: Bool? = nil
         ) {
             self.statusRaw = statusRaw
             self.currentStepIndex = currentStepIndex
@@ -80,6 +90,8 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             self.startedAt = startedAt
             self.focusTitle = focusTitle
             self.focusCascadeId = focusCascadeId
+            self.actionFeedback = actionFeedback
+            self.actionFeedbackIsError = actionFeedbackIsError
         }
 
         public var phase: Phase {
@@ -312,6 +324,116 @@ public struct AntigravityActivityAttributes: Codable, Sendable, Hashable {
             case .running:
                 return isChinese ? "任务进行中" : "in progress"
             }
+        }
+
+        /// Returns `true` only while actively running AND fresh (not stale), so the iOS live `.timer`
+        /// immediately freezes once `staleDate` passes instead of counting up indefinitely in background.
+        public func shouldShowLiveTimer(isStale: Bool) -> Bool {
+            !isStale && phase == .running && startedAt != nil
+        }
+
+        /// Compact Dynamic Island trailing text taking staleness into account.
+        public func effectiveCompactTrailingText(isChinese: Bool, isStale: Bool) -> String? {
+            if isStale && phase != .completed {
+                return isChinese ? "未同步" : "Paused"
+            }
+            return compactTrailingText(isChinese: isChinese)
+        }
+
+        /// Detail line for Lock Screen & Watch Smart Stack cards without repeating the top header's
+        /// `portfolioSummaryLabel` (e.g. avoids showing `"进行中 4"` twice on the same card).
+        public func lockScreenDetailSubtitle(
+            hostName: String,
+            isChinese: Bool,
+            isStale: Bool = false
+        ) -> String {
+            if isStale && phase != .completed {
+                return isChinese ? "后台同步已暂停 · 点击刷新" : "Sync paused · Tap to refresh"
+            }
+            if let feedback = actionFeedback?.trimmingCharacters(in: .whitespacesAndNewlines), !feedback.isEmpty {
+                return feedback
+            }
+            switch phase {
+            case .waitingApproval:
+                if let cmd = pendingApprovalCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+                    return "\(isChinese ? "待确认" : "Approve"): \(cmd)"
+                }
+                return isChinese ? "等待你的确认" : "Waiting for your confirmation"
+            case .completed:
+                if additions > 0 || deletions > 0 {
+                    return "\(hostName) · +\(additions) -\(deletions)"
+                }
+                return "\(hostName) · \(isChinese ? "任务已完成" : "Completed")"
+            case .running:
+                if hasDeterminateTotal {
+                    let stepLabel = isChinese
+                        ? "第 \(currentStepIndex)/\(totalSteps) 步"
+                        : "step \(currentStepIndex) of \(totalSteps)"
+                    return "\(hostName) · \(stepLabel)"
+                }
+                return "\(hostName) · \(localizedToolAction(isChinese: isChinese))"
+            }
+        }
+
+        /// Deterministic immediate Live Activity state transition after the user taps Approve, Deny,
+        /// or Stop directly inside Dynamic Island / Lock Screen / Watch Smart Stack.
+        public func applyingUserAction(
+            _ action: UserActionKind,
+            isChinese: Bool,
+            rpcSucceeded: Bool,
+            now: Date = Date()
+        ) -> ContentState {
+            var next = self
+            let currentWaiting = effectiveWaitingCount
+            let currentRunning = effectiveRunningCount
+            next.actionFeedbackIsError = !rpcSucceeded
+
+            switch action {
+            case .approve:
+                let remainingWaiting = max(0, currentWaiting - 1)
+                let nextRunning = currentRunning + 1
+                next.waitingTaskCount = remainingWaiting
+                next.runningTaskCount = nextRunning
+                next.pendingApprovalCommand = nil
+                next.statusRaw = "CORTEX_STEP_STATUS_IN_PROGRESS"
+                next.startedAt = now
+                let label = rpcSucceeded
+                    ? (isChinese ? "已确认 · 继续执行" : "Approved · Continuing")
+                    : (isChinese ? "已排队确认 · 打开 App 同步" : "Approval queued · Open app to sync")
+                next.actionFeedback = label
+                next.activeToolAction = label
+
+            case .deny:
+                let remainingWaiting = max(0, currentWaiting - 1)
+                next.waitingTaskCount = remainingWaiting
+                next.pendingApprovalCommand = nil
+                if currentRunning > 0 {
+                    next.statusRaw = "CORTEX_STEP_STATUS_IN_PROGRESS"
+                } else {
+                    next.statusRaw = "CORTEX_STEP_STATUS_DONE"
+                    next.startedAt = nil
+                }
+                let label = rpcSucceeded
+                    ? (isChinese ? "已拒绝" : "Denied")
+                    : (isChinese ? "已排队拒绝 · 打开 App 同步" : "Deny queued · Open app to sync")
+                next.actionFeedback = label
+                next.activeToolAction = label
+
+            case .stop:
+                let remainingRunning = max(0, currentRunning - 1)
+                next.runningTaskCount = remainingRunning
+                next.pendingApprovalCommand = nil
+                if remainingRunning == 0 && currentWaiting == 0 {
+                    next.statusRaw = "CORTEX_STEP_STATUS_DONE"
+                    next.startedAt = nil
+                }
+                let label = rpcSucceeded
+                    ? (isChinese ? "已停止" : "Stopped")
+                    : (isChinese ? "已排队停止 · 打开 App 同步" : "Stop queued · Open app to sync")
+                next.actionFeedback = label
+                next.activeToolAction = label
+            }
+            return next
         }
 
         public var formattedElapsed: String {

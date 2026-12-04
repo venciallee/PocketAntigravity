@@ -3949,6 +3949,7 @@ public class AntigravityCoreCoordinator(
             waitingTaskCount = waitingSummaries.size,
             completedTaskCount = completedCount,
             startedAtEpochMs = startedAtMs,
+            lastUpdatedAtEpochMs = nowMs,
         )
     }
 

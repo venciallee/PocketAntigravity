@@ -1163,12 +1163,17 @@ extension AntigravitySessionStore {
             wasManuallyCancelled: wasManualStop,
             preferences: appearancePreferences
         ) {
+            let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
             let body: String
             switch newStatus {
-            case .waiting: body = "Approval or input required in \(title)"
-            case .done: body = "Agent finished working on \(title)"
-            case .error: body = "Run encountered an error in \(title)"
-            default: body = "Status updated in \(title)"
+            case .waiting, .blocked:
+                body = isZh ? "\(title) 需要你确认后继续" : "Approval or input required in \(title)"
+            case .done, .unspecified:
+                body = isZh ? "\(title) 已完成" : "Agent finished working on \(title)"
+            case .error:
+                body = isZh ? "\(title) 执行出错" : "Run encountered an error in \(title)"
+            default:
+                body = isZh ? "\(title) 状态已更新" : "Status updated in \(title)"
             }
             lastNotificationEvent = (id: UUID().uuidString, title: title, body: body, cascadeId: cascadeId)
         }
