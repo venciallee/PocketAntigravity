@@ -936,9 +936,9 @@ fun AgentsHomeScreen(
                                     text = heroGreetingText,
                                     style = MaterialTheme.typography.headlineMedium.copy(
                                         fontSize = 30.sp,
-                                        lineHeight = 38.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        letterSpacing = (-0.4).sp,
+                                        lineHeight = 36.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.5).sp,
                                     ),
                                     color = colors.inkReading,
                                     textAlign = TextAlign.Center,
@@ -1301,13 +1301,14 @@ fun AgentsHomeScreen(
                             }
                         }
 
-                        // Inner text input + bottom toolbar container
+                        // Inner text input + bottom toolbar container (aligned with iOS ChatComposerView)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.surfaceElevated,
+                            shape = RoundedCornerShape(20.dp),
+                            color = colors.surfaceElevated.copy(alpha = if (colors.isDark) 0.65f else 0.55f),
+                            border = BorderStroke(1.dp, colors.cardBorder),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1452,39 +1453,24 @@ fun AgentsHomeScreen(
                                         )
                                     }
 
-                                    // Permissions preset pill (`🛡 Auto ⌄` / `🛡 Default ⌄`)
+                                    // Compact Permissions Preset shield trigger (`🛡`, aligned with iOS & CascadeChatScreen)
                                     Surface(
                                         onClick = {
                                             showModelPopover = false
                                             onOpenPermissionsPreset(isSelectedProjectCloud)
                                         },
-                                        modifier = Modifier.testTag("btn-permissions-preset"),
-                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("btn-permissions-preset"),
+                                        shape = CircleShape,
                                         color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
+                                        Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Shield,
-                                                contentDescription = null,
-                                                tint = colors.inkLabel,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Text(
-                                                text = permissionLabel,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Permissions", "权限"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier.size(14.dp),
+                                                contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
+                                                tint = if (highlightPermissionsPill) colors.accentPeriwinkle else colors.inkSecondary,
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }
@@ -1555,13 +1541,21 @@ fun AgentsHomeScreen(
                                             .size(36.dp)
                                             .testTag("btn-home-send"),
                                         shape = CircleShape,
-                                        color = if (canSend) colors.accentPeriwinkle else Color(0xFF2E2E35),
+                                        color = if (canSend) {
+                                            colors.accentPeriwinkle
+                                        } else {
+                                            colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
+                                        },
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                                 contentDescription = tr("Send", "发送"),
-                                                tint = if (canSend) colors.inkOnPrimaryCta else colors.inkSecondary,
+                                                tint = if (canSend) {
+                                                    colors.inkOnPrimaryCta
+                                                } else {
+                                                    colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
+                                                },
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }

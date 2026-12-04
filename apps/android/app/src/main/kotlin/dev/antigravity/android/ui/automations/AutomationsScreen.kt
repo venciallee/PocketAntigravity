@@ -829,7 +829,7 @@ fun AutomationDetailScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isPaused) colors.surfaceElevated else Color(0xFF15291E),
+                    color = if (isPaused) colors.surfaceElevated else colors.statusDone.copy(alpha = if (colors.isDark) 0.18f else 0.14f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

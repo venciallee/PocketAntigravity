@@ -3245,8 +3245,9 @@ private fun CommandApprovalCard(
                         .defaultMinSize(minHeight = 44.dp)
                         .testTag("btn-command-deny"),
                     shape = RoundedCornerShape(100.dp),
+                    border = if (colors.isDark) null else BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFF352F26),
+                        containerColor = if (colors.isDark) Color(0xFF352F26) else colors.surfaceCard,
                         contentColor = colors.inkReading,
                     ),
                     contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
@@ -4527,7 +4528,7 @@ private fun ChatComposerCard(
                             color = when {
                                 hasContent -> colors.accentPeriwinkle
                                 showStopAction -> colors.composerStopBackground
-                                else -> colors.surfacePopover
+                                else -> colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
                             },
                             border = if (showStopAction) BorderStroke(1.dp, colors.cardBorder) else null,
                         ) {
@@ -4572,7 +4573,11 @@ private fun ChatComposerCard(
                                             isMidTurnStreaming && hasContent -> tr("Queue follow-up message", "排队等待当前轮结束发送")
                                             else -> tr("Send message", "发送消息")
                                         },
-                                        tint = if (hasContent) colors.inkOnPrimaryCta else colors.inkSecondary,
+                                        tint = if (hasContent) {
+                                            colors.inkOnPrimaryCta
+                                        } else {
+                                            colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
+                                        },
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }

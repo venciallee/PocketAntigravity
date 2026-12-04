@@ -1,8 +1,10 @@
 package dev.antigravity.android
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -45,6 +47,17 @@ class MainActivity : FragmentActivity() {
                 coordinator = coordinator,
                 initialVerifyScene = activeVerifyScene,
                 darkThemeOverride = darkThemeOverride,
+                onResolvedDarkThemeChanged = { isDark ->
+                    val barStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(
+                        statusBarStyle = barStyle,
+                        navigationBarStyle = barStyle,
+                    )
+                },
                 onBiometricPrompt = { title, onSuccess ->
                     if (biometricController.canAuthenticate(this)) {
                         biometricController.authenticate(
