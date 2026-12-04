@@ -581,7 +581,6 @@ def classify_file(path: str) -> dict[str, Any]:
 
     if norm in {
         "apps/ios/App/Views/Composer/ChatComposerView.swift",
-        "apps/ios/App/Views/Composer/ComposerModelPopoverView.swift",
         "apps/ios/App/Views/Composer/PermissionsSheetView.swift",
         "apps/ios/App/Views/Composer/SlashCommandAutocompletePopupView.swift",
     }:

@@ -533,9 +533,7 @@ fun AntigravityAppRoot(
     fun openNewConversation(projectId: String = "") {
         val matchedProject = if (projectId.isNotBlank()) {
             coordinator.workspaceStore.selectProject(projectId)
-            (workspaceState.projects + syncState.projects).firstOrNull {
-                it.id == projectId || it.name == projectId
-            }
+            coordinator.resolveTargetProjectForDraft(projectSlug = projectId)
         } else {
             null
         }

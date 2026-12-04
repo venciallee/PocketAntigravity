@@ -113,7 +113,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -995,10 +994,8 @@ fun CascadeChatScreen(
                     }
                 }
 
-                // Docked Material 3 Chat Composer (Antigravity Remote Control & Browser Popover aligned)
-                var showModelPopover by remember(activeCascadeId) { mutableStateOf(false) }
+                // Docked Material 3 Chat Composer (Claude-style native Model & Usage bottom sheet)
                 ChatComposerCard(
-                    coordinator = coordinator,
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
                         voiceController.handleUserDraftChanged(updated)
@@ -1008,26 +1005,16 @@ fun CascadeChatScreen(
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
                     modelParts = modelPillParts,
-                    showModelPopover = showModelPopover,
-                    onToggleModelPopover = { showModelPopover = !showModelPopover },
-                    onDismissModelPopover = { showModelPopover = false },
                     permissionLabel = permissionLabel,
                     voiceController = voiceController,
                     voiceContextHint = voiceContextHint,
                     isCascadeStreaming = isCascadeStreaming,
                     isMidTurnStreaming = isMidTurnStreaming,
                     defaultMidTurnIsSteer = defaultMidTurnIsSteer,
-                    onAddContext = {
-                        showModelPopover = false
-                        onOpenAddContext()
-                    },
+                    onAddContext = onOpenAddContext,
                     onOpenModelAndMode = onOpenModelAndMode,
-                    onOpenPermissionsPreset = {
-                        showModelPopover = false
-                        onOpenPermissionsPreset()
-                    },
+                    onOpenPermissionsPreset = onOpenPermissionsPreset,
                     onOpenVoice = {
-                        showModelPopover = false
                         voiceController.toggleRecording(
                             existingDraft = coordinator.chatState.value.draftInputText,
                             appLanguage = lang,
@@ -1037,7 +1024,6 @@ fun CascadeChatScreen(
                         }
                     },
                     onStop = {
-                        showModelPopover = false
                         voiceController.stopRecording()
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             try {
@@ -1053,7 +1039,6 @@ fun CascadeChatScreen(
                         }
                     },
                     onSendWithStrategy = { overrideStrategy ->
-                        showModelPopover = false
                         submitComposerDraft(overrideStrategy)
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -4271,15 +4256,11 @@ private fun VoiceSummaryCard(summary: VoiceCallTranscriptSummary) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatComposerCard(
-    coordinator: AntigravityCoreCoordinator,
     draftText: String,
     onDraftChange: (String) -> Unit,
     chips: List<ComposerAttachmentChip>,
     onRemoveChip: (String) -> Unit,
     modelParts: ComposerModelPillParts,
-    showModelPopover: Boolean,
-    onToggleModelPopover: () -> Unit,
-    onDismissModelPopover: () -> Unit,
     permissionLabel: String,
     voiceController: VoiceDictationController,
     voiceContextHint: String? = null,
@@ -4399,62 +4380,49 @@ private fun ChatComposerCard(
                         )
                     }
 
-                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) with anchored browser-style popover
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (showModelPopover) colors.surfaceElevated else Color.Transparent)
-                                .clickable {
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus()
-                                    onToggleModelPopover()
-                                }
-                                .padding(horizontal = if (showModelPopover) 6.dp else 4.dp, vertical = 6.dp)
-                                .testTag("composer-pill-model"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = modelParts.name,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.inkReading,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (!modelParts.effort.isNullOrBlank()) {
-                                Text(
-                                    text = modelParts.effort,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Normal,
-                                    ),
-                                    color = colors.inkSecondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) opening Claude-style native Model & Usage bottom sheet
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                onOpenModelAndMode()
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = tr("Select model", "选择模型"),
-                                tint = colors.inkSecondary,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .rotate(if (showModelPopover) 180f else 0f),
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .testTag("composer-pill-model"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = modelParts.name,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkReading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!modelParts.effort.isNullOrBlank()) {
+                            Text(
+                                text = modelParts.effort,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
+                                ),
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
-
-                        ComposerModelPopoverPopup(
-                            coordinator = coordinator,
-                            expanded = showModelPopover,
-                            onDismiss = onDismissModelPopover,
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = tr("Select model", "选择模型"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
 
