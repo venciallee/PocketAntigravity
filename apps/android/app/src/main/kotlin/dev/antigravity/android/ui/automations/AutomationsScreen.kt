@@ -90,6 +90,7 @@ import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AutomationItem
 import dev.antigravity.shared.model.AutomationRunStatus
 import dev.antigravity.shared.model.AutomationSectionKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -569,8 +570,13 @@ fun AutomationsScreen(
                         onClick = {
                             expandedMenuAutomationId = null
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                                coordinator.workspaceStore.deleteAutomation(client = rpc, automationId = menuTargetId)
+                                try {
+                                    coordinator.deleteAutomation(automationId = menuTargetId)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // Rollback & error surfaced via coordinator.workspaceStore
+                                }
                             }
                         },
                         modifier = Modifier.testTag("menu-delete-automation"),
@@ -1411,8 +1417,13 @@ fun AutomationEditScreen(
             TextButton(
                 onClick = {
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        val rpc = if (coordinator.isVerificationMode) null else coordinator.connectionStore.activeClient()
-                        coordinator.workspaceStore.deleteAutomation(client = rpc, automationId = automationId)
+                        try {
+                            coordinator.deleteAutomation(automationId = automationId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // Rollback & error surfaced via coordinator.workspaceStore
+                        }
                     }
                     onDeleted()
                 },

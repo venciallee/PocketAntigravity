@@ -544,6 +544,38 @@ public enum AntigravityCloudDetector {
         if a.contains("/") && !b.contains("/") { return a }
         return b.isEmpty ? a : b
     }
+
+    /// Returns `true` when `raw` is a standard 36-character hyphenated UUID (`8-4-4-4-12` hex).
+    public static func isStandardHyphenatedUuid(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bytes = Array(trimmed.utf8)
+        guard bytes.count == 36 else { return false }
+        for idx in 0..<36 {
+            let b = bytes[idx]
+            if idx == 8 || idx == 13 || idx == 18 || idx == 23 {
+                if b != 0x2D { return false }
+            } else {
+                let isDigit = (b >= 0x30 && b <= 0x39)
+                let isLower = (b >= 0x61 && b <= 0x66)
+                let isUpper = (b >= 0x41 && b <= 0x46)
+                if !isDigit && !isLower && !isUpper { return false }
+            }
+        }
+        return true
+    }
+
+    /// Returns `true` when `rawUri` is a synthetic `cloud://<uuid>` URI (optionally matching `matchingId`).
+    public static func isSyntheticUuidCloudUri(_ rawUri: String, matchingId: String? = nil) -> Bool {
+        let trimmed = rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("cloud://") else { return false }
+        let tail = String(trimmed.dropFirst("cloud://".count))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard isStandardHyphenatedUuid(tail) else { return false }
+        if let expected = matchingId?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty {
+            return tail.caseInsensitiveCompare(expected) == .orderedSame
+        }
+        return true
+    }
 }
 
 /// Represents a local or cloud project workspace group (`UE01`, `UE04`, `UE05`).

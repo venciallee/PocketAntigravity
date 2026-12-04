@@ -307,10 +307,57 @@ public actor AntigravityRPCClient {
         try await Task.sleep(nanoseconds: (expMs + jitterMs) * 1_000_000)
     }
 
-    internal static func toDirectCloudRPCError(
+    internal static func isExplicitSessionAuthExpired403Reason(_ reason: String) -> Bool {
+        let lower = reason.lowercased()
+        return lower.contains("unauthenticated")
+            || lower.contains("not signed in")
+            || lower.contains("sign in")
+            || lower.contains("session expired")
+            || lower.contains("login required")
+            || lower.contains("invalid credentials")
+            || lower.contains("authuser")
+    }
+
+    internal static func formatDirectCloud403ConversationError(
+        operation: String,
+        reason: String
+    ) -> String {
+        let detail: String = {
+            if let colonIdx = reason.firstIndex(of: ":") {
+                return String(reason[reason.index(after: colonIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return ""
+        }()
+        let lower = detail.lowercased()
+        let isGenericPermissionDenied = detail.isEmpty
+            || lower == "permission_denied"
+            || lower == "permission denied"
+            || lower == "the caller does not have permission"
+            || lower == "the caller does not have permission."
+        if !isGenericPermissionDenied {
+            return "Antigravity Cloud denied access (403) while \(operation): \(detail)"
+        }
+        return "This Cloud conversation is no longer accessible or may have been deleted (403). Pull to refresh conversations."
+    }
+
+    internal func makeDirectCloudRPCError(
         operation: String,
         reason: String,
         timedOut: Bool = false
+    ) -> AntigravityRPCError {
+        Self.toDirectCloudRPCError(
+            operation: operation,
+            reason: reason,
+            timedOut: timedOut,
+            isSessionVerified: lastDirectCloudVerifiedAt != nil
+        )
+    }
+
+    internal static func toDirectCloudRPCError(
+        operation: String,
+        reason: String,
+        timedOut: Bool = false,
+        isSessionVerified: Bool = false
     ) -> AntigravityRPCError {
         if reason == "no-cookie" || reason.hasPrefix("auth-401") {
             return .unauthorized(
@@ -318,6 +365,15 @@ public actor AntigravityRPCClient {
             )
         }
         if reason.hasPrefix("auth-403") {
+            // Once the Google Cloud session has been verified (e.g. ListConversations/ListProjects succeeded),
+            // a 403 PERMISSION_DENIED on a single conversation/resource is resource-level (e.g. deleted trigger
+            // or inaccessible conversation) and must NEVER kick the user out globally.
+            if isSessionVerified && !isExplicitSessionAuthExpired403Reason(reason) {
+                return .httpError(
+                    statusCode: 403,
+                    body: formatDirectCloud403ConversationError(operation: operation, reason: reason)
+                )
+            }
             return .unauthorized(
                 "Google Cloud permission denied (403) while trying to \(operation) (\(reason)). Please sign in again."
             )

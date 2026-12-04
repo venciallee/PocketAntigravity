@@ -206,7 +206,8 @@ enum KmpModelConverters {
             isSelectedHostOnline: kmp.isSelectedHostOnline,
             isCloudReachable: kmp.isCloudReachable,
             succeededInstanceUuids: Array(kmp.succeededInstanceUuids).sorted(),
-            initialSyncCompleted: kmp.initialSyncCompleted
+            initialSyncCompleted: kmp.initialSyncCompleted,
+            hasMoreCloudPages: kmp.hasMoreCloudPages
         )
     }
 
@@ -235,7 +236,8 @@ enum KmpModelConverters {
             availableRelayInstances: kmp.availableRelayInstances.map(toSwiftRelayInstance),
             succeededInstanceUuids: kmp.succeededInstanceUuids,
             cloudSucceeded: kmp.cloudSucceeded,
-            latencyMs: Int(kmp.latencyMs)
+            latencyMs: Int(kmp.latencyMs),
+            hasMoreCloudPages: kmp.hasMoreCloudPages
         )
     }
 

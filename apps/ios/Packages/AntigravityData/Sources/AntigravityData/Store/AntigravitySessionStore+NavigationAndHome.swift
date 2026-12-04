@@ -1193,7 +1193,8 @@ extension AntigravitySessionStore {
                     hydratingCascadeIds.remove(copy.cascadeId)
                     settledEmptyTitleCascadeIds.remove(copy.cascadeId)
                 }
-                if existing.isCloud && !copy.isCloud {
+                let existingWasMisclassifiedLocal = Self.isMisclassifiedLocalSummary(existing, comparedTo: remote)
+                if existing.isCloud && !copy.isCloud && !existingWasMisclassifiedLocal {
                     copy.isCloud = true
                     copy.originHostName = "Antigravity"
                 }
@@ -1215,8 +1216,10 @@ extension AntigravitySessionStore {
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(1, copy.stepCount)
-                copy.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
-                    ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
+                copy.cloudProjectId = existingWasMisclassifiedLocal
+                    ? nil
+                    : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                        ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -1268,8 +1271,7 @@ extension AntigravitySessionStore {
         }
 
         let remoteIds = Set(mergedList.map(\.cascadeId))
-        let returnedCloudCount = mergedList.filter(\.isCloud).count
-        let oldestReturnedCloudDate = returnedCloudCount >= 20
+        let oldestReturnedCloudDate = (result.refreshedCloud && result.hasMoreCloudPages)
             ? mergedList.filter(\.isCloud).map(\.updatedAt).min()
             : nil
 

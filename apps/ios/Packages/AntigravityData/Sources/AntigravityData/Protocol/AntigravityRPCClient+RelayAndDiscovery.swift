@@ -1025,7 +1025,8 @@ extension AntigravityRPCClient {
             isCloudReachable: isCloudReachable,
             hostCapabilities: activeProfile,
             succeededInstanceUuids: Array(federated.succeededInstanceUuids).sorted(),
-            initialSyncCompleted: initialSyncCompleted
+            initialSyncCompleted: initialSyncCompleted,
+            hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
         )
     }
 
@@ -1811,7 +1812,8 @@ extension AntigravityRPCClient {
                 refreshedLocalHostNames: refreshedNames,
                 refreshedCloud: federated.cloudSucceeded,
                 targetReachable: anyTargetReachable,
-                latencyMs: elapsedMs
+                latencyMs: elapsedMs,
+                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
             )
 
         case .antigravityCloud:
@@ -1834,7 +1836,8 @@ extension AntigravityRPCClient {
                 refreshedLocalHostNames: [],
                 refreshedCloud: federated.cloudSucceeded,
                 targetReachable: federated.cloudSucceeded,
-                latencyMs: elapsedMs
+                latencyMs: elapsedMs,
+                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
             )
 
         case .localHost(let requestedId, let requestedName):
