@@ -161,14 +161,24 @@ extension AntigravitySessionStore {
         let mentionLabels = composerAttachments.map(\.label)
 
         // Materialize an unsent pending draft conversation (e.g. Automations "Create with Prompt") only on Send.
+        // If the target device is offline in paired live mode, block send cleanly without creating orphan sessions.
         var materializedDirectly = false
         if let draft = pendingDraftConversation, activeCascadeId.isEmpty {
+            guard isPendingDraftTargetHostOnline else {
+                return
+            }
             materializedDirectly = true
             pendingDraftConversation = nil
             let optimisticId = "cas-\(UUID().uuidString.prefix(8).lowercased())"
             let project = projects.first(where: { $0.id == draft.projectSlug || $0.name == draft.projectSlug })
             let isUnassigned = (project?.isNoProject == true) || AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
             let isCloudProj = draft.isCloud || (project?.runtime == .cloud) || draft.projectSlug.lowercased().hasPrefix("cloud:")
+            let resolvedDraftOriginUuid: String? = isCloudProj
+                ? project?.originInstanceUuid
+                : (draft.targetInstanceUuid ?? project?.originInstanceUuid ?? activeHost.instanceId)
+            let resolvedDraftHostName: String = isCloudProj
+                ? "Antigravity"
+                : (draft.targetHostName ?? project?.hostName ?? activeHost.hostname)
             let effectiveSlug: String = {
                 if let project { return project.id }
                 if isUnassigned {
@@ -218,8 +228,9 @@ extension AntigravitySessionStore {
                 lastMessagePreview: messageBody,
                 isCloud: isCloudProj,
                 cloudProjectId: isUnassigned ? nil : project?.cloudProjectId,
-                originInstanceUuid: project?.originInstanceUuid,
-                originHostName: isCloudProj ? "Antigravity" : activeHost.hostname
+                localProjectId: (isUnassigned || isCloudProj) ? nil : project?.localProjectId,
+                originInstanceUuid: resolvedDraftOriginUuid,
+                originHostName: resolvedDraftHostName
             )
             summaries.removeAll { $0.cascadeId == newSummary.cascadeId }
             summaries.insert(newSummary, at: 0)

@@ -724,7 +724,10 @@ extension AntigravitySessionStore {
     }
 
     public var canSendCurrentDraft: Bool {
-        !composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if pendingDraftConversation != nil && activeCascadeId.isEmpty && !isPendingDraftTargetHostOnline {
+            return false
+        }
+        return !composerDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !composerAttachments.isEmpty
             || !(composerWorkflowCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }

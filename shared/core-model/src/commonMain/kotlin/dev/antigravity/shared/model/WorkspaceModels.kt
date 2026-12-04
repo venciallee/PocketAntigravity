@@ -2135,12 +2135,17 @@ public data class ComposerAttachmentChip(
 
 @Serializable
 public data class PendingDraftConversation(
-    public val projectId: String,
-    public val projectName: String,
-    public val workspaceUri: String,
-    public val isCloud: Boolean,
+    public val projectId: String = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+    public val projectName: String = AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME,
+    public val workspaceUri: String = "",
+    public val isCloud: Boolean = false,
     public val cloudProjectId: String? = null,
     public val originInstanceUuid: String? = null,
+    public val originHostName: String? = null,
+    public val localProjectId: String? = null,
+    public val title: String = "New Conversation",
+    public val workflowCommand: String? = null,
+    public val defaultGuidedPrompt: String? = null,
 )
 
 @Serializable

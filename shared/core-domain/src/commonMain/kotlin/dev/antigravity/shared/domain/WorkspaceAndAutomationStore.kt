@@ -36,6 +36,7 @@ public data class WorkspaceAndAutomationState(
     public val collapsedProjectIds: Set<String> = emptySet(),
     public val selectedProjectId: String = "ledger-svc",
     public val newProjectDraft: NewProjectDraft = NewProjectDraft(),
+    public val isLoadingAutomations: Boolean = false,
     public val lastCapabilityError: String? = null,
 )
 
@@ -181,6 +182,9 @@ public class WorkspaceAndAutomationStore(
         silent: Boolean = false,
     ): List<AutomationItem> {
         if (client == null) return _state.value.automations
+        if (!silent) {
+            _state.update { it.copy(isLoadingAutomations = true) }
+        }
         return try {
             val remote = client.listAutomations()
             _state.update { prev ->
@@ -189,14 +193,19 @@ public class WorkspaceAndAutomationStore(
                     selectedAutomationId = prev.selectedAutomationId.takeIf { id ->
                         remote.any { it.id == id }
                     } ?: remote.firstOrNull()?.id.orEmpty(),
+                    isLoadingAutomations = false,
                     lastCapabilityError = null,
                 )
             }
             remote
         } catch (e: CancellationException) {
+            if (!silent) {
+                _state.update { it.copy(isLoadingAutomations = false) }
+            }
             throw e
         } catch (e: Throwable) {
             if (!silent) {
+                _state.update { it.copy(isLoadingAutomations = false) }
                 recordCapabilityError(ProtocolCompatibilityEngine.formatUserFacingRpcError(e))
             }
             _state.value.automations

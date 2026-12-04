@@ -2169,6 +2169,105 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(guidedStep.userInput, "/automation Guide me through creating an automated task")
     }
 
+    @MainActor
+    func testAutomationPromptDraftMultiDeviceSwitchAndOfflineSendBlocking() throws {
+        let store = AntigravitySessionStore.makeESDDVerificationStore()
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.isDeviceNetworkReachable = true
+
+        let offlineUuid = "host-mini-offline-01"
+        let onlineUuid = "host-mbp-online-02"
+        let offlineHost = RemoteHostInstance(
+            instanceId: offlineUuid,
+            hostname: "Mac mini",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(offlineUuid)")!,
+            isOnline: false
+        )
+        let onlineHost = RemoteHostInstance(
+            instanceId: onlineUuid,
+            hostname: "MacBook Pro",
+            version: "2.36.0",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(onlineUuid)")!,
+            isOnline: true
+        )
+        store.hosts = [offlineHost, onlineHost]
+        store.activeHost = offlineHost
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: offlineUuid, name: "Mac mini", version: "2.36.0", status: .disconnected),
+            RelayInstanceInfo(uuid: onlineUuid, name: "MacBook Pro", version: "2.36.0", status: .connected)
+        ]
+        store.projects = [
+            ProjectWorkspace(
+                id: "mini-repo",
+                name: "mini-repo",
+                pathDisplay: "~/code/mini-repo",
+                workspaceUri: "file:///Users/dev/code/mini-repo",
+                runtime: .macBookPro,
+                hostName: "Mac mini",
+                activeBranch: "main",
+                localProjectId: "lp-mini-1",
+                originInstanceUuid: offlineUuid
+            ),
+            ProjectWorkspace(
+                id: "mbp-repo",
+                name: "mbp-repo",
+                pathDisplay: "~/code/mbp-repo",
+                workspaceUri: "file:///Users/dev/code/mbp-repo",
+                runtime: .macBookPro,
+                hostName: "MacBook Pro",
+                activeBranch: "main",
+                localProjectId: "lp-mbp-2",
+                originInstanceUuid: onlineUuid
+            )
+        ]
+
+        // 1. In All Hosts scope, Create with Prompt opens immediately on the online host with zero loading.
+        store.selectedHostScope = .allHosts
+        let initialSummaryCount = store.summaries.count
+        store.openAutomationPromptDraft()
+        XCTAssertEqual(store.pendingDraftConversation?.targetInstanceUuid, onlineUuid)
+        XCTAssertEqual(store.pendingDraftConversation?.targetHostName, "MacBook Pro")
+        XCTAssertTrue(store.isPendingDraftTargetHostOnline)
+        XCTAssertTrue(store.canSendCurrentDraft)
+        XCTAssertEqual(store.summaries.count, initialSummaryCount)
+
+        // 2. Switching to offline Mac mini disables Send and blocks sendCurrentDraft cleanly.
+        store.updatePendingDraftProject("mbp-repo")
+        XCTAssertEqual(store.pendingDraftConversation?.projectSlug, "mbp-repo")
+        store.updatePendingDraftHost(instanceId: offlineUuid, hostname: "Mac mini")
+        XCTAssertEqual(store.pendingDraftConversation?.targetInstanceUuid, offlineUuid)
+        XCTAssertEqual(store.pendingDraftConversation?.targetHostName, "Mac mini")
+        XCTAssertEqual(
+            store.pendingDraftConversation?.projectSlug,
+            AntigravityCloudDetector.noProjectDisplayName,
+            "Switching target host must reset incompatible project to No Project"
+        )
+        XCTAssertFalse(store.isPendingDraftTargetHostOnline)
+        XCTAssertFalse(store.canSendCurrentDraft)
+        store.sendCurrentDraft()
+        XCTAssertNotNil(store.pendingDraftConversation, "Offline draft must remain unsent")
+        XCTAssertEqual(store.summaries.count, initialSummaryCount, "Offline send attempt must not create orphan summary")
+
+        // 3. Switching back to online MacBook Pro re-enables Send and binds target device on send.
+        store.updatePendingDraftHost(instanceId: onlineUuid, hostname: "MacBook Pro")
+        store.updatePendingDraftProject("mbp-repo")
+        XCTAssertTrue(store.isPendingDraftTargetHostOnline)
+        XCTAssertTrue(store.canSendCurrentDraft)
+        store.composerDraftText = "Summarize open PRs every weekday at 9am"
+        store.sendCurrentDraft()
+        XCTAssertNil(store.pendingDraftConversation)
+        XCTAssertEqual(store.summaries.count, initialSummaryCount + 1)
+        let sentSummary = try XCTUnwrap(store.summaries.first(where: { $0.cascadeId == store.activeCascadeId }))
+        XCTAssertEqual(sentSummary.originInstanceUuid, onlineUuid)
+        XCTAssertEqual(sentSummary.originHostName, "MacBook Pro")
+        XCTAssertEqual(sentSummary.projectSlug, "mbp-repo")
+    }
+
     func testModelConfigBadgeTitleAndDescriptiveSubtitles() throws {
         XCTAssertTrue(CascadeModelConfig.isGenericBadgeLabel("New"))
         XCTAssertTrue(CascadeModelConfig.isGenericBadgeLabel("  beta "))

@@ -90,9 +90,11 @@ public struct CascadeChatViewController: View {
     }
 
     private var localSelectableProjects: [ProjectWorkspace] {
+        let targetId = activePendingDraft?.targetInstanceUuid ?? store.activeHost.instanceId
+        let targetName = activePendingDraft?.targetHostName ?? store.activeHost.hostname
         let activeHostScope = AgentsHostFilterScope.localHost(
-            id: store.activeHost.instanceId,
-            name: store.activeHost.hostname
+            id: targetId,
+            name: targetName
         )
         return store.projects.filter { proj in
             guard proj.runtime != .cloud && !proj.isNoProject else { return false }
@@ -141,13 +143,23 @@ public struct CascadeChatViewController: View {
             return store.isLiveBackendConnected && store.activeHost.isOnline
         }
         if !store.hasPairedBackend { return true }
-        let hostTitle = store.activeSummary?.originHostName
+        let targetUuid = activePendingDraft?.targetInstanceUuid
+            ?? store.activeSummary?.originInstanceUuid
+            ?? activeProjectWorkspace?.originInstanceUuid
+        let hostTitle = activePendingDraft?.targetHostName
+            ?? store.activeSummary?.originHostName
             ?? activeProjectWorkspace?.hostName
             ?? store.activeHost.hostname
         return store.isLocalHostOnline(
-            instanceId: store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid,
+            instanceId: targetUuid,
             hostname: hostTitle
         )
+    }
+
+    private var isPendingDraftSendBlocked: Bool {
+        guard activePendingDraft != nil else { return false }
+        guard !store.isVerificationMode, (store.hasPairedBackend || store.isLiveBackendConnected) else { return false }
+        return !store.isDeviceNetworkReachable || !isActiveSessionHostOnline
     }
 
     private var lang: AppLanguage { store.appearancePreferences.language }
@@ -163,10 +175,14 @@ public struct CascadeChatViewController: View {
             }
             return base
         }
-        let originUuid = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid
+        let originUuid = activePendingDraft?.targetInstanceUuid
+            ?? store.activeSummary?.originInstanceUuid
+            ?? activeProjectWorkspace?.originInstanceUuid
         return store.resolvedHostName(
             forInstanceUuid: originUuid,
-            fallback: store.activeSummary?.originHostName ?? activeProjectWorkspace?.hostName
+            fallback: activePendingDraft?.targetHostName
+                ?? store.activeSummary?.originHostName
+                ?? activeProjectWorkspace?.hostName
         )
     }
 
@@ -851,7 +867,8 @@ public struct CascadeChatViewController: View {
                             isRemoteSessionOverride: isActiveSessionCloud,
                             isModelPopoverPresented: $isShowingModelPopover,
                             externalDraftText: $chatDraftText,
-                            presentsInlineSlashPopup: false
+                            presentsInlineSlashPopup: false,
+                            isSendBlocked: isPendingDraftSendBlocked
                         )
                         .padding(.horizontal, 12)
                         .padding(.top, 4)
@@ -1042,36 +1059,96 @@ public struct CascadeChatViewController: View {
     private var emptyOrLoadingSessionCard: some View {
         if let draft = activePendingDraft {
             let isAutomationDraft = (draft.workflowCommand?.lowercased() == "/automation")
+            let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
+            let hasAnotherOnlineLocalHost = store.pairedLocalHosts.contains { host in
+                let isCurrent = (draft.targetInstanceUuid == host.instanceId)
+                    || (draft.targetInstanceUuid == nil && host.instanceId == store.activeHost.instanceId)
+                return !isCurrent && store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Image(systemName: isAutomationDraft ? "sparkles" : "bubble.left.and.bubble.right")
+                    Image(
+                        systemName: isPendingDraftSendBlocked
+                            ? (isNoInternet ? "wifi.slash" : "desktopcomputer")
+                            : (isAutomationDraft ? "sparkles" : "bubble.left.and.bubble.right")
+                    )
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    Text(isAutomationDraft ? lang.t("Create Automation with Prompt", "用提示词创建自动化") : lang.t("New Conversation", "新建对话"))
+                        .foregroundStyle(isPendingDraftSendBlocked ? AntigravityTheme.statusWaiting : AntigravityTheme.accentPeriwinkle)
+                    Text(
+                        isPendingDraftSendBlocked
+                            ? (isNoInternet
+                                ? lang.t("No internet connection", "无网络连接")
+                                : lang.t("\(activeHostDisplayName) is offline", "\(activeHostDisplayName) 已离线"))
+                            : (isAutomationDraft
+                                ? lang.t("Create Automation with Prompt", "用提示词创建自动化")
+                                : lang.t("New Conversation", "新建对话"))
+                    )
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkReading)
                 }
                 Text(
-                    isAutomationDraft
-                        ? lang.t(
-                            "Review or edit the prompt below, then tap Send. Antigravity on \(effectiveHeaderHostLabel) will guide you through setting up the schedule and instructions.",
-                            "检查或编辑下方提示词后点击发送。\(effectiveHeaderHostLabel) 上的 Antigravity 将引导你完成计划与指令配置。"
-                        )
-                        : lang.t(
-                            "Draft ready on \(effectiveHeaderHostLabel). Edit your message below and tap Send to start.",
-                            "草稿已在 \(effectiveHeaderHostLabel) 就绪。编辑下方消息并点击发送即可开始。"
-                        )
+                    isPendingDraftSendBlocked
+                        ? (isNoInternet
+                            ? lang.t(
+                                "Connect to the internet before sending to create this automation.",
+                                "当前无网络连接，无法发送。联网后再试。"
+                            )
+                            : (hasAnotherOnlineLocalHost
+                                ? lang.t(
+                                    "\(activeHostDisplayName) is offline and cannot send. Switch to an online device below to continue.",
+                                    "\(activeHostDisplayName) 已离线，无法发送。请在下方切换到在线设备后发送。"
+                                )
+                                : lang.t(
+                                    "\(activeHostDisplayName) is offline and cannot send. Bring it online, then tap Send.",
+                                    "\(activeHostDisplayName) 已离线，无法发送。请等待设备上线后再发送。"
+                                )))
+                        : (isAutomationDraft
+                            ? lang.t(
+                                "Review or edit the prompt below, then tap Send. Antigravity on \(activeHostDisplayName) will guide you through setting up the schedule and instructions.",
+                                "检查或编辑下方提示词后点击发送。\(activeHostDisplayName) 上的 Antigravity 将引导你完成计划与指令配置。"
+                            )
+                            : lang.t(
+                                "Draft ready on \(activeHostDisplayName). Edit your message below and tap Send to start.",
+                                "草稿已在 \(activeHostDisplayName) 就绪。编辑下方消息并点击发送即可开始。"
+                            ))
                 )
                     .font(.system(size: 13.5))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
                     .lineSpacing(2)
+
+                if isPendingDraftSendBlocked {
+                    Button {
+                        triggerRetryOrReconnect()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if store.isRefreshingRelayHosts {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(AntigravityTheme.accentPeriwinkle)
+                            }
+                            Text(lang.t("Check Again", "重新检测"))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(AntigravityTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isRefreshingRelayHosts)
+                    .accessibilityIdentifier("btn-draft-recheck-host")
+                }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(AntigravityTheme.surfaceCard)
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                    .stroke(
+                        isPendingDraftSendBlocked ? AntigravityTheme.statusWaiting.opacity(0.32) : AntigravityTheme.cardBorder,
+                        lineWidth: 1
+                    )
             )
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .padding(.top, 12)
@@ -1313,6 +1390,16 @@ public struct CascadeChatViewController: View {
     }
 
     private func triggerRetryOrReconnect() {
+        if activePendingDraft != nil {
+            Task {
+                if store.activeHost.channel == .cloudRelay && store.isDeviceNetworkReachable {
+                    await store.refreshAvailableRelayHosts(verifyEndToEnd: false)
+                } else {
+                    await store.reconnectNow(userInitiated: true)
+                }
+            }
+            return
+        }
         if !store.isDeviceNetworkReachable || !isActiveSessionHostOnline {
             Task {
                 if !isActiveSessionCloud && store.activeHost.channel == .cloudRelay && store.isDeviceNetworkReachable {
@@ -1401,15 +1488,68 @@ public struct CascadeChatViewController: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 5) {
+            let localHosts = store.pairedLocalHosts
+            let selectedHostId = draft.targetInstanceUuid ?? store.activeHost.instanceId
+            let selectedHostOnline = !isPendingDraftSendBlocked
+            let hostDotColor = selectedHostOnline ? AntigravityTheme.statusDone : AntigravityTheme.statusWaiting
+            let hostPillLabel = HStack(spacing: 6) {
+                Circle()
+                    .fill(hostDotColor)
+                    .frame(width: 7, height: 7)
                 Image(systemName: "desktopcomputer")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                Text(store.activeHost.hostname)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkSecondary : AntigravityTheme.statusWaiting)
+                Text(activeHostDisplayName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selectedHostOnline ? AntigravityTheme.inkReading : AntigravityTheme.statusWaiting)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                if localHosts.count > 1 {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                }
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 32)
+            .background(AntigravityTheme.surfacePill)
+            .overlay(
+                Capsule()
+                    .stroke(
+                        selectedHostOnline ? AntigravityTheme.cardBorder : AntigravityTheme.statusWaiting.opacity(0.36),
+                        lineWidth: 1
+                    )
+            )
+            .clipShape(Capsule())
+
+            if localHosts.count > 1 {
+                Menu {
+                    Section(lang.t("Target Device", "目标设备")) {
+                        ForEach(localHosts, id: \.instanceId) { host in
+                            let isSelected = (host.instanceId == selectedHostId)
+                                || (draft.targetInstanceUuid == nil && host.hostname == activeHostDisplayName)
+                            let hostOnline = store.isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname)
+                            Button {
+                                store.updatePendingDraftHost(instanceId: host.instanceId, hostname: host.hostname)
+                            } label: {
+                                Label {
+                                    Text(host.hostname)
+                                    Text(hostOnline ? lang.t("Online", "在线") : lang.t("Offline", "离线"))
+                                } icon: {
+                                    Image(systemName: isSelected ? "checkmark" : (hostOnline ? "laptopcomputer" : "laptopcomputer.slash"))
+                                }
+                            }
+                            .accessibilityIdentifier("draft-host-option-\(host.instanceId)")
+                        }
+                    }
+                } label: {
+                    hostPillLabel
+                }
+                .accessibilityLabel(lang.t("Switch target device, \(activeHostDisplayName)", "切换目标设备，当前 \(activeHostDisplayName)"))
+                .accessibilityIdentifier("draft-host-selector")
+            } else {
+                hostPillLabel
+                    .accessibilityIdentifier("draft-host-selector")
             }
         }
     }

@@ -2735,19 +2735,25 @@ public struct PendingDraftConversation: Codable, Sendable, Equatable {
     public var isCloud: Bool
     public var workflowCommand: String?
     public var defaultGuidedPrompt: String?
+    public var targetInstanceUuid: String?
+    public var targetHostName: String?
 
     public init(
         title: String = "New Conversation",
         projectSlug: String = AntigravityCloudDetector.noProjectDisplayName,
         isCloud: Bool = false,
         workflowCommand: String? = nil,
-        defaultGuidedPrompt: String? = nil
+        defaultGuidedPrompt: String? = nil,
+        targetInstanceUuid: String? = nil,
+        targetHostName: String? = nil
     ) {
         self.title = title
         self.projectSlug = projectSlug
         self.isCloud = isCloud
         self.workflowCommand = workflowCommand
         self.defaultGuidedPrompt = defaultGuidedPrompt
+        self.targetInstanceUuid = targetInstanceUuid
+        self.targetHostName = targetHostName
     }
 }
 

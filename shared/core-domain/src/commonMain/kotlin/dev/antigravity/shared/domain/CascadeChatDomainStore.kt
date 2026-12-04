@@ -14,6 +14,7 @@ import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.InteractionDecision
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.PendingDraftConversation
 import dev.antigravity.shared.model.StructuredQuestionStepItem
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
@@ -74,6 +75,8 @@ public data class CascadeChatState(
     public val expandedThinkingStepIds: Set<String> = emptySet(),
     public val expandedEvidenceGroupIds: Set<String> = emptySet(),
     public val draftInputText: String = "",
+    public val pendingDraftConversation: PendingDraftConversation? = null,
+    public val composerWorkflowCommand: String? = null,
     public val lastFailedSendByCascadeId: Map<String, FailedSendRequest> = emptyMap(),
     public val inFlightForegroundSyncCascadeIds: Set<String> = emptySet(),
     public val stepFeedbackByStepId: Map<String, MessageFeedbackKind> = emptyMap(),
@@ -170,10 +173,13 @@ public class CascadeChatDomainStore(
             }
             val keepFailedSendError = prev.activeCascadeId == cascadeId &&
                 prev.lastFailedSendByCascadeId.containsKey(cascadeId)
+            val clearPendingDraft = cascadeId.isNotBlank() && prev.pendingDraftConversation != null
             prev.copy(
                 activeCascadeId = cascadeId,
                 isLoadingSteps = nextLoading,
                 stepLoadErrorText = if (keepFailedSendError) prev.stepLoadErrorText else null,
+                pendingDraftConversation = if (clearPendingDraft) null else prev.pendingDraftConversation,
+                composerWorkflowCommand = if (clearPendingDraft) null else prev.composerWorkflowCommand,
             )
         }
     }
@@ -229,6 +235,54 @@ public class CascadeChatDomainStore(
 
     public fun setDraftInputText(text: String) {
         _state.update { it.copy(draftInputText = text) }
+    }
+
+    public fun setComposerWorkflowCommand(command: String?) {
+        val normalized = command?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { it.copy(composerWorkflowCommand = normalized) }
+    }
+
+    public fun setPendingDraftConversation(
+        draft: PendingDraftConversation?,
+        workflowCommand: String? = draft?.workflowCommand,
+        draftText: String? = null,
+    ) {
+        val normalizedWorkflow = workflowCommand?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { prev ->
+            prev.copy(
+                activeCascadeId = if (draft != null) "" else prev.activeCascadeId,
+                pendingDraftConversation = draft,
+                composerWorkflowCommand = normalizedWorkflow,
+                draftInputText = draftText ?: prev.draftInputText,
+                isLoadingSteps = false,
+                stepLoadErrorText = null,
+            )
+        }
+    }
+
+    public fun updatePendingDraftConversation(
+        transform: (PendingDraftConversation) -> PendingDraftConversation,
+    ) {
+        _state.update { prev ->
+            val current = prev.pendingDraftConversation ?: return@update prev
+            prev.copy(pendingDraftConversation = transform(current))
+        }
+    }
+
+    public fun discardPendingDraftConversation() {
+        _state.update { prev ->
+            if (prev.pendingDraftConversation == null && prev.composerWorkflowCommand == null) {
+                prev
+            } else {
+                prev.copy(
+                    pendingDraftConversation = null,
+                    composerWorkflowCommand = null,
+                    draftInputText = "",
+                    isLoadingSteps = false,
+                    stepLoadErrorText = null,
+                )
+            }
+        }
     }
 
     public fun toggleThinkingExpanded(stepId: String) {

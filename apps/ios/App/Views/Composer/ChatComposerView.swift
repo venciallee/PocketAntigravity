@@ -48,6 +48,7 @@ public struct ChatComposerView: View {
     public var isModelPopoverPresented: Binding<Bool>?
     public var externalDraftText: Binding<String>?
     public var presentsInlineSlashPopup: Bool
+    public var isSendBlocked: Bool
     public var onSubmitDraft: ((String) -> Void)?
     @FocusState private var isInputFocused: Bool
 
@@ -71,6 +72,7 @@ public struct ChatComposerView: View {
         isModelPopoverPresented: Binding<Bool>? = nil,
         externalDraftText: Binding<String>? = nil,
         presentsInlineSlashPopup: Bool = true,
+        isSendBlocked: Bool = false,
         onSubmitDraft: ((String) -> Void)? = nil
     ) {
         self.store = store
@@ -80,6 +82,7 @@ public struct ChatComposerView: View {
         self.isModelPopoverPresented = isModelPopoverPresented
         self.externalDraftText = externalDraftText
         self.presentsInlineSlashPopup = presentsInlineSlashPopup
+        self.isSendBlocked = isSendBlocked
         self.onSubmitDraft = onSubmitDraft
         if isHomeComposer || !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected {
             self._attachedChipLabels = State(initialValue: isHomeComposer ? [] : store.composerAttachments.map(\.label))
@@ -174,6 +177,9 @@ public struct ChatComposerView: View {
     }
 
     private var primaryActionMode: PrimaryActionMode {
+        if isSendBlocked {
+            return .disabledSend
+        }
         if canSendDraft {
             return .send
         }
@@ -1452,6 +1458,7 @@ public struct ChatComposerView: View {
     }
 
     private func submitMessage(deliveryStrategyOverride: MessageDeliveryStrategy? = nil) {
+        guard !isSendBlocked else { return }
         voiceManager.stopRecording()
         mediaErrorMessage = nil
         let trimmed = currentDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
