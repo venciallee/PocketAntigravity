@@ -164,12 +164,9 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           script: |
-            set -euo pipefail
             ./gradlew :apps:android:app:connectedDebugAndroidTest --no-daemon
             python3 verification/android-emulator-screenshots.py --self-test
-            python3 verification/android-emulator-screenshots.py \
-              --apk apps/android/app/build/outputs/apk/debug/app-debug.apk \
-              --out-dir verification/output/android-emulator
+            python3 verification/android-emulator-screenshots.py --apk apps/android/app/build/outputs/apk/debug/app-debug.apk --out-dir verification/output/android-emulator
 
       - name: Upload Real Android Emulator Screenshots Artifact
         if: always()

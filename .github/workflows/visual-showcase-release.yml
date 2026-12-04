@@ -213,15 +213,7 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           script: |
-            set -euo pipefail
-            VIDEO_ARGS=()
-            if [ "${RECORD_DEMO}" = "true" ]; then
-              VIDEO_ARGS=(--record-video verification/output/android-emulator/android-walkthrough.mp4)
-            fi
-            python3 verification/android-emulator-screenshots.py \
-              --apk apps/android/app/build/outputs/apk/debug/app-debug.apk \
-              --out-dir verification/output/android-emulator \
-              "${VIDEO_ARGS[@]}"
+            sh -eu -c 'if [ "${RECORD_DEMO:-true}" = "true" ]; then python3 verification/android-emulator-screenshots.py --apk apps/android/app/build/outputs/apk/debug/app-debug.apk --out-dir verification/output/android-emulator --record-video verification/output/android-emulator/android-walkthrough.mp4; else python3 verification/android-emulator-screenshots.py --apk apps/android/app/build/outputs/apk/debug/app-debug.apk --out-dir verification/output/android-emulator; fi'
 
       - name: Upload Android Visual Showcase Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
