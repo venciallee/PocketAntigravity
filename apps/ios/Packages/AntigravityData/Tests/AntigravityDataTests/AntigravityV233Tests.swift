@@ -99,7 +99,7 @@ final class AntigravityV233Tests: XCTestCase {
 
     // MARK: - TC-18: Gemini 4, Orchestrator, Extra Thinking & Dual-Pool Quota
 
-    func testTC18_Gemini4AndOrchestratorCatalogWithExtraThinkingAndDualQuota() {
+    func testTC18_Gemini4AndOrchestratorCatalogWithExtraThinkingAndDualQuota() throws {
         let liveModels = CascadeModelConfig.liveDefaultCatalog
         XCTAssertTrue(liveModels.contains(where: { $0.id == "MODEL_GOOGLE_GEMINI_4_NEON" }))
         XCTAssertTrue(liveModels.contains(where: { $0.id == "MODEL_GOOGLE_GEMINI_4_CARBON" }))
@@ -132,6 +132,75 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(quota.partnerWeeklyPercent, 68)
         XCTAssertEqual(quota.partnerFiveHourPercent, 0)
         XCTAssertTrue(quota.aiCreditOveragesEnabled)
+
+        // Reset countdown formatting, localization, legacy Codable decoding & per-model quotaInfo synthesis
+        let fixedNow = Date(timeIntervalSince1970: 1_764_800_000) // 2025-12-03T22:13:20Z
+        let quotaPayload: [String: JSONValue] = [
+            "geminiWeeklyRemaining": .double(0.87),
+            "geminiFiveHourRemaining": .double(0.64),
+            "partnerWeeklyRemaining": .double(0.88),
+            "partnerFiveHourRemaining": .double(0.75),
+            "geminiWeeklyResetTime": .string("2025-12-10T14:13:20Z"),
+            "geminiFiveHourResetTime": .string("2025-12-04T00:17:20Z"),
+            "partnerWeeklyResetLabel": .string("6d 21h"),
+            "partnerFiveHourResetLabel": .string("Resets in 2h 47m"),
+            "planDisplayName": .string("Google AI Ultra")
+        ]
+        let parsedQuota = AntigravityRPCClient.parseUsageQuota(quotaPayload, now: fixedNow)
+        XCTAssertEqual(parsedQuota.geminiWeeklyPercent, 87)
+        XCTAssertEqual(parsedQuota.geminiFiveHourPercent, 64)
+        XCTAssertEqual(parsedQuota.partnerWeeklyPercent, 88)
+        XCTAssertEqual(parsedQuota.partnerFiveHourPercent, 75)
+        XCTAssertEqual(parsedQuota.geminiWeeklyResetLabel, "6d 16h")
+        XCTAssertEqual(parsedQuota.geminiFiveHourResetLabel, "2h 4m")
+        XCTAssertEqual(parsedQuota.resolvedGeminiWeeklyResetText(for: .english), "Resets in 6d 16h")
+        XCTAssertEqual(parsedQuota.resolvedGeminiWeeklyResetText(for: .zhHans), "6天16小时后重置")
+        XCTAssertEqual(parsedQuota.resolvedPartnerFiveHourResetText(for: .english), "Resets in 2h 47m")
+
+        // Legacy persisted ModelUsageQuota JSON without reset fields must still decode cleanly
+        let legacyJSON = Data("""
+        {"geminiWeeklyRemaining":0.72,"geminiFiveHourRemaining":0.55,"partnerWeeklyRemaining":0.8,"partnerFiveHourRemaining":0.9,"aiCreditOveragesEnabled":false,"planDisplayName":"Google AI Pro","updatedAt":0}
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(ModelUsageQuota.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.geminiWeeklyPercent, 72)
+        XCTAssertEqual(decodedLegacy.geminiWeeklyResetLabel, "")
+        XCTAssertNil(decodedLegacy.resolvedGeminiWeeklyResetText(for: .english))
+
+        // Per-model quotaInfo fallback synthesis when top-level usageQuota is absent
+        let rawConfigs: [JSONValue] = [
+            .object([
+                "label": .string("Gemini 4 Neon"),
+                "modelOrAlias": .object(["model": .string("MODEL_GOOGLE_GEMINI_4_NEON")]),
+                "quotaInfo": .object([
+                    "remainingFraction": .double(0.64),
+                    "resetTime": .string("2025-12-04T00:17:20Z")
+                ]),
+                "weeklyQuotaInfo": .object([
+                    "remainingFraction": .double(0.87),
+                    "resetTime": .string("2025-12-10T14:13:20Z")
+                ])
+            ]),
+            .object([
+                "label": .string("Claude Opus 5.5"),
+                "modelOrAlias": .object(["model": .string("MODEL_CLAUDE_5_5_OPUS_THINKING")]),
+                "quotaInfo": .object([
+                    "remainingFraction": .double(0.75),
+                    "resetLabel": .string("2h 47m")
+                ]),
+                "weeklyQuotaInfo": .object([
+                    "remainingFraction": .double(0.88),
+                    "resetLabel": .string("6d 21h")
+                ])
+            ])
+        ]
+        let synthesized = AntigravityRPCClient.synthesizeUsageQuota(fromClientModelConfigs: rawConfigs, now: fixedNow)
+        XCTAssertNotNil(synthesized)
+        XCTAssertEqual(synthesized?.geminiWeeklyPercent, 87)
+        XCTAssertEqual(synthesized?.geminiFiveHourPercent, 64)
+        XCTAssertEqual(synthesized?.partnerWeeklyPercent, 88)
+        XCTAssertEqual(synthesized?.partnerFiveHourPercent, 75)
+        XCTAssertEqual(synthesized?.geminiWeeklyResetLabel, "6d 16h")
+        XCTAssertEqual(synthesized?.partnerFiveHourResetLabel, "2h 47m")
     }
 
     // MARK: - TC-19: Protobuf Step Decoder v2.33 Steps & Real Permission Fields

@@ -86,6 +86,12 @@ internal fun formatComposerModelPillParts(
     model: CascadeModelConfig?,
     selectedEffort: ThinkingEffortLevel?,
 ): ComposerModelPillParts {
+    if (model?.isOrchestrator == true) {
+        return ComposerModelPillParts(
+            name = "Orchestrator",
+            effort = model.shortOrchestratorRoleLabel,
+        )
+    }
     var name = model?.displayName?.trim().orEmpty().ifEmpty { "Gemini 4 Neon" }
     var parsedEffort: String? = null
     for ((suffix, label) in MODEL_EFFORT_SUFFIX_LABELS) {

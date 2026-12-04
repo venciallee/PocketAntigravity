@@ -709,7 +709,11 @@ enum KmpModelConverters {
             partnerFiveHourRemaining: kmp.partnerFiveHourRemaining,
             aiCreditOveragesEnabled: kmp.aiCreditOveragesEnabled,
             planDisplayName: kmp.planTierLabel,
-            updatedAt: updatedDate
+            updatedAt: updatedDate,
+            geminiWeeklyResetLabel: kmp.geminiWeeklyResetLabel,
+            geminiFiveHourResetLabel: kmp.geminiFiveHourResetLabel.isEmpty ? kmp.refreshCountdownLabel : kmp.geminiFiveHourResetLabel,
+            partnerWeeklyResetLabel: kmp.partnerWeeklyResetLabel,
+            partnerFiveHourResetLabel: kmp.partnerFiveHourResetLabel
         )
     }
 

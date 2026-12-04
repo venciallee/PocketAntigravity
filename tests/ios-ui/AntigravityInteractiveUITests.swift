@@ -1554,6 +1554,36 @@ final class AntigravityInteractiveUITests: XCTestCase {
             homePermPill.waitForExistence(timeout: 5),
             "Composer permissions pill must remain visible after closing local Permissions sheet"
         )
+
+        // 2b. Verify Antigravity browser-style floating Model & View Usage popovers directly above composer
+        let modelPill = app.buttons["composer-pill-model"]
+        XCTAssertTrue(modelPill.waitForExistence(timeout: 5))
+        modelPill.tap()
+        let modelPopover = app.descendants(matching: .any)["composer-model-popover"].firstMatch
+        XCTAssertTrue(
+            modelPopover.waitForExistence(timeout: 5),
+            "Tapping composer-pill-model must open the anchored floating browser-style Model popover"
+        )
+        let viewUsageButton = app.buttons["composer-btn-view-usage"].firstMatch
+        XCTAssertTrue(viewUsageButton.waitForExistence(timeout: 5), "Model popover must show View Usage trigger")
+        viewUsageButton.tap()
+        let usagePopover = app.descendants(matching: .any)["composer-usage-popover"].firstMatch
+        XCTAssertTrue(
+            usagePopover.waitForExistence(timeout: 5),
+            "Tapping View Usage must open the cascading Usage popover with Gemini and Claude/GPT quota pools"
+        )
+        attachScreenshot(named: "04a2_Live_Composer_Model_And_Usage_Popover")
+        let closeUsageButton = app.buttons["composer-btn-close-usage"].firstMatch
+        XCTAssertTrue(closeUsageButton.waitForExistence(timeout: 5))
+        closeUsageButton.tap()
+        let highEffortChip = app.buttons["composer-effort-chip-high"].firstMatch
+        XCTAssertTrue(highEffortChip.waitForExistence(timeout: 5))
+        highEffortChip.tap()
+        XCTAssertTrue(
+            waitForNonExistence(modelPopover, timeout: 4),
+            "Selecting an effort tier inside the floating Model popover must dismiss it cleanly"
+        )
+
         attachScreenshot(named: "04a_Live_Composer_Idle_Claude_Style")
 
         // 3. Typing enables Send button and dispatches StartCascade + SendUserCascadeMessage

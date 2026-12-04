@@ -2530,12 +2530,25 @@ public actor AntigravityRPCClient {
         if defaultModelId == nil {
             defaultModelId = groupedModels.first(where: { !$0.isDisabled })?.modelId
         }
-        let resolvedQuota = explicitQuota ?? Self.synthesizeQuotaFromModels(
-            geminiFractions: enabledGeminiFractions,
-            partnerFractions: enabledPartnerFractions,
-            hasAnyPartnerModel: hasAnyPartnerModel,
-            accountTier: effectiveTier
-        )
+        let resolvedQuota: ModelUsageQuota? = {
+            if let explicitQuota { return explicitQuota }
+            let detailed = Self.synthesizeUsageQuota(fromClientModelConfigs: configs)
+            if var base = Self.synthesizeQuotaFromModels(
+                geminiFractions: enabledGeminiFractions,
+                partnerFractions: enabledPartnerFractions,
+                hasAnyPartnerModel: hasAnyPartnerModel,
+                accountTier: effectiveTier
+            ) {
+                if let detailed {
+                    if base.geminiWeeklyResetLabel.isEmpty { base.geminiWeeklyResetLabel = detailed.geminiWeeklyResetLabel }
+                    if base.geminiFiveHourResetLabel.isEmpty { base.geminiFiveHourResetLabel = detailed.geminiFiveHourResetLabel }
+                    if base.partnerWeeklyResetLabel.isEmpty { base.partnerWeeklyResetLabel = detailed.partnerWeeklyResetLabel }
+                    if base.partnerFiveHourResetLabel.isEmpty { base.partnerFiveHourResetLabel = detailed.partnerFiveHourResetLabel }
+                }
+                return base
+            }
+            return detailed
+        }()
         return DecodedModelCatalogSlice(
             models: groupedModels,
             validIds: validIds,
@@ -2873,16 +2886,215 @@ public actor AntigravityRPCClient {
 
     internal static func parseUsageQuota(
         _ obj: [String: JSONValue],
-        fallbackPlanName: String? = nil
+        fallbackPlanName: String? = nil,
+        now: Date = Date()
     ) -> ModelUsageQuota {
-        ModelUsageQuota(
-            geminiWeeklyRemaining: obj["geminiWeeklyRemaining"]?.doubleValue ?? 0.85,
-            geminiFiveHourRemaining: obj["geminiFiveHourRemaining"]?.doubleValue ?? 0.92,
-            partnerWeeklyRemaining: obj["partnerWeeklyRemaining"]?.doubleValue ?? 0.70,
-            partnerFiveHourRemaining: obj["partnerFiveHourRemaining"]?.doubleValue ?? 0.80,
-            aiCreditOveragesEnabled: obj["aiCreditOveragesEnabled"]?.boolValue ?? obj["hasExtraCredits"]?.boolValue ?? false,
-            planDisplayName: obj["planDisplayName"]?.stringValue ?? obj["planTier"]?.stringValue ?? fallbackPlanName ?? "Google AI Ultra"
+        let geminiObj = obj["gemini"]?.objectValue ?? obj["geminiModels"]?.objectValue
+        let partnerObj = obj["partner"]?.objectValue ?? obj["claudeAndGpt"]?.objectValue ?? obj["claudeGpt"]?.objectValue
+        let geminiWeekly = obj["geminiWeeklyRemaining"]?.doubleValue
+            ?? geminiObj?["weekly"]?.objectValue?["remainingFraction"]?.doubleValue
+            ?? 0.85
+        let geminiFiveHour = obj["geminiFiveHourRemaining"]?.doubleValue
+            ?? geminiObj?["fiveHour"]?.objectValue?["remainingFraction"]?.doubleValue
+            ?? 0.92
+        let partnerWeekly = obj["partnerWeeklyRemaining"]?.doubleValue
+            ?? obj["claudeWeeklyRemaining"]?.doubleValue
+            ?? partnerObj?["weekly"]?.objectValue?["remainingFraction"]?.doubleValue
+            ?? 0.70
+        let partnerFiveHour = obj["partnerFiveHourRemaining"]?.doubleValue
+            ?? obj["claudeFiveHourRemaining"]?.doubleValue
+            ?? partnerObj?["fiveHour"]?.objectValue?["remainingFraction"]?.doubleValue
+            ?? 0.80
+        let refreshLabel = Self.nonEmptyString(obj["refreshCountdownLabel"]?.stringValue) ?? ""
+
+        let geminiWeeklyReset = Self.parseResetLabelField(
+            directLabel: Self.nonEmptyString(obj["geminiWeeklyResetLabel"]?.stringValue)
+                ?? Self.nonEmptyString(obj["geminiWeeklyResetIn"]?.stringValue)
+                ?? Self.nonEmptyString(geminiObj?["weekly"]?.objectValue?["resetLabel"]?.stringValue),
+            timestampValue: obj["geminiWeeklyResetTime"]
+                ?? obj["geminiWeeklyResetAt"]
+                ?? geminiObj?["weekly"]?.objectValue?["resetTime"],
+            now: now
         )
+        let geminiFiveHourReset = {
+            let parsed = Self.parseResetLabelField(
+                directLabel: Self.nonEmptyString(obj["geminiFiveHourResetLabel"]?.stringValue)
+                    ?? Self.nonEmptyString(obj["geminiFiveHourResetIn"]?.stringValue)
+                    ?? Self.nonEmptyString(geminiObj?["fiveHour"]?.objectValue?["resetLabel"]?.stringValue),
+                timestampValue: obj["geminiFiveHourResetTime"]
+                    ?? obj["geminiFiveHourResetAt"]
+                    ?? geminiObj?["fiveHour"]?.objectValue?["resetTime"],
+                now: now
+            )
+            return parsed.isEmpty ? refreshLabel : parsed
+        }()
+        let partnerWeeklyReset = Self.parseResetLabelField(
+            directLabel: Self.nonEmptyString(obj["partnerWeeklyResetLabel"]?.stringValue)
+                ?? Self.nonEmptyString(obj["partnerWeeklyResetIn"]?.stringValue)
+                ?? Self.nonEmptyString(obj["claudeWeeklyResetLabel"]?.stringValue)
+                ?? Self.nonEmptyString(partnerObj?["weekly"]?.objectValue?["resetLabel"]?.stringValue),
+            timestampValue: obj["partnerWeeklyResetTime"]
+                ?? obj["partnerWeeklyResetAt"]
+                ?? obj["claudeWeeklyResetTime"]
+                ?? partnerObj?["weekly"]?.objectValue?["resetTime"],
+            now: now
+        )
+        let partnerFiveHourReset = Self.parseResetLabelField(
+            directLabel: Self.nonEmptyString(obj["partnerFiveHourResetLabel"]?.stringValue)
+                ?? Self.nonEmptyString(obj["partnerFiveHourResetIn"]?.stringValue)
+                ?? Self.nonEmptyString(obj["claudeFiveHourResetLabel"]?.stringValue)
+                ?? Self.nonEmptyString(partnerObj?["fiveHour"]?.objectValue?["resetLabel"]?.stringValue),
+            timestampValue: obj["partnerFiveHourResetTime"]
+                ?? obj["partnerFiveHourResetAt"]
+                ?? obj["claudeFiveHourResetTime"]
+                ?? partnerObj?["fiveHour"]?.objectValue?["resetTime"],
+            now: now
+        )
+
+        return ModelUsageQuota(
+            geminiWeeklyRemaining: geminiWeekly,
+            geminiFiveHourRemaining: geminiFiveHour,
+            partnerWeeklyRemaining: partnerWeekly,
+            partnerFiveHourRemaining: partnerFiveHour,
+            aiCreditOveragesEnabled: obj["aiCreditOveragesEnabled"]?.boolValue ?? obj["hasExtraCredits"]?.boolValue ?? false,
+            planDisplayName: obj["planDisplayName"]?.stringValue ?? obj["planTier"]?.stringValue ?? fallbackPlanName ?? "Google AI Ultra",
+            updatedAt: now,
+            geminiWeeklyResetLabel: geminiWeeklyReset,
+            geminiFiveHourResetLabel: geminiFiveHourReset,
+            partnerWeeklyResetLabel: partnerWeeklyReset,
+            partnerFiveHourResetLabel: partnerFiveHourReset
+        )
+    }
+
+    internal static func synthesizeUsageQuota(
+        fromClientModelConfigs configs: [JSONValue],
+        now: Date = Date()
+    ) -> ModelUsageQuota? {
+        var geminiWeekly: Double? = nil
+        var geminiFiveHour: Double? = nil
+        var partnerWeekly: Double? = nil
+        var partnerFiveHour: Double? = nil
+        var geminiWeeklyReset = ""
+        var geminiFiveHourReset = ""
+        var partnerWeeklyReset = ""
+        var partnerFiveHourReset = ""
+        var foundAny = false
+
+        for entry in configs {
+            guard let cfg = entry.objectValue else { continue }
+            let label = (cfg["label"]?.stringValue ?? "").lowercased()
+            let modelId = (cfg["modelOrAlias"]?.objectValue?["model"]?.stringValue ?? "").lowercased()
+            let isPartner = label.contains("claude")
+                || label.contains("opus")
+                || label.contains("sonnet")
+                || label.contains("gpt")
+                || label.contains("openai")
+                || modelId.contains("claude")
+                || modelId.contains("gpt")
+            let isGemini = !isPartner && (
+                label.contains("gemini")
+                    || label.contains("neon")
+                    || label.contains("carbon")
+                    || label.contains("argon")
+                    || label.contains("hydrogen")
+                    || modelId.contains("gemini")
+            )
+            guard isGemini || isPartner else { continue }
+
+            let quotaInfo = cfg["quotaInfo"]?.objectValue
+            let weeklyObj = cfg["weeklyQuotaInfo"]?.objectValue ?? quotaInfo?["weekly"]?.objectValue
+            let fiveHourObj = cfg["fiveHourQuotaInfo"]?.objectValue ?? quotaInfo?["fiveHour"]?.objectValue
+
+            let weeklyFrac = weeklyObj?["remainingFraction"]?.doubleValue
+            let fiveHourFrac = fiveHourObj?["remainingFraction"]?.doubleValue
+            let genericFrac = quotaInfo?["remainingFraction"]?.doubleValue
+
+            let weeklyReset = Self.parseResetLabelField(
+                directLabel: Self.nonEmptyString(weeklyObj?["resetLabel"]?.stringValue),
+                timestampValue: weeklyObj?["resetTime"],
+                now: now
+            )
+            let fiveHourReset = Self.parseResetLabelField(
+                directLabel: Self.nonEmptyString(fiveHourObj?["resetLabel"]?.stringValue),
+                timestampValue: fiveHourObj?["resetTime"],
+                now: now
+            )
+            let genericReset = Self.parseResetLabelField(
+                directLabel: Self.nonEmptyString(quotaInfo?["resetLabel"]?.stringValue),
+                timestampValue: quotaInfo?["resetTime"],
+                now: now
+            )
+
+            if weeklyFrac == nil && fiveHourFrac == nil && genericFrac == nil
+                && weeklyReset.isEmpty && fiveHourReset.isEmpty && genericReset.isEmpty {
+                continue
+            }
+            foundAny = true
+
+            if isGemini {
+                if let wf = weeklyFrac {
+                    geminiWeekly = geminiWeekly.map { min($0, wf) } ?? wf
+                }
+                if let eff5 = fiveHourFrac ?? genericFrac {
+                    geminiFiveHour = geminiFiveHour.map { min($0, eff5) } ?? eff5
+                }
+                if geminiWeeklyReset.isEmpty && !weeklyReset.isEmpty { geminiWeeklyReset = weeklyReset }
+                let eff5Reset = fiveHourReset.isEmpty ? genericReset : fiveHourReset
+                if geminiFiveHourReset.isEmpty && !eff5Reset.isEmpty { geminiFiveHourReset = eff5Reset }
+            } else {
+                if let wf = weeklyFrac {
+                    partnerWeekly = partnerWeekly.map { min($0, wf) } ?? wf
+                }
+                if let eff5 = fiveHourFrac ?? genericFrac {
+                    partnerFiveHour = partnerFiveHour.map { min($0, eff5) } ?? eff5
+                }
+                if partnerWeeklyReset.isEmpty && !weeklyReset.isEmpty { partnerWeeklyReset = weeklyReset }
+                let eff5Reset = fiveHourReset.isEmpty ? genericReset : fiveHourReset
+                if partnerFiveHourReset.isEmpty && !eff5Reset.isEmpty { partnerFiveHourReset = eff5Reset }
+            }
+        }
+
+        guard foundAny else { return nil }
+        return ModelUsageQuota(
+            geminiWeeklyRemaining: geminiWeekly ?? geminiFiveHour ?? 1.0,
+            geminiFiveHourRemaining: geminiFiveHour ?? geminiWeekly ?? 1.0,
+            partnerWeeklyRemaining: partnerWeekly ?? partnerFiveHour ?? 1.0,
+            partnerFiveHourRemaining: partnerFiveHour ?? partnerWeekly ?? 1.0,
+            aiCreditOveragesEnabled: false,
+            planDisplayName: "Google AI",
+            updatedAt: now,
+            geminiWeeklyResetLabel: geminiWeeklyReset,
+            geminiFiveHourResetLabel: geminiFiveHourReset,
+            partnerWeeklyResetLabel: partnerWeeklyReset,
+            partnerFiveHourResetLabel: partnerFiveHourReset
+        )
+    }
+
+    private static func parseResetLabelField(
+        directLabel: String?,
+        timestampValue: JSONValue?,
+        now: Date
+    ) -> String {
+        if let directLabel, !directLabel.isEmpty {
+            return directLabel
+        }
+        guard let timestampValue else { return "" }
+        if let rawStr = Self.nonEmptyString(timestampValue.stringValue) {
+            if let formatted = ModelUsageQuota.formatResetCountdown(fromISOOrEpoch: rawStr, now: now) {
+                return formatted
+            }
+            return rawStr
+        }
+        if let num = timestampValue.doubleValue, num > 0 {
+            let secs = num > 10_000_000_000 ? num / 1000.0 : num
+            return ModelUsageQuota.formatResetCountdown(targetDate: Date(timeIntervalSince1970: secs), now: now)
+        }
+        if let obj = timestampValue.objectValue {
+            if let secNum = obj["seconds"]?.doubleValue ?? obj["seconds"]?.stringValue.flatMap(Double.init), secNum > 0 {
+                return ModelUsageQuota.formatResetCountdown(targetDate: Date(timeIntervalSince1970: secNum), now: now)
+            }
+        }
+        return ""
     }
 
     internal static func defaultSubtitle(forModelLabel label: String) -> String {

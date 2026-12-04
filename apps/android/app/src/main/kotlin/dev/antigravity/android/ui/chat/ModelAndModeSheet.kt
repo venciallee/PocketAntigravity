@@ -551,10 +551,7 @@ fun ModelAndModeSheetScreen(
 
                     Text(
                         text = if (showUsageDetails) {
-                            tr(
-                                "Hide Usage ($resolvedPlanName · Partner ${quota.partnerWeeklyPercent}%)",
-                                "收起用量（$resolvedPlanName · 合作模型 ${quota.partnerWeeklyPercent}%）",
-                            )
+                            tr("Hide Usage", "收起用量")
                         } else {
                             tr("View Usage", "查看用量")
                         },
@@ -569,7 +566,33 @@ fun ModelAndModeSheetScreen(
                             .testTag("btn-view-usage"),
                     )
 
-                    if (!showUsageDetails && isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
+                    if (showUsageDetails) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("model-usage-expanded-card"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.cardBorder),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ModelUsageBreakdownContent(quota = quota)
+                                Text(
+                                    text = tr(
+                                        "Plan: $resolvedPlanName",
+                                        "套餐：$resolvedPlanName",
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+                    } else if (isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
                         Text(
                             text = tr(
                                 "${settingsState.accountPlanDisplayName} Quota",
