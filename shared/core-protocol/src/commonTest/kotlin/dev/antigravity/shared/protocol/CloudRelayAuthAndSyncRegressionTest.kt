@@ -10,6 +10,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -2089,9 +2091,9 @@ class CloudRelayAuthAndSyncRegressionTest {
             )
 
             // Two concurrent ListInstances hitting 401 must coalesce into ONE headless WebView renewal
-            val (firstRes, secondRes) = kotlinx.coroutines.coroutineScope {
-                val a = kotlinx.coroutines.async { client.listRelayInstances() }
-                val b = kotlinx.coroutines.async { client.listRelayInstances() }
+            val (firstRes, secondRes) = coroutineScope {
+                val a = async { client.listRelayInstances() }
+                val b = async { client.listRelayInstances() }
                 a.await() to b.await()
             }
             assertEquals(1, firstRes.size)
