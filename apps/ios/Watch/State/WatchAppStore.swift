@@ -8,7 +8,7 @@ import WatchConnectivity
 import WidgetKit
 #endif
 
-/// Navigation routes pushed onto `NavigationStack` inside `AGPocketWatch`.
+/// Navigation routes pushed onto `NavigationStack` inside `PocketAGYWatch`.
 public enum WatchNavigationDestination: Hashable, Sendable {
     case devices
     case chat(cascadeId: String)
@@ -19,7 +19,7 @@ public enum WatchNavigationDestination: Hashable, Sendable {
 /// Central `@Observable` Watch state coordinator handling `WatchConnectivity` sync with iPhone,
 /// local offline snapshot persistence + Complication mirroring, Handoff (`NSUserActivity`),
 /// Path A voice capture / native TTS playback / interruption Resume, guarded approval voice confirm,
-/// and deterministic `--watch-verify` / `AGPOCKET_WATCH_VERIFY` scene launching.
+/// and deterministic `--watch-verify` / `POCKETAGY_WATCH_VERIFY` scene launching.
 @MainActor
 @Observable
 public final class WatchAppStore {
@@ -117,10 +117,10 @@ public final class WatchAppStore {
         }
     }
 
-    // MARK: - Launch Verification Detection (`--watch-verify` / `AGPOCKET_WATCH_VERIFY`)
+    // MARK: - Launch Verification Detection (`--watch-verify` / `POCKETAGY_WATCH_VERIFY`)
 
     public static func detectLaunchVerifyScene() -> WatchVerifySceneCase? {
-        if let envVal = ProcessInfo.processInfo.environment["AGPOCKET_WATCH_VERIFY"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_VERIFY"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !envVal.isEmpty {
             return parseSceneCase(envVal)
@@ -133,7 +133,7 @@ public final class WatchAppStore {
     }
 
     public static func detectVerifyWristLocked() -> Bool {
-        if let envVal = ProcessInfo.processInfo.environment["AGPOCKET_WATCH_WRIST_LOCKED"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_WRIST_LOCKED"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
            envVal == "1" || envVal == "true" || envVal == "yes" {
@@ -143,7 +143,7 @@ public final class WatchAppStore {
     }
 
     public static func detectVerifyVoiceInterrupted() -> Bool {
-        if let envVal = ProcessInfo.processInfo.environment["AGPOCKET_WATCH_VOICE_INTERRUPTED"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_VOICE_INTERRUPTED"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
            envVal == "1" || envVal == "true" || envVal == "yes" {
@@ -153,7 +153,7 @@ public final class WatchAppStore {
     }
 
     public static func detectVerifyApprovalRisk() -> WatchApprovalRiskLevel? {
-        if let envVal = ProcessInfo.processInfo.environment["AGPOCKET_WATCH_APPROVAL_RISK"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_APPROVAL_RISK"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
            !envVal.isEmpty {
@@ -167,7 +167,7 @@ public final class WatchAppStore {
     }
 
     public static func detectLaunchDeepLink() -> String? {
-        if let envVal = ProcessInfo.processInfo.environment["AGPOCKET_WATCH_DEEPLINK"]?
+        if let envVal = ProcessInfo.processInfo.environment["POCKETAGY_WATCH_DEEPLINK"]?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !envVal.isEmpty {
             return envVal

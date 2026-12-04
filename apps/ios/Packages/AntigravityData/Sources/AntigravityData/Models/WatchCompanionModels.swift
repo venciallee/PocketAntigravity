@@ -841,7 +841,7 @@ public struct WatchSessionSnapshot: Codable, Sendable, Equatable, Identifiable, 
     }
 }
 
-/// Top-level payload synced from iPhone `AGPocket` → Apple Watch `AGPocketWatch`.
+/// Top-level payload synced from iPhone `PocketAGY` → Apple Watch `PocketAGYWatch`.
 public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
     public static let schemaVersion = 1
 
@@ -917,7 +917,7 @@ public struct WatchCompanionSnapshot: Codable, Sendable, Equatable {
     }
 }
 
-/// Command sent from Apple Watch `AGPocketWatch` → iPhone `AGPocket`.
+/// Command sent from Apple Watch `PocketAGYWatch` → iPhone `PocketAGY`.
 public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var kind: WatchRemoteCommandKind
@@ -1062,10 +1062,10 @@ public enum WatchConnectivityCodec {
     public static let voiceAudioFileKindKey = "pocketagy_watch_voice_audio_file_v1"
     public static let complicationDeepLinkScheme = "pocketagy-watch"
     public static let handoffActivityType = "com.thousandtimes.pocketagy.handoff"
-    public static let approvalNotificationCategory = "AGPOCKET_APPROVAL_REQUEST"
-    public static let allowActionIdentifier = "AGPOCKET_APPROVAL_ALLOW"
-    public static let denyActionIdentifier = "AGPOCKET_APPROVAL_DENY"
-    public static let replyVoiceActionIdentifier = "AGPOCKET_APPROVAL_REPLY_VOICE"
+    public static let approvalNotificationCategory = "POCKETAGY_APPROVAL_REQUEST"
+    public static let allowActionIdentifier = "POCKETAGY_APPROVAL_ALLOW"
+    public static let denyActionIdentifier = "POCKETAGY_APPROVAL_DENY"
+    public static let replyVoiceActionIdentifier = "POCKETAGY_APPROVAL_REPLY_VOICE"
 
     private static var encoder: JSONEncoder {
         let enc = JSONEncoder()

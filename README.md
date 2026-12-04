@@ -207,5 +207,5 @@ bash scripts/install-on-iphone.sh
 ## 8. License & Declarations
 
 - **Open-Source License**: Released under the **[MIT License](LICENSE)**.
-- **Original Work**: Copyright © 2026 PocketAntigravity Contributors. All client source code, architecture, protocol implementations, diagrams, and the [original Pocket AGY app icon](scripts/assets/ag-pocket-original-icon.svg) are original works containing zero proprietary Google graphic assets.
+- **Original Work**: Copyright © 2026 PocketAntigravity Contributors. All client source code, architecture, protocol implementations, diagrams, and the [original Pocket AGY app icon](scripts/assets/pocket-agy-original-icon.svg) are original works containing zero proprietary Google graphic assets.
 - **Unofficial Companion Disclaimer**: **Pocket AGY (`PocketAntigravity`)** is an independent, unofficial third-party client not affiliated with, endorsed by, or sponsored by **Google LLC**. *"Google"*, *"Gemini"*, *"Google Antigravity"*, and *"Antigravity"* are trademarks of **Google LLC**, referenced solely under nominative fair use (see [`NOTICE`](NOTICE)).

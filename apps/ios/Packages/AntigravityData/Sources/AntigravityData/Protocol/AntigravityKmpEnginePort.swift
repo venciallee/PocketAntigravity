@@ -125,8 +125,8 @@ public struct KmpLiveChatUpdate: Sendable, Equatable {
 /// (`StartCascade`, `SendUserCascadeMessage`, `HandleCascadeUserInteraction`, `CancelCascadeInvocation`)
 /// to the Kotlin Multiplatform `AntigravityShared.xcframework` (`Ktor Darwin` + `SKIE` + `AntigravityCoreCoordinator`).
 ///
-/// Keeping this protocol in `AntigravityData` ensures `AGPocketLiveActivity` (WidgetKit 30MB limit)
-/// and `AGPocketShare` extensions never link the Kotlin/Native binary, while the main `AGPocket.app`
+/// Keeping this protocol in `AntigravityData` ensures `PocketAGYLiveActivity` (WidgetKit 30MB limit)
+/// and `PocketAGYShare` extensions never link the Kotlin/Native binary, while the main `PocketAGY.app`
 /// injects `KmpCoreEngineAdapter` at launch.
 public protocol AntigravityKmpEnginePort: Sendable {
     var engineName: String { get }

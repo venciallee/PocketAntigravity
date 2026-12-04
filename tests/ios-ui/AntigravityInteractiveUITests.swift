@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 
 /// Embedded Connect-RPC HTTP server simulating a live Antigravity Desktop `language_server`
-/// inside the `XCUITest` runner process so `AGPocket.app` exercises real network + real UI touch events.
+/// inside the `XCUITest` runner process so `PocketAGY.app` exercises real network + real UI touch events.
 private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     let port: UInt16
     private let listenFD: Int32
@@ -1559,7 +1559,7 @@ final class AntigravityInteractiveUITests: XCTestCase {
         micButton.tap()
         dismissSpringboardAlerts(maxRounds: 2, firstAlertTimeout: 1.5, subsequentTimeout: 1.0)
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertEqual(app.state, .runningForeground, "Tapping composer mic button must never crash AGPocket")
+        XCTAssertEqual(app.state, .runningForeground, "Tapping composer mic button must never crash PocketAGY")
         let voiceStopButton = app.buttons["composer-btn-voice-stop"]
         let voiceCancelButton = app.buttons["composer-btn-voice-cancel"]
         XCTAssertTrue(

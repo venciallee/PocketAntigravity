@@ -242,7 +242,7 @@ TINTED_HTML = """<!DOCTYPE html>
 
 def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
-    master_svg = (repo_root / "scripts" / "assets" / "ag-pocket-original-icon.svg").read_text(encoding="utf-8")
+    master_svg = (repo_root / "scripts" / "assets" / "pocket-agy-original-icon.svg").read_text(encoding="utf-8")
 
     appicon_dir = repo_root / "apps" / "ios" / "App" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset"
     preview_dir = repo_root / "apps" / "ios" / "App" / "Resources" / "Assets.xcassets" / "AntigravityAppIconPreview.imageset"
