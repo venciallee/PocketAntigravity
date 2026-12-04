@@ -181,6 +181,30 @@ public struct AntigravityWelcomeView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("btn-welcome-scan-qr")
 
+                    Button {
+                        store.enterInteractiveDemoMode()
+                        onConnected?()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.circle")
+                                .font(.system(size: 16, weight: .semibold))
+                            Text(lang.t("Try Offline Demo", "离线体验演示模式"))
+                                .font(.system(size: 15.5, weight: .semibold))
+                        }
+                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(
+                            Capsule()
+                                .fill(AntigravityTheme.surfaceCard)
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(AntigravityTheme.accentPeriwinkle.opacity(0.45), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("btn-welcome-demo")
+
                     VStack(spacing: 4) {
                         Text(lang.t(
                             "Open Antigravity on Mac / PC → Remote Control",

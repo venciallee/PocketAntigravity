@@ -1052,13 +1052,23 @@ public object EsddVerificationFixtures {
         return coordinator
     }
 
-    public fun seedCoordinator(coordinator: AntigravityCoreCoordinator) {
+    public fun seedCoordinator(
+        coordinator: AntigravityCoreCoordinator,
+        isDemoMode: Boolean = false,
+    ) {
         coordinator.isVerificationMode = true
-        coordinator.settingsStore.setAppLanguage(AppLanguage.ENGLISH)
+        if (!isDemoMode) {
+            coordinator.settingsStore.setAppLanguage(AppLanguage.ENGLISH)
+        }
         coordinator.connectionStore.seedVerificationConnection(
             activeHost = macHost,
             knownHosts = hosts,
-            statusText = "Demo Sandbox · Offline ESDD Fixtures",
+            statusText = if (isDemoMode) {
+                "Offline Demo · Sample Workspace"
+            } else {
+                "Demo Sandbox · Offline ESDD Fixtures"
+            },
+            isDemoMode = isDemoMode,
         )
         coordinator.conversationSyncStore.seedFixtureData(
             workspaces = workspaces,

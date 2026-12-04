@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,43 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.roborazzi)
 }
+
+// Optional Release signing configuration loaded from CI env vars or untracked
+// `apps/android/keystore.properties`. Falls back gracefully to unsigned release
+// builds on developer machines / PR CI without release credentials.
+val keystorePropertiesFile = rootProject.file("apps/android/keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
+fun resolveSigningValue(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val releaseKeystorePath = resolveSigningValue("ANDROID_KEYSTORE_PATH", "storeFile")
+val releaseKeystoreFile = releaseKeystorePath?.let { rawPath ->
+    val direct = file(rawPath)
+    if (direct.isAbsolute) direct else rootProject.file("apps/android/$rawPath")
+}
+val releaseStorePassword = resolveSigningValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = resolveSigningValue("ANDROID_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = resolveSigningValue("ANDROID_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = releaseKeystoreFile?.isFile == true &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
+val resolvedVersionCode = (
+    providers.gradleProperty("POCKETAGY_VERSION_CODE").orNull
+        ?: System.getenv("POCKETAGY_VERSION_CODE")
+    )?.toIntOrNull() ?: 1
+
+val resolvedVersionName = (
+    providers.gradleProperty("POCKETAGY_VERSION_NAME").orNull
+        ?: System.getenv("POCKETAGY_VERSION_NAME")
+    )?.takeIf { it.isNotBlank() } ?: "2.33.0"
 
 android {
     namespace = "dev.antigravity.android"
@@ -15,15 +54,37 @@ android {
         applicationId = "com.thousandtimes.pocketagy"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "2.33.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

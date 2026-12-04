@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Pocket AGY — Original 7-Segment Orbital Terminal Adaptive Icon Foreground
+  Copyright (c) 2026 PocketAntigravity Contributors. All rights reserved.
+  100% original geometric artwork derived from scripts/assets/ag-pocket-original-icon.svg,
+  scaled inside the 66dp Android Adaptive Icon safe zone on a 108dp canvas.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 2 Future Dim Orbital Segments -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M77.88,43.93 A25.92,25.92 0 0,1 78.82,61.47 M76.76,66.40 A25.92,25.92 0 0,1 63.63,78.06"
+        android:strokeAlpha="0.22"
+        android:strokeColor="#FF8EB4FF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.84" />
+
+    <!-- 5 Active Periwinkle Orbital Segments -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M58.50,79.53 A25.92,25.92 0 0,1 41.19,76.53 M36.85,73.43 A25.92,25.92 0 0,1 28.40,58.04 M28.11,52.71 A25.92,25.92 0 0,1 34.88,36.50 M38.87,32.95 A25.92,25.92 0 0,1 55.76,28.14 M61.02,29.05 A25.92,25.92 0 0,1 75.32,39.25"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.84">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="77"
+                android:endY="32"
+                android:startX="27"
+                android:startY="74"
+                android:type="linear">
+                <item
+                    android:color="#FF5B89F7"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF8EB4FF"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FFC2DAFF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner Glass Medallion -->
+    <path android:pathData="M54,36.56 A17.44,17.44 0 1,1 54,71.44 A17.44,17.44 0 1,1 54,36.56 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="71.44"
+                android:startX="54"
+                android:startY="36.56"
+                android:type="linear">
+                <item
+                    android:color="#FF232838"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF12151E"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner Glass Hairline Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,36.72 A17.28,17.28 0 1,1 54,71.28 A17.28,17.28 0 1,1 54,36.72 Z"
+        android:strokeAlpha="0.16"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.45" />
+
+    <!-- Central Terminal Chevron (`>`) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46.48,48.72 L52.88,54.00 L46.48,59.28"
+        android:strokeColor="#FFF5F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.20" />
+
+    <!-- Central Prompt Bar (`_`) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M55.76,59.12 L62.48,59.12"
+        android:strokeColor="#FF8EB4FF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.20" />
+
+    <!-- Active Agent Amber Beacon Node at Segment 5 leading tip -->
+    <path
+        android:fillColor="#FF0E1118"
+        android:pathData="M75.31,35.57 A3.68,3.68 0 1,1 75.31,42.93 A3.68,3.68 0 1,1 75.31,35.57 Z" />
+    <path android:pathData="M75.31,36.53 A2.72,2.72 0 1,1 75.31,41.97 A2.72,2.72 0 1,1 75.31,36.53 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="74.88"
+                android:centerY="38.60"
+                android:gradientRadius="3.38"
+                android:type="radial">
+                <item
+                    android:color="#FFFFE6B3"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFEBB365"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FFCE8935"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

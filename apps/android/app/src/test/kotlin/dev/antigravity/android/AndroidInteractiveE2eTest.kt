@@ -3650,6 +3650,35 @@ class AndroidInteractiveE2eTest {
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
+
+    @Test
+    fun welcomeTryOfflineDemoEntersHomeWithDemoBannerAndExitsBackToPairing() {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        composeRule.setContent {
+            AntigravityAppRoot(coordinator = coordinator)
+        }
+        composeRule.waitForIdle()
+
+        // 1. Fresh unpaired launch starts on Welcome & Pairing with prominent Demo button
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-demo").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // 2. Interactive Demo Mode opens Home with sample data and Demo banner
+        assertTrue(coordinator.isInteractiveDemoMode)
+        assertTrue(coordinator.isVerificationMode)
+        assertTrue(coordinator.syncState.value.summaries.isNotEmpty())
+        composeRule.onNodeWithTag("home-demo-mode-banner").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // 3. Tapping the Demo banner cleanly exits Demo Mode and returns to Pairing ready for real hosts
+        assertFalse(coordinator.isInteractiveDemoMode)
+        assertFalse(coordinator.isVerificationMode)
+        assertFalse(coordinator.connectionState.value.hasPairedBackend)
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
 }
 
 

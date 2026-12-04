@@ -12,6 +12,11 @@ build/
 **/build/
 local.properties
 local.signing.xcconfig
+apps/android/keystore.properties
+*.jks
+*.keystore
+*.pepk
+play-service-account*.json
 *.xcframework/
 .project.*.tmp.yml
 

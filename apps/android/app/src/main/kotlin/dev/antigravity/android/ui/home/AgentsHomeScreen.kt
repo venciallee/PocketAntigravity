@@ -138,6 +138,7 @@ fun AgentsHomeScreen(
     onOpenSlashMenu: () -> Unit = {},
     onOpenVoiceMode: () -> Unit = {},
     onOpenReSignIn: () -> Unit = {},
+    onExitDemoMode: () -> Unit = {},
     composerDraftOverride: String? = null,
     highlightAddContextButton: Boolean = false,
     highlightPermissionsPill: Boolean = false,
@@ -725,6 +726,53 @@ fun AgentsHomeScreen(
                     }
                 } else {
                     Spacer(modifier = Modifier.size(AntigravityDesignTokens.MinTouchTarget))
+                }
+            }
+
+            if (connectionState.isDemoMode) {
+                Surface(
+                    onClick = onExitDemoMode,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("home-demo-mode-banner"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.accentPeriwinkle.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        StatusDot(color = colors.accentPeriwinkle, size = 8.dp, glow = false)
+                        Text(
+                            text = tr(
+                                "Offline Demo · Sample data",
+                                "离线演示模式 · 本地示例数据",
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkReading,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = tr("Pair Host", "配对主机"),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accentPeriwinkle,
+                            modifier = Modifier.testTag("btn-exit-demo-mode"),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.accentPeriwinkle,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
 
