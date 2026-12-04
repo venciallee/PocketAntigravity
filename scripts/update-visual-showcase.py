@@ -4,7 +4,7 @@
 Consumes native simulator screenshots (and optional simulator recordings) from CI:
   - iOS Simulator (`verification/output/real-simulator/*.png`)
   - Apple Watch Simulator (`verification/output/real-simulator/watch/W*.png`)
-  - Android Jetpack Compose (`apps/android/app/build/outputs/android_ue/*.png`)
+  - Android Emulator (`verification/output/android-emulator/*.png`)
 
 Core capabilities:
   1. Blank-frame safety filter: skips monochrome/mid-launch glitch captures so bad frames
@@ -398,13 +398,15 @@ def render_readme_showcase_block(repo_root: Path) -> str:
     watch_all = _ordered_existing_screens(repo_root, "watch")
 
     def hero_table(platform: str, specs: list[tuple[str, str, str]], width: int) -> list[str]:
+        plat_label = {"ios": "iOS", "android": "Android", "watch": "Apple Watch"}.get(platform, platform)
         cells = []
         for slug, title, subtitle in specs:
             src = f"docs/images/screenshots/{platform}/{slug}.png"
             if not (repo_root / src).is_file():
                 continue
+            alt_text = title if title.lower().startswith(plat_label.lower()) else f"{plat_label} {title}"
             cells.append(
-                f'    <td align="center" width="25%"><img src="{src}" alt="{html.escape(platform.upper() + " " + title)}" width="{width}"/><br/><sub><b>{html.escape(title)}</b><br/>{html.escape(subtitle)}</sub></td>'
+                f'    <td align="center" width="25%"><img src="{src}" alt="{html.escape(alt_text)}" width="{width}"/><br/><sub><b>{html.escape(title)}</b><br/>{html.escape(subtitle)}</sub></td>'
             )
         return ["<table>", "  <tr>", *cells, "  </tr>", "</table>"]
 
@@ -500,7 +502,7 @@ def render_visual_changelog_section(
             lines.append("")
             lines.append("<table><tr>")
             for plat, rel in valid_gifs:
-                label = {"ios": "iOS Simulator", "android": "Android Compose", "watch": "Apple Watch"}.get(plat, plat)
+                label = {"ios": "iOS Simulator", "android": "Android Emulator", "watch": "Apple Watch"}.get(plat, plat)
                 width = 180 if plat == "watch" else 220
                 lines.append(
                     f'  <td align="center"><img src="{img_url(rel)}" alt="{html.escape(label)} Walkthrough" width="{width}"/><br/><sub><b>{html.escape(label)}</b></sub></td>'

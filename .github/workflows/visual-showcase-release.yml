@@ -289,7 +289,7 @@ jobs:
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-          IMAGE_REF="${RELEASE_TAG:-main}"
+          IMAGE_REF="main"
           FORCE_FLAG=""
           if [ "${INPUT_FORCE}" = "true" ] || [ "${EVENT_NAME}" = "release" ]; then
             FORCE_FLAG="--force"
@@ -354,7 +354,7 @@ jobs:
           BRANCH="chore/visual-showcase-${SAFE_SLUG}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "${BRANCH}" origin/main
+          git checkout -B "${BRANCH}"
           git add docs/images/screenshots README.md CHANGELOG.md
           git commit -m "chore(docs): refresh visual showcase & UE changelog (${VERSION})"
           gh auth setup-git
