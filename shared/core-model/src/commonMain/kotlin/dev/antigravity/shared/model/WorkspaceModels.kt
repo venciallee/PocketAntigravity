@@ -1015,6 +1015,16 @@ public enum class AgentPermissionPreset(
     public val usesTerminalSandbox: Boolean
         get() = this == DEFAULT_POLICY || this == AUTO
 
+    /** Canonical proto3 enum number for `.exa.codeium_common_pb.AgentPermissionPreset`. */
+    public val protoEnumInt: Int
+        get() = when (this) {
+            DEFAULT_POLICY -> 1
+            REQUEST_REVIEW -> 2
+            TURBO -> 3
+            AUTO -> 6
+            INHERIT_GLOBAL -> 0
+        }
+
     /** Resolves concrete preset for the target runtime (`Auto` is local-only; `Inherit Global` resolves to runtime default). */
     public fun resolveForRuntime(isRemote: Boolean): AgentPermissionPreset = when {
         this == INHERIT_GLOBAL -> defaultPreset(isRemote = isRemote)
@@ -1027,12 +1037,50 @@ public enum class AgentPermissionPreset(
         public val DEFAULT_SANDBOXED: AgentPermissionPreset
             get() = DEFAULT_POLICY
 
-        public fun fromRaw(raw: String): AgentPermissionPreset? =
+        public fun fromRaw(raw: String): AgentPermissionPreset? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
             entries.firstOrNull {
-                it.rawValue.equals(raw, ignoreCase = true) ||
-                    it.wireValue.equals(raw, ignoreCase = true) ||
-                    it.name.equals(raw, ignoreCase = true)
+                it.rawValue.equals(trimmed, ignoreCase = true) ||
+                    it.wireValue.equals(trimmed, ignoreCase = true) ||
+                    it.name.equals(trimmed, ignoreCase = true)
+            }?.let { return it }
+            return fromProtoValue(rawInt = trimmed.toIntOrNull(), rawString = trimmed)
+        }
+
+        /**
+         * Parses `.exa.codeium_common_pb.AgentPermissionPreset` from protojson (integer or prefixed/unprefixed string).
+         * Returns `null` for `UNSPECIFIED (0)`, `NONE (5)`, `INHERIT_GLOBAL`, or unknown sentinel values.
+         */
+        public fun fromProtoValue(rawInt: Int? = null, rawString: String? = null): AgentPermissionPreset? {
+            if (rawInt != null) {
+                return when (rawInt) {
+                    1 -> DEFAULT_POLICY
+                    2 -> REQUEST_REVIEW
+                    3 -> TURBO
+                    4, 6 -> AUTO // VETTED (4) and AUTO (6) both resolve to Auto on local runtimes
+                    0, 5 -> null // UNSPECIFIED (0) / NONE (5)
+                    else -> null
+                }
             }
+            val normalized = rawString?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return null
+            normalized.toIntOrNull()?.let { parsedInt ->
+                return fromProtoValue(rawInt = parsedInt, rawString = null)
+            }
+            return when {
+                normalized == "UNSPECIFIED" ||
+                    normalized.endsWith("_UNSPECIFIED") ||
+                    normalized == "NONE" ||
+                    normalized.endsWith("_NONE") ||
+                    normalized == "INHERIT_GLOBAL" ||
+                    normalized.endsWith("_INHERIT_GLOBAL") -> null
+                normalized == "REQUEST_REVIEW" || normalized.endsWith("_REQUEST_REVIEW") -> REQUEST_REVIEW
+                normalized == "DEFAULT" || normalized == "DEFAULT_POLICY" || normalized.endsWith("_DEFAULT") -> DEFAULT_POLICY
+                normalized == "AUTO" || normalized.endsWith("_AUTO") || normalized == "VETTED" || normalized.endsWith("_VETTED") -> AUTO
+                normalized == "TURBO" || normalized.endsWith("_TURBO") -> TURBO
+                else -> null
+            }
+        }
 
         public fun availablePresets(isRemote: Boolean): List<AgentPermissionPreset> =
             if (isRemote) listOf(REQUEST_REVIEW, DEFAULT_POLICY, TURBO)
@@ -1042,6 +1090,27 @@ public enum class AgentPermissionPreset(
             if (isRemote) TURBO else DEFAULT_POLICY
     }
 }
+
+/**
+ * Snapshot of live permission presets synced from the paired Antigravity Desktop host:
+ * - [localPreset]: `This Computer` global preset from `JetboxReadUserConfig` / `JetboxSubscribeToState` (`userConfig.userSettings`).
+ * - [remotePreset]: `Remote` global preset from `GetPermissionSettings` (`globalPreset`).
+ */
+@Serializable
+public data class SyncedPermissionSettingsSnapshot(
+    public val localPreset: AgentPermissionPreset? = null,
+    public val remotePreset: AgentPermissionPreset? = null,
+    public val localSyncedFromHost: Boolean = false,
+    public val remoteSyncedFromHost: Boolean = false,
+    public val hostInstanceId: String? = null,
+    public val hostName: String? = null,
+)
+
+@Serializable
+public data class PermissionPresetWriteResult(
+    public val succeeded: Boolean,
+    public val errorMessage: String? = null,
+)
 
 public object AgentPermissionPresetSerializer : ResilientEnumSerializer<AgentPermissionPreset>(
     serialName = "dev.antigravity.shared.model.AgentPermissionPreset",

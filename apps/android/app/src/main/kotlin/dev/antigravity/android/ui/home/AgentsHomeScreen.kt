@@ -343,7 +343,10 @@ fun AgentsHomeScreen(
         model = settingsState.selectedModel,
         selectedEffort = settingsState.selectedEffort,
     )
-    val activePermissionPreset = settingsState.permissionPresetFor(isRemote = isSelectedProjectCloud)
+    val activePermissionPreset = settingsState.effectivePermissionPresetFor(
+        cascadeId = null,
+        isRemote = isSelectedProjectCloud,
+    )
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
 
     var isSlashPopupDismissed by remember { mutableStateOf(false) }

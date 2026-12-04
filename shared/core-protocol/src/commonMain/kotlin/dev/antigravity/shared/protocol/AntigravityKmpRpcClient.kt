@@ -36,6 +36,7 @@ import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.SidecarManageAction
+import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkspaceInfo
 import io.ktor.client.HttpClient
@@ -193,7 +194,72 @@ public class AntigravityKmpRpcClient(
             "GetAllCustomAgentConfigs",
             "GetCommandModelConfigs",
             "GetUnleashData",
+            "JetboxReadUserConfig",
+            "GetPermissionSettings",
         )
+
+        /**
+         * Builds the 4 sequential single-field `JetboxWriteState` payloads matching Antigravity Web's
+         * `Settings > General > Permissions > This computer` preset write sequence.
+         * Uses canonical proto3 enum integers so Go `protojson` accepts them regardless of enum string prefix.
+         */
+        public fun buildJetboxUserSettingsPayloads(
+            preset: AgentPermissionPreset,
+        ): List<Pair<String, JsonObject>> {
+            val resolved = preset.resolveForRuntime(isRemote = false)
+            val sandboxEnabled: Boolean
+            val autoExecEnum: Int
+            val nonWorkspacePolicyEnum: Int
+            val presetEnum: Int
+            when (resolved) {
+                AgentPermissionPreset.REQUEST_REVIEW -> {
+                    sandboxEnabled = false
+                    autoExecEnum = 1 // CascadeCommandsAutoExecution.OFF
+                    nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+                    presetEnum = 2 // AgentPermissionPreset.REQUEST_REVIEW
+                }
+                AgentPermissionPreset.DEFAULT_POLICY,
+                AgentPermissionPreset.INHERIT_GLOBAL,
+                -> {
+                    sandboxEnabled = true
+                    autoExecEnum = 4 // CascadeCommandsAutoExecution.PROCEED_IN_SANDBOX
+                    nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+                    presetEnum = 1 // AgentPermissionPreset.DEFAULT
+                }
+                AgentPermissionPreset.AUTO -> {
+                    sandboxEnabled = true
+                    autoExecEnum = 2 // CascadeCommandsAutoExecution.AUTO
+                    nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+                    presetEnum = 6 // AgentPermissionPreset.AUTO
+                }
+                AgentPermissionPreset.TURBO -> {
+                    sandboxEnabled = false
+                    autoExecEnum = 3 // CascadeCommandsAutoExecution.EAGER
+                    nonWorkspacePolicyEnum = 1 // AgentSettingPolicy.ALLOW
+                    presetEnum = 3 // AgentPermissionPreset.TURBO
+                }
+            }
+            fun wrap(fieldName: String, value: JsonElement): Pair<String, JsonObject> =
+                fieldName to buildJsonObject {
+                    put(
+                        "userConfig",
+                        buildJsonObject {
+                            put(
+                                "userSettings",
+                                buildJsonObject {
+                                    put(fieldName, value)
+                                },
+                            )
+                        },
+                    )
+                }
+            return listOf(
+                wrap("enableTerminalSandbox", JsonPrimitive(sandboxEnabled)),
+                wrap("autoExecutionPolicy", JsonPrimitive(autoExecEnum)),
+                wrap("nonWorkspaceFileAccessPolicy", JsonPrimitive(nonWorkspacePolicyEnum)),
+                wrap("permissionPreset", JsonPrimitive(presetEnum)),
+            )
+        }
 
         public fun extractUnknownProtoFieldName(message: String): String? =
             ProtocolCompatibilityEngine.extractUnknownProtoFieldName(message)
@@ -3546,6 +3612,12 @@ public class AntigravityKmpRpcClient(
             resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isArchived
             else -> existing.isArchived || resolvedIncoming.isArchived
         }
+        val resolvedPermissionPreset = when {
+            resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.permissionPreset
+            existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.permissionPreset
+            resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.permissionPreset
+            else -> resolvedIncoming.permissionPreset ?: existing.permissionPreset
+        }
         val incomingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
         val existingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(existing.projectSlug)
         val resolvedProjectSlug = when {
@@ -3574,6 +3646,7 @@ public class AntigravityKmpRpcClient(
             isCloud = existing.isCloud || resolvedIncoming.isCloud,
             cloudProjectId = resolvedCloudProjectId,
             localProjectId = resolvedIncoming.localProjectId ?: existing.localProjectId,
+            permissionPreset = resolvedPermissionPreset,
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolvedIncoming.hasAuthoritativeAnnotations,
         )
     }
@@ -10237,18 +10310,246 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    /**
+     * Reads synced global permission settings from the paired Antigravity Desktop host:
+     * - `This Computer` (`localPreset`): unary `JetboxReadUserConfig({})`, falling back to a 1-frame
+     *   `JetboxSubscribeToState({})` snapshot when `JetboxReadUserConfig` is absent/empty.
+     * - `Remote` (`remotePreset`): unary `GetPermissionSettings({})`.
+     * Never swallows `401`/`403` Unauthorized errors.
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchSyncedPermissionSettings(
+        instanceUuidOverride: String? = null,
+        originHostName: String? = null,
+    ): SyncedPermissionSettingsSnapshot {
+        val effectiveUuid = instanceUuidOverride ?: currentResolvedInstanceUuid()
+        val effectiveHostName = originHostName?.takeIf { it.isNotBlank() } ?: host.hostname
+
+        var localPreset: AgentPermissionPreset? = null
+        var localSynced = false
+        try {
+            val resp = callUnaryJson(
+                method = "JetboxReadUserConfig",
+                body = JsonObject(emptyMap()),
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = false,
+                perCallTimeoutMs = 6_000L,
+            )
+            val parsed = JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(resp)
+            if (parsed != null) {
+                localPreset = parsed
+                localSynced = true
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (auth: AntigravityRpcError.Unauthorized) {
+            throw auth
+        } catch (_: Throwable) {
+            // Fall through to 1-frame JetboxSubscribeToState snapshot below.
+        }
+
+        if (!localSynced) {
+            try {
+                withSafeTimeoutOrNull(3_000L) {
+                    subscribeEnvelopeStream(
+                        method = "JetboxSubscribeToState",
+                        body = JsonObject(emptyMap()),
+                        instanceUuidOverride = instanceUuidOverride,
+                        allowCrossHostFailover = false,
+                    ).collect { stateFrame ->
+                        val parsed = JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(stateFrame)
+                        if (parsed != null) {
+                            localPreset = parsed
+                            localSynced = true
+                            throw SnapshotCompleteSignal()
+                        }
+                    }
+                }
+            } catch (_: SnapshotCompleteSignal) {
+                // Received initial state snapshot; close stream cleanly.
+            } catch (c: CancellationException) {
+                throw c
+            } catch (auth: AntigravityRpcError.Unauthorized) {
+                throw auth
+            } catch (_: Throwable) {
+                // Best-effort read; leave localSynced = false so UI knows local settings were not read.
+            }
+        }
+
+        var remotePreset: AgentPermissionPreset? = null
+        var remoteSynced = false
+        try {
+            val remoteResp = callUnaryJson(
+                method = "GetPermissionSettings",
+                body = JsonObject(emptyMap()),
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = false,
+                perCallTimeoutMs = 6_000L,
+            )
+            remotePreset = JsonStepAndSummaryDecoder.decodeRemotePermissionPresetFromSettings(remoteResp)
+            remoteSynced = true
+        } catch (c: CancellationException) {
+            throw c
+        } catch (auth: AntigravityRpcError.Unauthorized) {
+            throw auth
+        } catch (_: Throwable) {
+            // Older hosts without GetPermissionSettings leave remoteSynced = false.
+        }
+
+        return SyncedPermissionSettingsSnapshot(
+            localPreset = localPreset,
+            remotePreset = remotePreset,
+            localSyncedFromHost = localSynced,
+            remoteSyncedFromHost = remoteSynced,
+            hostInstanceId = effectiveUuid,
+            hostName = effectiveHostName,
+        )
+    }
+
+    /**
+     * Writes the paired Desktop (`This Computer`) global permission preset via sequential
+     * `JetboxWriteState` updates matching Antigravity Web (`enableTerminalSandbox`,
+     * `autoExecutionPolicy`, `nonWorkspaceFileAccessPolicy`, `permissionPreset`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun writeLocalPermissionPreset(
+        preset: AgentPermissionPreset,
+        instanceUuidOverride: String? = null,
+    ) {
+        val payloads = buildJetboxUserSettingsPayloads(preset)
+        val optionalNewFields = setOf("nonWorkspaceFileAccessPolicy", "permissionPreset")
+        var coreFieldsSucceeded = 0
+        for ((fieldName, body) in payloads) {
+            try {
+                callUnaryJson(
+                    method = "JetboxWriteState",
+                    body = body,
+                    instanceUuidOverride = instanceUuidOverride,
+                    allowCrossHostFailover = false,
+                    allowStripUnknownFields = false,
+                    perCallTimeoutMs = 10_000L,
+                )
+                if (fieldName !in optionalNewFields) {
+                    coreFieldsSucceeded += 1
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
+                val unknownField = extractUnknownProtoFieldName(e.message.orEmpty())
+                if (fieldName in optionalNewFields &&
+                    coreFieldsSucceeded > 0 &&
+                    unknownField != null &&
+                    unknownField.equals(fieldName, ignoreCase = true)
+                ) {
+                    // Older Desktop host lacks this newer optional UserSettings field while core policy succeeded.
+                    continue
+                }
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Writes the `Remote` global permission preset via `UpdatePermissionSettings({ "preset": <int> })`
+     * matching Antigravity Web.
+     */
+    @Throws(Throwable::class)
+    public suspend fun writeRemotePermissionPreset(
+        preset: AgentPermissionPreset,
+        instanceUuidOverride: String? = null,
+    ) {
+        val resolved = preset.resolveForRuntime(isRemote = true)
+        callUnaryJson(
+            method = "UpdatePermissionSettings",
+            body = buildJsonObject {
+                put("preset", resolved.protoEnumInt)
+            },
+            instanceUuidOverride = instanceUuidOverride,
+            allowCrossHostFailover = false,
+            allowStripUnknownFields = false,
+            perCallTimeoutMs = 10_000L,
+        )
+    }
+
+    /**
+     * Updates a conversation's per-conversation `annotations.permissionPreset` via
+     * `UpdateConversationAnnotations` (matching Antigravity Web's `cascadeIds` + `mergeAnnotations: true`),
+     * falling back to singular `cascadeId` if an older host rejects `cascadeIds`, and to legacy
+     * `SetPermissionPreset` if `UpdateConversationAnnotations` is unimplemented.
+     * Pass `preset = null` or `AgentPermissionPreset.INHERIT_GLOBAL` to clear the override (`UNSPECIFIED = 0`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun setConversationPermissionPresetAnnotation(
+        cascadeId: String,
+        preset: AgentPermissionPreset?,
+        instanceUuidOverride: String? = null,
+    ) {
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val presetEnumInt = when (preset) {
+            null, AgentPermissionPreset.INHERIT_GLOBAL -> 0
+            else -> preset.protoEnumInt
+        }
+        val bodyWithCascadeIds = buildJsonObject {
+            put("cascadeIds", buildJsonArray { add(JsonPrimitive(cascadeId)) })
+            put("annotations", buildJsonObject { put("permissionPreset", presetEnumInt) })
+            put("mergeAnnotations", true)
+        }
+        try {
+            callUnaryJson(
+                method = "UpdateConversationAnnotations",
+                body = bodyWithCascadeIds,
+                instanceUuidOverride = effectiveInstanceUuid,
+                allowStripUnknownFields = false,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            val unknownField = extractUnknownProtoFieldName(e.message.orEmpty())
+            if (unknownField != null && unknownField.equals("cascadeIds", ignoreCase = true)) {
+                val singularBody = buildJsonObject {
+                    put("cascadeId", cascadeId)
+                    put("annotations", buildJsonObject { put("permissionPreset", presetEnumInt) })
+                    put("mergeAnnotations", true)
+                }
+                callUnaryJson(
+                    method = "UpdateConversationAnnotations",
+                    body = singularBody,
+                    instanceUuidOverride = effectiveInstanceUuid,
+                    allowStripUnknownFields = false,
+                )
+                return
+            }
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                val fallbackPreset = preset ?: AgentPermissionPreset.INHERIT_GLOBAL
+                callUnaryJson(
+                    method = "SetPermissionPreset",
+                    body = buildJsonObject {
+                        put("cascadeId", cascadeId)
+                        put("preset", fallbackPreset.wireValue)
+                        put("label", fallbackPreset.rawValue)
+                    },
+                    instanceUuidOverride = effectiveInstanceUuid,
+                )
+                return
+            }
+            throw e
+        }
+    }
+
+    @Throws(Throwable::class)
     public suspend fun setConversationPermissionPreset(
         cascadeId: String,
         preset: AgentPermissionPreset,
         instanceUuidOverride: String? = null,
     ) {
-        callUnaryJson(
-            method = "SetPermissionPreset",
-            body = buildJsonObject {
-                put("cascadeId", cascadeId)
-                put("preset", preset.wireValue)
-                put("label", preset.rawValue)
-            },
+        setConversationPermissionPresetAnnotation(
+            cascadeId = cascadeId,
+            preset = preset,
             instanceUuidOverride = instanceUuidOverride,
         )
     }

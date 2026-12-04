@@ -615,7 +615,9 @@ public actor AntigravityRPCClient {
         "GetAvailableModels",
         "GetAllCustomAgentConfigs",
         "GetCommandModelConfigs",
-        "GetUnleashData"
+        "GetUnleashData",
+        "JetboxReadUserConfig",
+        "GetPermissionSettings"
     ]
 
     public init(

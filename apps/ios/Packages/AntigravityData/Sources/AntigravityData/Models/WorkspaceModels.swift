@@ -1472,6 +1472,60 @@ public enum AgentPermissionPreset: String, ResilientStringEnum, Equatable, CaseI
         self == .defaultPolicy || self == .auto
     }
 
+    /// Canonical proto3 enum number for `.exa.codeium_common_pb.AgentPermissionPreset`.
+    public var protoEnumInt: Int {
+        switch self {
+        case .defaultPolicy: return 1
+        case .requestReview: return 2
+        case .turbo: return 3
+        case .auto: return 6
+        case .inheritGlobal: return 0
+        }
+    }
+
+    /// Parses `.exa.codeium_common_pb.AgentPermissionPreset` from protojson (integer or prefixed/unprefixed string).
+    /// Returns `nil` for `UNSPECIFIED (0)`, `NONE (5)`, `INHERIT_GLOBAL`, or unknown sentinel values.
+    public static func fromProtoValue(rawInt: Int? = nil, rawString: String? = nil) -> AgentPermissionPreset? {
+        if let rawInt {
+            switch rawInt {
+            case 1: return .defaultPolicy
+            case 2: return .requestReview
+            case 3: return .turbo
+            case 4, 6: return .auto // VETTED (4) and AUTO (6)
+            case 0, 5: return nil // UNSPECIFIED (0) / NONE (5)
+            default: return nil
+            }
+        }
+        guard let trimmed = rawString?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if let parsedInt = Int(trimmed) {
+            return fromProtoValue(rawInt: parsedInt)
+        }
+        let upper = trimmed.uppercased()
+        if upper == "UNSPECIFIED"
+            || upper.hasSuffix("_UNSPECIFIED")
+            || upper == "NONE"
+            || upper.hasSuffix("_NONE")
+            || upper == "INHERIT_GLOBAL"
+            || upper.hasSuffix("_INHERIT_GLOBAL") {
+            return nil
+        }
+        if upper == "REQUEST_REVIEW" || upper.hasSuffix("_REQUEST_REVIEW") {
+            return .requestReview
+        }
+        if upper == "DEFAULT" || upper == "DEFAULT_POLICY" || upper.hasSuffix("_DEFAULT") {
+            return .defaultPolicy
+        }
+        if upper == "AUTO" || upper.hasSuffix("_AUTO") || upper == "VETTED" || upper.hasSuffix("_VETTED") {
+            return .auto
+        }
+        if upper == "TURBO" || upper.hasSuffix("_TURBO") {
+            return .turbo
+        }
+        return nil
+    }
+
     /// Resolves a concrete preset for the target runtime (`Auto` is local-only; `Use Global Settings` resolves to runtime default).
     public func resolvedForRuntime(isRemote: Bool) -> AgentPermissionPreset {
         if self == .inheritGlobal {
@@ -1497,6 +1551,44 @@ public enum AgentPermissionPreset: String, ResilientStringEnum, Equatable, CaseI
     /// Official Antigravity default preset per runtime (`Turbo` in isolated Cloud VMs, `Default` locally).
     public static func defaultPreset(isRemote: Bool) -> AgentPermissionPreset {
         isRemote ? .turbo : .defaultPolicy
+    }
+}
+
+/// Snapshot of live permission presets synced from the paired Antigravity Desktop host:
+/// - `localPreset`: `This Computer` global preset from `JetboxReadUserConfig` / `JetboxSubscribeToState` (`userConfig.userSettings`).
+/// - `remotePreset`: `Remote` global preset from `GetPermissionSettings` (`globalPreset`).
+public struct SyncedPermissionSettingsSnapshot: Codable, Sendable, Equatable {
+    public var localPreset: AgentPermissionPreset?
+    public var remotePreset: AgentPermissionPreset?
+    public var localSyncedFromHost: Bool
+    public var remoteSyncedFromHost: Bool
+    public var hostInstanceId: String?
+    public var hostName: String?
+
+    public init(
+        localPreset: AgentPermissionPreset? = nil,
+        remotePreset: AgentPermissionPreset? = nil,
+        localSyncedFromHost: Bool = false,
+        remoteSyncedFromHost: Bool = false,
+        hostInstanceId: String? = nil,
+        hostName: String? = nil
+    ) {
+        self.localPreset = localPreset
+        self.remotePreset = remotePreset
+        self.localSyncedFromHost = localSyncedFromHost
+        self.remoteSyncedFromHost = remoteSyncedFromHost
+        self.hostInstanceId = hostInstanceId
+        self.hostName = hostName
+    }
+}
+
+public struct PermissionPresetWriteResult: Codable, Sendable, Equatable {
+    public var succeeded: Bool
+    public var errorMessage: String?
+
+    public init(succeeded: Bool, errorMessage: String? = nil) {
+        self.succeeded = succeeded
+        self.errorMessage = errorMessage
     }
 }
 
