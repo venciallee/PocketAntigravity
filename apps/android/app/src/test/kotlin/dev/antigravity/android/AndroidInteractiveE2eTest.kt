@@ -895,8 +895,17 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
-        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-welcome-scan-qr").performClick()
+        composeRule.onNodeWithText("Your Personal Dev Agent with Antigravity.").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect to Antigravity on your Mac or PC to continue your sessions.").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-direct-lan").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect to Remote Host").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-scan-qr").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
     }
@@ -1745,12 +1754,12 @@ class AndroidInteractiveE2eTest {
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.activePermissionPreset)
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
-        composeRule.onNodeWithText("Auto", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Permissions Auto", useUnmergedTree = true).assertIsDisplayed()
 
         // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote preset
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
-        composeRule.onNodeWithText("Turbo", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Remote Permissions", useUnmergedTree = true).assertIsDisplayed()
@@ -3923,8 +3932,11 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Fresh unpaired launch starts on Welcome & Pairing with prominent Demo button
+        // 1. Fresh unpaired launch starts on clean Welcome screen -> tap Get Started -> Try Offline Demo
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-welcome-demo").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -3942,6 +3954,54 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun welcomeBottomLeftSettingsOpensUnpairedSettingsAndReturnsToWelcome() {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        composeRule.setContent {
+            AntigravityAppRoot(coordinator = coordinator)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-settings").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Not Connected").assertIsDisplayed()
+        composeRule.onNodeWithText("Pair via QR Code").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn-settings-back").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun welcomeExpiredSessionShowsConciseSingleLineBadgeAndGoogleSignInSheet() {
+        var googleSignInTapped = false
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme(darkTheme = false) {
+                dev.antigravity.android.ui.pairing.WelcomeAndPairingScreen(
+                    isSessionExpired = true,
+                    onCloudRelaySignIn = { googleSignInTapped = true },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("badge-welcome-session-expired").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
+        composeRule.onNodeWithText("Session expired").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-google-signin").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(googleSignInTapped)
     }
 
     @Test
