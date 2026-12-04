@@ -33,6 +33,7 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
     public let succeededInstanceUuids: [String]
     public let cloudSucceeded: Bool
     public let latencyMs: Int
+    public let hasMoreCloudPages: Bool
 
     public init(
         workspaces: [WorkspaceInfo],
@@ -42,7 +43,8 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         availableRelayInstances: [RelayInstanceInfo] = [],
         succeededInstanceUuids: [String] = [],
         cloudSucceeded: Bool = false,
-        latencyMs: Int = 0
+        latencyMs: Int = 0,
+        hasMoreCloudPages: Bool = false
     ) {
         self.workspaces = workspaces
         self.summaries = summaries
@@ -52,6 +54,7 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         self.succeededInstanceUuids = succeededInstanceUuids
         self.cloudSucceeded = cloudSucceeded
         self.latencyMs = latencyMs
+        self.hasMoreCloudPages = hasMoreCloudPages
     }
 }
 

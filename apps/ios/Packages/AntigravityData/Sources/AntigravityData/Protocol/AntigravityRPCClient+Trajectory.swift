@@ -1387,7 +1387,7 @@ extension AntigravityRPCClient {
         let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("StartCascade") {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "start conversation", reason: "disabled")
+                throw makeDirectCloudRPCError(operation: "start conversation", reason: "disabled")
             }
             return nil
         }
@@ -1417,7 +1417,7 @@ extension AntigravityRPCClient {
         if let envReason = envOutcome.lastErrorReason,
            envReason == "no-cookie" || envReason.hasPrefix("auth-401") || envReason.hasPrefix("auth-403") {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "start conversation", reason: envReason)
+                throw makeDirectCloudRPCError(operation: "start conversation", reason: envReason)
             }
             return nil
         }
@@ -1426,7 +1426,7 @@ extension AntigravityRPCClient {
             let reason = envOutcome.lastErrorReason ?? "timeout"
             Self.logStepSyncDiagnostic("CloudStartSend(directCloud) env not ready reason=\(reason) t=\(ms)ms")
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(
+                throw makeDirectCloudRPCError(
                     operation: "set up cloud environment",
                     reason: reason,
                     timedOut: envOutcome.timedOut || reason == "timeout"
@@ -1578,7 +1578,7 @@ extension AntigravityRPCClient {
             Self.logStepSyncDiagnostic("CloudStartSend(directCloud) failed err=\(directFailReason) t=\(ms)ms")
         }
         if !allowDesktopFallback {
-            throw Self.toDirectCloudRPCError(
+            throw makeDirectCloudRPCError(
                 operation: "start conversation",
                 reason: directFailReason,
                 timedOut: directFailReason == "timeout"
@@ -1597,14 +1597,14 @@ extension AntigravityRPCClient {
         let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("HandleCascadeUserInteraction") {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "submit interaction", reason: "disabled")
+                throw makeDirectCloudRPCError(operation: "submit interaction", reason: "disabled")
             }
             return false
         }
         let candidates = buildDirectCloudConversationCandidates(for: payload.cascadeId)
         guard !candidates.isEmpty else {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "submit interaction", reason: "http-404:conversation-not-found")
+                throw makeDirectCloudRPCError(operation: "submit interaction", reason: "http-404:conversation-not-found")
             }
             return false
         }
@@ -1661,7 +1661,7 @@ extension AntigravityRPCClient {
         let ms = Int(Date().timeIntervalSince(startTs) * 1000)
         Self.logStepSyncDiagnostic("CloudInteraction(directCloud) failed cid=\(String(payload.cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
         if !allowDesktopFallback {
-            throw Self.toDirectCloudRPCError(operation: "submit interaction", reason: lastReason, timedOut: lastReason == "timeout")
+            throw makeDirectCloudRPCError(operation: "submit interaction", reason: lastReason, timedOut: lastReason == "timeout")
         }
         return false
     }
@@ -1680,14 +1680,14 @@ extension AntigravityRPCClient {
         let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("UpsertConversationConfig") {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "update conversation", reason: "disabled")
+                throw makeDirectCloudRPCError(operation: "update conversation", reason: "disabled")
             }
             return false
         }
         let candidates = buildDirectCloudConversationCandidates(for: cascadeId)
         guard !candidates.isEmpty else {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "update conversation", reason: "http-404:conversation-not-found")
+                throw makeDirectCloudRPCError(operation: "update conversation", reason: "http-404:conversation-not-found")
             }
             return false
         }
@@ -1740,7 +1740,7 @@ extension AntigravityRPCClient {
         let ms = Int(Date().timeIntervalSince(startTs) * 1000)
         Self.logStepSyncDiagnostic("CloudConfig(directCloud) failed cid=\(String(cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
         if !allowDesktopFallback {
-            throw Self.toDirectCloudRPCError(operation: "update conversation", reason: lastReason, timedOut: lastReason == "timeout")
+            throw makeDirectCloudRPCError(operation: "update conversation", reason: lastReason, timedOut: lastReason == "timeout")
         }
         return false
     }
@@ -1753,14 +1753,14 @@ extension AntigravityRPCClient {
         let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
         if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("DeleteConversation") {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "delete conversation", reason: "disabled")
+                throw makeDirectCloudRPCError(operation: "delete conversation", reason: "disabled")
             }
             return false
         }
         let candidates = buildDirectCloudConversationCandidates(for: cascadeId)
         guard !candidates.isEmpty else {
             if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "delete conversation", reason: "http-404:conversation-not-found")
+                throw makeDirectCloudRPCError(operation: "delete conversation", reason: "http-404:conversation-not-found")
             }
             return false
         }
@@ -1806,7 +1806,7 @@ extension AntigravityRPCClient {
         let ms = Int(Date().timeIntervalSince(startTs) * 1000)
         Self.logStepSyncDiagnostic("CloudDelete(directCloud) failed cid=\(String(cascadeId.prefix(28))) reason=\(lastReason) t=\(ms)ms")
         if !allowDesktopFallback {
-            throw Self.toDirectCloudRPCError(operation: "delete conversation", reason: lastReason, timedOut: lastReason == "timeout")
+            throw makeDirectCloudRPCError(operation: "delete conversation", reason: lastReason, timedOut: lastReason == "timeout")
         }
         return false
     }
@@ -2522,8 +2522,21 @@ extension AntigravityRPCClient {
                 }
                 if !shouldFallbackCloudToDesktopRelay() {
                     if reason.hasPrefix("auth-403") {
-                        throw AntigravityRPCError.unauthorized(
-                            "Google Cloud permission denied (403) while loading this conversation. Please sign in to Google again."
+                        // Google OnePlatform returns HTTP 401 (UNAUTHENTICATED) for expired sessions/cookies,
+                        // whereas HTTP 403 (PERMISSION_DENIED) on GetConversation indicates resource-level denial
+                        // (e.g. deleted Cloud Automation/conversation or mismatched ID). Do NOT trigger global re-auth
+                        // unless the session has never been verified AND the error explicitly states auth expiration.
+                        if lastDirectCloudVerifiedAt == nil && Self.isExplicitSessionAuthExpired403Reason(reason) {
+                            throw AntigravityRPCError.unauthorized(
+                                "Google Cloud session authorization failed (403) while loading this conversation. Please sign in to Google again."
+                            )
+                        }
+                        throw AntigravityRPCError.httpError(
+                            statusCode: 403,
+                            body: Self.formatDirectCloud403ConversationError(
+                                operation: "loading this conversation",
+                                reason: reason
+                            )
                         )
                     }
                     if reason.hasPrefix("http-404") || reason == "not-found" {
@@ -5124,7 +5137,7 @@ extension AntigravityRPCClient {
                 }
             } else if directOnePlatformCloudUnsupported {
                 if !allowDesktopFallbackForStart {
-                    throw Self.toDirectCloudRPCError(operation: "start conversation", reason: "disabled")
+                    throw makeDirectCloudRPCError(operation: "start conversation", reason: "disabled")
                 }
             } else {
                 if let directId = try await tryStartAndSendDirectCloudCascade(
@@ -5664,13 +5677,13 @@ extension AntigravityRPCClient {
         if channel == .cloudRelay && isRemoteCloud {
             if directOnePlatformCloudUnsupported || unsupportedDirectOnePlatformMethods.contains("SendUserCascadeMessage") {
                 if !allowDesktopFallback {
-                    throw Self.toDirectCloudRPCError(operation: "send message", reason: "disabled")
+                    throw makeDirectCloudRPCError(operation: "send message", reason: "disabled")
                 }
             } else {
                 var candidates = buildDirectCloudConversationCandidates(for: cascadeId)
                 if candidates.isEmpty {
                     if !allowDesktopFallback {
-                        throw Self.toDirectCloudRPCError(
+                        throw makeDirectCloudRPCError(
                             operation: "send message",
                             reason: "http-404:conversation-not-found"
                         )
@@ -5814,7 +5827,7 @@ extension AntigravityRPCClient {
                     let ms = Int(Date().timeIntervalSince(sendStart) * 1000)
                     Self.logStepSyncDiagnostic("CloudSend(directCloud) failed cid=\(cidTag) reason=\(lastReason) t=\(ms)ms")
                     if !allowDesktopFallback {
-                        throw Self.toDirectCloudRPCError(
+                        throw makeDirectCloudRPCError(
                             operation: "send message",
                             reason: lastReason,
                             timedOut: lastReason == "timeout"
@@ -6110,12 +6123,12 @@ extension AntigravityRPCClient {
         if channel == .cloudRelay && isRemoteCloud {
             if directOnePlatformCloudUnsupported {
                 if !allowDesktopFallback {
-                    throw Self.toDirectCloudRPCError(operation: "cancel conversation", reason: "disabled")
+                    throw makeDirectCloudRPCError(operation: "cancel conversation", reason: "disabled")
                 }
             } else {
                 let candidates = buildDirectCloudConversationCandidates(for: trimmed)
                 if candidates.isEmpty && !allowDesktopFallback {
-                    throw Self.toDirectCloudRPCError(
+                    throw makeDirectCloudRPCError(
                         operation: "cancel conversation",
                         reason: "http-404:conversation-not-found"
                     )
@@ -6164,7 +6177,7 @@ extension AntigravityRPCClient {
                 let ms = Int(Date().timeIntervalSince(startTs) * 1000)
                 Self.logStepSyncDiagnostic("CloudCancel(directCloud) failed cid=\(String(trimmed.prefix(28))) reason=\(lastReason) t=\(ms)ms")
                 if !allowDesktopFallback {
-                    throw Self.toDirectCloudRPCError(
+                    throw makeDirectCloudRPCError(
                         operation: "cancel conversation",
                         reason: lastReason,
                         timedOut: lastReason == "timeout"

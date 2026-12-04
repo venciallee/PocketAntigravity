@@ -46,6 +46,7 @@ import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
 import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.BackendHandshakeResult
 import dev.antigravity.shared.protocol.ConnectionPowerPolicy
+import dev.antigravity.shared.protocol.DirectOnePlatformCodec
 import dev.antigravity.shared.protocol.FederatedWorkspaceSyncResult
 import dev.antigravity.shared.protocol.GitHubPullRequestStatusClient
 import dev.antigravity.shared.protocol.HostCapability
@@ -3625,6 +3626,48 @@ public class AntigravityCoreCoordinator(
                     reportCapabilityError(e.message ?: "Failed to delete conversation")
                 }
             }
+        }
+    }
+
+    /**
+     * Deletes an automation (local Desktop sidecar or Cloud trigger) and immediately refreshes
+     * both automations and conversation summaries so deleted Cloud Trigger conversations are
+     * evicted from search/home instead of lingering in cache.
+     */
+    @Throws(Throwable::class)
+    public suspend fun deleteAutomation(automationId: String) {
+        val target = workspaceStore.state.value.automations.firstOrNull { it.id == automationId }
+        val rpc = if (isVerificationMode) null else connectionStore.activeClient()
+        workspaceStore.deleteAutomation(client = rpc, automationId = automationId)
+        if (isVerificationMode || rpc == null) return
+        // If `workspaceStore.deleteAutomation` rolled back on RPC failure, skip post-delete sync.
+        if (workspaceStore.state.value.automations.any { it.id == automationId }) return
+        val isCloudTrigger = target != null && DirectOnePlatformCodec.isCloudTriggerAutomationId(
+            automationId = target.id,
+            originInstanceUuid = target.originInstanceUuid,
+        )
+        if (isCloudTrigger) {
+            val linkedCid = target.lastRunCascadeId?.trim().orEmpty()
+            if (linkedCid.isNotEmpty()) {
+                conversationSyncStore.removeSummary(linkedCid)
+            }
+        }
+        try {
+            workspaceStore.refreshAutomations(client = rpc, silent = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort post-delete automation list refresh
+        }
+        try {
+            refreshWorkspacesAndSummaries(
+                hostScope = if (isCloudTrigger) AgentsHostFilterScope.AntigravityCloud else null,
+                skipRelayListRefresh = true,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort post-delete conversation list refresh
         }
     }
 
