@@ -4195,6 +4195,120 @@ class AndroidInteractiveE2eTest {
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
+
+    @Test
+    fun atc63_homeDisplaysSingleConnectingIndicatorInHostPillWithoutDuplicateBanner() {
+        val releaseServer = java.util.concurrent.CountDownLatch(1)
+        val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            try {
+                val client = serverSocket.accept()
+                client.use {
+                    releaseServer.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            } catch (_: Exception) {
+                // Socket closed during cleanup.
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost.copy(
+            endpointUrl = "http://127.0.0.1:${serverSocket.localPort}",
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Offline · MacBook Pro",
+            isCloudOnline = false,
+        )
+        coordinator.connectionStore.markAllChannelHostsOffline(
+            errorMessage = "offline",
+            preserveCloudOnline = false,
+        )
+        coordinator.isVerificationMode = false
+
+        val connectThread = Thread {
+            kotlinx.coroutines.runBlocking {
+                runCatching {
+                    coordinator.connectionStore.connectDirectLan(
+                        endpointUrlString = "http://127.0.0.1:${serverSocket.localPort}",
+                        csrfToken = "test-csrf",
+                        hostName = "MacBook Pro",
+                        isRestoringSavedSession = true,
+                    )
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!coordinator.connectionState.value.isConnecting && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertTrue(
+                "Expected connectionState.isConnecting to become true while handshake is paused",
+                coordinator.connectionState.value.isConnecting,
+            )
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Single inline spinner inside the top host switcher pill, zero duplicate 'Connecting to ...' banner
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Connecting"))
+            assertEquals(
+                1,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithText("Connecting to", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+
+            // Once connected, spinner disappears and pill transitions to Online
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = macHost,
+                knownHosts = listOf(macHost),
+                statusText = "Connected · MacBook Pro · 24ms",
+                isCloudOnline = false,
+            )
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Online"))
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+        } finally {
+            releaseServer.countDown()
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            runCatching { serverSocket.close() }
+            connectThread.join(1_000L)
+            acceptThread.join(1_000L)
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
 }
 
 

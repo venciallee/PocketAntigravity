@@ -641,25 +641,44 @@ final class AntigravityInteractiveUITests: XCTestCase {
         let server = try EmbeddedDesktopMockServer()
         defer { server.stop() }
 
-        // 0. Verify cold launch enters the Conversations screen immediately with inline loading instead of stalling on Welcome screen
+        // 0. Verify cold launch enters the Conversations screen immediately with a single inline
+        //    connecting indicator in the top host switcher pill (no duplicate connecting banner below it)
+        //    instead of stalling on the Welcome screen.
         server.setHandshakePaused(true)
         defer { server.setHandshakePaused(false) }
         let app = launchLiveApp(serverPort: server.port)
-        let inlineLoadingCard = app.descendants(matching: .any)["agents-loading-conversations"].firstMatch
-        XCTAssertTrue(
-            inlineLoadingCard.waitForExistence(timeout: 6),
-            "Conversations screen must display inline loading state while backend handshake is in progress"
-        )
         let hostPill = app.buttons["host-switcher-pill"]
         XCTAssertTrue(
-            hostPill.waitForExistence(timeout: 4),
+            hostPill.waitForExistence(timeout: 6),
             "Cold launch must enter the Conversations screen immediately without blocking on the Welcome screen"
+        )
+        let connectingValuePredicate = NSPredicate(format: "value == %@", "Connecting")
+        let connectingExpectation = XCTNSPredicateExpectation(predicate: connectingValuePredicate, object: hostPill)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [connectingExpectation], timeout: 6),
+            .completed,
+            "Host switcher pill must display the single inline connecting state while backend handshake is in progress (saw value: \(String(describing: hostPill.value)))"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)["agents-loading-conversations"].firstMatch.exists,
+            "Home screen must not render a second duplicate connecting banner beneath the host switcher pill"
+        )
+        XCTAssertFalse(
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Connecting to ")).firstMatch.exists,
+            "Home screen must not display a duplicate 'Connecting to ...' pill while host switcher pill is already spinning"
         )
         XCTAssertFalse(
             app.descendants(matching: .any)["welcome-screen"].firstMatch.exists,
             "Launch/Welcome screen must not block the user while connecting"
         )
         server.setHandshakePaused(false)
+        let onlineValuePredicate = NSPredicate(format: "value == %@", "Online")
+        let onlineExpectation = XCTNSPredicateExpectation(predicate: onlineValuePredicate, object: hostPill)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [onlineExpectation], timeout: 10),
+            .completed,
+            "Host switcher pill must transition from Connecting to Online once handshake finishes (saw value: \(String(describing: hostPill.value)))"
+        )
 
         // 1. Open Sidebar Drawer (`UE01B`) and verify live Desktop + Cloud sessions load, running indicator is present, and synthetic probe / 0-step placeholder are filtered out
         let sidebarButton = app.buttons["btn-sidebar"]
