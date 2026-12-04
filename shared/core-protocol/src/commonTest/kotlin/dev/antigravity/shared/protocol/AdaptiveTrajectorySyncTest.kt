@@ -3938,6 +3938,7 @@ class AdaptiveTrajectorySyncTest {
             val pbStreamBytes = pbLen(1, streamRespMsg) + pbLen(2, pbVarint(1, 0L))
 
             val directMethodsHit = mutableListOf<String>()
+            val directMethodsMutex = Mutex()
             var lastStartCascadeBytes = ByteArray(0)
             var lastSendBytes = ByteArray(0)
             var relayHits = 0
@@ -3953,7 +3954,7 @@ class AdaptiveTrajectorySyncTest {
                             respond("Unsafe trusted domain headers", HttpStatusCode.BadRequest)
                         } else {
                             val rpc = path.substringAfterLast('/')
-                            directMethodsHit.add(rpc)
+                            directMethodsMutex.withLock { directMethodsHit.add(rpc) }
                             when (rpc) {
                                 "ListProjects" -> respond(listProjectsResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
                                 "CreateProject" -> respond(createProjectResp, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/x-protobuf"))
