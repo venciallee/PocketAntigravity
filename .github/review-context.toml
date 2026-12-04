@@ -92,3 +92,11 @@ when = { any_file = { include = [".github/workflows/**", ".gemini/commands/**", 
 load = [
   { type = "file", path = ".github/cr-rules/security-compliance.md" },
 ]
+
+[[rules]]
+name = "Documentation Hygiene, Freshness & Anti-Bloat"
+specialist = "client"
+when = { any_file = { include = ["**/*.md", "*.md"], ext = [".md"] } }
+load = [
+  { type = "file", path = ".github/cr-rules/doc-hygiene.md" },
+]

@@ -68,6 +68,7 @@ PY_COMPILE_FILES = [
     "verification/verify-v233-capabilities.py",
     "verification/verify_compat_guardrails.py",
     "verification/verify_advisory_hygiene.py",
+    "verification/verify_doc_hygiene.py",
     "verification/verify-compat-matrix.py",
     "verification/e2e_impact_planner.py",
     "verification/watchos-simulator-runner.py",
@@ -346,6 +347,19 @@ def run_spec_gate(args: argparse.Namespace) -> GateResult:
                 command="python3 verification/verify_watch_esdd.py --stage1-only",
                 summary="Watch ESDD Stage W1 contract audit failed",
                 tail_log=filter_noise_lines(w_out)[-args.tail_lines :],
+            )
+
+    doc_hygiene_path = VERIFICATION_DIR / "verify_doc_hygiene.py"
+    if doc_hygiene_path.exists():
+        dh_rc, dh_out = run_subprocess([sys.executable, str(doc_hygiene_path), "--auto-diff"])
+        if dh_rc != 0:
+            return GateResult(
+                name="spec",
+                status="failed",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                command="python3 verification/verify_doc_hygiene.py --auto-diff",
+                summary="Documentation hygiene & anti-bloat gate failed",
+                tail_log=filter_noise_lines(dh_out)[-args.tail_lines :],
             )
 
     advisory_warnings: list[str] = []

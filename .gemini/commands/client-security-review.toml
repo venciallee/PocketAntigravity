@@ -37,8 +37,8 @@ The workflow prepared `.gemini/context.json` containing:
 2. When a potential bug or security issue depends on surrounding declarations, actor isolation, callers, or manifest files, fetch those files via `get_file_contents` to confirm reachability and avoid false positives.
 
 ### Step 2: Two-Lens Analysis (Client + Security/Compliance)
-1. **Client Defect Lens (diff-driven, ignore PR marketing framing)**:
-   - Apply every relevant rule from `client_rules_markdown` (`CLI-IOS-*`, `CLI-AND-*`, `CLI-KMP-*`).
+1. **Client & Documentation Lens (diff-driven, ignore PR marketing framing)**:
+   - Apply every relevant rule from `client_rules_markdown` (`CLI-IOS-*`, `CLI-AND-*`, `CLI-KMP-*`, and `DOC-*` when Markdown files changed).
 2. **Security & Compliance Lens (threat-driven)**:
    - Apply every relevant rule from `security_rules_markdown` (`SEC-DATA-*`, `SEC-NET-*`, `SEC-AUTH-*`, `SEC-IPC-*`, `SEC-CI-*`, `COMP-PRIV-*`, `COMP-STORE-*`, `COMP-OSS-*`, `COMP-AUDIT-*`).
    - Audit any inline `// cr-ignore: <RULE-ID> reason=<...> ticket=<...>` exemptions and flag malformed or unjustified suppressions.

@@ -147,6 +147,15 @@ jobs:
       - name: Repository Bidirectional Compatibility Static Guardrails
         run: python3 verification/verify_compat_guardrails.py
 
+      - name: Documentation Hygiene & Anti-Bloat Gate
+        env:
+          BASE_SHA: ${{ needs.gatekeeper.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.gatekeeper.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          python3 verification/verify_doc_hygiene.py --self-test
+          python3 verification/verify_doc_hygiene.py --base "${BASE_SHA}" --head "${HEAD_SHA}"
+
       - name: Install Semgrep & Scan Client Security Rules (Diff-Baseline)
         env:
           BASE_SHA: ${{ needs.gatekeeper.outputs.base_sha }}

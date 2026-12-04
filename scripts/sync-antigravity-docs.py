@@ -468,6 +468,7 @@ def run_sync(
     snapshot_dir: Path,
     output_dir: Path,
     apply_snapshots: bool = False,
+    write_markdown_snapshots: bool = False,
     include_core_docs: bool = True,
     fetch_fn=fetch_url,
 ) -> SyncReport:
@@ -558,9 +559,10 @@ def run_sync(
     )
 
     if apply_snapshots and pending_writes and not report.stale_cdn_detected:
-        for path, content in pending_writes.items():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+        if write_markdown_snapshots:
+            for path, content in pending_writes.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
         updated_manifest = {
             "schemaVersion": "1.0.0",
             "latestAppVersion": report.detected_app_version,
@@ -658,8 +660,11 @@ def run_self_test() -> None:
         assert not any("antivirus" in it.summary.lower() for it in up_report.items), "Windows noise must be filtered"
         updated_manifest = json.loads((snap_dir / "manifest.json").read_text(encoding="utf-8"))
         assert updated_manifest["latestAppVersion"] == "v2.34.0"
+        assert not (snap_dir / "cli-changelog.md").exists(), (
+            "Default --apply must update manifest.json only without dumping markdown mirrors"
+        )
         assert (out_dir / "delta-report.json").exists() and (out_dir / "delta-summary.md").exists()
-        print("  [PASS] 2. Detected v2.33.0 -> v2.34.0 delta, filtered Windows noise, classified Tier 1/2/3 & persisted snapshots")
+        print("  [PASS] 2. Detected v2.33.0 -> v2.34.0 delta, filtered Windows noise, classified Tier 1/2/3 & persisted manifest-only state")
 
         # 3. Major version upgrade (Google Antigravity 3.0: v2.34.0 -> v3.0.0) + meta-refresh + noise filtering
         meta_html = '<html><head><meta http-equiv="refresh" content="0;url=/docs/changelog"></head><body>Redirecting to: /docs/changelog</body></html>'
@@ -711,7 +716,12 @@ def run_self_test() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Google Antigravity 2.0 Official Docs Subscription & Delta Watcher")
     parser.add_argument("--check", action="store_true", help="Fetch upstream docs and emit delta report")
-    parser.add_argument("--apply", action="store_true", help="Write updated normalized snapshots & manifest.json")
+    parser.add_argument("--apply", action="store_true", help="Write updated manifest.json (hashes & versions only)")
+    parser.add_argument(
+        "--write-markdown-snapshots",
+        action="store_true",
+        help="Also write raw upstream Markdown files into snapshot_dir (disabled by default to avoid repo doc bloat)",
+    )
     parser.add_argument("--no-core-docs", action="store_true", help="Only check changelog + GitHub CLI/SDK feeds")
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "verification" / "output" / "doc-sync")
     parser.add_argument("--github-output", type=Path, default=None, help="Path to $GITHUB_OUTPUT file")
@@ -726,6 +736,7 @@ def main() -> int:
         snapshot_dir=SNAPSHOT_DIR,
         output_dir=args.output_dir,
         apply_snapshots=args.apply,
+        write_markdown_snapshots=args.write_markdown_snapshots,
         include_core_docs=not args.no_core_docs,
     )
     print(render_delta_markdown(report))

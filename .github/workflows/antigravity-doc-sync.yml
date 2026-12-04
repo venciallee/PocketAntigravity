@@ -126,7 +126,7 @@ jobs:
           git checkout -B "${BRANCH}"
           python3 scripts/sync-antigravity-docs.py --apply --output-dir /tmp/ag-doc-sync
 
-      - name: Run 4-Stage Cloud Sync Agent (PRD -> Tech Design -> Test Plan -> Implementation)
+      - name: Run Cloud Sync Agent (Triage -> Implementation -> PR Body)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_GENAI_USE_VERTEXAI: ${{ vars.GOOGLE_GENAI_USE_VERTEXAI }}
@@ -139,12 +139,13 @@ jobs:
               --delta-md /tmp/ag-doc-sync/delta-summary.md \
               --max-tier "${{ inputs.max_tier || 'tier1' }}" \
               --dry-run \
-              --dry-run-out specs/deltas
+              --dry-run-out /tmp/ag-doc-sync/triage
           else
             python3 scripts/run-doc-sync-agent.py \
               --delta-json /tmp/ag-doc-sync/delta-report.json \
               --delta-md /tmp/ag-doc-sync/delta-summary.md \
-              --max-tier "${{ inputs.max_tier || 'tier1' }}"
+              --max-tier "${{ inputs.max_tier || 'tier1' }}" \
+              --dry-run-out /tmp/ag-doc-sync/triage
           fi
 
       - name: "[Gate] Run Local Connect-RPC, v2.33 Capabilities & 4-Gate ESDD Verification"

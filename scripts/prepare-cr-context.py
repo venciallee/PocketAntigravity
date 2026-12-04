@@ -204,6 +204,7 @@ def run_self_test(repo_root: Path) -> int:
             "shared/core-protocol/src/commonMain/kotlin/Rpc.kt",
             "apps/android/app/src/main/AndroidManifest.xml",
             ".github/workflows/cr-agent.yml",
+            "README.md",
         ],
         semgrep_json_path=None,
         compat_status="passed",
@@ -213,6 +214,7 @@ def run_self_test(repo_root: Path) -> int:
     assert "apps/android/app/src/main/AndroidManifest.xml" in ctx["high_risk_paths_touched"], "AndroidManifest high-risk glob failed"
     assert "CLI-IOS-001" in ctx["client_rules_markdown"], "client-ios rules missing"
     assert "CLI-KMP-001" in ctx["client_rules_markdown"], "client-kmp rules missing"
+    assert "DOC-CODE-001" in ctx["client_rules_markdown"], "doc-hygiene rules missing"
     assert "SEC-NET-001" in ctx["security_rules_markdown"], "security-compliance rules missing"
     d1 = "diff --git a/x.swift b/x.swift\n--- a/x.swift\n+++ b/x.swift\n@@ -10,0 +10,1 @@\n+let x = 1\n"
     d2 = "diff --git a/x.swift b/x.swift\n--- a/x.swift\n+++ b/x.swift\n@@ -90,0 +90,1 @@\n+let x = 1\n"
