@@ -4560,7 +4560,7 @@ public class AntigravityCoreCoordinator(
             settingsStore.setCustomizationsDisconnected(
                 scopeKey = scopeKey,
                 hostName = "Cloud",
-                message = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Customizations.",
+                message = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Plugins.",
             )
             return CustomizationsCatalog.empty
         }
