@@ -406,7 +406,7 @@ public struct PermissionsPresetPopoverView: View {
                             onDismiss?()
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: "shield")
+                                Image(systemName: preset.semanticIcon.sfSymbolName)
                                     .font(.system(size: 16, weight: .medium))
                                     .foregroundStyle(shieldColor)
                                     .padding(.top, 2)
@@ -494,7 +494,8 @@ public struct PermissionsPresetPopoverView: View {
                         highlightPermissions: true,
                         highlightAdd: false,
                         draftText: nil,
-                        language: lang
+                        language: lang,
+                        permissionPreset: selectedPreset
                     )
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
@@ -722,7 +723,8 @@ func dockedBackdropComposerBar(
     highlightPermissions: Bool,
     highlightAdd: Bool,
     draftText: String?,
-    language: AppLanguage = .english
+    language: AppLanguage = .english,
+    permissionPreset: AgentPermissionPreset = .defaultPolicy
 ) -> some View {
     VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 14) {
@@ -763,10 +765,15 @@ func dockedBackdropComposerBar(
 
                 HStack(spacing: 5) {
                     if highlightPermissions {
-                        Image(systemName: "shield")
+                        Image(systemName: permissionPreset.semanticIcon.sfSymbolName)
                             .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(
+                                permissionPreset == .turbo
+                                    ? AntigravityTheme.statusWaiting
+                                    : AntigravityTheme.textPrimary
+                            )
                     }
-                    Text(language.t("Default", "默认"))
+                    Text(permissionPreset.localizedTitle(for: language))
                         .font(.system(size: 13.5, weight: .medium))
                     if highlightPermissions {
                         Image(systemName: "chevron.down")

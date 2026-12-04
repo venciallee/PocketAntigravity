@@ -11,6 +11,7 @@ public struct AutomationDetailView: View {
     public var onEdit: ((String) -> Void)?
 
     @State private var isPresentingEditSheet: Bool = false
+    @State private var isShowingDeleteConfirm: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -181,6 +182,28 @@ public struct AutomationDetailView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
+        .alert(
+            lang.t("Delete Task", "删除任务"),
+            isPresented: $isShowingDeleteConfirm
+        ) {
+            Button(lang.t("Delete", "删除"), role: .destructive) {
+                store.deleteAutomation(item.id)
+                if let onBack {
+                    onBack()
+                } else {
+                    store.selectedTab = .automations
+                    store.activeRoute = .tabRoot
+                }
+            }
+            Button(lang.t("Cancel", "取消"), role: .cancel) {}
+        } message: {
+            Text(
+                lang.t(
+                    "Are you sure you want to delete \"\(item.title)\"? Existing conversation history will remain intact.",
+                    "确定要删除“\(item.title)”吗？已有对话记录将保留。"
+                )
+            )
+        }
     }
 
     private var topNavBar: some View {
@@ -196,24 +219,45 @@ public struct AutomationDetailView: View {
                 }
             }
         ) {
-            Button {
-                if let onEdit {
-                    onEdit(item.id)
-                } else {
-                    isPresentingEditSheet = true
+            HStack(spacing: 8) {
+                Button {
+                    if let onEdit {
+                        onEdit(item.id)
+                    } else {
+                        isPresentingEditSheet = true
+                    }
+                } label: {
+                    Text(lang.t("Edit", "编辑"))
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 40)
+                        .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
+                        .frame(minWidth: AntigravityTheme.minTouchTargetPt, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                Text(lang.t("Edit", "编辑"))
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.inkReading)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 40)
-                    .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
-                    .frame(minWidth: AntigravityTheme.minTouchTargetPt, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-edit-automation")
+
+                Menu {
+                    Button(role: .destructive) {
+                        isShowingDeleteConfirm = true
+                    } label: {
+                        Label(lang.t("Delete", "删除"), systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .rotationEffect(.degrees(90))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .frame(width: 40, height: 40)
+                        .antigravityLiquidGlass(in: Circle(), isInteractive: true)
+                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(lang.t("Actions", "更多操作"))
+                .accessibilityIdentifier("btn-detail-overflow-automation")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-edit-automation")
         }
     }
 

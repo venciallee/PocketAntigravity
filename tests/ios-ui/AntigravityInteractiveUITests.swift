@@ -1617,6 +1617,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // Initial cloud project (`venciallee/iOSAntigravity`) must open Remote Permissions without local-only Auto mode
         let homePermPill = app.buttons["composer-pill-permissions"]
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            waitForAccessibilityValue(homePermPill, equals: "turbo", timeout: 4),
+            "Initial cloud project composer permissions icon must reflect Turbo preset (got '\(String(describing: homePermPill.value))')"
+        )
         homePermPill.tap()
         XCTAssertTrue(
             app.buttons["permission-row-turbo"].waitForExistence(timeout: 5),
@@ -1639,6 +1643,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         localProjectOption.tap()
 
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            waitForAccessibilityValue(homePermPill, equals: "default", timeout: 4),
+            "Switching to a local project must update composer permissions icon state to Default (got '\(String(describing: homePermPill.value))')"
+        )
         homePermPill.tap()
         let homeAutoRow = app.buttons["permission-row-auto"]
         XCTAssertTrue(
@@ -1655,6 +1663,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(
             homePermPill.waitForExistence(timeout: 5),
             "Composer permissions pill must remain visible after closing local Permissions sheet"
+        )
+        XCTAssertTrue(
+            waitForAccessibilityValue(homePermPill, equals: "auto", timeout: 4),
+            "Selecting Auto in PermissionsSheetView must immediately update composer permissions icon state (got '\(String(describing: homePermPill.value))')"
         )
 
         // 2b. Verify Claude-style native Model bottom sheet & in-sheet Usage sub-page drill-down
@@ -1929,9 +1941,13 @@ final class AntigravityInteractiveUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         attachScreenshot(named: "06e_CascadeChat_Light_Mode")
 
-        // 7. Open Permissions sheet from composer shield pill and verify Auto synced from Settings
+        // 7. Open Permissions sheet from composer permission icon and verify Auto synced from Settings, then switch to Turbo
         let composerPermPill = app.buttons["composer-pill-permissions"]
         XCTAssertTrue(composerPermPill.waitForExistence(timeout: 5), "Cascade Chat must render composer-pill-permissions")
+        XCTAssertTrue(
+            waitForAccessibilityValue(composerPermPill, equals: "auto", timeout: 4),
+            "Cascade Chat composer permissions icon must reflect Auto synced from Settings (got '\(String(describing: composerPermPill.value))')"
+        )
         composerPermPill.tap()
 
         let chatAutoRow = app.buttons["permission-row-auto"]
@@ -1943,9 +1959,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitForAppearanceOptionSelected(chatAutoRow, timeout: 4),
             "Selecting Auto in Settings must sync directly to Chat PermissionsSheetView"
         )
+        let chatTurboRow = app.buttons["permission-row-turbo"]
+        XCTAssertTrue(chatTurboRow.waitForExistence(timeout: 5))
+        chatTurboRow.tap()
+        XCTAssertTrue(
+            waitForAppearanceOptionSelected(chatTurboRow, timeout: 4),
+            "Tapping permission-row-turbo in Chat must select Turbo mode"
+        )
         let permissionsDoneButton = app.buttons["btn-permissions-done"]
         XCTAssertTrue(permissionsDoneButton.waitForExistence(timeout: 5))
         permissionsDoneButton.tap()
+        XCTAssertTrue(composerPermPill.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            waitForAccessibilityValue(composerPermPill, equals: "turbo", timeout: 4),
+            "Changing permissions to Turbo in Chat must immediately update composer permissions icon state (got '\(String(describing: composerPermPill.value))')"
+        )
 
         // 8. Tap Back to return to Home -> open Sidebar -> Settings and restore Default permission & System appearance mode
         let chatBackButton = app.buttons["btn-back-sessions"]
@@ -2119,6 +2147,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         return element.exists && isAppearanceOptionSelected(element)
+    }
+
+    private func waitForAccessibilityValue(
+        _ element: XCUIElement,
+        equals expected: String,
+        timeout: TimeInterval = 4
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.exists && (element.value as? String) == expected {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return element.exists && (element.value as? String) == expected
     }
 
     private func scrollUntilHittable(

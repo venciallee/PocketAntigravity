@@ -1040,18 +1040,25 @@ public struct ChatComposerView: View {
 
             Spacer(minLength: 2)
 
-            // 3. Compact Permission Preset Icon (`🛡`)
+            // 3. Compact Permission Preset Icon (reflects active preset: eye / lock / checkmark.shield / exclamationmark.shield)
+            let activePermissionPreset = resolvedPermissionPreset
             Button {
                 openComposerSheet(.permissions)
             } label: {
-                Image(systemName: "shield")
+                Image(systemName: activePermissionPreset.semanticIcon.sfSymbolName)
                     .font(.system(size: 14.5, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .foregroundStyle(
+                        activePermissionPreset == .turbo
+                            ? AntigravityTheme.statusWaiting
+                            : AntigravityTheme.inkSecondary
+                    )
+                    .contentTransition(.symbolEffect(.replace))
                     .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(lang.t("Permissions \(resolvedPermissionPreset.localizedTitle(for: lang))", "权限 \(resolvedPermissionPreset.localizedTitle(for: lang))"))
+            .accessibilityLabel(lang.t("Permissions \(activePermissionPreset.localizedTitle(for: lang))", "权限 \(activePermissionPreset.localizedTitle(for: lang))"))
+            .accessibilityValue(activePermissionPreset.rawValue)
             .accessibilityIdentifier("composer-pill-permissions")
 
             // 4. Speech-to-Text Dictation Button (`mic`, long-press to override language)

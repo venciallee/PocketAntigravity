@@ -63,7 +63,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -121,6 +120,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
 import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.StatusDot
+import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
@@ -132,6 +132,7 @@ import dev.antigravity.android.ui.chat.VoiceRecordingToolbar
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AgentsHostFilterScope
 import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AppLanguage
@@ -1515,20 +1516,25 @@ fun AgentsHomeScreen(
                                         )
                                     }
 
-                                    // Compact Permissions Preset shield trigger (`🛡`, aligned with iOS & CascadeChatScreen)
+                                    // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield, aligned with iOS & CascadeChatScreen)
                                     Surface(
                                         onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
                                         modifier = Modifier
                                             .size(34.dp)
+                                            .semantics { stateDescription = activePermissionPreset.rawValue }
                                             .testTag("btn-permissions-preset"),
                                         shape = CircleShape,
                                         color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Shield,
+                                                imageVector = activePermissionPreset.semanticIcon.toMaterialIcon(),
                                                 contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
-                                                tint = if (highlightPermissionsPill) colors.accentPeriwinkle else colors.inkSecondary,
+                                                tint = when {
+                                                    activePermissionPreset == AgentPermissionPreset.TURBO -> colors.statusWaiting
+                                                    highlightPermissionsPill -> colors.accentPeriwinkle
+                                                    else -> colors.inkSecondary
+                                                },
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
