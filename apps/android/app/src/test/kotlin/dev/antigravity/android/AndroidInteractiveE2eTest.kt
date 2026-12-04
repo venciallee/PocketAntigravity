@@ -205,22 +205,83 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // First exercise & close the initial overflow menu via Run Now
-        composeRule.onNodeWithTag("automation-overflow-menu").assertIsDisplayed()
-        composeRule.onNodeWithTag("menu-run-now").performClick()
+        // 1. Trigger Run Now directly via the card's trailing ▷ button
+        composeRule.onNodeWithTag("btn-run-auto-nightly-audit").performClick()
         assertTrue(coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.isRunningNow)
 
-        // Create automation from natural-language prompt
+        // 2. Open vertical kebab (⋮) menu on Scheduled card: only Delete is present (zero duplicate items)
+        composeRule.onNodeWithTag("btn-overflow-auto-nightly-audit").performClick()
+        composeRule.onNodeWithTag("automation-overflow-menu").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-run-now").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-edit-automation").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-pause-automation").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-restart-automation").assertDoesNotExist()
+
+        // 3. Delete requires confirmation dialog; cancelling keeps the automation intact
+        composeRule.onNodeWithTag("menu-delete-automation").performClick()
+        composeRule.onNodeWithTag("dialog-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-delete-automation").performClick()
+        assertTrue(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        // 4. Toggle switch pauses Scheduled item (and disables its Run Now button)
+        composeRule.onNodeWithTag("toggle-automation-auto-nightly-audit").performClick()
+        assertEquals(
+            AutomationSectionKind.PAUSED,
+            coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.section,
+        )
+        composeRule.onNodeWithTag("btn-run-auto-nightly-audit").assertIsNotEnabled()
+
+        // 5. Create automation from natural-language prompt
         composeRule.onNodeWithTag("input-automation-prompt").performTextInput("Daily lint check")
         composeRule.onNodeWithTag("btn-create-automation").performClick()
         assertTrue(coordinator.workspaceStore.state.value.automations.any { it.title.contains("Daily lint check") })
 
-        // Resume paused automation
-        composeRule.onNodeWithTag("btn-resume-auto-bundle-size").performClick()
+        // 6. Resume paused automation directly via its trailing Switch toggle
+        composeRule.onNodeWithTag("toggle-automation-auto-bundle-size").performClick()
         assertEquals(
             AutomationSectionKind.SCHEDULED,
             coordinator.workspaceStore.state.value.automations.first { it.id == "auto-bundle-size" }.section,
         )
+
+        // 7. Confirming Delete inside the dialog removes the paused automation
+        composeRule.onNodeWithTag("btn-overflow-auto-nightly-audit").performClick()
+        composeRule.onNodeWithTag("menu-delete-automation").performClick()
+        composeRule.onNodeWithTag("btn-confirm-delete-automation").performClick()
+        assertFalse(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        // 8. Always On card menu offers Restart + Delete (and toggle pauses it)
+        composeRule.onNodeWithTag("btn-overflow-auto-pr-triage").performScrollTo().performClick()
+        composeRule.onNodeWithTag("menu-restart-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-restart-automation").performClick()
+        assertEquals(
+            "Restarting...",
+            coordinator.workspaceStore.state.value.automations.first { it.id == "auto-pr-triage" }.lastRunText,
+        )
+    }
+
+    @Test
+    fun atc06b_automationDetailOverflowDeleteRequiresConfirmation() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AUTOMATION_DETAIL,
+            )
+        }
+
+        composeRule.onNodeWithTag("btn-detail-overflow-automation").performClick()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").performClick()
+        composeRule.onNodeWithTag("dialog-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-delete-automation").performClick()
+        assertTrue(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        composeRule.onNodeWithTag("btn-detail-overflow-automation").performClick()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").performClick()
+        composeRule.onNodeWithTag("btn-confirm-delete-automation").performClick()
+        assertFalse(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
     }
 
     @Test
