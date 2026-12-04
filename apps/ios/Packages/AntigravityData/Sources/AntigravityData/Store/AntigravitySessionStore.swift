@@ -393,6 +393,7 @@ public final class AntigravitySessionStore {
     public var hasAnyOnlineLocalHost: Bool {
         guard hasPairedBackend, isDeviceNetworkReachable else { return false }
         if activeHost.channel == .cloudRelay {
+            guard !isCloudReauthRequired else { return false }
             return availableRelayInstances.contains(where: \.status.isReachable)
                 || (isLiveBackendConnected && activeHost.isOnline)
         }
@@ -632,6 +633,8 @@ public final class AntigravitySessionStore {
     @ObservationIgnored public var liveCookieSetter: (@Sendable (String, [String]) async -> Void)? = nil
     @ObservationIgnored public var liveCookieSeeder: (@Sendable (String, String) async -> Void)? = nil
     @ObservationIgnored public var liveCookieCleaner: (@Sendable () async -> Void)? = nil
+    @ObservationIgnored public var liveSessionRenewer: (@Sendable (String, String) async -> CloudRelaySilentRenewalOutcome?)? = nil
+    @ObservationIgnored internal var lastProactiveCloudRenewalCheckAt: Date = .distantPast
     internal var pendingPinOverrideByCascadeId: [String: PendingPinOverride] = [:]
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
@@ -921,7 +924,35 @@ public final class AntigravitySessionStore {
             lastPingLatencyMs = kmpLatency
         }
 
-        let nextCloudOnline: Bool = (snapshot.isCloudRelay || activeHost.channel == .cloudRelay)
+        let isRelaySnapshot = snapshot.isCloudRelay || activeHost.channel == .cloudRelay
+        if isRelaySnapshot && snapshot.requiresCloudSignIn {
+            isCloudReauthRequired = true
+            shouldClearCookiesOnNextCloudReauth = false
+            isCloudOnline = false
+            isLiveBackendConnected = false
+            var offlineHost = activeHost
+            offlineHost.isOnline = false
+            activeHost = offlineHost
+            for idx in hosts.indices where hosts[idx].channel == .cloudRelay {
+                hosts[idx].isOnline = false
+            }
+            if !availableRelayInstances.isEmpty {
+                availableRelayInstances = availableRelayInstances.map { $0.withStatus(.disconnected) }
+            }
+            connectionStatusText = snapshot.statusText ?? "Google Sign-In Expired"
+            if let err = snapshot.errorText, !err.isEmpty {
+                connectionErrorText = err
+            }
+            return
+        }
+
+        if isRelaySnapshot && !snapshot.requiresCloudSignIn && (snapshot.isConnected || snapshot.isCloudOnline) {
+            isCloudReauthRequired = false
+            isAutomationsAuthExpired = false
+            shouldClearCookiesOnNextCloudReauth = false
+        }
+
+        let nextCloudOnline: Bool = isRelaySnapshot
             ? (snapshot.isCloudOnline && !isCloudReauthRequired)
             : (snapshot.isConnected && snapshot.activeHostIsOnline)
         isCloudOnline = nextCloudOnline

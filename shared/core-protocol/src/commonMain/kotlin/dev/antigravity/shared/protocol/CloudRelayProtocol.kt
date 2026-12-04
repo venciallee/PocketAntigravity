@@ -431,10 +431,74 @@ public object SapisidHashGenerator {
         return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
     }
 
+    private val setCookieAttributeNames: Set<String> = setOf(
+        "expires",
+        "max-age",
+        "domain",
+        "path",
+        "samesite",
+        "priority",
+    )
+
+    private fun isValidCookieNameToken(candidate: String): Boolean {
+        if (candidate.isEmpty()) return false
+        for (ch in candidate) {
+            val isTokenChar = ch in 'A'..'Z' ||
+                ch in 'a'..'z' ||
+                ch in '0'..'9' ||
+                ch in "!#$%&'*+-.^_`|~"
+            if (!isTokenChar) return false
+        }
+        return candidate.lowercase() !in setCookieAttributeNames
+    }
+
+    /**
+     * Splits a single or comma-folded HTTP `Set-Cookie` header (such as Apple Foundation / Ktor Darwin
+     * `NSHTTPURLResponse.allHeaderFields` joining multiple `Set-Cookie` headers with `, `) into individual
+     * `Set-Cookie` directives without splitting on commas inside `Expires=Wed, 21-Oct-2026 ...` dates.
+     */
+    public fun splitFoldedSetCookieHeader(rawHeader: String): List<String> {
+        val trimmed = rawHeader.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val result = mutableListOf<String>()
+        var segmentStart = 0
+        var i = 0
+        val len = trimmed.length
+        while (i < len) {
+            if (trimmed[i] == ',') {
+                var nextStart = i + 1
+                while (nextStart < len && trimmed[nextStart] == ' ') {
+                    nextStart += 1
+                }
+                val semiIdx = trimmed.indexOf(';', startIndex = nextStart).let { if (it < 0) len else it }
+                val nextCommaIdx = trimmed.indexOf(',', startIndex = nextStart).let { if (it < 0) len else it }
+                val bound = minOf(semiIdx, nextCommaIdx)
+                val eqIdx = trimmed.indexOf('=', startIndex = nextStart)
+                val looksLikeNewCookie = eqIdx in (nextStart + 1) until bound &&
+                    isValidCookieNameToken(trimmed.substring(nextStart, eqIdx).trim())
+                if (looksLikeNewCookie) {
+                    val piece = trimmed.substring(segmentStart, i).trim()
+                    if (piece.isNotEmpty()) {
+                        result.add(piece)
+                    }
+                    segmentStart = nextStart
+                    i = nextStart
+                    continue
+                }
+            }
+            i += 1
+        }
+        val tail = trimmed.substring(segmentStart).trim()
+        if (tail.isNotEmpty()) {
+            result.add(tail)
+        }
+        return result
+    }
+
     /**
      * Applies `Set-Cookie` rotation headers returned by `antigravity.google.com` or `aicode.clients6.google.com`
      * (such as rolling `SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, `__Secure-3PSIDTS`),
-     * preventing stale continuity-cookie replay across long-lived sessions.
+     * handling both unfolded lists and Ktor Darwin comma-folded `Set-Cookie` strings.
      */
     public fun applySetCookieHeaders(
         currentCookieHeader: String,
@@ -445,7 +509,8 @@ public object SapisidHashGenerator {
         for ((k, v) in parseCookies(currentCookieHeader)) {
             if (k in GOOGLE_AUTH_COOKIE_ALLOWLIST) merged[k] = v
         }
-        for (rawSetCookie in setCookieHeaders) {
+        val expandedHeaders = setCookieHeaders.flatMap(::splitFoldedSetCookieHeader)
+        for (rawSetCookie in expandedHeaders) {
             val segments = rawSetCookie.split(';')
             val nameVal = segments.firstOrNull()?.trim().orEmpty()
             val eqIdx = nameVal.indexOf('=')

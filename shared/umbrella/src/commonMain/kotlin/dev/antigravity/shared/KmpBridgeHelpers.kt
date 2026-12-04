@@ -30,9 +30,13 @@ import dev.antigravity.shared.platform.LiveCookieProvider
 import dev.antigravity.shared.platform.NetworkReachabilityStatus
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.SecretStore
+import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import dev.antigravity.shared.protocol.AntigravityRpcError
 import dev.antigravity.shared.protocol.RelayInstanceInfo
 import dev.antigravity.shared.protocol.RelayInstanceStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Synchronous secret-store bridge interface so Swift / iOS Keychain (`Security.framework`)
@@ -67,6 +71,11 @@ public interface SyncLiveCookieProvider {
     public fun readCookieHeaderSync(targetOrigin: String): String?
     public fun applySetCookieHeadersSync(originUrl: String, setCookieHeaders: List<String>)
     public fun clearCookiesSync()
+    public fun renewSessionSilentlyAsync(
+        originUrl: String,
+        reason: String,
+        completion: (SilentCookieRenewalResult?) -> Unit,
+    )
 }
 
 public class SyncLiveCookieProviderAdapter(
@@ -77,6 +86,23 @@ public class SyncLiveCookieProviderAdapter(
 
     override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) =
         delegate.applySetCookieHeadersSync(originUrl, setCookieHeaders)
+
+    override suspend fun renewSessionSilently(
+        originUrl: String,
+        reason: String,
+    ): SilentCookieRenewalResult? {
+        val deferred = CompletableDeferred<SilentCookieRenewalResult?>()
+        try {
+            delegate.renewSessionSilentlyAsync(originUrl, reason) { result ->
+                deferred.complete(result)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            deferred.complete(null)
+        }
+        return withTimeoutOrNull(20_000L) { deferred.await() }
+    }
 
     override suspend fun clearCookies() = delegate.clearCookiesSync()
 }
@@ -106,6 +132,21 @@ public object KmpBridgeHelpers {
     )
 
     public fun networkUnsatisfied(): NetworkReachabilityStatus = NetworkReachabilityStatus.Unsatisfied
+
+    // MARK: - Silent Cookie Renewal Result Factory
+    public fun makeSilentCookieRenewalResult(
+        cookieHeader: String?,
+        relayApiKey: String?,
+        authUser: String?,
+        requiresInteractiveSignIn: Boolean,
+        failureReason: String?,
+    ): SilentCookieRenewalResult = SilentCookieRenewalResult(
+        cookieHeader = cookieHeader,
+        relayApiKey = relayApiKey,
+        authUser = authUser,
+        requiresInteractiveSignIn = requiresInteractiveSignIn,
+        failureReason = failureReason,
+    )
 
     // MARK: - Credentials & Relay DTO Factories
     public fun makeSavedCredentials(

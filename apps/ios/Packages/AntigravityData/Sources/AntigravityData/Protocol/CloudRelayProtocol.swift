@@ -121,6 +121,29 @@ public struct RelayInstanceInfo: Codable, Sendable, Equatable, Identifiable {
 
 // MARK: - Google SAPISIDHASH & ApiService Header Builder
 
+/// Outcome of an on-demand headless `WKWebView` silent Google Cloud Relay session renewal.
+public struct CloudRelaySilentRenewalOutcome: Sendable, Equatable {
+    public let cookieHeader: String?
+    public let relayApiKey: String?
+    public let authUser: String?
+    public let requiresInteractiveSignIn: Bool
+    public let failureReason: String?
+
+    public init(
+        cookieHeader: String? = nil,
+        relayApiKey: String? = nil,
+        authUser: String? = nil,
+        requiresInteractiveSignIn: Bool = false,
+        failureReason: String? = nil
+    ) {
+        self.cookieHeader = cookieHeader
+        self.relayApiKey = relayApiKey
+        self.authUser = authUser
+        self.requiresInteractiveSignIn = requiresInteractiveSignIn
+        self.failureReason = failureReason
+    }
+}
+
 /// Computes Google `SAPISIDHASH` / `SAPISID1PHASH` / `SAPISID3PHASH` authorization headers
 /// and attaches required `devtools_jetski_boq_api_proto.ApiService` gRPC-Web / JSPB headers.
 public enum SAPISIDHashGenerator: Sendable {
@@ -535,8 +558,81 @@ public enum SAPISIDHashGenerator: Sendable {
         }.joined(separator: "; ")
     }
 
+    private static let setCookieAttributeNames: Set<String> = [
+        "expires",
+        "max-age",
+        "domain",
+        "path",
+        "samesite",
+        "priority"
+    ]
+
+    private static func isValidCookieNameToken(_ candidate: String) -> Bool {
+        guard !candidate.isEmpty else { return false }
+        for scalar in candidate.unicodeScalars {
+            let v = scalar.value
+            let isToken = (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+                || (v >= 0x30 && v <= 0x39)
+                || "!#$%&'*+-.^_`|~".unicodeScalars.contains(scalar)
+            if !isToken { return false }
+        }
+        return !setCookieAttributeNames.contains(candidate.lowercased())
+    }
+
+    /// Splits a single or comma-folded HTTP `Set-Cookie` header (such as `HTTPURLResponse.allHeaderFields`
+    /// joining multiple `Set-Cookie` headers with `, `) without splitting on commas inside `Expires=Wed, ...` dates.
+    public static func splitFoldedSetCookieHeader(_ rawHeader: String) -> [String] {
+        let trimmed = rawHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let chars = Array(trimmed)
+        let count = chars.count
+        var result: [String] = []
+        var segmentStart = 0
+        var i = 0
+        while i < count {
+            if chars[i] == "," {
+                var nextStart = i + 1
+                while nextStart < count && chars[nextStart] == " " {
+                    nextStart += 1
+                }
+                var bound = nextStart
+                while bound < count && chars[bound] != ";" && chars[bound] != "," {
+                    bound += 1
+                }
+                var eqIdx: Int? = nil
+                var j = nextStart
+                while j < bound {
+                    if chars[j] == "=" {
+                        eqIdx = j
+                        break
+                    }
+                    j += 1
+                }
+                if let eq = eqIdx, eq > nextStart {
+                    let candidateName = String(chars[nextStart..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isValidCookieNameToken(candidateName) {
+                        let piece = String(chars[segmentStart..<i]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !piece.isEmpty {
+                            result.append(piece)
+                        }
+                        segmentStart = nextStart
+                        i = nextStart
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        let tail = String(chars[segmentStart..<count]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty {
+            result.append(tail)
+        }
+        return result
+    }
+
     /// Applies `Set-Cookie` rotation headers (`SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, etc.)
-    /// to `currentCookieHeader` so subsequent requests never replay stale continuity cookies.
+    /// to `currentCookieHeader`, handling both unfolded lists and comma-folded Darwin `Set-Cookie` strings.
     public static func applySetCookieHeaders(
         currentCookieHeader: String,
         setCookieHeaders: [String]
@@ -561,7 +657,8 @@ public enum SAPISIDHashGenerator: Sendable {
             }
         }
 
-        for rawSetCookie in setCookieHeaders {
+        let expandedHeaders = setCookieHeaders.flatMap { splitFoldedSetCookieHeader($0) }
+        for rawSetCookie in expandedHeaders {
             let segments = rawSetCookie.split(separator: ";", omittingEmptySubsequences: false)
             guard let firstSegment = segments.first else { continue }
             let nameVal = firstSegment.trimmingCharacters(in: .whitespacesAndNewlines)

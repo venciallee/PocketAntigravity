@@ -125,7 +125,7 @@ public struct AntigravityWelcomeView: View {
                     if hasRelayRetryAction {
                         Button {
                             pendingRelayURL = store.lastScannedRelayURL
-                            shouldClearGoogleCookiesOnSignIn = store.connectionStatusText.contains("Expired")
+                            shouldClearGoogleCookiesOnSignIn = false
                             isShowingGoogleSignIn = true
                         } label: {
                             HStack(spacing: 9) {
@@ -235,7 +235,7 @@ public struct AntigravityWelcomeView: View {
                !store.lastScannedRelayURL.isEmpty,
                !isShowingGoogleSignIn {
                 pendingRelayURL = store.lastScannedRelayURL
-                shouldClearGoogleCookiesOnSignIn = true
+                shouldClearGoogleCookiesOnSignIn = false
                 isShowingGoogleSignIn = true
             }
         }

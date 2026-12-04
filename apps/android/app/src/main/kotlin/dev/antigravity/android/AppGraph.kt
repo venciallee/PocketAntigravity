@@ -80,7 +80,7 @@ object AppGraph {
                 val storage = AndroidProjectionStorage(ctx).also { projectionStorageInstance = it }
                 val network = AndroidNetworkReachabilityMonitor(ctx)
                 val power = AndroidPowerStateProvider(ctx)
-                val liveCookies = AndroidLiveCookieProvider()
+                val liveCookies = AndroidLiveCookieProvider(ctx)
 
                 coordinatorInstance = AntigravityCoreCoordinator(
                     secretStore = secrets,

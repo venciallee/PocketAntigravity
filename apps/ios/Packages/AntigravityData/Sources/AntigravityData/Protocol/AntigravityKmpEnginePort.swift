@@ -62,6 +62,9 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
     public let isConnected: Bool
     public let isCloudOnline: Bool
     public let isConnecting: Bool
+    public let requiresCloudSignIn: Bool
+    public let statusText: String?
+    public let errorText: String?
     public let activeHostInstanceId: String?
     public let activeHostName: String?
     public let activeHostIsOnline: Bool
@@ -74,6 +77,9 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
         isConnected: Bool,
         isCloudOnline: Bool = false,
         isConnecting: Bool,
+        requiresCloudSignIn: Bool = false,
+        statusText: String? = nil,
+        errorText: String? = nil,
         activeHostInstanceId: String? = nil,
         activeHostName: String? = nil,
         activeHostIsOnline: Bool = false,
@@ -85,6 +91,9 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
         self.isConnected = isConnected
         self.isCloudOnline = isCloudOnline
         self.isConnecting = isConnecting
+        self.requiresCloudSignIn = requiresCloudSignIn
+        self.statusText = statusText
+        self.errorText = errorText
         self.activeHostInstanceId = activeHostInstanceId
         self.activeHostName = activeHostName
         self.activeHostIsOnline = activeHostIsOnline
@@ -282,6 +291,7 @@ public protocol AntigravityKmpEnginePort: Sendable {
     func onBackground()
     func onForeground() async
     func resetTransportConnectionPool(reason: String, force: Bool) async
+    func renewCloudSessionIfStale(force: Bool) async -> Bool
     func disconnectAndClearCredentials() async
 
     /// Fetches the real signed-in user's greeting display name via KMP `GetUserStatus` (`refreshUserProfile`).
@@ -558,6 +568,7 @@ public extension AntigravityKmpEnginePort {
     var isSummaryStreamHealthy: Bool { false }
     var hasActiveBackendClient: Bool { true }
     func resetTransportConnectionPool(reason: String, force: Bool) async {}
+    func renewCloudSessionIfStale(force: Bool) async -> Bool { false }
 
     func preloadSteps(
         cascadeId: String,

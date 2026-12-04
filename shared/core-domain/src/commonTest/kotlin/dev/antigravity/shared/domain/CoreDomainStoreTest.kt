@@ -3076,6 +3076,8 @@ class CoreDomainStoreTest {
             val validKey = "AI" + "zaSyLIVECOOKIEKEY00000000000000000000"
             val instanceUuid = "a1b2c3d4-0001-4000-8000-000000000001-v2"
             var currentJarCookie: String? = "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v1; _ga=drop_me"
+            var silentRenewalResult: dev.antigravity.shared.platform.SilentCookieRenewalResult? = null
+            var silentRenewalCalls = 0
             var clearCookiesCallCount = 0
 
             val fakeJar = object : dev.antigravity.shared.platform.LiveCookieProvider {
@@ -3085,6 +3087,17 @@ class CoreDomainStoreTest {
                         currentCookieHeader = currentJarCookie.orEmpty(),
                         setCookieHeaders = setCookieHeaders,
                     )
+                }
+                override suspend fun renewSessionSilently(
+                    originUrl: String,
+                    reason: String,
+                ): dev.antigravity.shared.platform.SilentCookieRenewalResult? {
+                    silentRenewalCalls += 1
+                    val res = silentRenewalResult
+                    if (res != null && !res.requiresInteractiveSignIn && !res.cookieHeader.isNullOrBlank()) {
+                        currentJarCookie = res.cookieHeader
+                    }
+                    return res
                 }
                 override suspend fun clearCookies() {
                     clearCookiesCallCount += 1
@@ -3145,8 +3158,8 @@ class CoreDomainStoreTest {
                 },
             )
 
-            // 1. Pairing reads from LiveCookieProvider, strips _ga analytics & csrfToken, and persists
-            //    the Set-Cookie rotated allowlisted continuity cookie (`jar_sidcc_v2`) in SecretStore!
+            // 1. Pairing reads from LiveCookieProvider, strips _ga analytics & csrfToken, keeps browser Cookie Jar
+            //    as the single persisted source of truth (`sessionCookie == null` in SecretStore), and applies Set-Cookie rotation.
             store.connectCloudRelay(
                 relayUrlString = "https://antigravity.google.com/r/$instanceUuid",
                 sessionCookie = "",
@@ -3155,13 +3168,13 @@ class CoreDomainStoreTest {
             )
             val savedAfterPair = secretStore.loadCredentials()
             assertNotNull(savedAfterPair)
-            assertEquals("SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2", savedAfterPair.sessionCookie)
+            assertEquals(null, savedAfterPair.sessionCookie, "Cloud Relay must never duplicate sessionCookie into Keychain/Keystore")
             assertEquals(null, savedAfterPair.csrfToken)
             assertEquals(validKey, savedAfterPair.relayApiKey)
             assertEquals("SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2", currentJarCookie)
             assertFalse(store.state.value.requiresCloudSignIn)
 
-            // 2. Live Cookie Jar ALWAYS overrides older fallback cookies per cookie name, while stripping junk
+            // 2. Live Cookie Jar ALWAYS overrides any legacy Keychain cookie and immediately scrubs it from SecretStore
             secretStore.saveCredentials(
                 savedAfterPair.copy(
                     csrfToken = "stale-csrf",
@@ -3172,23 +3185,38 @@ class CoreDomainStoreTest {
             assertEquals(
                 "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2",
                 observedCookieHeaders.last(),
-                "Live Cookie Jar must override older fallback cookie values on restore",
+                "Live Cookie Jar must override older legacy Keychain cookie values on restore",
+            )
+            assertEquals(
+                null,
+                secretStore.loadCredentials()?.sessionCookie,
+                "Legacy sessionCookie in SecretStore must be scrubbed on restore",
             )
 
-            // 3. Cold-launch WebKit XPC race (`currentJarCookie == null`): fallback encrypted cookie keeps session alive!
+            // 3. Cold-launch empty live jar invokes headless browser silent renewal seamlessly without reauth prompt!
             currentJarCookie = null
+            silentRenewalResult = dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                cookieHeader = "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_headless_renewed",
+                requiresInteractiveSignIn = false,
+            )
             store.restoreSavedSession()
+            assertEquals(1, silentRenewalCalls)
             assertEquals(
-                "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_sidcc_v2",
+                "SAPISID=jar_sapisid_v1; SID=jar_sid_v1; SIDCC=jar_headless_renewed",
                 observedCookieHeaders.last(),
-                "Cold WebKit launch with empty live jar must seamlessly fall back to encrypted allowlisted cookies",
+                "Empty live Cookie Jar must recover seamlessly via headless silent renewal",
             )
             assertTrue(store.state.value.isConnected)
             assertFalse(store.state.value.requiresCloudSignIn)
+            assertEquals(null, secretStore.loadCredentials()?.sessionCookie)
 
-            // 4. Missing both live Cookie Jar and Keychain cookie sets requiresCloudSignIn = true (never stuck Connecting)
-            secretStore.saveCredentials(savedAfterPair.copy(sessionCookie = null))
+            // 4. When both live Cookie Jar and headless renewal require interactive sign-in, requiresCloudSignIn=true
+            //    and local host reachability immediately reports offline (no green dot + expired banner mismatch!)
             currentJarCookie = null
+            silentRenewalResult = dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                requiresInteractiveSignIn = true,
+                failureReason = "interactive-signin-required",
+            )
             var threwUnauthorized = false
             try {
                 store.restoreSavedSession()
@@ -3198,6 +3226,8 @@ class CoreDomainStoreTest {
             assertTrue(threwUnauthorized)
             assertTrue(store.state.value.requiresCloudSignIn)
             assertFalse(store.state.value.isConnecting)
+            assertFalse(store.state.value.hasAnyOnlineLocalHost)
+            assertFalse(store.state.value.isLocalHostOnline(instanceUuid, "Mac Studio"))
 
             // 5. Disconnect clears both SecretStore credentials and LiveCookieProvider browser cookies
             currentJarCookie = "SAPISID=to_clear; SID=to_clear"
@@ -5770,6 +5800,134 @@ class CoreDomainStoreTest {
                 untitledSmallCid in coordinator.syncState.value.settledEmptyTitleCascadeIds,
                 "Foreground reconcileLiveRunStatus must settle non-empty no-title idle steps",
             )
+
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testProactiveForegroundCookieRenewalEvery12MinRespectsBackgroundAndNeverWritesSecretStore() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "a1b2c3d4-0001-4000-8000-000000000123-v2"
+            val initialKey = "AI" + "zaSyPROACTIVEKEEPALIVE000000000000000"
+            val rotatedKey = "AI" + "zaSyPROACTIVEKEEPALIVE999999999999999"
+            val observedCookies = mutableListOf<String>()
+            var renewalCalls = 0
+            var lastRenewalReason: String? = null
+            val secretStore = InMemorySecretStore()
+
+            val fakeJar = object : dev.antigravity.shared.platform.LiveCookieProvider {
+                override suspend fun readCookieHeader(targetOrigin: String): String =
+                    "SAPISID=sap_initial; SID=sid_initial; __Secure-1PSIDTS=ts_initial"
+
+                override suspend fun renewSessionSilently(
+                    originUrl: String,
+                    reason: String,
+                ): dev.antigravity.shared.platform.SilentCookieRenewalResult {
+                    renewalCalls += 1
+                    lastRenewalReason = reason
+                    return dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                        cookieHeader = "SAPISID=sap_initial; SID=sid_initial; __Secure-1PSIDTS=ts_rotated_$renewalCalls",
+                        relayApiKey = rotatedKey,
+                        authUser = "0",
+                        requiresInteractiveSignIn = false,
+                    )
+                }
+            }
+
+            val engine = MockEngine { request ->
+                observedCookies += request.headers[HttpHeaders.Cookie].orEmpty()
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["MacBook Pro","2.37.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val b64 = ByteString.of(*"{}".encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                secretStore = secretStore,
+                liveCookieProvider = fakeJar,
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            assertEquals(
+                AntigravityCoreCoordinator.DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS,
+                12L * 60_000L,
+                "Default foreground proactive keep-alive interval must be 12 minutes",
+            )
+
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=sap_initial; SID=sid_initial; __Secure-1PSIDTS=ts_initial",
+                resolvedInstanceUuid = hostUuid,
+                relayApiKey = initialKey,
+                hostName = "MacBook Pro",
+                startSummaryStream = false,
+            )
+            assertNull(secretStore.loadCredentials()?.sessionCookie, "Initial Cloud Relay save must strip sessionCookie")
+
+            // 1. Immediately after connect (< 12 min), non-forced proactive check is a no-op (0 headless launches)
+            val skippedFresh = coordinator.renewCloudSessionIfStale(force = false)
+            assertNull(skippedFresh)
+            assertEquals(0, renewalCalls)
+
+            // 2. While backgrounded (isNetworkingSuspended == true), even forced proactive renewal MUST be suppressed
+            coordinator.onBackground()
+            val suppressedBg = coordinator.renewCloudSessionIfStale(force = true)
+            assertNull(suppressedBg)
+            assertEquals(0, renewalCalls, "Zero background headless WebView activity allowed")
+
+            // 3. Back in foreground: forced renewal updates in-memory client cookie + rotates relayApiKey,
+            //    while keeping SecretStore sessionCookie strictly null (browser Cookie Jar single source of truth)
+            coordinator.onForeground()
+            val renewed = coordinator.renewCloudSessionIfStale(force = true)
+            assertNotNull(renewed)
+            assertEquals(1, renewalCalls)
+            assertEquals("forced-keepalive", lastRenewalReason)
+            assertTrue(
+                coordinator.connectionStore.activeClient()?.currentSessionCookieHeader()?.contains("__Secure-1PSIDTS=ts_rotated_1") == true,
+                "In-memory KMP RPC client must immediately use renewed cookie",
+            )
+            val persistedAfterRenew = secretStore.loadCredentials()
+            assertNotNull(persistedAfterRenew)
+            assertNull(persistedAfterRenew.sessionCookie, "Proactive renewal must never persist cookies into SecretStore")
+            assertEquals(rotatedKey, persistedAfterRenew.relayApiKey, "Rotated non-cookie relayApiKey should persist")
+
+            // 4. After proactive interval elapses (using 1s test threshold), non-forced call renews proactively
+            coordinator.proactiveCookieRenewalIntervalMs = 1_000L
+            delay(1_050L)
+            val proactive = coordinator.renewCloudSessionIfStale(force = false)
+            assertNotNull(proactive)
+            assertEquals(2, renewalCalls)
+            assertEquals("proactive-keepalive", lastRenewalReason)
+            assertTrue(
+                coordinator.connectionStore.activeClient()?.currentSessionCookieHeader()?.contains("__Secure-1PSIDTS=ts_rotated_2") == true,
+            )
+            assertNull(secretStore.loadCredentials()?.sessionCookie)
 
             coordinator.close()
         }

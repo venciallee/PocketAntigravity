@@ -61,6 +61,12 @@ public struct AntigravityApp: App {
         targetStore.liveCookieCleaner = {
             await CloudRelayCookieExtractor.clearGoogleCookies()
         }
+        targetStore.liveSessionRenewer = { originURLString, reason in
+            await CloudRelayHeadlessSessionRenewer.shared.renewSession(
+                originURLString: originURLString,
+                reason: reason
+            )
+        }
     }
 
     public var body: some Scene {

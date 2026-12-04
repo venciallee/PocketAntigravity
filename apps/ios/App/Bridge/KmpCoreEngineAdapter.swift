@@ -466,6 +466,9 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                             isConnected: connState.isConnected,
                             isCloudOnline: connState.isCloudOnline,
                             isConnecting: connState.isConnecting,
+                            requiresCloudSignIn: connState.requiresCloudSignIn,
+                            statusText: connState.statusText,
+                            errorText: connState.errorText,
                             activeHostInstanceId: activeHost?.instanceId,
                             activeHostName: activeHost?.hostname,
                             activeHostIsOnline: activeHost?.isOnline ?? false,
@@ -501,6 +504,11 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func resetTransportConnectionPool(reason: String, force: Bool) async {
         try? await coordinator.resetTransportConnectionPool(reason: reason, force: force)
+    }
+
+    public func renewCloudSessionIfStale(force: Bool) async -> Bool {
+        let outcome = try? await coordinator.renewCloudSessionIfStale(force: force)
+        return outcome?.cookieHeader != nil
     }
 
     public func disconnectAndClearCredentials() async {
@@ -656,6 +664,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func onBackground() {}
     public func onForeground() async {}
     public func resetTransportConnectionPool(reason: String, force: Bool) async {}
+    public func renewCloudSessionIfStale(force: Bool) async -> Bool { false }
     public func disconnectAndClearCredentials() async {}
     public func fetchUserDisplayName() async -> String? { nil }
     public func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? { nil }
