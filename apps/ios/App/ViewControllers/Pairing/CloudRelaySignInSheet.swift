@@ -55,7 +55,24 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
 /// from `WKWebsiteDataStore.default()`, strictly scoped to `antigravity.google.com` per RFC 6265.
 @MainActor
 public enum CloudRelayCookieExtractor {
-    public static func readGoogleCookieHeader(forHost targetHost: String = "antigravity.google.com") async -> String? {
+    /// Tracks whether `WKWebView` / `WKWebsiteDataStore` has already been woken in this process.
+    /// Cold-start restores with valid Keychain `SAPISID` cookies skip waking `com.apple.WebKit.Networking` XPC.
+    public private(set) static var hasActiveWebKitSession: Bool = false
+
+    public static func markWebKitSessionActive() {
+        hasActiveWebKitSession = true
+    }
+
+    public static func readGoogleCookieHeader(
+        forHost targetHost: String = "antigravity.google.com",
+        allowColdWebKitWakeup: Bool = true
+    ) async -> String? {
+        if !allowColdWebKitWakeup && !hasActiveWebKitSession,
+           let cached = CloudRelayLiveCookieCache.shared.currentHeader(),
+           SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(cached) {
+            return cached
+        }
+        hasActiveWebKitSession = true
         #if canImport(WebKit) && canImport(UIKit)
         let dataStore = WKWebsiteDataStore.default()
         let store = dataStore.httpCookieStore
@@ -416,6 +433,9 @@ public struct CloudRelaySignInSheet: View {
             }
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .onAppear {
+            CloudRelayCookieExtractor.markWebKitSessionActive()
+        }
     }
 }
 

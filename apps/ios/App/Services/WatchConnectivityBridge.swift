@@ -14,6 +14,7 @@ public final class WatchConnectivityBridge: NSObject {
     private weak var attachedStore: AntigravitySessionStore?
     private var lastPushedSnapshot: WatchCompanionSnapshot?
     private var debounceTask: Task<Void, Never>?
+    private var isAttached: Bool = false
     private var isActivated: Bool = false
 
     private override init() {
@@ -22,6 +23,7 @@ public final class WatchConnectivityBridge: NSObject {
 
     public func attach(store: AntigravitySessionStore) {
         self.attachedStore = store
+        self.isAttached = true
         activateIfNeeded()
         sync(with: store, immediate: true)
     }
@@ -39,7 +41,7 @@ public final class WatchConnectivityBridge: NSObject {
 
     public func sync(with store: AntigravitySessionStore, immediate: Bool = false) {
         self.attachedStore = store
-        guard !store.isVerificationMode else { return }
+        guard !store.isVerificationMode, isAttached else { return }
         activateIfNeeded()
 
         debounceTask?.cancel()

@@ -982,6 +982,9 @@ public class AntigravityCoreCoordinator(
             else -> activeHost
         }
         val topologyEpochAtStart = relayTopologyEpoch.value
+        if (!skipRelayListRefresh && effectiveScope is AgentsHostFilterScope.AntigravityCloud) {
+            connectionStore.clearDirectCloudNegativeCacheAndResetClient()
+        }
         val result = try {
             conversationSyncStore.refreshWorkspacesAndSummaries(
                 client = client,
@@ -1015,6 +1018,7 @@ public class AntigravityCoreCoordinator(
         }
 
         if (effectiveHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            connectionStore.recordDirectCloudNegativeCacheIfObserved(client)
             if (result.availableRelayInstances.isNotEmpty() || result.cloudSucceeded) {
                 val shouldSyncRelayList = !skipRelayListRefresh || relayTopologyEpoch.value == topologyEpochAtStart
                 if (!skipRelayListRefresh && result.availableRelayInstances.isNotEmpty()) {
@@ -3523,6 +3527,11 @@ public class AntigravityCoreCoordinator(
                     return@launch
                 }
                 val client = connectionStore.activeClient() ?: return@launch
+                if (targetScope is AgentsHostFilterScope.AntigravityCloud &&
+                    connState.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
+                ) {
+                    connectionStore.clearDirectCloudNegativeCacheAndResetClient()
+                }
                 if (targetScope is AgentsHostFilterScope.LocalHost &&
                     connState.activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY
                 ) {
