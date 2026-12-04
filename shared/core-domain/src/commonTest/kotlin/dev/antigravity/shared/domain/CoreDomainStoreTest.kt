@@ -819,8 +819,9 @@ class CoreDomainStoreTest {
                 }
             }
 
-            // 1. Before hydration, an unhydrated server summary never displays "New Conversation":
-            //    unpaired falls back to "Untitled conversation", and while hydrating displays "Loading..."
+            // 1. Before hydration, an unhydrated server summary never displays "New Conversation"
+            //    or a stuck "Loading..." spinner (aligned 1:1 with Antigravity Web): it falls back
+            //    immediately to "Untitled conversation" even while background hydration runs.
             val previewCoordinator = AntigravityCoreCoordinator(
                 preferencesStore = prefs,
                 projectionStorage = storage,
@@ -838,8 +839,8 @@ class CoreDomainStoreTest {
             assertFalse(previewCoordinator.isSummaryTitleLoading(unhydratedSummary))
             assertEquals("Untitled conversation", previewCoordinator.displayTitleForSummary(unhydratedSummary))
             previewCoordinator.conversationSyncStore.markHydrating(unhydratedId)
-            assertTrue(previewCoordinator.isSummaryTitleLoading(unhydratedSummary))
-            assertEquals("Loading...", previewCoordinator.displayTitleForSummary(unhydratedSummary))
+            assertFalse(previewCoordinator.isSummaryTitleLoading(unhydratedSummary))
+            assertEquals("Untitled conversation", previewCoordinator.displayTitleForSummary(unhydratedSummary))
 
             // Local user-created drafts must still display their draft title without loading spinner
             val localDraftId = previewCoordinator.createLocalDraftConversation(
@@ -5514,6 +5515,147 @@ class CoreDomainStoreTest {
                 client.transportPoolResetCount > resetsBeforeReconnect,
                 "reconnectNow must force-reset stale HTTP/2 transport connection pool",
             )
+            coordinator.close()
+        }
+    }
+
+    @Test
+    fun testNonEmptyNoTitleStepsSettleAndCloudRelaySkipsOversizedPreload() = runTest {
+        withContext(Dispatchers.Default) {
+            val hostUuid = "a1b2c3d4-0001-4000-8000-000000000099-v2"
+            val giantCid = "11111111-2222-4333-8444-555555555674"
+            val untitledSmallCid = "11111111-2222-4333-8444-555555555002"
+            val validKey = "AI" + "zaSyPRELOADCAP00000000000000000000000"
+            val fetchedStepIds = mutableListOf<String>()
+            val fetchMutex = Mutex()
+
+            fun extractRequestedCascadeId(rawBody: String): String? {
+                if (rawBody.contains(giantCid)) return giantCid
+                if (rawBody.contains(untitledSmallCid)) return untitledSmallCid
+                val arr = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(rawBody) as? kotlinx.serialization.json.JsonArray
+                }.getOrNull() ?: return null
+                for (el in arr) {
+                    val str = (el as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
+                    val decoded = dev.antigravity.shared.protocol.CloudRelayJspbCodec.decodeBase64Flexible(str)
+                        ?.decodeToString()
+                        .orEmpty()
+                    if (decoded.contains(giantCid)) return giantCid
+                    if (decoded.contains(untitledSmallCid)) return untitledSmallCid
+                }
+                return null
+            }
+
+            val engine = MockEngine { request ->
+                val url = request.url.toString()
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$hostUuid",["devstation-mac","2.37.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    url.contains("aicode.clients6.google.com") -> respond(
+                        content = ByteArray(0),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                        val jsonPayload = when {
+                            bodyText.contains("GetWorkspaceInfos") ->
+                                """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/demo_workspace","displayName":"demo_workspace","activeBranch":"main"}]}"""
+                            bodyText.contains("GetAllCascadeTrajectories") ->
+                                """{"trajectorySummaries":{
+                                    "$giantCid":{"summary":"Large existing conversation","stepCount":674,"status":"CASCADE_RUN_STATUS_IDLE","lastModifiedTime":"2026-12-03T12:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/demo_workspace"}]},
+                                    "$untitledSmallCid":{"stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","lastModifiedTime":"2026-11-15T12:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/demo_workspace"}]}
+                                }}"""
+                            bodyText.contains("GetCascadeTrajectorySteps") || bodyText.contains("GetCascadeTrajectory") -> {
+                                extractRequestedCascadeId(bodyText)?.let { cid ->
+                                    fetchMutex.withLock { fetchedStepIds.add(cid) }
+                                }
+                                // Return non-empty tool-only steps with NO derivable title text to verify settlement
+                                """{"steps":[{"stepIndex":0,"type":"CORTEX_STEP_TYPE_VIEW_FILE","status":"CORTEX_STEP_STATUS_DONE","viewFile":{"absolutePathUri":"file:///Users/dev/demo_workspace/README.md"}}]}"""
+                            }
+                            else -> "{}"
+                        }
+                        val b64 = ByteString.of(*jsonPayload.encodeToByteArray()).base64()
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = true,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+            coordinator.connectCloudRelay(
+                relayUrlString = "https://antigravity.google.com/r/$hostUuid",
+                sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                resolvedInstanceUuid = hostUuid,
+                relayApiKey = validKey,
+                hostName = "devstation-mac",
+                startSummaryStream = false,
+            )
+
+            // Wait for the lightweight untitled conversation to be preloaded & settled
+            for (i in 0 until 80) {
+                if (untitledSmallCid in coordinator.syncState.value.settledEmptyTitleCascadeIds) break
+                delay(25L)
+            }
+            val fetched = fetchMutex.withLock { fetchedStepIds.toList() }
+            assertTrue(
+                untitledSmallCid in fetched,
+                "Lightweight untitled conversation must be preloaded first without waiting behind giant chats",
+            )
+            assertFalse(
+                giantCid in fetched,
+                "Oversized 674-step conversation must be skipped by Cloud Relay background preload to avoid head-of-line blocking",
+            )
+            assertTrue(
+                untitledSmallCid in coordinator.syncState.value.settledEmptyTitleCascadeIds,
+                "Non-empty steps with no derivable title text must still settle in settledEmptyTitleCascadeIds",
+            )
+            val settledSummary = coordinator.syncState.value.summaries.first { it.cascadeId == untitledSmallCid }
+            assertFalse(coordinator.isSummaryTitleLoading(settledSummary))
+            assertEquals("Untitled conversation", coordinator.displayTitleForSummary(settledSummary))
+
+            // Also verify reconcileLiveRunStatus settles non-empty no-title steps directly
+            coordinator.conversationSyncStore.resetSettledEmptyTitles()
+            assertFalse(untitledSmallCid in coordinator.syncState.value.settledEmptyTitleCascadeIds)
+            coordinator.conversationSyncStore.reconcileLiveRunStatus(
+                cascadeId = untitledSmallCid,
+                steps = listOf(
+                    CascadeStep(
+                        cascadeId = untitledSmallCid,
+                        stepIndex = 0,
+                        type = CortexStepType.VIEW_FILE,
+                        status = CortexStepStatus.DONE,
+                    ),
+                ),
+            )
+            assertTrue(
+                untitledSmallCid in coordinator.syncState.value.settledEmptyTitleCascadeIds,
+                "Foreground reconcileLiveRunStatus must settle non-empty no-title idle steps",
+            )
+
             coordinator.close()
         }
     }

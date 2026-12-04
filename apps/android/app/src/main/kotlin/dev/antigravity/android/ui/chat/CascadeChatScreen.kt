@@ -224,7 +224,6 @@ fun CascadeChatScreen(
         coordinator.isSummaryCloudRuntime(activeCascadeId, activeSummary)
     }
 
-    val isHeaderTitleLoading = activeSummary != null && coordinator.isSummaryTitleLoading(activeSummary)
     val rawTitle = activeSummary?.let { coordinator.displayTitleForSummary(it) }
         ?: if (isLiveOrPaired) tr("Conversation", "对话") else "Add rate limiter"
     val headerTitle = if (rawTitle == "Add rate limiter to /transfers") "Add rate limiter" else rawTitle
@@ -285,6 +284,7 @@ fun CascadeChatScreen(
     val voiceController = rememberVoiceDictationController()
     var isAutoScrollPinnedToBottom by remember(activeCascadeId) { mutableStateOf(true) }
     var userSendScrollNonce by remember(activeCascadeId) { mutableIntStateOf(0) }
+    var pendingRevertStepIndex by remember(activeCascadeId) { mutableStateOf<Int?>(null) }
     LaunchedEffect(activeCascadeId) {
         voiceController.stopRecording()
     }
@@ -493,40 +493,16 @@ fun CascadeChatScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (isHeaderTitleLoading) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.testTag("chat-header-loading"),
-                        ) {
-                            CircularProgressIndicator(
-                                strokeWidth = 1.8.dp,
-                                color = colors.inkSecondary,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = tr("Loading...", "加载中…"),
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 17.5.sp,
-                                    fontWeight = FontWeight.Normal,
-                                ),
-                                color = colors.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = headerTitle,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 18.5.sp,
-                                fontWeight = FontWeight.Normal,
-                            ),
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = headerTitle,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 18.5.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = colors.inkReading,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     val isHeaderOfflineTappable = !coordinator.isVerificationMode &&
                         connectionState.hasPairedBackend &&
                         !isActiveSessionHostOnline
@@ -1818,20 +1794,7 @@ fun CascadeChatScreen(
                                     },
                                     showFooterActions = !coordinator.isVerificationMode,
                                     onRevertToStep = { targetIndex ->
-                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                            try {
-                                                coordinator.chatStore.revertToStep(
-                                                    client = coordinator.connectionStore.activeClient(),
-                                                    cascadeId = activeCascadeId,
-                                                    stepIndex = targetIndex,
-                                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
-                                                )
-                                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                                throw e
-                                            } catch (_: Throwable) {
-                                                // Error surfaced via chatStore.stepLoadErrorText
-                                            }
-                                        }
+                                        pendingRevertStepIndex = targetIndex
                                     },
                                 )
                             }
@@ -1929,6 +1892,77 @@ fun CascadeChatScreen(
                 )
             }
         }
+    }
+
+    pendingRevertStepIndex?.let { targetIndex ->
+        AlertDialog(
+            onDismissRequest = { pendingRevertStepIndex = null },
+            modifier = Modifier.testTag("dialog-confirm-user-revert"),
+            shape = RoundedCornerShape(24.dp),
+            containerColor = colors.surfaceSheet,
+            titleContentColor = colors.inkReading,
+            textContentColor = colors.inkSecondary,
+            title = {
+                Text(
+                    text = tr("Revert conversation to this message?", "回退对话到此消息？"),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
+            },
+            text = {
+                Text(
+                    text = tr("Steps after this message will be removed.", "此消息之后的步骤将被移除。"),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRevertStepIndex = null
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            try {
+                                coordinator.chatStore.revertToStep(
+                                    client = coordinator.connectionStore.activeClient(),
+                                    cascadeId = activeCascadeId,
+                                    stepIndex = targetIndex,
+                                    instanceUuidOverride = activeSummary?.originInstanceUuid,
+                                )
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                // Error surfaced via chatStore.stepLoadErrorText
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.statusError.copy(alpha = 0.16f),
+                        contentColor = colors.statusError,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("btn-confirm-user-revert"),
+                ) {
+                    Text(
+                        text = tr("Revert", "回退"),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRevertStepIndex = null },
+                    modifier = Modifier.testTag("btn-cancel-user-revert"),
+                ) {
+                    Text(
+                        text = tr("Cancel", "取消"),
+                        color = colors.inkSecondary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -2180,7 +2214,6 @@ private fun UserInputStepView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var didCopy by remember(step.id) { mutableStateOf(false) }
-    var showRevertDialog by remember(step.id) { mutableStateOf(false) }
 
     val text = step.userInput?.takeIf { it.isNotBlank() }
         ?: "Add a token-bucket limiter to POST /transfers. Per tenant, configurable."
@@ -2334,7 +2367,7 @@ private fun UserInputStepView(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .clickable { showRevertDialog = true }
+                        .clickable { onRevertToStep() }
                         .testTag("btn-user-revert-${step.stepIndex}"),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -2347,37 +2380,6 @@ private fun UserInputStepView(
                 }
             }
         }
-    }
-
-    if (showRevertDialog) {
-        AlertDialog(
-            onDismissRequest = { showRevertDialog = false },
-            containerColor = colors.surfaceSheet,
-            titleContentColor = colors.inkReading,
-            textContentColor = colors.inkSecondary,
-            title = {
-                Text(tr("Revert conversation to this message?", "回退对话到此消息？"))
-            },
-            text = {
-                Text(tr("Steps after this message will be removed.", "此消息之后的步骤将被移除。"))
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showRevertDialog = false
-                        onRevertToStep()
-                    },
-                    modifier = Modifier.testTag("btn-confirm-user-revert"),
-                ) {
-                    Text(tr("Revert", "回退"), color = colors.statusError)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRevertDialog = false }) {
-                    Text(tr("Cancel", "取消"), color = colors.inkSecondary)
-                }
-            },
-        )
     }
 }
 

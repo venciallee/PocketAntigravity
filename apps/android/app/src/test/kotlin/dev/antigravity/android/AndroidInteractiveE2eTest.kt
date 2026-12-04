@@ -993,8 +993,6 @@ class AndroidInteractiveE2eTest {
         )
         coordinator.conversationSyncStore.markHydrating(unhydratedId)
 
-        // Disable auto-advance while indeterminate CircularProgressIndicator is visible
-        composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             dev.antigravity.android.core.ui.theme.AntigravityTheme {
                 dev.antigravity.android.ui.home.AgentsSidebarDrawerContent(
@@ -1011,13 +1009,17 @@ class AndroidInteractiveE2eTest {
                 )
             }
         }
-        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.waitForIdle()
 
-        // Unhydrated row renders Loading... indicator instead of placeholder "New Conversation"
-        composeRule.onNodeWithTag("conversation-loading-$unhydratedId", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("Loading...", useUnmergedTree = true).assertIsDisplayed()
+        // Aligned 1:1 with Antigravity Web: unhydrated row renders static "Untitled conversation"
+        // immediately (never placeholder "New Conversation" and never a stuck "Loading..." spinner).
+        composeRule.onNodeWithText("Untitled conversation", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("Loading...", useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
 
-        // Once hydrated metadata arrives, the real derived title immediately replaces Loading...
+        // Once hydrated metadata arrives, the real derived title silently replaces "Untitled conversation"
         kotlinx.coroutines.runBlocking {
             coordinator.conversationSyncStore.applyHydratedStepsMetadata(
                 host = null,
@@ -1034,12 +1036,7 @@ class AndroidInteractiveE2eTest {
                 persist = false,
             )
         }
-        composeRule.mainClock.autoAdvance = true
         composeRule.waitForIdle()
-        assertEquals(
-            0,
-            composeRule.onAllNodesWithTag("conversation-loading-$unhydratedId", useUnmergedTree = true).fetchSemanticsNodes().size,
-        )
         composeRule.onNodeWithText("Fix SampleApp startup cold cache").assertIsDisplayed()
     }
 
@@ -2812,6 +2809,18 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("btn-user-revert-0").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-assistant-copy-1").assertIsDisplayed()
         composeRule.onNodeWithText("just now", useUnmergedTree = true).assertIsDisplayed()
+
+        // 3b. Tapping Revert presents the hoisted centered confirmation dialog with Cancel & Revert actions
+        composeRule.onNodeWithTag("btn-user-revert-0").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog-confirm-user-revert").assertIsDisplayed()
+        composeRule.onNodeWithText("Revert conversation to this message?", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Steps after this message will be removed.", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-confirm-user-revert").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-user-revert").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-user-revert").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dialog-confirm-user-revert").assertDoesNotExist()
 
         // 4. Typing text while streaming flips primary action from Stop -> Send, clearing restores Stop
         composeRule.onNodeWithTag("composer-text-input").performTextInput("followup")
