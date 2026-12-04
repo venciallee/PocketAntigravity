@@ -157,7 +157,7 @@ public class ConversationSyncStore(
                     originHostName = p.hostName,
                 )
             }
-        val defaultHostName = shards.firstOrNull { !it.isCloud && it.hostname.isNotBlank() }?.hostname ?: "MacBook Pro"
+        val defaultHostName = shards.firstOrNull { !it.isCloud && it.hostname.isNotBlank() }?.hostname ?: "Desktop"
         val defaultInstanceUuid = shards.firstOrNull { !it.isCloud && !it.instanceId.isNullOrBlank() }?.instanceId
         val (reconciledProjects, normalizedSummaries) = reconcileProjects(
             workspaces = cachedWorkspaces,

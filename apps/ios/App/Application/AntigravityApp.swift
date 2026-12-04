@@ -161,7 +161,7 @@ public struct AntigravityApp: App {
                 endpointURLString: backendURL,
                 csrfToken: csrf,
                 certSHA256: sha256,
-                hostName: env["ANTIGRAVITY_HOST_NAME"] ?? "MacBook Pro"
+                hostName: env["ANTIGRAVITY_HOST_NAME"] ?? "Desktop"
             )
         } else if let saved = await store.hydrateSavedSessionFromDisk(deferStepWarmup: true) {
             if saved.channel == .cloudRelay,
@@ -329,7 +329,7 @@ public struct AntigravityApp: App {
             if RemoteHostInstance.isDirectLANPairingURI(rawURL),
                let comps = URLComponents(string: rawURL),
                let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value {
-                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "MacBook Pro"
+                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "Desktop"
                 activeStore.beginOptimisticConnectingSession(
                     hostName: name,
                     channel: .directHost,

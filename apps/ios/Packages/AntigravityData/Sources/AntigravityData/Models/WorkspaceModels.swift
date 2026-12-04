@@ -146,21 +146,33 @@ public enum ProjectRuntimeTarget: String, ResilientStringEnum, CaseIterable, Ide
     case macBookPro = "MacBook Pro"
     case cloud = "Cloud"
 
+    public static var localDevice: ProjectRuntimeTarget { .macBookPro }
     public var id: String { rawValue }
     public static var unknownFallback: ProjectRuntimeTarget { .macBookPro }
+
+    public var isLocalDevice: Bool { self == .macBookPro }
+    public var isCloud: Bool { self == .cloud }
+
+    public var displayTitle: String {
+        switch self {
+        case .macBookPro: return "Desktop"
+        case .cloud: return "Cloud"
+        }
+    }
 
     public var descriptionText: String {
         switch self {
         case .macBookPro:
-            return "Runs locally on your paired MacBook Pro with direct filesystem access."
+            return "Runs locally on your paired desktop device with direct filesystem access."
         case .cloud:
             return "Runs in its own cloud VM and keeps working while your computer sleeps."
         }
     }
 }
 
-/// Repository or folder source when creating a project (`UE05`).
+/// Repository or folder source when creating a cloud project (`UE05`).
 public enum ProjectSourceKind: String, ResilientStringEnum, CaseIterable, Identifiable {
+    case noResource = "None"
     case githubRepo = "GitHub repository"
     case driveFolder = "Drive folder"
 
@@ -220,17 +232,23 @@ public struct NewProjectDraft: Codable, Sendable, Equatable {
     public var driveResourceLinks: [String]
     public var uploadedFilePaths: [String]
     public var envSetupScript: String
+    public var targetHostId: String?
+    public var targetHostName: String
+    public var localFolderPath: String
 
     public init(
         runsOn: ProjectRuntimeTarget = .cloud,
-        source: ProjectSourceKind = .githubRepo,
+        source: ProjectSourceKind = .noResource,
         repoSearchQuery: String = "",
-        selectedRepo: GitHubRepoItem? = GitHubRepoItem.sampleCatalog.first,
-        branchWorktree: String = "main · New worktree",
-        projectName: String = "ledger-svc-cloud",
+        selectedRepo: GitHubRepoItem? = nil,
+        branchWorktree: String = "",
+        projectName: String = "",
         driveResourceLinks: [String] = [],
         uploadedFilePaths: [String] = [],
-        envSetupScript: String = ""
+        envSetupScript: String = "",
+        targetHostId: String? = nil,
+        targetHostName: String = "",
+        localFolderPath: String = ""
     ) {
         self.runsOn = runsOn
         self.source = source
@@ -241,6 +259,142 @@ public struct NewProjectDraft: Codable, Sendable, Equatable {
         self.driveResourceLinks = driveResourceLinks
         self.uploadedFilePaths = uploadedFilePaths
         self.envSetupScript = envSetupScript
+        self.targetHostId = targetHostId
+        self.targetHostName = targetHostName
+        self.localFolderPath = localFolderPath
+    }
+
+    public func resolvedProjectName() -> String {
+        let explicit = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty { return explicit }
+        if runsOn == .macBookPro {
+            let trimmedPath = localFolderPath
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+            if !trimmedPath.isEmpty {
+                let normalized = trimmedPath.replacingOccurrences(of: "\\", with: "/")
+                if let last = normalized.split(separator: "/").last, !last.isEmpty {
+                    return String(last)
+                }
+            }
+        }
+        if let repoSlug = selectedRepo?.fullName.split(separator: "/").last.map(String.init),
+           !repoSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return repoSlug.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return "new-project"
+    }
+
+    public func resolvedLocalPathDisplay(slug: String? = nil) -> String {
+        let explicitPath = localFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicitPath.isEmpty { return explicitPath }
+        return "~/code/\(slug ?? resolvedProjectName())"
+    }
+
+    public func resolvedLocalWorkspaceURI(slug: String? = nil) -> String {
+        let explicitPath = localFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSlug = slug ?? resolvedProjectName()
+        if explicitPath.isEmpty { return "file:///Users/dev/code/\(effectiveSlug)" }
+        if explicitPath.lowercased().hasPrefix("file://") { return explicitPath }
+        let normalized = explicitPath.replacingOccurrences(of: "\\", with: "/")
+        if normalized.hasPrefix("/") {
+            return "file://\(normalized)"
+        }
+        if normalized.hasPrefix("~/") {
+            return "file:///Users/dev/\(normalized.dropFirst(2))"
+        }
+        if normalized.count >= 2 && normalized[normalized.index(after: normalized.startIndex)] == ":" {
+            return "file:///\(normalized)"
+        }
+        return "file:///Users/dev/code/\(normalized)"
+    }
+}
+
+/// Online desktop host option available for project creation.
+public struct NewProjectOnlineHost: Sendable, Equatable, Identifiable {
+    public var instanceId: String
+    public var displayName: String
+
+    public var id: String { instanceId }
+
+    public init(instanceId: String, displayName: String) {
+        self.instanceId = instanceId
+        self.displayName = displayName
+    }
+}
+
+/// Resolved target capabilities & defaults for `CreateProjectSheetView`.
+public struct NewProjectTargetResolution: Sendable, Equatable {
+    public var onlineHosts: [NewProjectOnlineHost]
+    public var isCloudAvailable: Bool
+    public var defaultRuntime: ProjectRuntimeTarget?
+    public var defaultHost: NewProjectOnlineHost?
+
+    public var hasAnyAvailableTarget: Bool {
+        !onlineHosts.isEmpty || isCloudAvailable
+    }
+
+    public var canSwitchLocalHosts: Bool {
+        onlineHosts.count > 1
+    }
+
+    public init(
+        onlineHosts: [NewProjectOnlineHost],
+        isCloudAvailable: Bool,
+        defaultRuntime: ProjectRuntimeTarget?,
+        defaultHost: NewProjectOnlineHost?
+    ) {
+        self.onlineHosts = onlineHosts
+        self.isCloudAvailable = isCloudAvailable
+        self.defaultRuntime = defaultRuntime
+        self.defaultHost = defaultHost
+    }
+}
+
+/// Pure resolver enforcing the cross-platform 0 / 1 / N online device rules for New Project.
+public enum NewProjectTargetResolver {
+    public static func resolve(
+        onlineHosts: [NewProjectOnlineHost],
+        isCloudAvailable: Bool,
+        preferredHostScope: AgentsHostFilterScope
+    ) -> NewProjectTargetResolution {
+        var seen = Set<String>()
+        let dedupedHosts = onlineHosts.filter { host in
+            let id = host.instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = host.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, !name.isEmpty else { return false }
+            return seen.insert(id).inserted
+        }
+
+        if dedupedHosts.isEmpty {
+            return NewProjectTargetResolution(
+                onlineHosts: [],
+                isCloudAvailable: isCloudAvailable,
+                defaultRuntime: isCloudAvailable ? .cloud : nil,
+                defaultHost: nil
+            )
+        }
+
+        let preferredLocalHost: NewProjectOnlineHost = {
+            if case .localHost(let id, let name) = preferredHostScope,
+               let match = dedupedHosts.first(where: {
+                   $0.instanceId == id || $0.displayName.caseInsensitiveCompare(name) == .orderedSame
+               }) {
+                return match
+            }
+            return dedupedHosts[0]
+        }()
+
+        let defaultRuntime: ProjectRuntimeTarget = (preferredHostScope == .antigravityCloud && isCloudAvailable)
+            ? .cloud
+            : .macBookPro
+
+        return NewProjectTargetResolution(
+            onlineHosts: dedupedHosts,
+            isCloudAvailable: isCloudAvailable,
+            defaultRuntime: defaultRuntime,
+            defaultHost: preferredLocalHost
+        )
     }
 }
 
@@ -600,7 +754,7 @@ public struct ProjectWorkspace: Codable, Sendable, Equatable, Identifiable {
         pathDisplay: String,
         workspaceUri: String,
         runtime: ProjectRuntimeTarget = .macBookPro,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         activeBranch: String = "main",
         worktrees: [String] = ["main"],
         isExpandedInHome: Bool = true,

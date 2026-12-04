@@ -79,7 +79,12 @@ public class WorkspaceAndAutomationStore(
                 collapsedProjectIds = emptySet(),
                 pinnedProjectIds = emptySet(),
                 selectedProjectId = selectedProjectId,
-                newProjectDraft = NewProjectDraft(selectedRepo = availableRepos.firstOrNull()),
+                newProjectDraft = NewProjectDraft(
+                    runsOn = ProjectRuntimeTarget.CLOUD,
+                    source = dev.antigravity.shared.model.ProjectSourceKind.GITHUB_REPO,
+                    selectedRepo = availableRepos.firstOrNull(),
+                    projectName = "ledger-svc-cloud",
+                ),
                 lastCapabilityError = null,
             )
         }
@@ -246,14 +251,27 @@ public class WorkspaceAndAutomationStore(
         client: AntigravityKmpRpcClient?,
         draft: NewProjectDraft = _state.value.newProjectDraft,
     ): ProjectWorkspace {
-        val slug = draft.projectName.trim().ifEmpty {
-            draft.selectedRepo?.fullName?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "new-project"
-        }
-        val repoPath = draft.selectedRepo?.fullName ?: "acme/$slug"
         val isCloud = draft.runsOn == ProjectRuntimeTarget.CLOUD
-        val pathDisplay = if (isCloud) "cloud://$repoPath" else "~/code/$slug"
-        val workspaceUri = if (isCloud) "cloud://$repoPath" else "file:///Users/wl/code/$slug"
-        val branch = draft.selectedRepo?.defaultBranch ?: "main"
+        val slug = draft.resolvedProjectName()
+        val effectiveRepo = if (isCloud && draft.source == dev.antigravity.shared.model.ProjectSourceKind.GITHUB_REPO) {
+            draft.selectedRepo
+        } else {
+            null
+        }
+        val repoPath = effectiveRepo?.fullName ?: slug
+        val pathDisplay = if (isCloud) "cloud://$repoPath" else draft.resolvedLocalPathDisplay(slug)
+        val workspaceUri = if (isCloud) "cloud://$repoPath" else draft.resolvedLocalWorkspaceUri(slug)
+        val branch = effectiveRepo?.defaultBranch ?: "main"
+        val resolvedHostName = if (isCloud) {
+            "Antigravity"
+        } else {
+            draft.targetHostName.trim().ifBlank { "Desktop" }
+        }
+        val resolvedInstanceUuid = if (isCloud) {
+            null
+        } else {
+            draft.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+        }
 
         val optimistic = ProjectWorkspace(
             id = slug,
@@ -261,11 +279,12 @@ public class WorkspaceAndAutomationStore(
             pathDisplay = pathDisplay,
             workspaceUri = workspaceUri,
             runtime = draft.runsOn,
-            hostName = if (isCloud) "Cloud" else draft.runsOn.displayTitle,
+            hostName = resolvedHostName,
             activeBranch = branch,
-            worktrees = listOf(branch, "worktree/$slug"),
+            worktrees = listOf(branch),
             isExpandedInHome = true,
             rulesAndSkillsCount = 4,
+            originInstanceUuid = resolvedInstanceUuid,
         )
 
         val previousProjects = _state.value.projects
