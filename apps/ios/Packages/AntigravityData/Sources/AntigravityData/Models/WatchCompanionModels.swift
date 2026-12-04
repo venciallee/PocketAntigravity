@@ -113,6 +113,138 @@ public enum WatchRemoteCommandKind: String, ResilientStringEnum, CaseIterable {
     }
 }
 
+/// Real-time 3-state voice lifecycle plus audio-interruption pause/resume (`W07_VOICE_INPUT`).
+public enum WatchVoiceSessionPhase: String, ResilientStringEnum, CaseIterable {
+    case listening
+    case thinking
+    case speaking
+    case interrupted
+    case idle
+
+    public static var unknownFallback: WatchVoiceSessionPhase { .idle }
+
+    public var displayLabel: String {
+        switch self {
+        case .listening: return "Listening"
+        case .thinking: return "Thinking"
+        case .speaking: return "Talking"
+        case .interrupted: return "Paused"
+        case .idle: return "Ready"
+        }
+    }
+}
+
+/// Purpose tag for Watch -> iPhone native `SFSpeechRecognizer` audio transcription requests (Path A).
+public enum WatchVoiceCapturePurpose: String, ResilientStringEnum, CaseIterable {
+    case dictatePrompt
+    case approvalConfirmation
+
+    public static var unknownFallback: WatchVoiceCapturePurpose { .dictatePrompt }
+}
+
+/// Deterministic spoken approval intent parsed from bilingual transcripts ("yes/允许" vs "no/拒绝").
+public enum WatchVoiceApprovalIntent: String, ResilientStringEnum, CaseIterable {
+    case approve
+    case deny
+    case none
+
+    public static var unknownFallback: WatchVoiceApprovalIntent { .none }
+}
+
+/// Risk tier classifying pending Watch command approvals (`W08`) to gate `Always allow` and spoken `Yes / No`.
+public enum WatchApprovalRiskLevel: String, ResilientStringEnum, CaseIterable {
+    case low
+    case standard
+    case high
+
+    public static var unknownFallback: WatchApprovalRiskLevel { .standard }
+
+    public var badgeTitle: String {
+        switch self {
+        case .low: return "Low risk"
+        case .standard: return "Standard"
+        case .high: return "High risk"
+        }
+    }
+
+    /// Only read-only / test / lint commands may unlock `Always allow` or guarded spoken confirmation on Watch.
+    public var allowsAlwaysAllow: Bool { self == .low }
+    public var allowsVoiceConfirmation: Bool { self == .low }
+}
+
+/// Grant duration selected on `W08` Watch approval cards.
+public enum WatchApprovalGrantScope: String, ResilientStringEnum, CaseIterable {
+    case once
+    case session
+    case always
+
+    public static var unknownFallback: WatchApprovalGrantScope { .once }
+}
+
+/// Complication, Smart Stack, and Action Button deep-link destinations (`pocketagy-watch://...`).
+public enum WatchDeepLinkRoute: Equatable, Hashable, Sendable {
+    case home
+    case devices
+    case newVoiceTask
+    case voiceReply(cascadeId: String)
+    case session(cascadeId: String)
+    case approval(cascadeId: String?)
+
+    public var url: URL {
+        switch self {
+        case .home:
+            return URL(string: "\(WatchConnectivityCodec.complicationDeepLinkScheme)://home")!
+        case .devices:
+            return URL(string: "\(WatchConnectivityCodec.complicationDeepLinkScheme)://devices")!
+        case .newVoiceTask:
+            return URL(string: "\(WatchConnectivityCodec.complicationDeepLinkScheme)://voice")!
+        case .voiceReply(let cascadeId):
+            let encoded = cascadeId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cascadeId
+            return URL(string: "\(WatchConnectivityCodec.complicationDeepLinkScheme)://voice/\(encoded)")!
+        case .session(let cascadeId):
+            let encoded = cascadeId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cascadeId
+            return URL(string: "\(WatchConnectivityCodec.complicationDeepLinkScheme)://session/\(encoded)")!
+        case .approval(let cascadeId):
+            if let cascadeId, !cascadeId.isEmpty {
+                let encoded = cascadeId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cascadeId
+                return URL(string: "\(WatchConnectivityCodec.complicationDeepLinkScheme)://approval/\(encoded)")!
+            }
+            return URL(string: "\(WatchConnectivityCodec.complicationDeepLinkScheme)://approval")!
+        }
+    }
+
+    public static func parse(url: URL) -> WatchDeepLinkRoute? {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == WatchConnectivityCodec.complicationDeepLinkScheme || scheme == "pocketagy" else {
+            return nil
+        }
+        let host = (url.host ?? "").lowercased()
+        let pathSegments = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        let firstArg = pathSegments.first?.removingPercentEncoding
+
+        switch host {
+        case "voice", "new-voice", "dictate":
+            if let firstArg, !firstArg.isEmpty, firstArg.lowercased() != "new" {
+                return .voiceReply(cascadeId: firstArg)
+            }
+            return .newVoiceTask
+        case "approval", "approve":
+            return .approval(cascadeId: firstArg)
+        case "session", "cascade", "chat":
+            if let firstArg, !firstArg.isEmpty {
+                return .session(cascadeId: firstArg)
+            }
+            return .home
+        case "devices":
+            return .devices
+        case "home", "agents", "":
+            return .home
+        default:
+            return nil
+        }
+    }
+}
+
 /// Pure-Swift authorization contract implemented on watchOS via `LAContext`
 /// (`LAPolicy.deviceOwnerAuthenticationWithWristDetection`) so approval actions require
 /// an unlocked Apple Watch worn on the user's wrist.
@@ -395,6 +527,171 @@ public struct WatchChangesSnapshot: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// Deterministic command risk classifier powering Watch `W08` tiered approvals (`Allow once`, `Always allow`,
+/// and guarded voice `Yes / No` confirmation).
+public enum WatchApprovalRiskClassifier {
+    private static let highRiskTokens: [String] = [
+        "rm ", "rm\t", "rmdir", "sudo ", "git push", "--force", " -f ", "reset --hard",
+        "clean -f", "chmod ", "chown ", "curl ", "wget ", "| sh", "| bash", "| zsh",
+        "dd ", "mkfs", "kill ", "pkill ", "drop table", "truncate ", "migrate",
+        "deploy", "publish", "brew install", "pip install", "npm install", "npm i ",
+        "yarn add", "pnpm add", "docker rm", "docker rmi", "kubectl delete",
+        "kubectl apply", "terraform apply", "terraform destroy", "eval ", "> /", ">> /"
+    ]
+
+    private static let shellMetaTokens: [String] = [
+        ";", "&&", "||", "|", ">", "<", "`", "$("
+    ]
+
+    private static let safeReadOnlyOrTestPrefixes: [String] = [
+        "pytest", "python -m pytest", "python3 -m pytest",
+        "swift test", "go test", "cargo test", "npm test", "pnpm test", "yarn test",
+        "gradle test", "./gradlew test", "jest", "vitest",
+        "git status", "git diff", "git log", "git branch", "git show",
+        "ls", "pwd", "rg ", "grep ", "cat ", "head ", "tail ", "wc ", "which ",
+        "ruff check", "eslint", "swiftlint", "ktlint", "golangci-lint"
+    ]
+
+    public static func classify(commandLine: String) -> (level: WatchApprovalRiskLevel, reason: String) {
+        let normalized = commandLine
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+
+        guard !normalized.isEmpty else {
+            return (.standard, "Requires wrist confirmation")
+        }
+
+        if normalized == "rm" || highRiskTokens.contains(where: { normalized.contains($0) }) {
+            return (.high, "Destructive, privileged, or external mutation")
+        }
+
+        let containsShellChaining = shellMetaTokens.contains(where: { normalized.contains($0) })
+        if !containsShellChaining {
+            for prefix in safeReadOnlyOrTestPrefixes {
+                if normalized == prefix || normalized.hasPrefix(prefix + " ") || (prefix.hasSuffix(" ") && normalized.hasPrefix(prefix)) {
+                    return (.low, "Read-only or local test command")
+                }
+            }
+        }
+
+        return (.standard, "Executes command in workspace")
+    }
+}
+
+/// Pure-Swift bilingual parser for guarded Watch voice approval confirmation ("yes / 允许" vs "no / 拒绝").
+public enum WatchVoiceApprovalParser {
+    private static let denyKeywords: [String] = [
+        "don't", "do not", "never", "nope", "deny", "decline", "cancel", "reject", "abort", "stop",
+        "不要", "不能", "拒绝", "取消", "停止", "算了", "别执行", "不批准", "不允许", "不同意"
+    ]
+
+    private static let approveKeywords: [String] = [
+        "yes", "yeah", "yep", "allow", "approve", "confirm", "proceed", "go ahead", "run it", "okay", "ok",
+        "是的", "好的", "允许", "同意", "批准", "确认", "可以", "执行"
+    ]
+
+    public static func parseIntent(from rawTranscript: String) -> WatchVoiceApprovalIntent {
+        let trimmed = rawTranscript
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !trimmed.isEmpty else { return .none }
+
+        let cleaned = trimmed
+            .replacingOccurrences(of: #"[^\p{L}\p{N}\s']"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return .none }
+
+        let tokens = cleaned.split(separator: " ").map(String.init)
+        let hasStandaloneNo = tokens.contains("no") || cleaned == "不" || tokens.contains("不")
+        let hasDeny = hasStandaloneNo
+            || denyKeywords.contains(where: { kw in
+                if kw.contains(" ") || kw.rangeOfCharacter(from: .asciiLetters) == nil {
+                    return cleaned.contains(kw)
+                }
+                return tokens.contains(kw)
+            })
+
+        let hasNegation = tokens.contains("not") || cleaned.contains("don't") || cleaned.contains("do not") || cleaned.contains("不要") || cleaned.contains("别")
+        let hasApprove = approveKeywords.contains(where: { kw in
+            if kw.contains(" ") || kw.rangeOfCharacter(from: .asciiLetters) == nil {
+                return cleaned.contains(kw)
+            }
+            return tokens.contains(kw)
+        })
+
+        // Fail-closed: any denial or negation always overrides approval signals.
+        if hasDeny {
+            return .deny
+        }
+        if hasNegation {
+            return .none
+        }
+        if hasApprove {
+            return .approve
+        }
+        return .none
+    }
+}
+
+private extension CharacterSet {
+    static let asciiLetters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+}
+
+/// Concise one-sentence spoken feedback formatter for Apple Watch native `AVSpeechSynthesizer` playback.
+public enum WatchSpokenSummaryFormatter {
+    public static func taskDispatchedSummary(
+        targetTitle: String,
+        isNewTask: Bool,
+        deviceName: String
+    ) -> String {
+        if isNewTask {
+            let cleanDevice = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleanDevice.isEmpty ? "New task started." : "New task started on \(cleanDevice)."
+        }
+        let cleanTarget = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanTarget.isEmpty ? "Reply sent." : "Sent to \(cleanTarget)."
+    }
+
+    public static func approvalPromptSummary(for approval: WatchPendingApproval) -> String {
+        let base = "\(approval.cascadeTitle) wants to run a command."
+        if approval.allowsVoiceConfirmation {
+            return "\(base) Say yes to allow, or no to deny."
+        }
+        return "\(base) Tap or double tap to approve."
+    }
+
+    public static func approvalResolvedSummary(approved: Bool, scope: WatchApprovalGrantScope) -> String {
+        guard approved else { return "Command denied." }
+        switch scope {
+        case .always:
+            return "Always allowed."
+        case .session:
+            return "Allowed for this session."
+        case .once:
+            return "Command allowed."
+        }
+    }
+
+    public static func sessionUpdateSummary(for session: WatchSessionSnapshot) -> String? {
+        switch session.status {
+        case .waitingApproval:
+            return "\(session.title) needs approval."
+        case .done:
+            if let changes = session.changes, changes.totalFiles > 0 {
+                let unit = changes.totalFiles == 1 ? "file" : "files"
+                return "\(session.title) finished. \(changes.totalFiles) \(unit) changed."
+            }
+            return "\(session.title) finished."
+        case .error:
+            return "\(session.title) needs attention."
+        case .running, .idle:
+            return nil
+        }
+    }
+}
+
 /// Pending command approval payload driving both `W08` Watch notification & in-app approval gate.
 public struct WatchPendingApproval: Codable, Sendable, Equatable, Identifiable, Hashable {
     public var id: String
@@ -405,6 +702,15 @@ public struct WatchPendingApproval: Codable, Sendable, Equatable, Identifiable, 
     public var promptTitle: String
     public var commandLine: String
     public var relativeTimeLabel: String
+    public var workingDirectory: String?
+    public var detailSummary: String?
+    public var riskLevel: WatchApprovalRiskLevel
+    public var riskReason: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, cascadeId, cascadeTitle, stepIndex, totalSteps, promptTitle, commandLine, relativeTimeLabel
+        case workingDirectory, detailSummary, riskLevel, riskReason
+    }
 
     public init(
         id: String? = nil,
@@ -414,8 +720,13 @@ public struct WatchPendingApproval: Codable, Sendable, Equatable, Identifiable, 
         totalSteps: Int,
         promptTitle: String = "Run this command?",
         commandLine: String,
-        relativeTimeLabel: String = "now"
+        relativeTimeLabel: String = "now",
+        workingDirectory: String? = nil,
+        detailSummary: String? = nil,
+        riskLevel: WatchApprovalRiskLevel? = nil,
+        riskReason: String? = nil
     ) {
+        let classified = WatchApprovalRiskClassifier.classify(commandLine: commandLine)
         self.id = id ?? "\(cascadeId)-step-\(stepIndex)"
         self.cascadeId = cascadeId
         self.cascadeTitle = cascadeTitle
@@ -424,10 +735,40 @@ public struct WatchPendingApproval: Codable, Sendable, Equatable, Identifiable, 
         self.promptTitle = promptTitle
         self.commandLine = commandLine
         self.relativeTimeLabel = relativeTimeLabel
+        self.workingDirectory = workingDirectory
+        self.detailSummary = detailSummary
+        self.riskLevel = riskLevel ?? classified.level
+        self.riskReason = (riskReason?.isEmpty == false ? riskReason! : classified.reason)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.cascadeId = try container.decode(String.self, forKey: .cascadeId)
+        self.cascadeTitle = try container.decode(String.self, forKey: .cascadeTitle)
+        self.stepIndex = try container.decode(Int.self, forKey: .stepIndex)
+        self.totalSteps = try container.decode(Int.self, forKey: .totalSteps)
+        self.promptTitle = try container.decode(String.self, forKey: .promptTitle)
+        self.commandLine = try container.decode(String.self, forKey: .commandLine)
+        self.relativeTimeLabel = try container.decode(String.self, forKey: .relativeTimeLabel)
+        self.workingDirectory = try container.decodeIfPresent(String.self, forKey: .workingDirectory)
+        self.detailSummary = try container.decodeIfPresent(String.self, forKey: .detailSummary)
+        let classified = WatchApprovalRiskClassifier.classify(commandLine: self.commandLine)
+        self.riskLevel = try container.decodeIfPresent(WatchApprovalRiskLevel.self, forKey: .riskLevel) ?? classified.level
+        let decodedReason = try container.decodeIfPresent(String.self, forKey: .riskReason)
+        self.riskReason = (decodedReason?.isEmpty == false ? decodedReason! : classified.reason)
     }
 
     public var contextSubtitle: String {
         "\(cascadeTitle) · step \(max(1, stepIndex)) of \(max(stepIndex, totalSteps))"
+    }
+
+    public var allowsAlwaysAllow: Bool {
+        riskLevel.allowsAlwaysAllow
+    }
+
+    public var allowsVoiceConfirmation: Bool {
+        riskLevel.allowsVoiceConfirmation
     }
 }
 
@@ -586,13 +927,18 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
     public var artifactPath: String?
     public var text: String?
     public var handoffTarget: WatchPhoneHandoffTarget?
+    /// Optional approval scope (`once` / `session` / `always`) for `.approveCommand`.
+    public var approvalScope: WatchApprovalGrantScope?
+    /// Indicates the approval was triggered via guarded spoken `Yes` confirmation (low-risk only).
+    public var confirmedByVoice: Bool
     /// Indicates watchOS verified the watch was unlocked and worn on wrist via
     /// `LAPolicy.deviceOwnerAuthenticationWithWristDetection` before dispatching an approval command.
     public var wristVerified: Bool
     public var createdAt: Date
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, deviceId, cascadeId, stepIndex, artifactPath, text, handoffTarget, wristVerified, createdAt
+        case id, kind, deviceId, cascadeId, stepIndex, artifactPath, text, handoffTarget
+        case approvalScope, confirmedByVoice, wristVerified, createdAt
     }
 
     public init(
@@ -604,6 +950,8 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
         artifactPath: String? = nil,
         text: String? = nil,
         handoffTarget: WatchPhoneHandoffTarget? = nil,
+        approvalScope: WatchApprovalGrantScope? = nil,
+        confirmedByVoice: Bool = false,
         wristVerified: Bool = false,
         createdAt: Date = Date()
     ) {
@@ -615,6 +963,8 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
         self.artifactPath = artifactPath
         self.text = text
         self.handoffTarget = handoffTarget
+        self.approvalScope = approvalScope
+        self.confirmedByVoice = confirmedByVoice
         self.wristVerified = wristVerified
         self.createdAt = createdAt
     }
@@ -629,6 +979,8 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
         self.artifactPath = try container.decodeIfPresent(String.self, forKey: .artifactPath)
         self.text = try container.decodeIfPresent(String.self, forKey: .text)
         self.handoffTarget = try container.decodeIfPresent(WatchPhoneHandoffTarget.self, forKey: .handoffTarget)
+        self.approvalScope = try container.decodeIfPresent(WatchApprovalGrantScope.self, forKey: .approvalScope)
+        self.confirmedByVoice = try container.decodeIfPresent(Bool.self, forKey: .confirmedByVoice) ?? false
         self.wristVerified = try container.decodeIfPresent(Bool.self, forKey: .wristVerified) ?? false
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
     }
@@ -648,11 +1000,67 @@ public struct WatchRemoteCommand: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Path A Watch -> iPhone native `SFSpeechRecognizer` audio transcription request over `WatchConnectivity`.
+public struct WatchVoiceAudioRequest: Codable, Sendable, Equatable {
+    public var sessionId: String
+    public var sampleRate: Int
+    public var pcm16MonoData: Data
+    public var localeHint: String?
+    public var purpose: WatchVoiceCapturePurpose
+    public var isFinal: Bool
+
+    public init(
+        sessionId: String = UUID().uuidString,
+        sampleRate: Int = 16_000,
+        pcm16MonoData: Data,
+        localeHint: String? = nil,
+        purpose: WatchVoiceCapturePurpose = .dictatePrompt,
+        isFinal: Bool = true
+    ) {
+        self.sessionId = sessionId
+        self.sampleRate = sampleRate
+        self.pcm16MonoData = pcm16MonoData
+        self.localeHint = localeHint
+        self.purpose = purpose
+        self.isFinal = isFinal
+    }
+}
+
+/// Path A iPhone -> Watch native `SFSpeechRecognizer` transcription result.
+public struct WatchVoiceTranscriptResponse: Codable, Sendable, Equatable {
+    public var sessionId: String
+    public var committedText: String
+    public var partialText: String
+    public var isFinal: Bool
+    public var detectedApprovalIntent: WatchVoiceApprovalIntent
+    public var errorMessage: String?
+
+    public init(
+        sessionId: String,
+        committedText: String,
+        partialText: String = "",
+        isFinal: Bool = true,
+        detectedApprovalIntent: WatchVoiceApprovalIntent = .none,
+        errorMessage: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.committedText = committedText
+        self.partialText = partialText
+        self.isFinal = isFinal
+        self.detectedApprovalIntent = detectedApprovalIntent
+        self.errorMessage = errorMessage
+    }
+}
+
 // MARK: - WatchConnectivity Wire Codec & Notification Constants
 
 public enum WatchConnectivityCodec {
     public static let snapshotKey = "pocketagy_watch_snapshot_v1"
     public static let commandKey = "pocketagy_watch_command_v1"
+    public static let voiceAudioRequestKey = "pocketagy_watch_voice_audio_req_v1"
+    public static let voiceTranscriptResponseKey = "pocketagy_watch_voice_transcript_res_v1"
+    public static let voiceAudioFileKindKey = "pocketagy_watch_voice_audio_file_v1"
+    public static let complicationDeepLinkScheme = "pocketagy-watch"
     public static let handoffActivityType = "com.thousandtimes.pocketagy.handoff"
     public static let approvalNotificationCategory = "AGPOCKET_APPROVAL_REQUEST"
     public static let allowActionIdentifier = "AGPOCKET_APPROVAL_ALLOW"
@@ -717,6 +1125,52 @@ public enum WatchConnectivityCodec {
         return nil
     }
 
+    public static func encodeVoiceAudioRequest(_ request: WatchVoiceAudioRequest) -> Data? {
+        try? encoder.encode(request)
+    }
+
+    public static func decodeVoiceAudioRequest(from data: Data) -> WatchVoiceAudioRequest? {
+        try? decoder.decode(WatchVoiceAudioRequest.self, from: data)
+    }
+
+    public static func encodeVoiceAudioRequestPayload(_ request: WatchVoiceAudioRequest) -> [String: Any]? {
+        guard let data = encodeVoiceAudioRequest(request) else { return nil }
+        return [voiceAudioRequestKey: data]
+    }
+
+    public static func decodeVoiceAudioRequestPayload(_ payload: [String: Any]) -> WatchVoiceAudioRequest? {
+        if let data = payload[voiceAudioRequestKey] as? Data {
+            return decodeVoiceAudioRequest(from: data)
+        }
+        if let b64 = payload[voiceAudioRequestKey] as? String, let data = Data(base64Encoded: b64) {
+            return decodeVoiceAudioRequest(from: data)
+        }
+        return nil
+    }
+
+    public static func encodeVoiceTranscriptResponse(_ response: WatchVoiceTranscriptResponse) -> Data? {
+        try? encoder.encode(response)
+    }
+
+    public static func decodeVoiceTranscriptResponse(from data: Data) -> WatchVoiceTranscriptResponse? {
+        try? decoder.decode(WatchVoiceTranscriptResponse.self, from: data)
+    }
+
+    public static func encodeVoiceTranscriptResponsePayload(_ response: WatchVoiceTranscriptResponse) -> [String: Any]? {
+        guard let data = encodeVoiceTranscriptResponse(response) else { return nil }
+        return [voiceTranscriptResponseKey: data]
+    }
+
+    public static func decodeVoiceTranscriptResponsePayload(_ payload: [String: Any]) -> WatchVoiceTranscriptResponse? {
+        if let data = payload[voiceTranscriptResponseKey] as? Data {
+            return decodeVoiceTranscriptResponse(from: data)
+        }
+        if let b64 = payload[voiceTranscriptResponseKey] as? String, let data = Data(base64Encoded: b64) {
+            return decodeVoiceTranscriptResponse(from: data)
+        }
+        return nil
+    }
+
     public static func pendingApproval(fromNotificationUserInfo userInfo: [AnyHashable: Any]) -> WatchPendingApproval? {
         guard let cascadeId = userInfo["cascadeId"] as? String, !cascadeId.isEmpty else {
             return nil
@@ -724,6 +1178,8 @@ public enum WatchConnectivityCodec {
         let cascadeTitle = (userInfo["cascadeTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let commandLine = (userInfo["commandLine"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let promptTitle = (userInfo["promptTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cwd = (userInfo["workingDirectory"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = (userInfo["detailSummary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let stepIndex = (userInfo["stepIndex"] as? Int) ?? 1
         let totalSteps = (userInfo["totalSteps"] as? Int) ?? max(stepIndex, 1)
         return WatchPendingApproval(
@@ -733,7 +1189,9 @@ public enum WatchConnectivityCodec {
             totalSteps: totalSteps,
             promptTitle: (promptTitle?.isEmpty == false ? promptTitle! : "Run this command?"),
             commandLine: (commandLine?.isEmpty == false ? commandLine! : "Approve pending action"),
-            relativeTimeLabel: "now"
+            relativeTimeLabel: "now",
+            workingDirectory: (cwd?.isEmpty == false ? cwd : nil),
+            detailSummary: (detail?.isEmpty == false ? detail : nil)
         )
     }
 }
@@ -1342,6 +1800,9 @@ public enum WatchCompanionProjector {
             summary.pendingInteractionTitle
         ]
         let command = cmdCandidates.compactMap { $0 }.first(where: { !$0.isEmpty }) ?? "Approve pending action"
+        let cwd = waitingStep?.runCommand?.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = req?.rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? summary.pendingInteractionTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         return WatchPendingApproval(
             cascadeId: summary.cascadeId,
             cascadeTitle: summary.title,
@@ -1349,7 +1810,9 @@ public enum WatchCompanionProjector {
             totalSteps: max(summary.totalSteps, waitingStep?.stepIndex ?? 1),
             promptTitle: "Run this command?",
             commandLine: command,
-            relativeTimeLabel: summary.relativeTimeLabel.isEmpty ? "now" : summary.relativeTimeLabel
+            relativeTimeLabel: summary.relativeTimeLabel.isEmpty ? "now" : summary.relativeTimeLabel,
+            workingDirectory: (cwd?.isEmpty == false ? cwd : nil),
+            detailSummary: (detail?.isEmpty == false ? detail : nil)
         )
     }
 

@@ -514,6 +514,30 @@ public struct CascadeChatViewController: View {
                                                                         Label(lang.t("Quote in Reply", "引用回复"), systemImage: "text.quote")
                                                                     }
                                                                 }
+                                                                if (step.type == .plannerResponse || step.type == .notifyUser),
+                                                                   let responseText = step.plannerResponse?.response,
+                                                                   !responseText.isEmpty,
+                                                                   step.status != .inProgress,
+                                                                   step.status != .pending,
+                                                                   step.status != .error {
+                                                                    let currentFeedback = store.feedbackKind(for: step)
+                                                                    Button {
+                                                                        store.toggleStepFeedback(for: step, kind: .positive)
+                                                                    } label: {
+                                                                        Label(
+                                                                            lang.t("Good Response", "赞"),
+                                                                            systemImage: currentFeedback == .positive ? "hand.thumbsup.fill" : "hand.thumbsup"
+                                                                        )
+                                                                    }
+                                                                    Button {
+                                                                        store.toggleStepFeedback(for: step, kind: .negative)
+                                                                    } label: {
+                                                                        Label(
+                                                                            lang.t("Bad Response", "踩"),
+                                                                            systemImage: currentFeedback == .negative ? "hand.thumbsdown.fill" : "hand.thumbsdown"
+                                                                        )
+                                                                    }
+                                                                }
                                                                 Button(role: .destructive) {
                                                                     pendingRevertStep = step
                                                                 } label: {

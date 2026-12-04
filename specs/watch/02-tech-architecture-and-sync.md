@@ -75,5 +75,10 @@ Apple Watch `AGPocketWatch` (`WatchAppStore` + `WatchSessionDelegateProxy` + `Wa
 - **自动化验证注入**：`--watch-verify` 默认注入 `AlwaysAuthorizedWristVerifier()`；配合 `--watch-wrist-locked` 或 `AGPOCKET_WATCH_WRIST_LOCKED=1` 注入 `LockedOffWristVerifier()`，可在 Simulator XCUITest 中确定性验证锁表/离腕拦截。
 
 ### 2.5 XcodeGen 多平台工程与测试目标（`project.yml`）
-- `AGPocketWatch` target（`watchOS 11.0+`，`WKApplication: true`，嵌入 `AGPocket`）与 `AGPocketWatchUITests` target（`tests/watchos-ui`）。
-- CI 验证管线：`verify_watch_esdd.py`（Stage W1 + Stage W2 `WTC-01`..`WTC-14`）+ `watchos-simulator-runner.py`（`watchsimulator` & `generic/platform=watchOS` 构建、`AGPocketWatchUITests`、8 屏真机模拟器截图与 1:1 参考对比）。
+- `AGPocketWatch` target（`watchOS 11.0+`，`WKApplication: true`，嵌入 `AGPocket`，注册 `pocketagy-watch` URL Scheme）、`AGPocketWatchWidgets` target（WidgetKit Complication & Smart Stack 扩展，嵌入 `AGPocketWatch`）与 `AGPocketWatchUITests` target（`tests/watchos-ui`）。
+- CI 验证管线：`verify_watch_esdd.py`（Stage W1 + Stage W2 `WTC-01`..`WTC-14` + v1.2 静态契约校验）+ `watchos-simulator-runner.py`（`watchsimulator` & `generic/platform=watchOS` 构建、`AGPocketWatchUITests` `WTC-01`..`WTC-17`、8 屏真机模拟器截图与 1:1 参考对比）。
+
+### 2.6 Watch v1.2 路径 A 语音管线与风险分级审批
+- **Path A 零云端语音识别（Watch `AVAudioEngine` → iPhone `SFSpeechRecognizer`）**：watchOS SDK 不包含 `Speech.framework`，因此 Watch 端 `WatchVoiceEngine` 通过 `AVAudioEngine` 采集 `8kHz 16-bit mono PCM` 音频（同时驱动 11 柱实时声波），短语音（`≤ 48KB`）经 `WCSession.sendMessage` 亚秒级送达 iPhone `WatchVoiceTranscriptionService`，长语音通过 `WCSession.transferFile` 传 `.wav` 文件，由 iPhone 原生 `SFSpeechRecognizer`（复用 `VoiceLocaleResolver` 中英双语识别）转写回传；iPhone 不可达时自动降级调用 watchOS 原生 `presentTextInputController`。
+- **原生语音播报与音频打断恢复**：Watch 端通过 `AVSpeechSynthesizer` 在任务派发、审批完成或运行中任务结束时播报一句话摘要，并监听 `AVAudioSession.interruptionNotification`，来电/媒体打断后自动切入 `.interrupted` 态提供显式 `Resume` 按钮恢复。
+- **风险分级审批与纵深防线**：`WatchApprovalRiskClassifier` 将命令确定性划分为 `.low` / `.standard` / `.high` 三档；仅 `.low`（无 shell 串联符的只读/测试/Lint 命令）解锁 `Always allow` 与带 1.5s 取消倒计时的受控中英文口头 `Yes / No`（`WatchVoiceApprovalParser` 遇否定词一律 Fail-Closed 拒绝），且 Watch 与 iPhone `WatchConnectivityBridge` 双端均强制校验 `wristVerified == true` 及风险等级。

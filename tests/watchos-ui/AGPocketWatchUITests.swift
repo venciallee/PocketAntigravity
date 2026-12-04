@@ -9,12 +9,30 @@ final class AGPocketWatchUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchWatchApp(verifyScene: String, wristLocked: Bool = false) -> XCUIApplication {
+    private func launchWatchApp(
+        verifyScene: String,
+        wristLocked: Bool = false,
+        voiceInterrupted: Bool = false,
+        approvalRisk: String? = nil,
+        deepLink: String? = nil
+    ) -> XCUIApplication {
         let app = XCUIApplication()
         var args = ["--watch-verify", verifyScene]
         if wristLocked {
             args.append("--watch-wrist-locked")
             app.launchEnvironment["AGPOCKET_WATCH_WRIST_LOCKED"] = "1"
+        }
+        if voiceInterrupted {
+            args.append("--watch-voice-interrupted")
+            app.launchEnvironment["AGPOCKET_WATCH_VOICE_INTERRUPTED"] = "1"
+        }
+        if let approvalRisk {
+            args.append(contentsOf: ["--watch-approval-risk", approvalRisk])
+            app.launchEnvironment["AGPOCKET_WATCH_APPROVAL_RISK"] = approvalRisk
+        }
+        if let deepLink {
+            args.append(contentsOf: ["--watch-deeplink", deepLink])
+            app.launchEnvironment["AGPOCKET_WATCH_DEEPLINK"] = deepLink
         }
         app.launchArguments = args
         app.launchEnvironment["AGPOCKET_WATCH_VERIFY"] = verifyScene
@@ -258,5 +276,83 @@ final class AGPocketWatchUITests: XCTestCase {
         app.buttons["watch.voice.sendButton"].tap()
         XCTAssertTrue(app.staticTexts["Agents"].waitForExistence(timeout: 6))
         XCTAssertTrue(waitForTextAnywhere("Fix flaky webhook retries", in: app, timeout: 5))
+    }
+
+    // MARK: - WTC-15: Watch Face Complication Deep-Link Opens Launch-to-Listen New Voice Task
+
+    func testWTC15_ComplicationDeepLinkOpensVoiceNewTask() {
+        let app = launchWatchApp(
+            verifyScene: "W01_SESSIONS",
+            deepLink: "pocketagy-watch://voice"
+        )
+
+        let targetSelector = app.buttons["watch.voice.targetSelector"]
+        XCTAssertTrue(targetSelector.waitForExistence(timeout: 8))
+        XCTAssertTrue(
+            targetSelector.label.localizedCaseInsensitiveContains("New task")
+                || waitForTextAnywhere("New task", in: app, timeout: 5)
+        )
+        XCTAssertTrue(app.buttons["watch.voice.muteButton"].exists)
+        XCTAssertTrue(app.buttons["watch.voice.speakerToggle"].exists)
+        XCTAssertTrue(app.buttons["watch.voice.sendButton"].exists)
+        XCTAssertTrue(waitForTextAnywhere("Listening", in: app, timeout: 4))
+    }
+
+    // MARK: - WTC-16: Voice Audio Interruption Shows Paused State & Explicit Resume Recovery
+
+    func testWTC16_VoiceAudioInterruptionShowsPausedAndResume() {
+        let app = launchWatchApp(
+            verifyScene: "W07_VOICE_INPUT",
+            voiceInterrupted: true
+        )
+
+        let resumeBtn = app.buttons["watch.voice.resumeButton"]
+        XCTAssertTrue(resumeBtn.waitForExistence(timeout: 8))
+        XCTAssertTrue(waitForTextAnywhere("Paused", in: app, timeout: 5))
+
+        resumeBtn.tap()
+        XCTAssertTrue(app.buttons["watch.voice.sendButton"].waitForExistence(timeout: 6))
+        XCTAssertTrue(waitForTextAnywhere("Listening", in: app, timeout: 5))
+    }
+
+    // MARK: - WTC-17: Approval Show Details Sheet, Risk-Tiered Always Allow & Guarded Voice Confirm
+
+    func testWTC17_ApprovalShowDetailsTieredGrantsAndRiskGuard() {
+        // 1. Low-risk test command: Show details sheet + Allow once + Always allow + guarded Say Yes / No
+        let appLow = launchWatchApp(verifyScene: "W08_APPROVAL_NOTIFICATION", approvalRisk: "low")
+        XCTAssertTrue(appLow.staticTexts["watch.approval.title"].waitForExistence(timeout: 8))
+
+        let showDetails = appLow.buttons["watch.approval.showDetails"]
+        XCTAssertTrue(ensureVisible(showDetails, in: appLow, maxSwipes: 2))
+        showDetails.tap()
+
+        let detailsDone = appLow.buttons["watch.approval.detailsDone"]
+        XCTAssertTrue(detailsDone.waitForExistence(timeout: 6))
+        XCTAssertTrue(
+            appLow.staticTexts["watch.approval.detailsRiskBadge"].waitForExistence(timeout: 4)
+                || waitForTextAnywhere("Low risk", in: appLow, timeout: 4)
+        )
+        XCTAssertTrue(
+            ensureVisible(appLow.staticTexts["watch.approval.detailsCwd"], in: appLow, maxSwipes: 2)
+                || waitForTextAnywhere("/Users/dev/ledger-svc", in: appLow, timeout: 4)
+        )
+        // Scroll back to top if needed so the top-left back button is hittable before tapping.
+        if !detailsDone.isHittable {
+            appLow.swipeDown()
+        }
+        detailsDone.tap()
+
+        XCTAssertTrue(appLow.staticTexts["watch.approval.title"].waitForExistence(timeout: 6))
+        XCTAssertTrue(appLow.buttons["watch.approval.voiceConfirm"].waitForExistence(timeout: 4))
+        let alwaysAllowBtn = appLow.buttons["watch.approval.alwaysAllow"]
+        tapScrollingIfNeeded(alwaysAllowBtn, in: appLow)
+        XCTAssertTrue(appLow.staticTexts["Agents"].waitForExistence(timeout: 6))
+
+        // 2. High-risk command: Show details available, Always allow & Voice auto-confirm strictly hidden
+        let appHigh = launchWatchApp(verifyScene: "W08_APPROVAL_NOTIFICATION", approvalRisk: "high")
+        XCTAssertTrue(appHigh.staticTexts["watch.approval.title"].waitForExistence(timeout: 8))
+        XCTAssertTrue(appHigh.buttons["watch.approval.showDetails"].waitForExistence(timeout: 5))
+        XCTAssertFalse(appHigh.buttons["watch.approval.alwaysAllow"].exists)
+        XCTAssertFalse(appHigh.buttons["watch.approval.voiceConfirm"].exists)
     }
 }

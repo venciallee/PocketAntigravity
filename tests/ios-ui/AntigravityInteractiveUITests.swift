@@ -15,6 +15,13 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var trajectoriesByCascadeId: [String: [[String: Any]]] = [:]
     private var summariesMap: [String: [String: Any]] = [:]
     private var createdCounter = 0
+    private var recordedFeedbackEvents: [[String: String]] = []
+
+    func feedbackEventsSnapshot() -> [[String: String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedFeedbackEvents
+    }
 
     func setSimulatedOffline(_ offline: Bool) {
         lock.lock()
@@ -546,6 +553,13 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
                 summary["status"] = "CASCADE_RUN_STATUS_DONE"
                 summariesMap[cid] = summary
             }
+            responseDict = ["ok": true]
+        } else if path.hasSuffix("/RecordAnalyticsEvent") {
+            let eventName = (jsonBody["eventName"] as? String) ?? ""
+            let extra = (jsonBody["extra"] as? [String: String]) ?? [:]
+            var entry = extra
+            entry["eventName"] = eventName
+            recordedFeedbackEvents.append(entry)
             responseDict = ["ok": true]
         } else if path.hasSuffix("/HandleCascadeUserInteraction") {
             let interaction = (jsonBody["interaction"] as? [String: Any]) ?? [:]
@@ -1594,6 +1608,55 @@ final class AntigravityInteractiveUITests: XCTestCase {
             app.buttons["btn-assistant-copy-1"].waitForExistence(timeout: 5),
             "Completed assistant reply must render Remote Control Copy footer action"
         )
+        let thumbsUp = app.buttons["btn-assistant-thumbs-up-1"]
+        let thumbsDown = app.buttons["btn-assistant-thumbs-down-1"]
+        XCTAssertTrue(
+            thumbsUp.waitForExistence(timeout: 5),
+            "Completed assistant reply must render Remote Control Thumbs Up action"
+        )
+        XCTAssertTrue(
+            thumbsDown.waitForExistence(timeout: 5),
+            "Completed assistant reply must render Remote Control Thumbs Down action"
+        )
+
+        // Tap Thumbs Up -> selects positive, shows confirmation toast, dispatches RecordAnalyticsEvent
+        thumbsUp.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["toast-assistant-feedback-1"].firstMatch.waitForExistence(timeout: 4),
+            "Tapping Thumbs Up must show the confirmation toast"
+        )
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 3.0) { (thumbsUp.value as? String) == "selected" },
+            "Thumbs Up accessibility value must become selected"
+        )
+        let positiveDispatched = waitUntilCondition(timeout: 4.0) {
+            server.feedbackEventsSnapshot().contains {
+                $0["eventName"] == "agent_response_feedback_submitted" && $0["feedbackKind"] == "positive"
+            }
+        }
+        XCTAssertTrue(positiveDispatched, "Thumbs Up must dispatch RecordAnalyticsEvent(feedbackKind: positive)")
+
+        // Tap Thumbs Down -> switches selection & dispatches negative feedback
+        thumbsDown.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 3.0) {
+                (thumbsDown.value as? String) == "selected" && (thumbsUp.value as? String) == "unselected"
+            },
+            "Tapping Thumbs Down must switch selection from positive to negative"
+        )
+        let negativeDispatched = waitUntilCondition(timeout: 4.0) {
+            server.feedbackEventsSnapshot().contains {
+                $0["eventName"] == "agent_response_feedback_submitted" && $0["feedbackKind"] == "negative"
+            }
+        }
+        XCTAssertTrue(negativeDispatched, "Thumbs Down must dispatch RecordAnalyticsEvent(feedbackKind: negative)")
+
+        // Tap Thumbs Down again -> clears selection
+        thumbsDown.tap()
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 3.0) { (thumbsDown.value as? String) == "unselected" },
+            "Re-tapping Thumbs Down must clear selection"
+        )
         attachScreenshot(named: "04_Live_Composed_And_Streamed_Reply")
 
         // Verify tapping Revert presents a centered system modal Alert (not an anchored popover/confirmationDialog)
@@ -1869,6 +1932,15 @@ final class AntigravityInteractiveUITests: XCTestCase {
             waitUntilElementDisappears(sortRow, timeout: 5),
             "Tapping Done must dismiss Display Options sheet back to Sidebar"
         )
+    }
+
+    private func waitUntilCondition(timeout: TimeInterval = 4.0, predicate: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if predicate() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return predicate()
     }
 
     private func waitUntilElementDisappears(_ element: XCUIElement, timeout: TimeInterval = 4) -> Bool {

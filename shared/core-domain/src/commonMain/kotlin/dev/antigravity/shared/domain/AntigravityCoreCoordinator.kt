@@ -23,6 +23,7 @@ import dev.antigravity.shared.model.LiveProgressAgentSummary
 import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
 import dev.antigravity.shared.model.MessageDeliveryStrategy
+import dev.antigravity.shared.model.MessageFeedbackKind
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.QueuedMessageItem
@@ -3095,6 +3096,77 @@ public class AntigravityCoreCoordinator(
         chatStore.cancelActiveTurn(
             client = connectionStore.activeClient(),
             cascadeId = cascadeId,
+            instanceUuidOverride = instanceUuidOverride,
+        )
+    }
+
+    public fun feedbackForStep(cascadeId: String, stepIndex: Int): MessageFeedbackKind? =
+        chatStore.state.value.feedbackForStep("$cascadeId-$stepIndex")
+
+    /**
+     * Toggles thumbs-up / thumbs-down feedback for an assistant response step and dispatches
+     * best-effort `RecordAnalyticsEvent` (`agent_response_feedback_submitted`) on live Desktop hosts.
+     */
+    @Throws(Throwable::class)
+    public suspend fun submitStepFeedback(
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind,
+        modelName: String? = null,
+        executionId: String = "",
+        isCloudOverride: Boolean? = null,
+        instanceUuidOverride: String? = null,
+    ): MessageFeedbackKind? {
+        val targetCascadeId = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        val summary = syncState.value.summaries.firstOrNull { it.cascadeId == targetCascadeId }
+        val resolvedIsCloud = isCloudOverride ?: isSummaryCloudRuntime(targetCascadeId, summary)
+        val resolvedOriginUuid = instanceUuidOverride ?: summary?.originInstanceUuid
+        val step = chatStore.state.value.stepsByCascadeId[targetCascadeId]
+            ?.firstOrNull { it.stepIndex == stepIndex }
+        val resolvedModelName = modelName?.takeIf { it.isNotBlank() }
+            ?: step?.recordedModelId?.takeIf { it.isNotBlank() }
+            ?: settingsStore.state.value.selectedModelId
+        return chatStore.submitStepFeedback(
+            client = connectionStore.activeClient(),
+            cascadeId = targetCascadeId,
+            stepIndex = stepIndex,
+            feedback = feedback,
+            modelName = resolvedModelName,
+            executionId = executionId,
+            isCloud = resolvedIsCloud,
+            instanceUuidOverride = resolvedOriginUuid,
+        )
+    }
+
+    /**
+     * Sets or clears explicit assistant step feedback (used by Swift bridge to stay 1:1 synchronized).
+     */
+    @Throws(Throwable::class)
+    public suspend fun setStepFeedback(
+        cascadeId: String,
+        stepIndex: Int,
+        feedback: MessageFeedbackKind?,
+        modelName: String,
+        executionId: String,
+        isCloud: Boolean,
+        instanceUuidOverride: String? = null,
+    ) {
+        val targetCascadeId = cascadeId.ifBlank { chatStore.state.value.activeCascadeId }
+        val resolvedModelName = modelName.ifBlank {
+            chatStore.state.value.stepsByCascadeId[targetCascadeId]
+                ?.firstOrNull { it.stepIndex == stepIndex }
+                ?.recordedModelId
+                ?.takeIf { it.isNotBlank() }
+                ?: settingsStore.state.value.selectedModelId
+        }
+        chatStore.setStepFeedback(
+            client = connectionStore.activeClient(),
+            cascadeId = targetCascadeId,
+            stepIndex = stepIndex,
+            feedback = feedback,
+            modelName = resolvedModelName,
+            executionId = executionId,
+            isCloud = isCloud,
             instanceUuidOverride = instanceUuidOverride,
         )
     }

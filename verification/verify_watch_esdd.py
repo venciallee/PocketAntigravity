@@ -257,9 +257,68 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
         errors.append("WatchApprovalNotificationController must enforce WatchWristUnlockGuard on Allow")
 
     proj_text = (repo_root / "project.yml").read_text(encoding="utf-8")
-    for required_tok in ("AGPocketWatch:", "AGPocketWatchUITests:", "target: AGPocketWatch", "WKApplication: true"):
+    for required_tok in (
+        "AGPocketWatch:",
+        "AGPocketWatchWidgets:",
+        "AGPocketWatchUITests:",
+        "target: AGPocketWatch",
+        "target: AGPocketWatchWidgets",
+        "WKApplication: true",
+        "pocketagy-watch",
+    ):
         if required_tok not in proj_text:
             errors.append(f"project.yml missing required Watch configuration: {required_tok}")
+
+    # 7. Watch v1.2 capabilities: Complications + AppIntents, Path A Voice Engine & STT Bridge, Tiered Approvals
+    v12_contracts = [
+        (
+            "apps/ios/WatchWidgets/WatchComplicationWidgets.swift",
+            ("PocketAGYVoiceComplication", "PocketAGYStatusComplication", "WatchDeepLinkRoute"),
+            "Watch Complications & Smart Stack widgets",
+        ),
+        (
+            "apps/ios/Watch/Intents/WatchAppIntents.swift",
+            ("StartWatchVoiceTaskIntent", "OpenWatchPendingApprovalIntent", "PocketAGYWatchShortcuts"),
+            "Watch Action Button & Siri AppIntents",
+        ),
+        (
+            "apps/ios/Watch/State/WatchVoiceEngine.swift",
+            ("AVAudioEngine", "AVSpeechSynthesizer", "interruptionNotification", "resumeAfterInterruption"),
+            "Watch Path A voice engine (capture, TTS & interruption Resume)",
+        ),
+        (
+            "apps/ios/App/Services/WatchVoiceTranscriptionService.swift",
+            ("SFSpeechRecognizer", "wrapPCM16MonoAsWAV", "WatchVoiceApprovalParser"),
+            "iOS companion Path A Speech-to-Text service",
+        ),
+        (
+            "apps/ios/Watch/Views/WatchVoiceInputView.swift",
+            ("watch.voice.phaseBadge", "watch.voice.resumeButton", "watch.voice.muteButton", "watch.voice.speakerToggle"),
+            "W07 3-state voice UX & Resume controls",
+        ),
+        (
+            "apps/ios/Watch/Views/WatchApprovalNotificationView.swift",
+            ("watch.approval.showDetails", "watch.approval.alwaysAllow", "watch.approval.voiceConfirm", "WatchApprovalDetailsSheetView"),
+            "W08 Show details, risk-tiered grants & guarded voice confirm",
+        ),
+    ]
+    for rel_path, tokens, label in v12_contracts:
+        fp = repo_root / rel_path
+        if not fp.is_file():
+            errors.append(f"Missing Watch v1.2 file ({label}): {rel_path}")
+            continue
+        src = fp.read_text(encoding="utf-8", errors="ignore")
+        missing_toks = [t for t in tokens if t not in src]
+        if missing_toks:
+            errors.append(f"{rel_path} missing Watch v1.2 symbols ({label}): {missing_toks}")
+
+    for v12_test in (
+        "testWTC15_ComplicationDeepLinkOpensVoiceNewTask",
+        "testWTC16_VoiceAudioInterruptionShowsPausedAndResume",
+        "testWTC17_ApprovalShowDetailsTieredGrantsAndRiskGuard",
+    ):
+        if v12_test not in uitest_swift:
+            errors.append(f"AGPocketWatchUITests.swift missing v1.2 E2E test: {v12_test}")
 
     icon_path = repo_root / "apps" / "ios" / "Watch" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
     if not icon_path.is_file():
@@ -271,7 +330,7 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
 
     if not errors:
         checks.append(
-            "Swift 6 invariants, 6 product guardrails (<=5 & zero risk, <=3 points, voice new task, Double Tap, wrist-unlock LAContext) & Watch AppIcon verified"
+            "Swift 6 invariants, 6 product guardrails, Watch v1.2 Complications/AppIntents/Path-A Voice/Tiered Approvals & Watch AppIcon verified"
         )
 
     return {"passed": len(errors) == 0, "errors": errors, "checks": checks, "ir": ir}

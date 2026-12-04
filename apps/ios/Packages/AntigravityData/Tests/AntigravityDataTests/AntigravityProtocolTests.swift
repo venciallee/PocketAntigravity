@@ -5981,6 +5981,10 @@ final class AntigravityProtocolTests: XCTestCase {
             let elapsed = Date().timeIntervalSince(startedAt)
             XCTAssertLessThan(elapsed, 2.0, "Wall-clock timeout must abort stalled JS bundle instead of hanging")
             XCTAssertTrue(detail.contains("HTTP 403"), "Must surface real HTTP 403 error: \(detail)")
+            let cancelDeadline = Date().addingTimeInterval(0.5)
+            while StalledBundleMockURLProtocol.cancelledBundleCount.get() < 1 && Date() < cancelDeadline {
+                try? await Task.sleep(nanoseconds: 15_000_000)
+            }
             XCTAssertGreaterThanOrEqual(StalledBundleMockURLProtocol.cancelledBundleCount.get(), 1, "Wall-clock timeout must actively cancel URLSessionDataTask")
         } catch {
             XCTFail("Expected .unauthorized HTTP 403, got \(error)")

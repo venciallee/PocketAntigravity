@@ -1012,7 +1012,13 @@ class LiveMockServer:
                     )
                     return
 
-                if method in ("CancelBackgroundTask", "StopSubagent", "RevertConversationToStep", "SetPermissionPreset"):
+                if method in (
+                    "CancelBackgroundTask",
+                    "StopSubagent",
+                    "RevertConversationToStep",
+                    "SetPermissionPreset",
+                    "RecordAnalyticsEvent",
+                ):
                     outer_state.record(method, req)
                     self._send_json(200, {"ok": True, "method": method})
                     return

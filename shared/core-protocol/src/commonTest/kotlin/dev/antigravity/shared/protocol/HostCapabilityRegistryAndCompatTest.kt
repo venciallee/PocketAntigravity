@@ -4,6 +4,9 @@ import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.RequestedInteraction
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,12 +44,13 @@ class HostCapabilityRegistryAndCompatTest {
 
     @Test
     fun hostCapabilityRegistryCoversCoreAndOptionalMethods() {
-        assertEquals(17, HostCapability.entries.size)
+        assertEquals(18, HostCapability.entries.size)
         assertEquals(HostCapability.TURN_DIFF, HostCapability.capabilityForMethod("GetTurnDiff"))
         assertEquals(HostCapability.GIT_VCS, HostCapability.capabilityForMethod("GitCommit"))
         assertEquals(HostCapability.SIDE_QUESTION, HostCapability.capabilityForMethod("SendSideQuestion"))
         assertEquals(HostCapability.CUSTOMIZATIONS_CATALOG, HostCapability.capabilityForMethod("RestartMcpServer"))
         assertEquals(HostCapability.AGENT_STATE_PAGING, HostCapability.capabilityForMethod("RequestAgentStatePageUpdate"))
+        assertEquals(HostCapability.ANALYTICS_FEEDBACK, HostCapability.capabilityForMethod("RecordAnalyticsEvent"))
 
         // Core baseline methods must NEVER be permanently negative-cached
         assertFalse(HostCapability.shouldNegativeCacheOnUnimplemented("SendUserCascadeMessage"))
@@ -549,5 +553,110 @@ class HostCapabilityRegistryAndCompatTest {
         assertFalse(CascadeStep.isTerminalErrorStep(recoveredSteps, 526))
         assertFalse(CascadeStep.canRetryErrorStep(recoveredSteps, 526))
         assertEquals(CortexStepStatus.DONE, CascadeStep.latestTurnTerminalStatus(recoveredSteps))
+    }
+
+    @Test
+    fun testMessageFeedbackKindResilientSerializationAndRecordAnalyticsEventRpc() = kotlinx.coroutines.test.runTest {
+        // 1. Registered capability & non-core negative-cache eligibility
+        assertEquals(
+            HostCapability.ANALYTICS_FEEDBACK,
+            HostCapability.capabilityForMethod("RecordAnalyticsEvent"),
+        )
+        assertTrue(HostCapability.shouldNegativeCacheOnUnimplemented("RecordAnalyticsEvent"))
+
+        // 2. Resilient deserialization for known and future enum values
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        assertEquals(
+            dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE,
+            json.decodeFromString(dev.antigravity.shared.model.MessageFeedbackKind.serializer(), "\"positive\""),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.MessageFeedbackKind.NEGATIVE,
+            json.decodeFromString(dev.antigravity.shared.model.MessageFeedbackKind.serializer(), "\"negative\""),
+        )
+        assertEquals(
+            dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE,
+            json.decodeFromString(dev.antigravity.shared.model.MessageFeedbackKind.serializer(), "\"future_rating_v9\""),
+        )
+
+        // 3. Wire payload parity with Antigravity Browser `agent_response_feedback_submitted`
+        val capturedBodies = mutableListOf<kotlinx.serialization.json.JsonObject>()
+        var failNextWith404 = false
+        val mockEngine = MockEngine { req ->
+            val path = req.url.encodedPath
+            if (path.endsWith("/RecordAnalyticsEvent")) {
+                if (failNextWith404) {
+                    return@MockEngine respond(
+                        content = """{"code":"unimplemented","message":"unknown method"}""",
+                        status = io.ktor.http.HttpStatusCode.NotFound,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                val text = req.body.toByteArray().decodeToString()
+                capturedBodies.add(json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject)
+                return@MockEngine respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            respond(
+                content = """{}""",
+                status = io.ktor.http.HttpStatusCode.OK,
+                headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+            )
+        }
+        val client = AntigravityKmpRpcClient(
+            host = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "host-feedback-proto",
+                hostname = "MacBook Pro",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                endpointUrl = "http://127.0.0.1:42424",
+            ),
+            csrfToken = "test-csrf",
+            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+        )
+        client.recordResponseFeedback(
+            cascadeId = "cas-feedback-1",
+            stepIndex = 3,
+            feedback = dev.antigravity.shared.model.MessageFeedbackKind.NEGATIVE,
+            modelName = "MODEL_GOOGLE_GEMINI_4_NEON",
+            executionId = "exec-42",
+        )
+        assertEquals(1, capturedBodies.size)
+        val payload = capturedBodies.first()
+        assertEquals(
+            "agent_response_feedback_submitted",
+            (payload["eventName"] as? kotlinx.serialization.json.JsonPrimitive)?.content,
+        )
+        val meta = payload["metadata"] as? kotlinx.serialization.json.JsonObject
+        assertEquals(
+            "antigravity",
+            (meta?.get("ideName") as? kotlinx.serialization.json.JsonPrimitive)?.content,
+        )
+        val extra = payload["extra"] as? kotlinx.serialization.json.JsonObject
+        assertEquals("negative", (extra?.get("feedbackKind") as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        assertEquals("cas-feedback-1", (extra?.get("trajectoryId") as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        assertEquals("3", (extra?.get("stepIndex") as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        assertEquals("MODEL_GOOGLE_GEMINI_4_NEON", (extra?.get("modelName") as? kotlinx.serialization.json.JsonPrimitive)?.content)
+        assertEquals("exec-42", (extra?.get("executionId") as? kotlinx.serialization.json.JsonPrimitive)?.content)
+
+        // 4. Older host returning 404 negative-caches RecordAnalyticsEvent cleanly
+        failNextWith404 = true
+        var threw = false
+        try {
+            client.recordResponseFeedback(
+                cascadeId = "cas-feedback-1",
+                stepIndex = 3,
+                feedback = dev.antigravity.shared.model.MessageFeedbackKind.POSITIVE,
+            )
+        } catch (_: Throwable) {
+            threw = true
+        }
+        assertTrue(threw)
+        assertTrue(
+            "RecordAnalyticsEvent" in client.capabilityProfile().unsupportedMethods,
+            "404 on RecordAnalyticsEvent must negative-cache capability on older hosts",
+        )
     }
 }

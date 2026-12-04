@@ -61,5 +61,14 @@ Apple Watch 不做袖珍 IDE、不展示源代码行级 Diff，只聚焦 **看�
 | **`W04_ARTIFACT_SUMMARY`** | Watch · 产物摘要 | `reference/W04_ARTIFACT_SUMMARY.png` | 顶部 `<` + 产物标题（`Walkthrough` / `Plan`）；加粗核心结论标题 + **严格 `≤ 3` 条**带圆形序号徽标的要点（支持行内等宽文件名与翠绿指标高亮）；底栏左侧紧凑 `iPhone` 接力圆钮 + **单个主操作胶囊**（Walkthrough 为 `See changes`，Implementation Plan 为受腕上解锁保护的 `Proceed`，均支持 Double Tap）。 |
 | **`W05_CHANGED_FILES_COMPACT`** | Watch · 改动文件（少量） | `reference/W05_CHANGED_FILES_COMPACT.png` | 触发条件：**`totalFiles <= 5` 且无任何风险项**。**不显示源代码**，仅展示 `A`/`M`/`D` 标记 + 文件名 + 一句话摘要 + `+/-` 统计；底栏左侧 `iPhone` 接力钮 + 右侧蓝底 `Accept all` 主按钮（支持 Double Tap 且需手表已解锁戴在腕上，通过后切换绿色 `Accepted`）。 |
 | **`W06_CHANGED_FILES_GROUPED`** | Watch · 改动文件（大量或含风险项，按意图分组） | `reference/W06_CHANGED_FILES_GROUPED.png` | 触发条件：**`totalFiles > 5` 或 命中任意风险项**。**不显示源代码、禁止出现 `Accept all`**。**分区 1 `WORTH A LOOK · N`**（值得一看的高风险文件，暖琥珀标题 + `#1E1A14` 卡片 + 风险原因一句话）；**分区 2 `GROUPED · M`**（其余文件按意图折叠成组，点击可展开路径摘要）；主操作改为右下悬浮蓝底 **`iPhone` 接力胶囊**（支持 Double Tap，一键去 iPhone 审）。 |
-| **`W07_VOICE_INPUT`** | Watch · 语音输入 | `reference/W07_VOICE_INPUT.png` | 顶部左 `×` 关闭；目标切换胶囊（从 `W01` 右上角进入默认 `To: New task ⌄`，从 `W03`/`W08` 进入默认 `To: <会话名> ⌄`，点击在 `New task` 与各活跃会话间循环切换）；大字实时转写（已确认高亮 + 尾部识别词淡灰）；11 柱声波动画；`Double tap to send` 提示；底栏停止圆钮 + `↑ Send` 主按钮（绑定 Double Tap，新建任务派发 `createVoiceTask`，回复会话派发 `sendVoiceReply`）。 |
-| **`W08_APPROVAL_NOTIFICATION`** | Watch · 通知（待批准） | `reference/W08_APPROVAL_NOTIFICATION.png` | 复用为 watchOS 可交互 Long-Look 通知（`AGPOCKET_APPROVAL_REQUEST`）及 App 内待批准确认页。展示 `Agents · now`、暖琥珀 `Run this command?`、上下文与等宽命令摘要；三按钮：`Allow`（暖琥珀主操作，绑定 Double Tap 且强制校验手表已解锁戴在腕上）、`Deny`、`Reply by voice`（切入 `W07` 锁定当前会话）。 |
+| **`W07_VOICE_INPUT`** | Watch · 语音输入 | `reference/W07_VOICE_INPUT.png` | 顶部左 `×` 关闭 + 右上静音 (`mic`/`mic.slash`) 与语音播报开关 (`speaker.wave.2`)；目标切换胶囊（从 `W01` 右上角、表盘 Complication 或 Action Button 进入默认 `To: New task ⌄`，从 `W03`/`W08` 进入默认 `To: <会话名> ⌄`）+ 三态徽标（**`Listening` / `Thinking` / `Talking` / `Paused`**）；打开即自动收音（Path A `AVAudioEngine` → iPhone 原生 `SFSpeechRecognizer`，iPhone 离线自动降级 Watch 原生听写）；大字实时转写 + 11 柱声波；音频被来电/媒体打断时显示显式 **`Resume`** 恢复按钮；派发完成与任务完成时支持原生 `AVSpeechSynthesizer` 一句话轻播报；底栏停止/麦圆钮 + `↑ Send` 主按钮（Double Tap）。 |
+| **`W08_APPROVAL_NOTIFICATION`** | Watch · 通知（待批准） | `reference/W08_APPROVAL_NOTIFICATION.png` | 复用为 watchOS 可交互 Long-Look 通知（`AGPOCKET_APPROVAL_REQUEST`）及 App 内待批准确认页。展示 `Agents · now`、暖琥珀 `Run this command?`、上下文与限高 3 行的等宽命令卡片 + **`Show details`**（点开 Sheet 展示风险等级、原因、完整命令与工作目录 `cwd`）；按风险分级展示按钮：高/标准风险仅展示 `Allow`（Double Tap + 腕上解锁）、`Deny`、`Reply by voice`；**低风险只读/测试命令**（如 `pytest`/`swift test`/`git status`）额外解锁 `Allow once` + **`Always allow`**（同样强制腕上解锁）及带 1.5s 可取消倒计时的受控口头 **`Say Yes / No`** 确认。 |
+
+---
+
+## 4. Watch v1.2 系统级唤醒与快捷入口
+
+- **表盘 Complication 与 Smart Stack（`AGPocketWatchWidgets`）**：
+  - `PocketAGYVoiceComplication`（`accessoryCircular` / `accessoryCorner` / `accessoryInline`）：一键通过 `pocketagy-watch://voice` 直达 `W07` 并进入 `To: New task` 打开即听态。
+  - `PocketAGYStatusComplication`（`accessoryRectangular` / `accessoryCircular` / `accessoryInline`）：实时读取 `WatchComplicationSnapshotStore`，优先展示待批准（琥珀点，点击直达 `W08`）→ 运行中任务数（蓝点，点击直达 `W03`）→ 当前在线主机就绪态（绿点，点击直达 `W01`）。
+- **Apple Watch Ultra Action Button 与 Siri（`AppIntents`）**：注册 `StartWatchVoiceTaskIntent`（直达 `W07` 语音新建任务）与 `OpenWatchPendingApprovalIntent`（直达 `W08` 待批准命令）。
