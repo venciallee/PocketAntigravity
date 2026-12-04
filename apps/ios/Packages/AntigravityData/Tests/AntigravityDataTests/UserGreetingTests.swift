@@ -144,6 +144,42 @@ final class UserGreetingTests: XCTestCase {
         // ESDD verification store keeps deterministic "Alex" fixture
         let verifyStore = AntigravitySessionStore.makeESDDVerificationStore()
         XCTAssertEqual(verifyStore.homeHeroGreetingText, "Welcome back,\nAlex. Where\nshould we pick up?")
+        XCTAssertFalse(verifyStore.isInteractiveDemoMode)
+    }
+
+    @MainActor
+    func testInteractiveDemoModeEntersAndExitsCleanlyOnLiveStore() async {
+        let store = AntigravitySessionStore.makeLiveStore(
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        XCTAssertFalse(store.isInteractiveDemoMode)
+        XCTAssertFalse(store.isVerificationMode)
+        XCTAssertFalse(store.hasPairedBackend)
+
+        store.setAppLanguage(.zhHans)
+        store.enterInteractiveDemoMode()
+
+        XCTAssertTrue(store.isInteractiveDemoMode)
+        XCTAssertTrue(store.isVerificationMode)
+        XCTAssertTrue(store.hasPairedBackend)
+        XCTAssertTrue(store.isLiveBackendConnected)
+        XCTAssertEqual(store.appearancePreferences.language, .zhHans)
+        XCTAssertFalse(store.summaries.isEmpty)
+        XCTAssertFalse(store.projects.isEmpty)
+        XCTAssertEqual(store.composerDraftText, "")
+
+        await store.exitInteractiveDemoMode()
+
+        XCTAssertFalse(store.isInteractiveDemoMode)
+        XCTAssertFalse(store.isVerificationMode)
+        XCTAssertFalse(store.hasPairedBackend)
+        XCTAssertFalse(store.isLiveBackendConnected)
+        XCTAssertTrue(store.summaries.isEmpty)
+        XCTAssertTrue(store.projects.isEmpty)
+        XCTAssertNil(store.userDisplayName)
     }
 }
 

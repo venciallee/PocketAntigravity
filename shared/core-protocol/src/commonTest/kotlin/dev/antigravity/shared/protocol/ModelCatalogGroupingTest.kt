@@ -341,8 +341,8 @@ class ModelCatalogGroupingTest {
             disabled.map { it.displayName },
         )
         assertTrue(disabled.all { it.isDisabled && !it.isSelectable && it.requiresPaidPlan && it.supportedEfforts.isEmpty() && !it.isNewBadge })
-        assertEquals("Paid Pro", disabled[0].resolvedDisabledBadge(dev.antigravity.shared.model.AppLanguage.ENGLISH))
-        assertEquals("付费 Pro", disabled[0].resolvedDisabledBadge(dev.antigravity.shared.model.AppLanguage.ZH_HANS))
+        assertEquals("Unavailable", disabled[0].resolvedDisabledBadge(dev.antigravity.shared.model.AppLanguage.ENGLISH))
+        assertEquals("不可用", disabled[0].resolvedDisabledBadge(dev.antigravity.shared.model.AppLanguage.ZH_HANS))
 
         assertEquals(setOf("MODEL_PLACEHOLDER_M49", "MODEL_PLACEHOLDER_M48"), slice.validIds)
         assertFalse("MODEL_PLACEHOLDER_M41" in slice.validIds)

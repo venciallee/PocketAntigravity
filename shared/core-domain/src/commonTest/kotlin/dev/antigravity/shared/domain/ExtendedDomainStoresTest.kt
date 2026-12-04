@@ -942,6 +942,38 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
+    fun interactiveDemoModeEntersPopulatesFixturesPreservesLanguageAndExitsCleanly() = runTest {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        assertFalse(coordinator.isInteractiveDemoMode)
+        assertFalse(coordinator.isVerificationMode)
+        assertFalse(coordinator.connectionState.value.hasPairedBackend)
+
+        // Preserve user's chosen language when entering Interactive Demo Mode
+        coordinator.settingsStore.setAppLanguage(AppLanguage.ZH_HANS)
+        coordinator.enterInteractiveDemoMode()
+
+        assertTrue(coordinator.isInteractiveDemoMode)
+        assertTrue(coordinator.isVerificationMode)
+        assertTrue(coordinator.connectionState.value.isDemoMode)
+        assertTrue(coordinator.connectionState.value.hasPairedBackend)
+        assertEquals(AppLanguage.ZH_HANS, coordinator.settingsStore.state.value.appearance.language)
+        assertTrue(coordinator.syncState.value.summaries.isNotEmpty())
+        assertTrue(coordinator.workspaceStore.state.value.projects.isNotEmpty())
+        assertEquals("", coordinator.chatState.value.draftInputText)
+
+        // Exiting Interactive Demo Mode clears sample fixtures and re-enables live pairing
+        coordinator.exitInteractiveDemoMode()
+
+        assertFalse(coordinator.isInteractiveDemoMode)
+        assertFalse(coordinator.isVerificationMode)
+        assertFalse(coordinator.connectionState.value.isDemoMode)
+        assertFalse(coordinator.connectionState.value.hasPairedBackend)
+        assertTrue(coordinator.syncState.value.summaries.isEmpty())
+        assertTrue(coordinator.chatState.value.stepsByCascadeId.isEmpty())
+        coordinator.close()
+    }
+
+    @Test
     fun starterModelCatalogPersistsBlocksDisabledSelectionAndProtectsAgainstOfflineOverwrite() {
         val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
         val store1 = SettingsAndCustomizationStore(preferencesStore = prefs)

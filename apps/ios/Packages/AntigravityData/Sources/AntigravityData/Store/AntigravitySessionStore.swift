@@ -368,6 +368,7 @@ public final class AntigravitySessionStore {
 
     // MARK: - Live Backend Connectivity & Auth State
     public var isVerificationMode: Bool = false
+    public var isInteractiveDemoMode: Bool = false
     public var isInitialSessionCheckComplete: Bool = false
     public var hasPairedBackend: Bool = false
     public var isLiveBackendConnected: Bool = false

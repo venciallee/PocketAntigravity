@@ -164,9 +164,11 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_stages"] = [1]
         return res
 
-    # 4b-android. Android CI workflow & Roborazzi visual comparison harness -> Android JVM/Roborazzi only (zero macOS/iOS impact)
+    # 4b-android. Android CI/release workflows & verification harnesses -> Android JVM/Roborazzi only (zero macOS/iOS impact)
     if norm in {
         ".github/workflows/android-verify.yml",
+        ".github/workflows/android-release.yml",
+        "scripts/verify-android-16kb.py",
         "verification/android_visual_compare.py",
     }:
         res = _empty_impact("android-ci-visual", "Android CI workflow or Roborazzi visual comparison harness changed (zero macOS/iOS impact)")

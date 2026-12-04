@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 13+ Material You Monochrome Adaptive Icon Layer -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 2 Future Orbital Segments (subdued alpha) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M77.88,43.93 A25.92,25.92 0 0,1 78.82,61.47 M76.76,66.40 A25.92,25.92 0 0,1 63.63,78.06"
+        android:strokeAlpha="0.35"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.84" />
+
+    <!-- 5 Active Orbital Segments -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M58.50,79.53 A25.92,25.92 0 0,1 41.19,76.53 M36.85,73.43 A25.92,25.92 0 0,1 28.40,58.04 M28.11,52.71 A25.92,25.92 0 0,1 34.88,36.50 M38.87,32.95 A25.92,25.92 0 0,1 55.76,28.14 M61.02,29.05 A25.92,25.92 0 0,1 75.32,39.25"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.84" />
+
+    <!-- Inner Orbital Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,36.88 A17.12,17.12 0 1,1 54,71.12 A17.12,17.12 0 1,1 54,36.88 Z"
+        android:strokeAlpha="0.32"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="0.90" />
+
+    <!-- Terminal Chevron + Prompt Bar (`>_`) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M46.48,48.72 L52.88,54.00 L46.48,59.28"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.36" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M55.76,59.12 L62.48,59.12"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.36" />
+
+    <!-- Beacon Dot -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M75.31,36.45 A2.80,2.80 0 1,1 75.31,42.05 A2.80,2.80 0 1,1 75.31,36.45 Z" />
+</vector>
