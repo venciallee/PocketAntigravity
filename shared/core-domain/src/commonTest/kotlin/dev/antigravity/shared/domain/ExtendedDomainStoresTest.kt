@@ -328,6 +328,8 @@ class ExtendedDomainStoresTest {
         assertEquals("极速", AgentPermissionPreset.TURBO.localizedTitle(AppLanguage.ZH_HANS))
         assertEquals("运行中", dev.antigravity.shared.model.CortexStepStatus.IN_PROGRESS.localizedTitle(AppLanguage.ZH_HANS))
         assertEquals("WAITING", dev.antigravity.shared.model.CortexStepStatus.WAITING.localizedTitle(AppLanguage.ENGLISH))
+        assertEquals("Local / Cloud", dev.antigravity.shared.model.DisplayGroupBy.HOST.localizedTitle(AppLanguage.ENGLISH))
+        assertEquals("本地 / 云端", dev.antigravity.shared.model.DisplayGroupBy.HOST.localizedTitle(AppLanguage.ZH_HANS))
         assertEquals(
             "离线 · MacBook Pro",
             dev.antigravity.shared.model.AppLocalizationFormatter.localizeConnectionStatus(

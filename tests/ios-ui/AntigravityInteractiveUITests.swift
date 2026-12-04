@@ -697,24 +697,55 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud project conversation 'Antigravity iOS App Architecture Research' must render inside Sidebar Drawer"
         )
         let localProjectsSection = app.descendants(matching: .any)["sidebar-projects-section-local"].firstMatch
-        XCTAssertTrue(
-            localProjectsSection.waitForExistence(timeout: 5),
-            "Sidebar Drawer Projects list must display a 'Local' runtime section header"
-        )
         let cloudProjectsSection = app.descendants(matching: .any)["sidebar-projects-section-cloud"].firstMatch
-        XCTAssertTrue(
-            cloudProjectsSection.waitForExistence(timeout: 5),
-            "Sidebar Drawer Projects list must display a 'Cloud' runtime section header"
+        // Default mode (`Group By: Project`) omits Local/Cloud headers and tags each project row with its runtime icon
+        XCTAssertFalse(
+            localProjectsSection.exists,
+            "Default Sidebar Drawer (`Group By: Project`) must not display a 'Local' section header"
+        )
+        XCTAssertFalse(
+            cloudProjectsSection.exists,
+            "Default Sidebar Drawer (`Group By: Project`) must not display a 'Cloud' section header"
         )
         let sampleLocalHeader = app.buttons["project-header-sample_app_ai"]
         XCTAssertTrue(
             sampleLocalHeader.waitForExistence(timeout: 5),
             "Local project header 'sample_app_ai' must render inside Sidebar Drawer"
         )
+        XCTAssertEqual(
+            sampleLocalHeader.value as? String,
+            "local",
+            "Local project row must expose local runtime semantics"
+        )
         let iosCloudHeader = app.buttons["project-header-iOSAntigravity"]
         XCTAssertTrue(
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
+        )
+        XCTAssertEqual(
+            iosCloudHeader.value as? String,
+            "cloud",
+            "Cloud project row must expose cloud runtime semantics"
+        )
+
+        // Switch `Group By` to `Local / Cloud` via Display Options and verify grouped headers + nested indentation
+        let displayOptionsButton = app.buttons["btn-display-options"]
+        XCTAssertTrue(displayOptionsButton.waitForExistence(timeout: 5))
+        displayOptionsButton.tap()
+        let groupByRow = app.buttons["row-group-by"]
+        XCTAssertTrue(groupByRow.waitForExistence(timeout: 5))
+        groupByRow.tap()
+        let doneButton = app.buttons["sheet-done-btn"]
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 5))
+        doneButton.tap()
+
+        XCTAssertTrue(
+            localProjectsSection.waitForExistence(timeout: 5),
+            "Grouped Sidebar Drawer (`Group By: Local / Cloud`) must display a 'Local' runtime section header"
+        )
+        XCTAssertTrue(
+            cloudProjectsSection.waitForExistence(timeout: 5),
+            "Grouped Sidebar Drawer (`Group By: Local / Cloud`) must display a 'Cloud' runtime section header"
         )
         XCTAssertLessThan(
             localProjectsSection.frame.minY,
@@ -730,6 +761,28 @@ final class AntigravityInteractiveUITests: XCTestCase {
             cloudProjectsSection.frame.minY,
             iosCloudHeader.frame.minY,
             "Cloud section header must appear above Cloud project rows"
+        )
+        XCTAssertGreaterThan(
+            sampleLocalHeader.frame.minX,
+            localProjectsSection.frame.minX,
+            "Local project row must be visually indented under the Local section header"
+        )
+        XCTAssertGreaterThan(
+            iosCloudHeader.frame.minX,
+            cloudProjectsSection.frame.minX,
+            "Cloud project row must be visually indented under the Cloud section header"
+        )
+
+        // Reset Display Options back to default `Project` grouping before continuing
+        displayOptionsButton.tap()
+        let resetButton = app.buttons["sheet-reset-btn"]
+        XCTAssertTrue(resetButton.waitForExistence(timeout: 5))
+        resetButton.tap()
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 5))
+        doneButton.tap()
+        XCTAssertFalse(
+            localProjectsSection.exists,
+            "Resetting Display Options must return Sidebar Drawer to flat default project list"
         )
         let recentsHeader = app.buttons["project-header-Recents"]
         XCTAssertTrue(

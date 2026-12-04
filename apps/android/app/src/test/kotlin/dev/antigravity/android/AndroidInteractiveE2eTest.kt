@@ -4082,7 +4082,33 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals("cloud:demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
 
-        // 2. Sidebar drawer groups projects under Local & Cloud headers and keeps empty cross-runtime same-name project visible
+        // 2. Default Sidebar drawer (`Group by = Project`) omits Local/Cloud headers and shows per-project Local/Cloud icons
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("project-header-demo-service").assertIsDisplayed().assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-header-cloud:demo-service").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-header-cloud:ledger-svc").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-runtime-icon-demo-service", useUnmergedTree = true).assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-runtime-icon-cloud:demo-service", useUnmergedTree = true).assert(hasStateDescription("cloud"))
+
+        val defaultLocalDemoBounds = composeRule.onNodeWithTag("project-header-demo-service").getUnclippedBoundsInRoot()
+        val defaultCloudDemoBounds = composeRule.onNodeWithTag("project-header-cloud:demo-service").getUnclippedBoundsInRoot()
+        val defaultLocalSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
+        val defaultCloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        assertTrue(defaultLocalSessionBounds.top > defaultLocalDemoBounds.top && defaultLocalSessionBounds.top < defaultCloudDemoBounds.top)
+        assertTrue(defaultCloudSessionBounds.top > defaultCloudDemoBounds.top)
+
+        // 3. Switch `Group by` to `Local / Cloud` (DisplayGroupBy.HOST) -> Local & Cloud headers render with nested project indentation
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.HOST, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -4099,12 +4125,34 @@ class AndroidInteractiveE2eTest {
         assertTrue(sidebarLocalHeader.top < sidebarLocalDemo.top)
         assertTrue(sidebarLocalDemo.top < sidebarCloudHeader.top)
         assertTrue(sidebarCloudHeader.top < sidebarCloudDemo.top)
+        // Nested visual hierarchy: projects are indented inside Local / Cloud parent headers, and conversations indent further
+        assertTrue(sidebarLocalDemo.left > sidebarLocalHeader.left)
+        assertTrue(sidebarCloudDemo.left > sidebarCloudHeader.left)
 
         // Verify bare-slug Cloud session lands under Cloud section, NOT swallowed by Local demo-service
         val localSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
         val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
         assertTrue(localSessionBounds.top > sidebarLocalDemo.top && localSessionBounds.top < sidebarCloudHeader.top)
         assertTrue(cloudSessionBounds.top > sidebarCloudDemo.top)
+        assertTrue(localSessionBounds.left > sidebarLocalDemo.left)
+        assertTrue(cloudSessionBounds.left > sidebarCloudDemo.left)
+
+        // 4. Switch `Group by` to `None` -> flat conversation list with no runtime or project headers
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.NONE, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-header-demo-service").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Local demo-service session").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud demo-service session").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
