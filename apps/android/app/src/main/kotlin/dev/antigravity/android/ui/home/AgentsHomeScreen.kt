@@ -400,14 +400,33 @@ fun AgentsHomeScreen(
             return
         }
         val titleCandidate = text.take(48).ifBlank { attachments.firstOrNull()?.label ?: "New Conversation" }
+        val targetProjectSlug = selectedProject?.id ?: if (isSelectedProjectCloud) {
+            "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+        } else {
+            AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        }
+        val targetOriginUuid = if (isSelectedProjectCloud) {
+            selectedProject?.originInstanceUuid
+        } else {
+            selectedProject?.originInstanceUuid
+                ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.id?.takeIf { it.isNotBlank() && it != "unpaired" && it != "auto" }
+                ?: connectionState.activeHost?.instanceId?.takeIf { it.isNotBlank() && it != "unpaired" && it != "auto" }
+        }
+        val targetOriginHostName = if (isSelectedProjectCloud) {
+            "Antigravity"
+        } else {
+            selectedProject?.hostName?.takeIf { it.isNotBlank() && it != "Cloud" }
+                ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.name?.takeIf { it.isNotBlank() }
+                ?: connectionState.activeHost?.hostname
+        }
         val draftId = coordinator.createLocalDraftConversation(
             workspaceUri = selectedProject?.workspaceUri.orEmpty(),
-            projectSlug = selectedProject?.id.orEmpty(),
+            projectSlug = targetProjectSlug,
             title = titleCandidate,
             isCloud = isSelectedProjectCloud,
             cloudProjectId = selectedProject?.cloudProjectId,
-            originInstanceUuid = selectedProject?.originInstanceUuid,
-            originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
+            originInstanceUuid = targetOriginUuid,
+            originHostName = targetOriginHostName,
             branchName = selectedProject?.activeBranch,
             localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
@@ -425,7 +444,7 @@ fun AgentsHomeScreen(
                     isCloud = isSelectedProjectCloud,
                     cloudProjectId = selectedProject?.cloudProjectId,
                     permissionPreset = activePermissionPreset,
-                    instanceUuidOverride = selectedProject?.originInstanceUuid,
+                    instanceUuidOverride = targetOriginUuid,
                     isOptimisticDraft = true,
                     localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
