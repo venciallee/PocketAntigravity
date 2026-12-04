@@ -5804,7 +5804,7 @@ class CoreDomainStoreTest {
             knownHosts = listOf(onlineHost, offlineHost),
             statusText = "Connected · online-mac",
         )
-        coordinator.connectionStore.setSelectedHostScope(AgentsHostFilterScope.AllHosts)
+        coordinator.connectionStore.selectHostScope(AgentsHostFilterScope.AllHosts)
 
         val offlineRecents = ProjectWorkspace(
             id = "Recents",
@@ -5868,7 +5868,7 @@ class CoreDomainStoreTest {
         assertEquals("online-mac", repoDraft.originHostName)
 
         // 3. Blank projectSlug under LocalHost(online-mac) never falls back to offline-mac's project
-        coordinator.connectionStore.setSelectedHostScope(AgentsHostFilterScope.LocalHost("inst-online-a", "online-mac"))
+        coordinator.connectionStore.selectHostScope(AgentsHostFilterScope.LocalHost("inst-online-a", "online-mac"))
         val blankDraftId = coordinator.createLocalDraftConversation(projectSlug = "")
         val blankDraft = coordinator.syncState.value.summaries.first { it.cascadeId == blankDraftId }
         assertEquals("inst-online-a", blankDraft.originInstanceUuid)

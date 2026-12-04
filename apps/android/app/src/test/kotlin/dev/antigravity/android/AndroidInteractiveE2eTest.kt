@@ -4136,7 +4136,7 @@ class AndroidInteractiveE2eTest {
             knownHosts = listOf(onlineHost, offlineHost),
             statusText = "Connected · online-mac",
         )
-        coordinator.connectionStore.setSelectedHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AllHosts)
+        coordinator.connectionStore.selectHostScope(dev.antigravity.shared.model.AgentsHostFilterScope.AllHosts)
         val offlineRecents = dev.antigravity.shared.model.ProjectWorkspace(
             id = "Recents",
             name = "Recents",
