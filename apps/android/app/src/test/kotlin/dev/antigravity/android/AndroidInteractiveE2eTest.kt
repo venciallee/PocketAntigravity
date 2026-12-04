@@ -4512,7 +4512,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("global-search-sheet").assertDoesNotExist()
-        composeRule.onNodeWithTag("composer-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
