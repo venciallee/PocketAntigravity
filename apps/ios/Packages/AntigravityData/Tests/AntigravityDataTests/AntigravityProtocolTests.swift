@@ -2229,6 +2229,13 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(AgentPermissionPreset.defaultPreset(isRemote: true), .turbo)
         XCTAssertEqual(AgentPermissionPreset.defaultPreset(isRemote: false), .defaultPolicy)
 
+        // Every concrete permission preset maps to a distinct SemanticIcon for composer & sheet parity
+        XCTAssertEqual(AgentPermissionPreset.requestReview.semanticIcon, .permissionReview)
+        XCTAssertEqual(AgentPermissionPreset.defaultPolicy.semanticIcon, .permissionSandbox)
+        XCTAssertEqual(AgentPermissionPreset.auto.semanticIcon, .permissionAuto)
+        XCTAssertEqual(AgentPermissionPreset.turbo.semanticIcon, .permissionTurbo)
+        XCTAssertEqual(Set(AgentPermissionPreset.concretePresets.map(\.semanticIcon)).count, 4)
+
         let store = AntigravitySessionStore.makeESDDVerificationStore()
         // Verification store defaults to local MacBook Pro (`cas-rate-limiter`)
         XCTAssertFalse(store.isActiveSessionCloud)

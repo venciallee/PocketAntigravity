@@ -503,6 +503,7 @@ public struct AntigravityRootContainerView: View {
                             isRemoteOverride: store.activeRoute == .tabRoot
                                 ? store.isHomeSelectedProjectCloud
                                 : store.isActiveSessionCloud,
+                            conversationCascadeId: store.activeRoute == .tabRoot ? "" : store.activeCascadeId,
                             onDismiss: { store.presentedSheet = nil }
                         )
                     case .slashMenu:
