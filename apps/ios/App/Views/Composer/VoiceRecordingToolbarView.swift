@@ -154,7 +154,7 @@ public struct VoiceRecordingToolbarView: View {
 /// GPU-backed `Animatable` `Canvas` rendering a scrolling dot-bar acoustic waveform with
 /// iOS-native right-to-left staggered dot unfurl (`revealProgress: 0 -> 1`) and smooth vertical
 /// bar collapse + gather back toward the mic slot (`revealProgress: 1 -> 0`).
-public struct VoiceWaveformStripView: View, Animatable {
+nonisolated public struct VoiceWaveformStripView: View, Animatable {
     public let samples: [Float]
     public let isStarting: Bool
     public let isFlushing: Bool
@@ -177,6 +177,7 @@ public struct VoiceWaveformStripView: View, Animatable {
         self.revealProgress = revealProgress
     }
 
+    @MainActor
     public var body: some View {
         let clampedReveal = min(max(revealProgress, 0), 1)
         TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isStarting || clampedReveal <= 0.01)) { timeline in
