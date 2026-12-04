@@ -94,13 +94,12 @@ All screenshots below are captured directly from the real simulators — **iOS**
 
 ## 3. Supported Platforms
 
-| Platform / Layer | Support Range | Highlights |
+| Platform | Requirements | Highlights |
 | :--- | :--- | :--- |
-| **iOS** ([`apps/ios/`](apps/ios/)) | **iOS 18.0+** (Swift 6 · Xcode 16+) | Floating Liquid Glass shell, Dynamic Island & Lock Screen Live Activities, Face ID approval gate, Share Extension (<30 MB), live Camera QR scanner, WebView Google Cloud Relay sign-in, native speech input, Frame-0 launch, and `WatchConnectivity` / Handoff bridge. |
-| **Apple Watch** ([`apps/ios/Watch/`](apps/ios/Watch/)) | **watchOS 11.0+** (Swift 6 · SwiftUI) | Focused on **3 wrist jobs: glance status, approve, and dispatch voice tasks**. 8 OLED screens (`W01`–`W08`), Complications & Smart Stack, Action Button intents, Path A Watch-to-iPhone voice transcription, risk-tiered approvals, Double Tap primary actions, and wrist-detection unlock verification. |
-| **Android** ([`apps/android/`](apps/android/)) | **Android 10–16** (`minSdk 29` / `targetSdk 36`, Jetpack Compose + Material 3) | Material 3 UI parity, Android 16 `NotificationCompat.ProgressStyle` Live Updates + Android 10–15 Foreground Service fallback, Jetpack Glance widget, `BiometricPrompt`, Tink + Keystore encryption, Material You Dynamic Color opt-in, native Share receiver, verified via Roborazzi visual QA & KVM Emulator E2E. |
-| **KMP Shared Core** ([`shared/`](shared/)) | JVM · Android · iOS (`AntigravityShared.xcframework`) | Shared Connect-RPC 5-byte streaming, Binary-first Protobuf + adaptive JSON fallback, `SAPISIDHASH` Cloud Relay, `StateFlow` domain stores, durable outbox, capability negotiation, and forward-compatible resilient enums. |
-| **Antigravity Hosts** | Desktop PC · Antigravity Cloud (`v1/...`) · LAN / Tailscale | Connects over Official Cloud Relay or Direct LAN/Tailscale TLS, automatically negotiating host capabilities across older and newer Desktop versions. |
+| **iOS** ([`apps/ios/`](apps/ios/)) | iOS 18+ | Full remote control, Dynamic Island & Lock Screen Live Activities, Face ID approvals, QR pairing, voice input, and Share Extension. |
+| **Apple Watch** ([`apps/ios/Watch/`](apps/ios/Watch/)) | watchOS 11+ | Glance at active agents, approve or deny commands from your wrist, and dispatch quick voice tasks. |
+| **Android** ([`apps/android/`](apps/android/)) | Android 10–16 | Full Material 3 parity, Live Update notifications, Home Screen widget, biometric approvals, voice input, and Share receiver. |
+| **Antigravity Hosts** | Desktop & Cloud | Connects to Antigravity Desktop and Cloud sessions via Official Cloud Relay or Direct LAN / Tailscale. |
 
 ---
 
@@ -140,11 +139,11 @@ The codebase follows a **three-layer architecture** that keeps platform UI 100% 
   </picture>
 </p>
 
-| Layer | Responsibility |
-| :--- | :--- |
-| **Application Layer** | Native UI, navigation, haptics, and OS extensions in `apps/ios/` (Swift 6 SwiftUI/UIKit, watchOS companion, WidgetKit & Share extensions) and `apps/android/` (Jetpack Compose Material 3, Android 16 Live Updates, Glance widget, Share intent receiver). |
-| **Capability Layer** | Cross-platform `StateFlow` domain orchestration (`shared/core-domain/`), streaming Markdown rendering (`shared/core-markdown/`), offline durable outbox & local projection caching, biometric approval gates, and OS coordinators. |
-| **Core Layer** | UI-free Connect-RPC networking, TLS pinning, Binary Protobuf & Cloud Relay engine (`shared/core-protocol/`), forward-compatible resilient models (`shared/core-model/`), SKIE XCFramework export (`shared/umbrella/`), and extension/watch-safe pure Swift data package (`apps/ios/Packages/AntigravityData/`). |
+| Layer | What It Does | Modules |
+| :--- | :--- | :--- |
+| **Application** | Native UI, navigation, widgets, Live Activities / Live Updates, and Share extensions. | [`apps/ios/`](apps/ios/), [`apps/android/`](apps/android/) |
+| **Capability** | Shared session state, Markdown rendering, offline message queue, and biometric approval flows. | [`shared/core-domain/`](shared/core-domain/), [`shared/core-markdown/`](shared/core-markdown/) |
+| **Core** | Direct Connect-RPC & Cloud Relay networking, Protobuf transport, and shared data models. | [`shared/core-protocol/`](shared/core-protocol/), [`shared/core-model/`](shared/core-model/) |
 
 ---
 
@@ -208,5 +207,5 @@ bash scripts/install-on-iphone.sh
 ## 8. License & Declarations
 
 - **Open-Source License**: Released under the **[MIT License](LICENSE)**.
-- **Original Work**: Copyright © 2026 PocketAntigravity Contributors. All client source code, architecture, protocol implementations, diagrams, and the original app icon ([`scripts/assets/ag-pocket-original-icon.svg`](scripts/assets/ag-pocket-original-icon.svg)) are original works containing zero proprietary Google graphic assets.
+- **Original Work**: Copyright © 2026 PocketAntigravity Contributors. All client source code, architecture, protocol implementations, diagrams, and the [original Pocket AGY app icon](scripts/assets/ag-pocket-original-icon.svg) are original works containing zero proprietary Google graphic assets.
 - **Unofficial Companion Disclaimer**: **Pocket AGY (`PocketAntigravity`)** is an independent, unofficial third-party client not affiliated with, endorsed by, or sponsored by **Google LLC**. *"Google"*, *"Gemini"*, *"Google Antigravity"*, and *"Antigravity"* are trademarks of **Google LLC**, referenced solely under nominative fair use (see [`NOTICE`](NOTICE)).
