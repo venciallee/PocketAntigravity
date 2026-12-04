@@ -514,7 +514,7 @@ fun AntigravityAppRoot(
             closeDrawer(immediate = true)
         }
         if (destination == AppRoute.Pairing) {
-            userExplicitlyOpenedPairing = true
+            userExplicitlyOpenedPairing = connectionState.hasPairedBackend || coordinator.isVerificationMode
         } else if (destination == AppRoute.NewConversationHome) {
             userExplicitlyOpenedPairing = false
         }
@@ -579,6 +579,8 @@ fun AntigravityAppRoot(
         }
     }
 
+    val isPairedOrVerifyMode = connectionState.hasPairedBackend || coordinator.isVerificationMode
+
     fun navigateBack() {
         if (isDrawerOpen) {
             closeDrawer()
@@ -603,9 +605,11 @@ fun AntigravityAppRoot(
             is AppRoute.SlashMenu,
             AppRoute.ModelAndMode,
             AppRoute.LiveUpdatesSpec,
+            -> AppRoute.NewConversationHome
+
             AppRoute.Settings,
             AppRoute.Pairing,
-            -> AppRoute.NewConversationHome
+            -> if (isPairedOrVerifyMode) AppRoute.NewConversationHome else AppRoute.Pairing
 
             is AppRoute.AutomationDetail -> AppRoute.Automations()
 
@@ -627,14 +631,14 @@ fun AntigravityAppRoot(
 
     BackHandler(
         enabled = isDrawerOpen ||
-            currentRoute != AppRoute.NewConversationHome ||
+            (currentRoute != AppRoute.NewConversationHome && !(currentRoute == AppRoute.Pairing && !isPairedOrVerifyMode)) ||
             activeChatOverlay != ChatOverlaySheet.NONE ||
             previewFileDiffTarget != null,
     ) {
         navigateBack()
     }
 
-    val canSwipeOpenDrawer = !isDrawerOpen && when (currentRoute) {
+    val canSwipeOpenDrawer = !isDrawerOpen && isPairedOrVerifyMode && when (currentRoute) {
         AppRoute.NewConversationHome,
         is AppRoute.Automations,
         AppRoute.Settings,
@@ -1078,39 +1082,41 @@ fun AntigravityAppRoot(
                         SettingsAndCustomizationsScreen(
                             coordinator = coordinator,
                             onOpenPairing = {
-                                userExplicitlyOpenedPairing = true
+                                userExplicitlyOpenedPairing = isPairedOrVerifyMode
                                 navigateTo(AppRoute.Pairing)
                             },
                             onScanNewQr = { showRemoteLinkDialog = true },
                             onExitDemoMode = {
                                 scope.launch {
                                     runCatching { coordinator.exitInteractiveDemoMode() }
-                                    userExplicitlyOpenedPairing = true
+                                    userExplicitlyOpenedPairing = false
                                     currentRoute = AppRoute.Pairing
                                 }
                             },
-                            onBack = { returnToSidebarDrawer() },
+                            onBack = {
+                                if (isPairedOrVerifyMode) {
+                                    returnToSidebarDrawer()
+                                } else {
+                                    navigateTo(AppRoute.Pairing)
+                                }
+                            },
                         )
                     }
 
                     AppRoute.Pairing -> {
+                        val isWelcomeSessionExpired = connectionState.requiresCloudSignIn ||
+                            connectionState.statusText.contains("Expired", ignoreCase = true) ||
+                            (connectionState.errorText?.contains("unauthorized", ignoreCase = true) == true) ||
+                            (connectionState.errorText?.contains("expired", ignoreCase = true) == true)
                         WelcomeAndPairingScreen(
                             onScanQr = { showRemoteLinkDialog = true },
                             onCloudRelaySignIn = {
-                                navigateTo(AppRoute.CloudRelaySignIn(SapisidHashGenerator.DEFAULT_ORIGIN))
+                                val relayUrl = connectionState.activeHost?.endpointUrl
+                                    ?.takeIf { it.startsWith("https://") }
+                                    ?: SapisidHashGenerator.DEFAULT_ORIGIN
+                                navigateTo(AppRoute.CloudRelaySignIn(relayUrl))
                             },
-                            onConnectDirectLan = { endpointUrl, csrf ->
-                                scope.launch {
-                                    runCatching {
-                                        coordinator.connectDirectLan(
-                                            endpointUrlString = endpointUrl,
-                                            csrfToken = csrf,
-                                        )
-                                        userExplicitlyOpenedPairing = false
-                                        navigateTo(AppRoute.NewConversationHome)
-                                    }
-                                }
-                            },
+                            onOpenSettings = { navigateTo(AppRoute.Settings) },
                             onContinueDemo = {
                                 coordinator.enterInteractiveDemoMode()
                                 userExplicitlyOpenedPairing = false
@@ -1119,6 +1125,7 @@ fun AntigravityAppRoot(
                             isConnecting = connectionState.isConnecting,
                             statusText = connectionState.statusText,
                             errorText = connectionState.errorText,
+                            isSessionExpired = isWelcomeSessionExpired,
                             onCancelConnecting = { coordinator.cancelPendingConnectionAttempt() },
                         )
                     }
