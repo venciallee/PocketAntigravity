@@ -310,10 +310,11 @@ class AutomationDeleteAndCloud403CoordinatorTest {
                 ),
             )
 
-            // 1. If DeleteTrigger fails and rolls back, summary must NOT be evicted
+            // 1. If DeleteTrigger fails (500 with 3x backoff retry) and rolls back, summary must NOT be evicted
             failDelete = true
             coordinator.deleteAutomation(triggerId)
-            assertEquals(1, deleteTriggerCalls)
+            val callsAfterFailure = deleteTriggerCalls
+            assertTrue(callsAfterFailure >= 1, "DeleteTrigger must be attempted at least once")
             assertTrue(coordinator.workspaceStore.state.value.automations.any { it.id == triggerId })
             assertTrue(
                 coordinator.conversationSyncStore.state.value.summaries.any {
@@ -324,7 +325,7 @@ class AutomationDeleteAndCloud403CoordinatorTest {
             // 2. When DeleteTrigger succeeds, automation + stale linked conversation are evicted and survivor refreshes
             failDelete = false
             coordinator.deleteAutomation(triggerId)
-            assertEquals(2, deleteTriggerCalls)
+            assertEquals(callsAfterFailure + 1, deleteTriggerCalls)
             assertFalse(coordinator.workspaceStore.state.value.automations.any { it.id == triggerId })
             assertFalse(
                 coordinator.conversationSyncStore.state.value.summaries.any {
