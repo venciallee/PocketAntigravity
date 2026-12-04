@@ -431,8 +431,16 @@ public struct CascadeChatViewController: View {
         VStack(spacing: 0) {
             chatTopNavigationBar
 
-            Divider()
-                .overlay(AntigravityTheme.subtleDivider)
+            if isActiveSessionCloud {
+                Rectangle()
+                    .fill(AntigravityTheme.accentPeriwinkle.opacity(0.25))
+                    .frame(height: 1)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("chat-header-cloud-divider")
+            } else {
+                Divider()
+                    .overlay(AntigravityTheme.subtleDivider)
+            }
 
             GeometryReader { chatProxy in
                 let slashPopupMaxHeight = min(
