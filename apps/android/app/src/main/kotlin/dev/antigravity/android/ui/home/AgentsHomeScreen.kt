@@ -1,5 +1,13 @@
 package dev.antigravity.android.ui.home
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -30,6 +38,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -38,10 +48,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
@@ -49,8 +61,6 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -73,16 +83,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -99,9 +117,9 @@ import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
-import dev.antigravity.android.ui.chat.ComposerModelPopoverPopup
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
+import dev.antigravity.android.ui.chat.VoiceRecordingToolbar
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -310,7 +328,7 @@ fun AgentsHomeScreen(
     val voiceController = rememberVoiceDictationController()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    var showModelPopover by remember { mutableStateOf(false) }
+    val view = LocalView.current
     val modelPillParts = formatComposerModelPillParts(
         model = settingsState.selectedModel,
         selectedEffort = settingsState.selectedEffort,
@@ -361,7 +379,6 @@ fun AgentsHomeScreen(
     }
 
     fun submitHomePrompt() {
-        showModelPopover = false
         voiceController.stopRecording()
         val text = draftText.trim()
         val attachments = workspaceState.attachedComposerChips
@@ -392,14 +409,33 @@ fun AgentsHomeScreen(
             return
         }
         val titleCandidate = text.take(48).ifBlank { attachments.firstOrNull()?.label ?: "New Conversation" }
+        val targetProjectSlug = selectedProject?.id ?: if (isSelectedProjectCloud) {
+            "cloud:${AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME}"
+        } else {
+            AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+        }
+        val targetOriginUuid = if (isSelectedProjectCloud) {
+            selectedProject?.originInstanceUuid
+        } else {
+            selectedProject?.originInstanceUuid
+                ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.id?.takeIf { it.isNotBlank() && it != "unpaired" && it != "auto" }
+                ?: connectionState.activeHost?.instanceId?.takeIf { it.isNotBlank() && it != "unpaired" && it != "auto" }
+        }
+        val targetOriginHostName = if (isSelectedProjectCloud) {
+            "Antigravity"
+        } else {
+            selectedProject?.hostName?.takeIf { it.isNotBlank() && it != "Cloud" }
+                ?: (hostScope as? AgentsHostFilterScope.LocalHost)?.name?.takeIf { it.isNotBlank() }
+                ?: connectionState.activeHost?.hostname
+        }
         val draftId = coordinator.createLocalDraftConversation(
             workspaceUri = selectedProject?.workspaceUri.orEmpty(),
-            projectSlug = selectedProject?.id.orEmpty(),
+            projectSlug = targetProjectSlug,
             title = titleCandidate,
             isCloud = isSelectedProjectCloud,
             cloudProjectId = selectedProject?.cloudProjectId,
-            originInstanceUuid = selectedProject?.originInstanceUuid,
-            originHostName = if (isSelectedProjectCloud) "Antigravity" else selectedProject?.hostName,
+            originInstanceUuid = targetOriginUuid,
+            originHostName = targetOriginHostName,
             branchName = selectedProject?.activeBranch,
             localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
         )
@@ -417,7 +453,7 @@ fun AgentsHomeScreen(
                     isCloud = isSelectedProjectCloud,
                     cloudProjectId = selectedProject?.cloudProjectId,
                     permissionPreset = activePermissionPreset,
-                    instanceUuidOverride = selectedProject?.originInstanceUuid,
+                    instanceUuidOverride = targetOriginUuid,
                     isOptimisticDraft = true,
                     localProjectId = if (isSelectedProjectCloud) null else selectedProject?.localProjectId,
                 )
@@ -636,6 +672,7 @@ fun AgentsHomeScreen(
                                 )
                                 HorizontalDivider(color = colors.cardBorder.copy(alpha = 0.6f))
                             }
+                            val isAllHostsSelected = hostScope is AgentsHostFilterScope.AllHosts
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -644,19 +681,21 @@ fun AgentsHomeScreen(
                                     )
                                 },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.Hub, contentDescription = null, tint = colors.accentPeriwinkle)
-                                },
-                                trailingIcon = {
-                                    if (hostScope is AgentsHostFilterScope.AllHosts) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
-                                    }
+                                    Icon(
+                                        imageVector = if (isAllHostsSelected) Icons.Rounded.Layers else Icons.Outlined.Layers,
+                                        contentDescription = null,
+                                        tint = if (isAllHostsSelected) colors.inkReading else colors.inkSecondary,
+                                    )
                                 },
                                 onClick = {
                                     hostMenuExpanded = false
                                     coordinator.selectHostScope(AgentsHostFilterScope.AllHosts)
                                 },
-                                modifier = Modifier.testTag("host-option-all"),
+                                modifier = Modifier
+                                    .testTag("host-option-all")
+                                    .semantics { selected = isAllHostsSelected },
                             )
+                            val isCloudSelected = hostScope is AgentsHostFilterScope.AntigravityCloud
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -665,18 +704,19 @@ fun AgentsHomeScreen(
                                     )
                                 },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.Cloud, contentDescription = null, tint = colors.accentPeriwinkle)
-                                },
-                                trailingIcon = {
-                                    if (hostScope is AgentsHostFilterScope.AntigravityCloud) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
-                                    }
+                                    Icon(
+                                        imageVector = if (isCloudSelected) Icons.Rounded.Cloud else Icons.Outlined.Cloud,
+                                        contentDescription = null,
+                                        tint = if (isCloudSelected) colors.inkReading else colors.inkSecondary,
+                                    )
                                 },
                                 onClick = {
                                     hostMenuExpanded = false
                                     coordinator.selectHostScope(AgentsHostFilterScope.AntigravityCloud)
                                 },
-                                modifier = Modifier.testTag("host-option-cloud"),
+                                modifier = Modifier
+                                    .testTag("host-option-cloud")
+                                    .semantics { selected = isCloudSelected },
                             )
                             pairedLocalHosts.forEach { host ->
                                 val isSelectedHost = hostScope is AgentsHostFilterScope.LocalHost &&
@@ -700,16 +740,10 @@ fun AgentsHomeScreen(
                                         }
                                     },
                                     leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Computer,
-                                            contentDescription = null,
-                                            tint = if (hostOnline) colors.inkSecondary else colors.inkMuted,
+                                        HostDeviceMenuIcon(
+                                            isOnline = hostOnline,
+                                            isSelected = isSelectedHost,
                                         )
-                                    },
-                                    trailingIcon = {
-                                        if (isSelectedHost) {
-                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accentPeriwinkle)
-                                        }
                                     },
                                     onClick = {
                                         hostMenuExpanded = false
@@ -717,7 +751,9 @@ fun AgentsHomeScreen(
                                             AgentsHostFilterScope.LocalHost(host.instanceId, host.hostname),
                                         )
                                     },
-                                    modifier = Modifier.testTag("host-option-${host.instanceId}"),
+                                    modifier = Modifier
+                                        .testTag("host-option-${host.instanceId}")
+                                        .semantics { selected = isSelectedHost },
                                 )
                             }
                         }
@@ -928,9 +964,9 @@ fun AgentsHomeScreen(
                                     text = heroGreetingText,
                                     style = MaterialTheme.typography.headlineMedium.copy(
                                         fontSize = 30.sp,
-                                        lineHeight = 38.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        letterSpacing = (-0.4).sp,
+                                        lineHeight = 36.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.5).sp,
                                     ),
                                     color = colors.inkReading,
                                     textAlign = TextAlign.Center,
@@ -1293,13 +1329,14 @@ fun AgentsHomeScreen(
                             }
                         }
 
-                        // Inner text input + bottom toolbar container
+                        // Inner text input + bottom toolbar container (aligned with iOS ChatComposerView)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.surfaceElevated,
+                            shape = RoundedCornerShape(20.dp),
+                            color = colors.surfaceElevated.copy(alpha = if (colors.isDark) 0.65f else 0.55f),
+                            border = BorderStroke(1.dp, colors.cardBorder),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1349,7 +1386,13 @@ fun AgentsHomeScreen(
                                     decorationBox = { inner ->
                                         if (draftText.isEmpty()) {
                                             Text(
-                                                text = placeholderCopy,
+                                                text = when {
+                                                    voiceController.isStarting ->
+                                                        tr("Starting microphone…", "正在启动麦克风…")
+                                                    voiceController.isRecording || voiceController.isFinishingForSend ->
+                                                        tr("Listening…", "正在聆听…")
+                                                    else -> placeholderCopy
+                                                },
                                                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
                                                 color = colors.inkMuted,
                                             )
@@ -1358,17 +1401,46 @@ fun AgentsHomeScreen(
                                     },
                                 )
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
+                                val canSendHome = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
+                                AnimatedContent(
+                                    targetState = voiceController.isVoiceSessionUiActive,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.97f))
+                                            .togetherWith(fadeOut(tween(140)) + scaleOut(tween(180), targetScale = 0.97f))
+                                    },
+                                    label = "home-composer-voice-toolbar",
+                                ) { showHomeVoiceBar ->
+                                    if (showHomeVoiceBar) {
+                                        VoiceRecordingToolbar(
+                                            samples = voiceController.waveformSamples,
+                                            isStarting = voiceController.isStarting,
+                                            isFinishingForSend = voiceController.isFinishingForSend,
+                                            canSend = canSendHome,
+                                            isMidTurnSteer = false,
+                                            onCancel = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                voiceController.cancelRecordingAndRestoreDraft()
+                                            },
+                                            onStopToEdit = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                voiceController.stopRecordingAndKeepDraft()
+                                            },
+                                            onDirectSend = {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                voiceController.finishRecordingAndSend {
+                                                    submitHomePrompt()
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
                                     // Add context (+) button
                                     Surface(
-                                        onClick = {
-                                            showModelPopover = false
-                                            onOpenAddContext()
-                                        },
+                                        onClick = onOpenAddContext,
                                         modifier = Modifier
                                             .size(34.dp)
                                             .testTag("btn-add-context"),
@@ -1385,98 +1457,67 @@ fun AgentsHomeScreen(
                                         }
                                     }
 
-                                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) with anchored browser-style popover
-                                    Box(
-                                        modifier = Modifier.weight(1f),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (showModelPopover) colors.surfaceElevated else Color.Transparent)
-                                                .clickable {
-                                                    keyboardController?.hide()
-                                                    focusManager.clearFocus()
-                                                    showModelPopover = !showModelPopover
-                                                }
-                                                .padding(horizontal = if (showModelPopover) 6.dp else 4.dp, vertical = 6.dp)
-                                                .testTag("btn-model-picker"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Text(
-                                                text = modelPillParts.name,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = colors.inkReading,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (!modelPillParts.effort.isNullOrBlank()) {
-                                                Text(
-                                                    text = modelPillParts.effort,
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = FontWeight.Normal,
-                                                    ),
-                                                    color = colors.inkSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
+                                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) opening Claude-style native Model & Usage bottom sheet
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus()
+                                                onOpenModelPicker()
                                             }
-                                            Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Select model", "选择模型"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier
-                                                    .size(15.dp)
-                                                    .rotate(if (showModelPopover) 180f else 0f),
-                                            )
-                                        }
-
-                                        ComposerModelPopoverPopup(
-                                            coordinator = coordinator,
-                                            expanded = showModelPopover,
-                                            onDismiss = { showModelPopover = false },
-                                        )
-                                    }
-
-                                    // Permissions preset pill (`🛡 Auto ⌄` / `🛡 Default ⌄`)
-                                    Surface(
-                                        onClick = {
-                                            showModelPopover = false
-                                            onOpenPermissionsPreset(isSelectedProjectCloud)
-                                        },
-                                        modifier = Modifier.testTag("btn-permissions-preset"),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
+                                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                                            .testTag("btn-model-picker"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Shield,
-                                                contentDescription = null,
-                                                tint = colors.inkLabel,
-                                                modifier = Modifier.size(14.dp),
-                                            )
+                                        Text(
+                                            text = modelPillParts.name,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            color = colors.inkReading,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (!modelPillParts.effort.isNullOrBlank()) {
                                             Text(
-                                                text = permissionLabel,
-                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                                                color = colors.inkReading,
+                                                text = modelPillParts.effort,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                ),
+                                                color = colors.inkSecondary,
                                                 maxLines = 1,
                                                 softWrap = false,
                                             )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = tr("Select model", "选择模型"),
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+
+                                    // Compact Permissions Preset shield trigger (`🛡`, aligned with iOS & CascadeChatScreen)
+                                    Surface(
+                                        onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("btn-permissions-preset"),
+                                        shape = CircleShape,
+                                        color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
                                             Icon(
-                                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = tr("Permissions", "权限"),
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier.size(14.dp),
+                                                imageVector = Icons.Rounded.Shield,
+                                                contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
+                                                tint = if (highlightPermissionsPill) colors.accentPeriwinkle else colors.inkSecondary,
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }
@@ -1499,6 +1540,7 @@ fun AgentsHomeScreen(
                                                 .clip(CircleShape)
                                                 .combinedClickable(
                                                     onClick = {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                                         voiceController.toggleRecording(
                                                             existingDraft = draftText,
                                                             appLanguage = lang,
@@ -1513,14 +1555,10 @@ fun AgentsHomeScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
-                                                imageVector = if (voiceController.isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                                contentDescription = if (voiceController.isRecording) tr("Stop dictation", "停止听写") else tr("Dictate message", "语音听写"),
-                                                tint = when {
-                                                    voiceController.isRecording -> colors.statusError
-                                                    voiceController.isStarting -> colors.accentPeriwinkle
-                                                    else -> colors.inkLabel
-                                                },
-                                                modifier = Modifier.size(if (voiceController.isRecording) 17.dp else 20.dp),
+                                                imageVector = Icons.Rounded.Mic,
+                                                contentDescription = tr("Dictate message", "语音听写"),
+                                                tint = colors.inkLabel,
+                                                modifier = Modifier.size(20.dp),
                                             )
                                         }
                                         VoiceLanguageDropdownMenu(
@@ -1540,22 +1578,31 @@ fun AgentsHomeScreen(
                                         )
                                     }
 
-                                    val canSend = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
                                     Surface(
                                         onClick = { submitHomePrompt() },
                                         modifier = Modifier
                                             .size(36.dp)
                                             .testTag("btn-home-send"),
                                         shape = CircleShape,
-                                        color = if (canSend) colors.accentPeriwinkle else Color(0xFF2E2E35),
+                                        color = if (canSendHome) {
+                                            colors.accentPeriwinkle
+                                        } else {
+                                            colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
+                                        },
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                                 contentDescription = tr("Send", "发送"),
-                                                tint = if (canSend) colors.inkOnPrimaryCta else colors.inkSecondary,
+                                                tint = if (canSendHome) {
+                                                    colors.inkOnPrimaryCta
+                                                } else {
+                                                    colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
+                                                },
                                                 modifier = Modifier.size(18.dp),
                                             )
+                                        }
+                                    }
                                         }
                                     }
                                 }
@@ -1566,7 +1613,7 @@ fun AgentsHomeScreen(
                     }
 
                     // Floating `/` Slash Command & Skill Autocomplete directly above home-composer-card
-                    if (homeSlashMatches.isNotEmpty() && !showModelPopover) {
+                    if (homeSlashMatches.isNotEmpty()) {
                         val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
                         SlashCommandAutocompletePopup(
                             commands = homeSlashMatches,
@@ -1901,8 +1948,8 @@ fun AgentsSidebarDrawerContent(
             modifier = Modifier.testTag("drawer-automations"),
         )
         DrawerNavItem(
-            icon = Icons.Rounded.WorkOutline,
-            label = tr("Customizations", "自定义配置"),
+            icon = Icons.Rounded.Extension,
+            label = tr("Plugins", "插件"),
             onClick = onOpenCustomizations,
             modifier = Modifier.testTag("drawer-customizations"),
         )
@@ -2554,5 +2601,85 @@ internal fun MiniProgressRing(
             useCenter = false,
             style = stroke,
         )
+    }
+}
+
+@Composable
+private fun HostDeviceMenuIcon(
+    isOnline: Boolean,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.antigravityColors
+    val glyphAlpha = if (isOnline) {
+        if (isSelected) 0.96f else 0.90f
+    } else {
+        if (isSelected) 0.80f else 0.48f
+    }
+    val glyphColor = colors.inkReading.copy(alpha = glyphAlpha)
+    val statusColor = if (isOnline) colors.statusDone else colors.statusError
+
+    Canvas(
+        modifier = modifier
+            .size(width = 24.dp, height = 20.dp)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        val strokeWidth = 1.6.dp.toPx()
+        val screenLeft = 3.2.dp.toPx()
+        val screenTop = 4.6.dp.toPx()
+        val screenWidth = 15.1.dp.toPx()
+        val screenHeight = 9.8.dp.toPx()
+        val screenCorner = CornerRadius(1.8.dp.toPx(), 1.8.dp.toPx())
+
+        if (isSelected) {
+            drawRoundRect(
+                color = glyphColor,
+                topLeft = Offset(screenLeft, screenTop),
+                size = Size(screenWidth, screenHeight),
+                cornerRadius = screenCorner,
+            )
+        } else {
+            drawRoundRect(
+                color = glyphColor,
+                topLeft = Offset(screenLeft + strokeWidth / 2f, screenTop + strokeWidth / 2f),
+                size = Size(screenWidth - strokeWidth, screenHeight - strokeWidth),
+                cornerRadius = screenCorner,
+                style = Stroke(width = strokeWidth),
+            )
+        }
+
+        val baseHeight = 1.8.dp.toPx()
+        val baseLeft = 1.2.dp.toPx()
+        val baseWidth = 19.1.dp.toPx()
+        val baseTop = screenTop + screenHeight + 0.5.dp.toPx()
+        drawRoundRect(
+            color = glyphColor,
+            topLeft = Offset(baseLeft, baseTop),
+            size = Size(baseWidth, baseHeight),
+            cornerRadius = CornerRadius(baseHeight / 2f, baseHeight / 2f),
+        )
+
+        val dotCenter = Offset(19.5.dp.toPx(), 4.8.dp.toPx())
+        drawCircle(
+            color = Color.Transparent,
+            radius = 4.2.dp.toPx(),
+            center = dotCenter,
+            blendMode = BlendMode.Clear,
+        )
+        if (isOnline) {
+            drawCircle(
+                color = statusColor,
+                radius = 3.0.dp.toPx(),
+                center = dotCenter,
+            )
+        } else {
+            val ringStroke = 1.5.dp.toPx()
+            drawCircle(
+                color = statusColor,
+                radius = 3.0.dp.toPx() - ringStroke / 2f,
+                center = dotCenter,
+                style = Stroke(width = ringStroke),
+            )
+        }
     }
 }

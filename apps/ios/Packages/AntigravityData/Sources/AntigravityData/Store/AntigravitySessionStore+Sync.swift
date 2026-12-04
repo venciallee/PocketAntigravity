@@ -1116,6 +1116,16 @@ extension AntigravitySessionStore {
                         isUnread: merged.isUnread
                     )
                     summaries[idx] = merged
+                    if !isVerificationMode
+                        && existing.status != merged.status
+                        && activeRoute != .cascadeChat(cid) {
+                        evaluateNotificationTransition(
+                            cascadeId: cid,
+                            title: merged.title,
+                            previousStatus: existing.status,
+                            newStatus: merged.status
+                        )
+                    }
                     let existingLoadedCount = stepsByCascadeId[cid]?.count ?? 0
                     let hasUnfetchedSteps = merged.stepCount > existingLoadedCount
                     if cid == activeCascadeId && (stepCountAdvanced || hasUnfetchedSteps || statusChanged || (timestampAdvanced && isActivelyRunningOrWaiting)) {

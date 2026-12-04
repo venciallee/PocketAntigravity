@@ -2,6 +2,8 @@ package dev.antigravity.android
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -276,15 +278,23 @@ class AndroidSidebarDrawerGestureTest {
         // Initially scoped to MacBook Pro -> repo picker displays mbp-ios-app
         composeRule.onNodeWithTag("home-project-picker").assertTextContains("mbp-ios-app", substring = true)
 
-        // Switch to Mac mini via top Host Switcher menu -> verify menu labels and repo picker switch
+        // Switch to Mac mini via top Host Switcher menu -> verify menu labels, selection state, and repo picker switch
         composeRule.onNodeWithTag("host-switcher-pill").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("host-option-all")
             .assertIsDisplayed()
+            .assertIsNotSelected()
             .assertTextContains("All Hosts (Cloud & Local)", substring = false)
         composeRule.onNodeWithTag("host-option-cloud")
             .assertIsDisplayed()
+            .assertIsNotSelected()
             .assertTextContains("Antigravity (Cloud)", substring = false)
+        composeRule.onNodeWithTag("host-option-uuid-mbp")
+            .assertIsDisplayed()
+            .assertIsSelected()
+        composeRule.onNodeWithTag("host-option-uuid-macmini")
+            .assertIsDisplayed()
+            .assertIsNotSelected()
         assertEquals(
             0,
             composeRule.onAllNodesWithText("Host & Pairing Settings", substring = true, ignoreCase = true)
@@ -313,12 +323,82 @@ class AndroidSidebarDrawerGestureTest {
         }
         composeRule.waitForIdle()
 
-        // Switch to Antigravity Cloud -> repo picker updates to venciallee/PocketAntigravity
+        // Switch to Antigravity Cloud -> verify Mac mini is selected before switch, then repo picker updates to cloud project
         composeRule.onNodeWithTag("host-switcher-pill").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("host-option-cloud").performClick()
+        composeRule.onNodeWithTag("host-option-uuid-macmini").assertIsSelected()
+        composeRule.onNodeWithTag("host-option-uuid-mbp").assertIsNotSelected()
+        composeRule.onNodeWithTag("host-option-cloud").assertIsNotSelected().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("home-project-picker")
             .assertTextContains("venciallee/PocketAntigravity", substring = true)
+        composeRule.onNodeWithTag("host-switcher-pill").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("host-option-cloud").assertIsSelected()
+        composeRule.onNodeWithTag("host-option-uuid-macmini").assertIsNotSelected()
+        composeRule.onNodeWithTag("host-option-all").assertIsNotSelected().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("host-switcher-pill").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("host-option-all").assertIsSelected()
+        composeRule.onNodeWithTag("host-option-cloud").assertIsNotSelected()
+    }
+
+    @Test
+    fun pushedSettingsShowsMaterialBackButtonIsolatesDrawerAndReturnsToOrigin() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+
+        // 1. Open Settings from Sidebar Drawer -> verify Material 3 Back button >= 48dp & drawer-swipe isolation
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drawer-settings").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+        val settingsBack = composeRule.onNodeWithTag("btn-settings-back").assertIsDisplayed()
+        val backBounds = settingsBack.getUnclippedBoundsInRoot()
+        assertTrue(
+            "Material 3 settings back button width must be >= 48dp (was ${backBounds.right - backBounds.left})",
+            (backBounds.right - backBounds.left) >= 48.dp - 0.5.dp,
+        )
+        assertTrue(
+            "Material 3 settings back button height must be >= 48dp (was ${backBounds.bottom - backBounds.top})",
+            (backBounds.bottom - backBounds.top) >= 48.dp - 0.5.dp,
+        )
+
+        // Swiping left-to-right inside pushed Settings must NOT pull open the Sidebar Drawer
+        composeRule.onRoot().performTouchInput {
+            swipeRight(startX = width * 0.03f, endX = width * 0.85f, durationMillis = 220)
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-drawer").fetchSemanticsNodes().size)
+
+        // Tapping Back returns cleanly to Agents Home
+        settingsBack.performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+
+        // 2. Open Settings from inside CascadeChat Permissions overlay -> Back must return to CascadeChat
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("preset-settings-footer").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn-settings-back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-chat-back").assertIsDisplayed()
     }
 }

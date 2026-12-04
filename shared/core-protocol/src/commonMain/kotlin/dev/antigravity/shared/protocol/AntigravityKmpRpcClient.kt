@@ -262,6 +262,13 @@ public class AntigravityKmpRpcClient(
         public fun extractUnknownProtoFieldName(message: String): String? =
             ProtocolCompatibilityEngine.extractUnknownProtoFieldName(message)
 
+        internal fun isExplicitRemoteAgentUnavailableError(statusCode: Int, statusMessage: String): Boolean {
+            if (statusCode != 403) return false
+            val lower = statusMessage.lowercase()
+            return lower.contains("remote_agent_not_available") ||
+                lower.contains("remote agents are not available")
+        }
+
         public fun buildToolConfigForPermissionPreset(preset: AgentPermissionPreset): JsonObject = buildJsonObject {
             put("code", buildJsonObject { put("allowEditGitignore", true) })
             put("viewFile", buildJsonObject { put("allowViewGitignore", true) })
@@ -592,7 +599,27 @@ public class AntigravityKmpRpcClient(
     internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
 
     private var directOnePlatformCloudUnsupported: Boolean = false
+    @kotlin.concurrent.Volatile
+    private var observedDirectCloudAccountUnavailable: Boolean = false
     private var lastDirectCloudVerifiedAtMs: Long? = null
+
+    public fun hasObservedDirectCloudAccountUnavailable(): Boolean = observedDirectCloudAccountUnavailable
+
+    @Throws(Throwable::class)
+    public suspend fun seedDirectCloudAccountUnavailable(unavailable: Boolean) {
+        stateMutex.withLock {
+            directOnePlatformCloudUnsupported = unavailable
+            observedDirectCloudAccountUnavailable = unavailable
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun clearDirectCloudAccountUnavailable() {
+        stateMutex.withLock {
+            directOnePlatformCloudUnsupported = false
+            observedDirectCloudAccountUnavailable = false
+        }
+    }
     private val unsupportedDirectOnePlatformMethods: MutableSet<String> = linkedSetOf()
     private var preferredCloudConversationPrefix: String? = null
     private val qualifiedCloudIdByBareId: LinkedHashMap<String, String> = linkedMapOf()
@@ -1784,6 +1811,7 @@ public class AntigravityKmpRpcClient(
     private suspend fun markDirectCloudVerified(nowMs: Long = currentTimeMillis()) {
         stateMutex.withLock {
             lastDirectCloudVerifiedAtMs = nowMs
+            observedDirectCloudAccountUnavailable = false
         }
     }
 
@@ -4996,10 +5024,14 @@ public class AntigravityKmpRpcClient(
                 return DirectOnePlatformUnaryResult.Unavailable("auth-401$msgTag")
             }
             if (statusCode == 403) {
-                if (shouldFallbackCloudToDesktopRelay()) {
+                val isExplicitAccountGate = isExplicitRemoteAgentUnavailableError(statusCode, statusMsg)
+                if (shouldFallbackCloudToDesktopRelay() || isExplicitAccountGate) {
                     stateMutex.withLock {
                         if (authoritativeCloudIds.isEmpty()) {
                             directOnePlatformCloudUnsupported = true
+                            if (isExplicitAccountGate) {
+                                observedDirectCloudAccountUnavailable = true
+                            }
                         }
                     }
                 }

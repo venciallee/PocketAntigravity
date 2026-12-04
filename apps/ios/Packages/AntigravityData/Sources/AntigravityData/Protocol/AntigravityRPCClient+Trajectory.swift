@@ -1017,8 +1017,15 @@ extension AntigravityRPCClient {
                 return .unavailable("auth-401\(msgTag)")
             }
             if http.statusCode == 403 {
-                if allowDesktopFallback && authoritativeCloudIds.isEmpty {
+                let isExplicitAccountGate = Self.isExplicitRemoteAgentUnavailableError(
+                    statusCode: http.statusCode,
+                    statusMessage: statusMsg
+                )
+                if (allowDesktopFallback || isExplicitAccountGate) && authoritativeCloudIds.isEmpty {
                     directOnePlatformCloudUnsupported = true
+                    if isExplicitAccountGate {
+                        observedDirectCloudAccountUnavailable = true
+                    }
                 }
                 return .unavailable("auth-403\(msgTag)")
             }

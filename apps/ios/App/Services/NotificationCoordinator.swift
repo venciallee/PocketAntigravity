@@ -87,14 +87,18 @@ public final class NotificationCoordinator: NSObject {
         content.title = event.title
         content.body = event.body
         content.sound = .default
+        if !event.cascadeId.isEmpty {
+            content.threadIdentifier = event.cascadeId
+        }
 
         var info: [String: Any] = ["cascadeId": event.cascadeId]
         if isApproval {
+            let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
             content.categoryIdentifier = WatchConnectivityCodec.approvalNotificationCategory
             info["cascadeTitle"] = summary?.title ?? "Agent task"
             info["stepIndex"] = waitingStep?.stepIndex ?? max(1, summary?.currentStepIndex ?? 1)
             info["totalSteps"] = max(summary?.totalSteps ?? 1, waitingStep?.stepIndex ?? 1)
-            info["promptTitle"] = "Run this command?"
+            info["promptTitle"] = isZh ? "确认执行命令？" : "Run this command?"
             info["commandLine"] = waitingStep?.runCommand?.proposedCommandLine
                 ?? waitingStep?.runCommand?.commandLine
                 ?? event.body
@@ -114,12 +118,41 @@ public final class NotificationCoordinator: NSObject {
         #endif
     }
 
+    /// Surgically removes ONLY delivered notifications belonging to `cascadeId`, preserving
+    /// notifications for all other conversations in Notification Center and on Apple Watch.
+    public func clearDeliveredNotifications(forCascadeId cascadeId: String) {
+        let trimmed = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        #if canImport(UserNotifications) && os(iOS)
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { notifications in
+            let meta = notifications.map { item in
+                NotificationPolicy.DeliveredNotificationMeta(
+                    identifier: item.request.identifier,
+                    threadIdentifier: item.request.content.threadIdentifier,
+                    userInfoCascadeId: item.request.content.userInfo["cascadeId"] as? String
+                )
+            }
+            let matching = NotificationPolicy.matchingIdentifiersToClear(
+                forCascadeId: trimmed,
+                delivered: meta
+            )
+            if !matching.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: matching)
+            }
+        }
+        #endif
+    }
+
     fileprivate func handleNotificationAction(
         actionIdentifier: String,
         cascadeId: String,
         stepIndex: Int?,
         userText: String?
     ) {
+        if !cascadeId.isEmpty {
+            clearDeliveredNotifications(forCascadeId: cascadeId)
+        }
         guard let store = attachedStore else { return }
         if !cascadeId.isEmpty, store.activeCascadeId != cascadeId {
             store.selectCascade(cascadeId)

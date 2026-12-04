@@ -1,11 +1,16 @@
 package dev.antigravity.android.ui.chat
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -42,7 +47,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.ThumbDown
@@ -76,7 +80,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -113,7 +116,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -121,6 +123,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -137,6 +140,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.ui.platform.LocalUriHandler
+import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
@@ -489,21 +493,10 @@ fun CascadeChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                IconButton(
+                AntigravityBackButton(
                     onClick = onBack,
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = AntigravityDesignTokens.MinTouchTarget,
-                            minHeight = AntigravityDesignTokens.MinTouchTarget,
-                        )
-                        .testTag("btn-chat-back"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = tr("Back", "返回"),
-                        tint = colors.inkReading,
-                    )
-                }
+                    modifier = Modifier.testTag("btn-chat-back"),
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -999,10 +992,8 @@ fun CascadeChatScreen(
                     }
                 }
 
-                // Docked Material 3 Chat Composer (Antigravity Remote Control & Browser Popover aligned)
-                var showModelPopover by remember(activeCascadeId) { mutableStateOf(false) }
+                // Docked Material 3 Chat Composer (Claude-style native Model & Usage bottom sheet)
                 ChatComposerCard(
-                    coordinator = coordinator,
                     draftText = chatState.draftInputText,
                     onDraftChange = { updated ->
                         voiceController.handleUserDraftChanged(updated)
@@ -1012,26 +1003,16 @@ fun CascadeChatScreen(
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
                     modelParts = modelPillParts,
-                    showModelPopover = showModelPopover,
-                    onToggleModelPopover = { showModelPopover = !showModelPopover },
-                    onDismissModelPopover = { showModelPopover = false },
                     permissionLabel = permissionLabel,
                     voiceController = voiceController,
                     voiceContextHint = voiceContextHint,
                     isCascadeStreaming = isCascadeStreaming,
                     isMidTurnStreaming = isMidTurnStreaming,
                     defaultMidTurnIsSteer = defaultMidTurnIsSteer,
-                    onAddContext = {
-                        showModelPopover = false
-                        onOpenAddContext()
-                    },
+                    onAddContext = onOpenAddContext,
                     onOpenModelAndMode = onOpenModelAndMode,
-                    onOpenPermissionsPreset = {
-                        showModelPopover = false
-                        onOpenPermissionsPreset()
-                    },
+                    onOpenPermissionsPreset = onOpenPermissionsPreset,
                     onOpenVoice = {
-                        showModelPopover = false
                         voiceController.toggleRecording(
                             existingDraft = coordinator.chatState.value.draftInputText,
                             appLanguage = lang,
@@ -1041,7 +1022,6 @@ fun CascadeChatScreen(
                         }
                     },
                     onStop = {
-                        showModelPopover = false
                         voiceController.stopRecording()
                         scope.launch(start = CoroutineStart.UNDISPATCHED) {
                             try {
@@ -1057,7 +1037,6 @@ fun CascadeChatScreen(
                         }
                     },
                     onSendWithStrategy = { overrideStrategy ->
-                        showModelPopover = false
                         submitComposerDraft(overrideStrategy)
                     },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -3249,8 +3228,9 @@ private fun CommandApprovalCard(
                         .defaultMinSize(minHeight = 44.dp)
                         .testTag("btn-command-deny"),
                     shape = RoundedCornerShape(100.dp),
+                    border = if (colors.isDark) null else BorderStroke(1.dp, colors.cardBorder),
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFF352F26),
+                        containerColor = if (colors.isDark) Color(0xFF352F26) else colors.surfaceCard,
                         contentColor = colors.inkReading,
                     ),
                     contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
@@ -4274,15 +4254,11 @@ private fun VoiceSummaryCard(summary: VoiceCallTranscriptSummary) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatComposerCard(
-    coordinator: AntigravityCoreCoordinator,
     draftText: String,
     onDraftChange: (String) -> Unit,
     chips: List<ComposerAttachmentChip>,
     onRemoveChip: (String) -> Unit,
     modelParts: ComposerModelPillParts,
-    showModelPopover: Boolean,
-    onToggleModelPopover: () -> Unit,
-    onDismissModelPopover: () -> Unit,
     permissionLabel: String,
     voiceController: VoiceDictationController,
     voiceContextHint: String? = null,
@@ -4301,8 +4277,11 @@ private fun ChatComposerCard(
     val appLanguage = LocalAppLanguage.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val view = LocalView.current
     val isVoiceRecording = voiceController.isRecording
     val isVoiceStarting = voiceController.isStarting
+    val isVoiceFinishing = voiceController.isFinishingForSend
+    val isVoiceToolbarActive = voiceController.isVoiceSessionUiActive
     val voiceErrorMessage = voiceController.errorMessage
 
     Surface(
@@ -4355,6 +4334,10 @@ private fun ChatComposerCard(
                     if (draftText.isEmpty()) {
                         Text(
                             text = when {
+                                isVoiceStarting ->
+                                    tr("Starting microphone…", "正在启动麦克风…")
+                                isVoiceRecording || isVoiceFinishing ->
+                                    tr("Listening…", "正在聆听…")
                                 isMidTurnStreaming && defaultMidTurnIsSteer ->
                                     tr("Steer the agent or add a follow-up...", "输入引导指令或追问...")
                                 isMidTurnStreaming ->
@@ -4382,12 +4365,47 @@ private fun ChatComposerCard(
                     )
                 }
 
-                // Single-line Bottom Composer Toolbar: +, Gemini 4 Neon Extra High ⌄, 🛡, 🎤, → / ■
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+                val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
+                val showStopAction = !hasContent && isCascadeStreaming
+                val showSteerPrimaryIcon = hasContent && isMidTurnStreaming && defaultMidTurnIsSteer
+
+                // Single-line Bottom Composer Toolbar: morphs in-place into Claude-style recording controls during dictation
+                AnimatedContent(
+                    targetState = isVoiceToolbarActive,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.97f))
+                            .togetherWith(fadeOut(tween(140)) + scaleOut(tween(180), targetScale = 0.97f))
+                    },
+                    label = "chat-composer-voice-toolbar",
+                ) { showVoiceBar ->
+                    if (showVoiceBar) {
+                        VoiceRecordingToolbar(
+                            samples = voiceController.waveformSamples,
+                            isStarting = isVoiceStarting,
+                            isFinishingForSend = isVoiceFinishing,
+                            canSend = hasContent,
+                            isMidTurnSteer = isMidTurnStreaming && defaultMidTurnIsSteer,
+                            onCancel = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                voiceController.cancelRecordingAndRestoreDraft()
+                            },
+                            onStopToEdit = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                voiceController.stopRecordingAndKeepDraft()
+                            },
+                            onDirectSend = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                voiceController.finishRecordingAndSend {
+                                    onSendWithStrategy(null)
+                                }
+                            },
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                     IconButton(
                         onClick = onAddContext,
                         modifier = Modifier
@@ -4402,62 +4420,49 @@ private fun ChatComposerCard(
                         )
                     }
 
-                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) with anchored browser-style popover
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (showModelPopover) colors.surfaceElevated else Color.Transparent)
-                                .clickable {
-                                    keyboardController?.hide()
-                                    focusManager.clearFocus()
-                                    onToggleModelPopover()
-                                }
-                                .padding(horizontal = if (showModelPopover) 6.dp else 4.dp, vertical = 6.dp)
-                                .testTag("composer-pill-model"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Text(
-                                text = modelParts.name,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.inkReading,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (!modelParts.effort.isNullOrBlank()) {
-                                Text(
-                                    text = modelParts.effort,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Normal,
-                                    ),
-                                    color = colors.inkSecondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) opening Claude-style native Model & Usage bottom sheet
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                onOpenModelAndMode()
                             }
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = tr("Select model", "选择模型"),
-                                tint = colors.inkSecondary,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .rotate(if (showModelPopover) 180f else 0f),
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .testTag("composer-pill-model"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = modelParts.name,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkReading,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (!modelParts.effort.isNullOrBlank()) {
+                            Text(
+                                text = modelParts.effort,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
+                                ),
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
-
-                        ComposerModelPopoverPopup(
-                            coordinator = coordinator,
-                            expanded = showModelPopover,
-                            onDismiss = onDismissModelPopover,
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = tr("Select model", "选择模型"),
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
 
@@ -4485,21 +4490,20 @@ private fun ChatComposerCard(
                                 .size(34.dp)
                                 .clip(CircleShape)
                                 .combinedClickable(
-                                    onClick = onOpenVoice,
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onOpenVoice()
+                                    },
                                     onLongClick = { chatVoiceMenuExpanded = true },
                                 )
                                 .testTag("composer-btn-voice"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = if (isVoiceRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                contentDescription = if (isVoiceRecording) tr("Stop dictation", "停止听写") else tr("Dictate message", "语音听写"),
-                                tint = when {
-                                    isVoiceRecording -> colors.statusError
-                                    isVoiceStarting -> colors.accentPeriwinkle
-                                    else -> colors.inkSecondary
-                                },
-                                modifier = Modifier.size(if (isVoiceRecording) 16.dp else 19.dp),
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = tr("Dictate message", "语音听写"),
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                         VoiceLanguageDropdownMenu(
@@ -4519,9 +4523,6 @@ private fun ChatComposerCard(
                         )
                     }
 
-                    val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
-                    val showStopAction = !hasContent && isCascadeStreaming
-                    val showSteerPrimaryIcon = hasContent && isMidTurnStreaming && defaultMidTurnIsSteer
                     var sendStrategyMenuExpanded by remember { mutableStateOf(false) }
 
                     Box {
@@ -4531,7 +4532,7 @@ private fun ChatComposerCard(
                             color = when {
                                 hasContent -> colors.accentPeriwinkle
                                 showStopAction -> colors.composerStopBackground
-                                else -> colors.surfacePopover
+                                else -> colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
                             },
                             border = if (showStopAction) BorderStroke(1.dp, colors.cardBorder) else null,
                         ) {
@@ -4576,7 +4577,11 @@ private fun ChatComposerCard(
                                             isMidTurnStreaming && hasContent -> tr("Queue follow-up message", "排队等待当前轮结束发送")
                                             else -> tr("Send message", "发送消息")
                                         },
-                                        tint = if (hasContent) colors.inkOnPrimaryCta else colors.inkSecondary,
+                                        tint = if (hasContent) {
+                                            colors.inkOnPrimaryCta
+                                        } else {
+                                            colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
+                                        },
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -4631,6 +4636,8 @@ private fun ChatComposerCard(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

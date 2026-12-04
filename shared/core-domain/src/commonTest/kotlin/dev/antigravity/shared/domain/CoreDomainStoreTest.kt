@@ -5774,6 +5774,226 @@ class CoreDomainStoreTest {
             coordinator.close()
         }
     }
+
+    @Test
+    fun createLocalDraftConversationPreservesActiveHostWhenOfflineHostOwnsRecents() = runTest {
+        val coordinator = AntigravityCoreCoordinator(
+            preferencesStore = InMemoryPreferencesStore(),
+            projectionStorage = InMemoryProjectionStorage(),
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val onlineHost = RemoteHostInstance(
+            instanceId = "inst-online-a",
+            hostname = "online-mac",
+            version = "2.36.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-online-a",
+            isOnline = true,
+        )
+        val offlineHost = RemoteHostInstance(
+            instanceId = "inst-offline-b",
+            hostname = "offline-mac",
+            version = "2.36.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/inst-offline-b",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = onlineHost,
+            knownHosts = listOf(onlineHost, offlineHost),
+            statusText = "Connected · online-mac",
+        )
+        coordinator.connectionStore.selectHostScope(AgentsHostFilterScope.AllHosts)
+
+        val offlineRecents = ProjectWorkspace(
+            id = "Recents",
+            name = "Recents",
+            pathDisplay = "Unassigned · offline-mac",
+            workspaceUri = "",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "offline-mac",
+            activeBranch = "",
+            originInstanceUuid = "inst-offline-b",
+        )
+        val cloudRecents = ProjectWorkspace(
+            id = "cloud:Recents",
+            name = "Recents",
+            pathDisplay = "Antigravity Cloud · Unassigned",
+            workspaceUri = "",
+            runtime = ProjectRuntimeTarget.CLOUD,
+            hostName = "Cloud",
+            activeBranch = "",
+        )
+        val offlineRepo = ProjectWorkspace(
+            id = "host:inst-offline-b:sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "offline-mac",
+            activeBranch = "main",
+            originInstanceUuid = "inst-offline-b",
+        )
+        val onlineRepo = ProjectWorkspace(
+            id = "host:inst-online-a:sample-svc",
+            name = "sample-svc",
+            pathDisplay = "/Users/dev/sample-svc",
+            workspaceUri = "file:///Users/dev/sample-svc",
+            runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = "online-mac",
+            activeBranch = "main",
+            originInstanceUuid = "inst-online-a",
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(offlineRecents, cloudRecents, offlineRepo, onlineRepo),
+            summaries = emptyList(),
+        )
+
+        // 1. Unscoped "Recents" must NOT resolve to offline-mac's Recents project
+        assertNull(coordinator.resolveTargetProjectForDraft(projectSlug = "Recents"))
+        val recentsDraftId = coordinator.createLocalDraftConversation(projectSlug = "Recents")
+        val recentsDraft = coordinator.syncState.value.summaries.first { it.cascadeId == recentsDraftId }
+        assertFalse(recentsDraft.isCloud)
+        assertEquals("inst-online-a", recentsDraft.originInstanceUuid)
+        assertEquals("online-mac", recentsDraft.originHostName)
+
+        // 2. Same-name repo "sample-svc" resolves to active online-mac, not first-listed offline-mac
+        val resolvedSameName = coordinator.resolveTargetProjectForDraft(projectSlug = "sample-svc", isCloud = false)
+        assertEquals("host:inst-online-a:sample-svc", resolvedSameName?.id)
+        val repoDraftId = coordinator.createLocalDraftConversation(projectSlug = "sample-svc", isCloud = false)
+        val repoDraft = coordinator.syncState.value.summaries.first { it.cascadeId == repoDraftId }
+        assertEquals("inst-online-a", repoDraft.originInstanceUuid)
+        assertEquals("online-mac", repoDraft.originHostName)
+
+        // 3. Blank projectSlug under LocalHost(online-mac) never falls back to offline-mac's project
+        coordinator.connectionStore.selectHostScope(AgentsHostFilterScope.LocalHost("inst-online-a", "online-mac"))
+        val blankDraftId = coordinator.createLocalDraftConversation(projectSlug = "")
+        val blankDraft = coordinator.syncState.value.summaries.first { it.cascadeId == blankDraftId }
+        assertEquals("inst-online-a", blankDraft.originInstanceUuid)
+        assertEquals("online-mac", blankDraft.originHostName)
+
+        coordinator.close()
+    }
+
+    @Test
+    fun testColdStartRestoreDeduplicatesCookieReadAndNegativeCachesRemoteAgentNotAvailable() = runTest {
+        withContext(Dispatchers.Default) {
+            val secretStore = dev.antigravity.shared.platform.InMemorySecretStore()
+            val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+            val validKey = "AI" + "zaSyCOLDSTARTCACHEKEY000000000000000"
+            val instUuid = "c01d57a7-0001-4000-8000-000000000001-v2"
+            secretStore.saveCredentials(
+                dev.antigravity.shared.platform.SavedBackendCredentials(
+                    endpointUrlString = "https://antigravity.google.com/r/$instUuid",
+                    channel = RemoteConnectionChannel.CLOUD_RELAY,
+                    hostname = "MacBook-Dev",
+                    sessionCookie = "SAPISID=test_sapisid; SID=test_sid",
+                    authUser = "0",
+                    resolvedInstanceUuid = instUuid,
+                    relayApiKey = validKey,
+                ),
+            )
+
+            var liveCookieReads = 0
+            val aicodeCalls = mutableListOf<String>()
+            val aicodeMutex = kotlinx.coroutines.sync.Mutex()
+            val fakeJar = object : dev.antigravity.shared.platform.LiveCookieProvider {
+                override suspend fun readCookieHeader(targetOrigin: String): String? {
+                    liveCookieReads += 1
+                    return "SAPISID=test_sapisid; SID=test_sid; SIDCC=fresh_sidcc"
+                }
+                override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {}
+                override suspend fun clearCookies() {}
+            }
+
+            // Encode google.rpc.Status { code = 7, message = "remote agents are not available for this account yet [REMOTE_AGENT_NOT_AVAILABLE]" }
+            val statusMsgBytes = "remote agents are not available for this account yet [REMOTE_AGENT_NOT_AVAILABLE]".encodeToByteArray()
+            val statusProto = byteArrayOf(0x08, 0x07, 0x12, statusMsgBytes.size.toByte()) + statusMsgBytes
+
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    request.url.host == "aicode.clients6.google.com" -> {
+                        aicodeMutex.withLock { aicodeCalls.add(path.substringAfterLast('/')) }
+                        respond(
+                            content = statusProto,
+                            status = HttpStatusCode.Forbidden,
+                            headers = headersOf(HttpHeaders.ContentType, "application/x-protobuf"),
+                        )
+                    }
+                    path.endsWith("/ListInstances") -> respond(
+                        content = """[[["$instUuid",["MacBook-Dev","2.34.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                    path.endsWith("/ProxyCommand") -> {
+                        val b64 = """{"workspaces":[],"trajectorySummaries":{}}""".encodeToByteArray().let {
+                            okio.ByteString.of(*it).base64()
+                        }
+                        respond(
+                            content = """["$b64",[["content-type","application/json"]]]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                        )
+                    }
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+
+            fun makeStore(): ConnectionDomainStore = ConnectionDomainStore(
+                secretStore = secretStore,
+                networkMonitor = dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor(),
+                powerStateProvider = dev.antigravity.shared.platform.StaticPowerStateProvider(),
+                preferencesStore = prefs,
+                projectionStorage = InMemoryProjectionStorage(),
+                liveCookieProvider = fakeJar,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = HttpClient(engine),
+                    )
+                },
+            )
+
+            // 1. First cold-start restore reads LiveCookieProvider ONCE (never twice!) and persists 24h negative cache on 403 REMOTE_AGENT_NOT_AVAILABLE
+            val store1 = makeStore()
+            val hs1 = store1.restoreSavedSession()
+            assertNotNull(hs1)
+            assertEquals(1, liveCookieReads, "restoreSavedSession must read LiveCookieProvider once instead of double-reading inside connectCloudRelay")
+            assertTrue(
+                store1.isDirectCloudAccountNegativeCached("https://antigravity.google.com", "0"),
+                "Explicit 403 REMOTE_AGENT_NOT_AVAILABLE must persist 24h negative cache even with allowCloudDesktopRelayFallback=false",
+            )
+            store1.close()
+
+            // 2. Second cold-start restore skips aicode.clients6.google.com completely (0 calls!)
+            aicodeMutex.withLock { aicodeCalls.clear() }
+            liveCookieReads = 0
+            val store2 = makeStore()
+            val hs2 = store2.restoreSavedSession()
+            assertNotNull(hs2)
+            assertEquals(1, liveCookieReads)
+            val secondLaunchAicodeCalls = aicodeMutex.withLock { aicodeCalls.toList() }
+            assertEquals(
+                emptyList(),
+                secondLaunchAicodeCalls,
+                "Cold-start restore with active REMOTE_AGENT_NOT_AVAILABLE negative cache must skip aicode probes completely",
+            )
+
+            // 3. Clearing negative cache (manual Cloud refresh or sign-out) re-enables Cloud probing
+            store2.clearDirectCloudNegativeCacheAndResetClient()
+            assertFalse(store2.isDirectCloudAccountNegativeCached("https://antigravity.google.com", "0"))
+            store2.disconnectAndClearCredentials()
+        }
+    }
 }
 
 

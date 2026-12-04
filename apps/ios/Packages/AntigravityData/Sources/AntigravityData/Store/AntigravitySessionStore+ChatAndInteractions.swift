@@ -56,7 +56,10 @@ extension AntigravitySessionStore {
             startVoiceMode()
             return true
         case "/new":
-            let targetProj = selectedProjectId.isEmpty ? (projects.first?.id ?? AntigravityCloudDetector.noProjectDisplayName) : selectedProjectId
+            let targetProj = selectedProjectId.isEmpty
+                ? (projects.first(where: { projectMatchesHostScope($0) && !$0.isNoProject })?.id
+                    ?? AntigravityCloudDetector.noProjectDisplayName)
+                : selectedProjectId
             _ = createConversationInProject(targetProj)
             return true
         default:
@@ -166,9 +169,24 @@ extension AntigravitySessionStore {
             materializedDirectly = true
             pendingDraftConversation = nil
             let optimisticId = "cas-\(UUID().uuidString.prefix(8).lowercased())"
-            let project = projects.first(where: { $0.id == draft.projectSlug || $0.name == draft.projectSlug })
+            let isExplicitCloudDraft = draft.isCloud || draft.projectSlug.lowercased().hasPrefix("cloud:")
+            let draftTargetOriginUuid = isExplicitCloudDraft
+                ? draft.originInstanceUuid
+                : (draft.originInstanceUuid?.isEmpty == false ? draft.originInstanceUuid : activeLocalOriginInstanceUuid)
+            let draftTargetOriginHostName = isExplicitCloudDraft
+                ? "Antigravity"
+                : ((draft.originHostName?.isEmpty == false && draft.originHostName != "Cloud")
+                    ? draft.originHostName!
+                    : activeHost.hostname)
+            let project = resolveTargetProject(
+                for: draft.projectSlug,
+                isCloudOverride: isExplicitCloudDraft,
+                preferredOriginUuid: draftTargetOriginUuid,
+                preferredHostName: draftTargetOriginHostName,
+                allowUnassignedMatch: true
+            )
             let isUnassigned = (project?.isNoProject == true) || AntigravityCloudDetector.isNoProjectSlug(draft.projectSlug)
-            let isCloudProj = draft.isCloud || (project?.runtime == .cloud) || draft.projectSlug.lowercased().hasPrefix("cloud:")
+            let isCloudProj = isExplicitCloudDraft || (!isUnassigned && (project?.runtime == .cloud))
             let effectiveSlug: String = {
                 if let project { return project.id }
                 if isUnassigned {
@@ -191,6 +209,27 @@ extension AntigravitySessionStore {
                 return isCloudProj ? "cloud://\(effectiveSlug)" : "file:///Users/wl/code/\(effectiveSlug)"
             }()
             let branch = isUnassigned ? "" : (project?.activeBranch ?? "main")
+            let resolvedLocalProjId = (isUnassigned || isCloudProj) ? nil : project?.localProjectId
+            let resolvedOriginUuid: String? = {
+                if isCloudProj { return project?.originInstanceUuid }
+                if !isUnassigned, let projUuid = project?.originInstanceUuid, !projUuid.isEmpty {
+                    return projUuid
+                }
+                if let draftUuid = draftTargetOriginUuid, !draftUuid.isEmpty, draftUuid != "unpaired", draftUuid != "auto" {
+                    return draftUuid
+                }
+                return activeLocalOriginInstanceUuid
+            }()
+            let resolvedOriginHostName: String = {
+                if isCloudProj { return "Antigravity" }
+                if !isUnassigned, let projHost = project?.hostName, !projHost.isEmpty, projHost != "Cloud" {
+                    return projHost
+                }
+                if !draftTargetOriginHostName.isEmpty && draftTargetOriginHostName != "Cloud" {
+                    return draftTargetOriginHostName
+                }
+                return resolvedHostName(forInstanceUuid: resolvedOriginUuid, fallback: activeHost.hostname)
+            }()
             let effectiveTitle: String = {
                 let isDefaultGuided = (trimmed == draft.defaultGuidedPrompt)
                 if !trimmed.isEmpty && !isDefaultGuided && draft.title == "New Automation" {
@@ -218,8 +257,9 @@ extension AntigravitySessionStore {
                 lastMessagePreview: messageBody,
                 isCloud: isCloudProj,
                 cloudProjectId: isUnassigned ? nil : project?.cloudProjectId,
-                originInstanceUuid: project?.originInstanceUuid,
-                originHostName: isCloudProj ? "Antigravity" : activeHost.hostname
+                localProjectId: resolvedLocalProjId,
+                originInstanceUuid: resolvedOriginUuid,
+                originHostName: resolvedOriginHostName
             )
             summaries.removeAll { $0.cascadeId == newSummary.cascadeId }
             summaries.insert(newSummary, at: 0)
@@ -317,8 +357,14 @@ extension AntigravitySessionStore {
             recordPendingPinOverride(cascadeId: activeCascadeId, isPinned: true)
         }
         let currentSummary = summaries.first(where: { $0.cascadeId == activeCascadeId })
-        let currentProj = projects.first(where: { $0.id == (currentSummary?.projectSlug ?? selectedProjectId) })
-        let summaryIsCloud = currentSummary.map { isSummaryCloudRuntime($0) } ?? (currentProj?.runtime == .cloud)
+        let currentSummaryIsCloud = currentSummary.map { isSummaryCloudRuntime($0) }
+        let currentProj = resolveTargetProject(
+            for: currentSummary?.projectSlug ?? selectedProjectId,
+            isCloudOverride: currentSummaryIsCloud,
+            preferredOriginUuid: currentSummary?.originInstanceUuid,
+            preferredHostName: currentSummary?.originHostName
+        )
+        let summaryIsCloud = currentSummaryIsCloud ?? (currentProj?.runtime == .cloud)
         let summaryCloudProjId = currentSummary?.cloudProjectId ?? currentProj?.cloudProjectId
         let summaryLocalProjId = summaryIsCloud ? nil : (currentSummary?.localProjectId ?? currentProj?.localProjectId)
         let summaryOriginUuid = currentSummary?.originInstanceUuid ?? currentProj?.originInstanceUuid
@@ -1075,10 +1121,14 @@ extension AntigravitySessionStore {
 
             var targetCascadeId = entry.cascadeId
             let currentSummary = summaries.first(where: { $0.cascadeId == targetCascadeId })
-            let currentProj = projects.first(where: { $0.id == (currentSummary?.projectSlug ?? selectedProjectId) })
-            let summaryIsCloud = entry.isCloud
-                ?? currentSummary.map { isSummaryCloudRuntime($0) }
-                ?? (currentProj?.runtime == .cloud)
+            let currentSummaryIsCloud = entry.isCloud ?? currentSummary.map { isSummaryCloudRuntime($0) }
+            let currentProj = resolveTargetProject(
+                for: currentSummary?.projectSlug ?? selectedProjectId,
+                isCloudOverride: currentSummaryIsCloud,
+                preferredOriginUuid: entry.instanceUuidOverride ?? currentSummary?.originInstanceUuid,
+                preferredHostName: currentSummary?.originHostName
+            )
+            let summaryIsCloud = currentSummaryIsCloud ?? (currentProj?.runtime == .cloud)
             if summaryIsCloud {
                 let cloudTargetOnline = (activeHost.channel == .cloudRelay)
                     ? (isCloudOnline && !isCloudReauthRequired)

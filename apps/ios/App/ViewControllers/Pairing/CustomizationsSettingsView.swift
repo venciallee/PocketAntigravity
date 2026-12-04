@@ -111,7 +111,6 @@ public struct CustomizationsSettingsView: View {
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
-                topBackBar
                 titleHeader
 
                 if isGlobalMode {
@@ -123,8 +122,12 @@ public struct CustomizationsSettingsView: View {
                 desktopOnlyFootnote
             }
             .padding(.horizontal, 16)
-            .padding(.top, 2)
+            .padding(.top, 4)
             .padding(.bottom, 20)
+        }
+        .antigravitySoftTopScrollEdge()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            topBackBar
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .accessibilityElement(children: .contain)
@@ -138,8 +141,10 @@ public struct CustomizationsSettingsView: View {
     // MARK: - Top Navigation
 
     private var topBackBar: some View {
-        HStack(spacing: 8) {
-            Button {
+        AntigravityFloatingBackBar(
+            backAccessibilityLabel: lang.t("Back", "返回"),
+            backAccessibilityIdentifier: "btn-back",
+            onBack: {
                 if let onBack {
                     onBack()
                 } else {
@@ -149,27 +154,8 @@ public struct CustomizationsSettingsView: View {
                     }
                     dismiss()
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                    Text(
-                        isGlobalMode
-                            ? lang.t("Back", "返回")
-                            : (scope.displayProjectName ?? "ledger-svc")
-                    )
-                    .font(.system(size: 17, weight: .regular))
-                    .lineLimit(1)
-                }
-                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                .frame(minWidth: 76, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-back")
-
-            Spacer()
-
+        ) {
             if !store.isVerificationMode {
                 Button {
                     Task {
@@ -180,14 +166,20 @@ public struct CustomizationsSettingsView: View {
                         if store.isRefreshingCustomizations {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(AntigravityTheme.accentPeriwinkle)
+                                .tint(AntigravityTheme.inkReading)
                         } else {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkReading)
                         }
                     }
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                    .frame(width: 40, height: 40)
+                    .antigravityLiquidGlass(in: Circle(), isInteractive: true)
+                    .frame(
+                        minWidth: AntigravityTheme.minTouchTargetPt,
+                        minHeight: AntigravityTheme.minTouchTargetPt,
+                        alignment: .trailing
+                    )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -199,31 +191,17 @@ public struct CustomizationsSettingsView: View {
     }
 
     private var titleHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(
-                    isGlobalMode
-                        ? lang.t("Customizations", "自定义")
-                        : lang.t("Rules & skills", "规则与技能")
-                )
-                .font(.system(size: 32, weight: .bold))
-                .tracking(-0.5)
-                .foregroundStyle(AntigravityTheme.textPrimary)
-
-                if isGlobalMode, let hostName = activeHostLabel {
-                    Text(hostName)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(AntigravityTheme.surfaceBadge)
-                        )
-                }
-            }
-        }
+        Text(
+            isGlobalMode
+                ? lang.t("Plugins", "插件")
+                : lang.t("Rules & skills", "规则与技能")
+        )
+        .font(.system(size: 32, weight: .bold))
+        .tracking(-0.5)
+        .foregroundStyle(AntigravityTheme.textPrimary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .accessibilityIdentifier("customizations-title")
     }
 
     // MARK: - Global Customizations Mode (Antigravity Web-Inspired Lightweight Installed Plugins)
@@ -267,7 +245,7 @@ public struct CustomizationsSettingsView: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(AntigravityTheme.textMuted)
             TextField(
-                lang.t("Search customizations...", "搜索已安装插件…"),
+                lang.t("Search plugins...", "搜索已安装插件…"),
                 text: $searchQuery
             )
             .font(.system(size: 15))
@@ -433,12 +411,12 @@ public struct CustomizationsSettingsView: View {
                     : lang.t("No Rules or Plugins Found", "未发现规则或插件"),
                 message: activeHostLabel.map { host in
                     lang.t(
-                        "No installed plugins were reported by \(host). Install plugins in Antigravity Desktop → Customizations.",
-                        "\(host) 未返回已安装的插件。请在 Antigravity 桌面端 → Customizations 中安装插件。"
+                        "No installed plugins were reported by \(host). Install plugins in Antigravity Desktop → Plugins.",
+                        "\(host) 未返回已安装的插件。请在 Antigravity 桌面端 → 插件中安装。"
                     )
                 } ?? lang.t(
-                    "Install plugins in Antigravity Desktop → Customizations.",
-                    "请在 Antigravity 桌面端 → Customizations 中安装插件。"
+                    "Install plugins in Antigravity Desktop → Plugins.",
+                    "请在 Antigravity 桌面端 → 插件中安装。"
                 ),
                 showRetry: false,
                 identifier: "customizations-empty-card"
@@ -1005,12 +983,12 @@ public struct CustomizationsSettingsView: View {
         Text(
             catalog.supportsPluginToggle
                 ? lang.t(
-                    "Phone can view and switch plugins on or off. Installing from Marketplace, editing rules or SKILL.md, and entering API keys stay in Antigravity Desktop → Customizations.",
-                    "手机端可查看并开关插件；从市场安装、编辑规则或 SKILL.md 以及配置 API 密钥，请在 Antigravity 桌面端 → 自定义中操作。"
+                    "Phone can view and switch plugins on or off. Installing from Marketplace, editing rules or SKILL.md, and entering API keys stay in Antigravity Desktop → Plugins.",
+                    "手机端可查看并开关插件；从市场安装、编辑规则或 SKILL.md 以及配置 API 密钥，请在 Antigravity 桌面端 → 插件中操作。"
                 )
                 : lang.t(
-                    "Read-only view of plugins installed on Antigravity Desktop. Switching plugins, installing from Marketplace, editing rules or SKILL.md, and entering API keys stay in Antigravity Desktop → Customizations.",
-                    "当前为只读视图，展示 Antigravity 桌面端已安装的插件。启停插件、从市场安装、编辑规则或 SKILL.md 以及配置 API 密钥，请在 Antigravity 桌面端 → 自定义中操作。"
+                    "Read-only view of plugins installed on Antigravity Desktop. Switching plugins, installing from Marketplace, editing rules or SKILL.md, and entering API keys stay in Antigravity Desktop → Plugins.",
+                    "当前为只读视图，展示 Antigravity 桌面端已安装的插件。启停插件、从市场安装、编辑规则或 SKILL.md 以及配置 API 密钥，请在 Antigravity 桌面端 → 插件中操作。"
                 )
         )
         .font(.system(size: 12.5, weight: .regular))

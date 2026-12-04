@@ -145,7 +145,6 @@ public struct AutomationDetailView: View {
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                topNavBar
                 headerSection
                 actionButtonsRow
                 promptCard
@@ -153,8 +152,12 @@ public struct AutomationDetailView: View {
                 recentRunsSection
             }
             .padding(.horizontal, 16)
-            .padding(.top, 6)
+            .padding(.top, 4)
             .padding(.bottom, 28)
+        }
+        .antigravitySoftTopScrollEdge()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            topNavBar
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .accessibilityElement(children: .contain)
@@ -181,30 +184,18 @@ public struct AutomationDetailView: View {
     }
 
     private var topNavBar: some View {
-        HStack {
-            Button {
+        AntigravityFloatingBackBar(
+            backAccessibilityLabel: lang.t("Back", "返回"),
+            backAccessibilityIdentifier: "btn-back-automations",
+            onBack: {
                 if let onBack {
                     onBack()
                 } else {
                     store.selectedTab = .automations
                     store.activeRoute = .tabRoot
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                    Text(lang.t("Automations", "自动化"))
-                        .font(.system(size: 17, weight: .regular))
-                }
-                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-back-automations")
-
-            Spacer()
-
+        ) {
             Button {
                 if let onEdit {
                     onEdit(item.id)
@@ -213,9 +204,12 @@ public struct AutomationDetailView: View {
                 }
             } label: {
                 Text(lang.t("Edit", "编辑"))
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(minWidth: 44, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(AntigravityTheme.inkReading)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 40)
+                    .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
+                    .frame(minWidth: AntigravityTheme.minTouchTargetPt, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

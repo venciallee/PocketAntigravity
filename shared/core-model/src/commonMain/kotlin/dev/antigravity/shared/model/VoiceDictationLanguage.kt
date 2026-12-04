@@ -1,6 +1,9 @@
 package dev.antigravity.shared.model
 
 import kotlinx.serialization.Serializable
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.pow
 
 /**
  * User-selectable speech-to-text dictation language preference (persisted per device).
@@ -587,6 +590,18 @@ public class VoiceDictationDraftSession {
         latestTranscript = ""
     }
 
+    /**
+     * Cancels an active dictation session and returns the exact pre-dictation [draftPrefix] so the
+     * UI can cleanly roll back any speech transcribed during this session without losing pre-existing
+     * typed text. Returns `null` if no session was active.
+     */
+    public fun cancelAndRestoreDraft(): String? {
+        if (!isActive) return null
+        val restored = draftPrefix
+        cancelSession()
+        return restored
+    }
+
     public fun finishSession(sessionId: Long) {
         if (this.sessionId == sessionId) {
             isActive = false
@@ -611,5 +626,83 @@ public class VoiceDictationDraftSession {
                 "$prefix $trimmedTranscript"
             }
         }
+    }
+}
+
+/**
+ * Pure cross-platform acoustic amplitude normalizer & rolling bar history helper shared across
+ * Android (`SpeechRecognizer.onRmsChanged`) and iOS (`AVAudioEngine` PCM RMS).
+ *
+ * Maps microphone energy onto a perceptual `[0f, 1f]` range with a clean silence floor (`0f` =
+ * quiet dotted baseline) and fast-attack / natural-decay smoothing so both platforms render
+ * identical scrolling dot-bar waveforms.
+ */
+public object VoiceWaveformNormalizer {
+    public const val DEFAULT_BAR_COUNT: Int = 36
+
+    private const val LINEAR_NOISE_FLOOR_RMS: Double = 0.004
+    private const val LINEAR_MIN_DB: Double = -50.0
+    private const val LINEAR_MAX_DB: Double = -8.0
+
+    private const val ANDROID_MIN_RMS_DB: Float = -0.5f
+    private const val ANDROID_MAX_RMS_DB: Float = 10.0f
+
+    public fun initialSamples(count: Int = DEFAULT_BAR_COUNT): List<Float> =
+        if (count <= 0) emptyList() else List(count) { 0f }
+
+    /**
+     * Normalizes a linear PCM RMS amplitude (`0.0..1.0`, e.g. from iOS `AVAudioEngine`) into `0f..1f`.
+     */
+    public fun normalizeLinearRms(rms: Double): Float {
+        if (!rms.isFinite() || rms < LINEAR_NOISE_FLOOR_RMS) return 0f
+        val db = 20.0 * log10(max(rms, 1e-6))
+        val linear = ((db - LINEAR_MIN_DB) / (LINEAR_MAX_DB - LINEAR_MIN_DB)).coerceIn(0.0, 1.0)
+        return linear.pow(0.85).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * Normalizes Android `RecognitionListener.onRmsChanged(rmsdB)` (typically `-2..10+ dB`) into `0f..1f`.
+     */
+    public fun normalizeAndroidRmsDb(rmsDb: Float): Float {
+        if (!rmsDb.isFinite() || rmsDb <= ANDROID_MIN_RMS_DB) return 0f
+        val linear = ((rmsDb - ANDROID_MIN_RMS_DB) / (ANDROID_MAX_RMS_DB - ANDROID_MIN_RMS_DB))
+            .coerceIn(0f, 1f)
+        return linear.toDouble().pow(0.85).toFloat().coerceIn(0f, 1f)
+    }
+
+    /**
+     * Applies fast-attack / natural-decay envelope smoothing between consecutive waveform ticks.
+     */
+    public fun smoothLevel(previous: Float, incoming: Float): Float {
+        val prev = previous.coerceIn(0f, 1f)
+        val next = incoming.coerceIn(0f, 1f)
+        val blended = if (next >= prev) {
+            prev * 0.30f + next * 0.70f
+        } else {
+            prev * 0.62f + next * 0.38f
+        }
+        return if (blended < 0.02f) 0f else blended.coerceIn(0f, 1f)
+    }
+
+    /**
+     * Shifts a rolling waveform buffer left by 1 slot and appends [sample] at the right edge.
+     */
+    public fun appendSample(
+        history: List<Float>,
+        sample: Float,
+        capacity: Int = DEFAULT_BAR_COUNT,
+    ): List<Float> {
+        if (capacity <= 0) return emptyList()
+        val clamped = sample.coerceIn(0f, 1f)
+        val result = ArrayList<Float>(capacity)
+        val keepCount = capacity - 1
+        val padCount = (keepCount - history.size).coerceAtLeast(0)
+        repeat(padCount) { result.add(0f) }
+        val startIdx = (history.size - keepCount).coerceAtLeast(0)
+        for (i in startIdx until history.size) {
+            result.add(history[i].coerceIn(0f, 1f))
+        }
+        result.add(clamped)
+        return result
     }
 }

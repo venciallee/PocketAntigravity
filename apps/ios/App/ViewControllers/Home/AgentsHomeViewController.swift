@@ -28,7 +28,6 @@ public struct AgentsHomeViewController: View {
     @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
-    @State private var isShowingModelPopover: Bool = false
     @State private var homeDraftText: String = ""
     @State private var homeComposerHeight: CGFloat = 152
 
@@ -230,29 +229,29 @@ public struct AgentsHomeViewController: View {
         }
     }
 
-    private func hostSelectionBinding(for target: HostFilterTarget) -> Binding<Bool> {
-        Binding(
-            get: {
-                switch (selectedHost, target) {
-                case (.allHosts, .allHosts), (.antigravityCloud, .antigravityCloud):
-                    return true
-                case (.localHost(let lhsId, let lhsName), .localHost(let rhsId, let rhsName)):
-                    return lhsId == rhsId || lhsName == rhsName
-                default:
-                    return false
-                }
-            },
-            set: { _ in
-                store.selectHostScope(target)
-            }
-        )
+    private func isHostSelected(_ target: HostFilterTarget) -> Bool {
+        switch (selectedHost, target) {
+        case (.allHosts, .allHosts), (.antigravityCloud, .antigravityCloud):
+            return true
+        case (.localHost(let lhsId, let lhsName), .localHost(let rhsId, let rhsName)):
+            return lhsId == rhsId || lhsName == rhsName
+        default:
+            return false
+        }
     }
 
     @ViewBuilder
-    private func deviceStatusMenuIcon(isOnline: Bool) -> some View {
+    private func deviceStatusMenuIcon(isOnline: Bool, isSelected: Bool) -> some View {
         #if canImport(UIKit)
-        Image(uiImage: DeviceStatusMenuIconRenderer.image(isOnline: isOnline, isDark: colorScheme == .dark, scale: displayScale))
-            .renderingMode(.original)
+        Image(
+            uiImage: DeviceStatusMenuIconRenderer.image(
+                isOnline: isOnline,
+                isSelected: isSelected,
+                isDark: colorScheme == .dark,
+                scale: displayScale
+            )
+        )
+        .renderingMode(.original)
         #else
         Image(systemName: isOnline ? "laptopcomputer" : "laptopcomputer.slash")
         #endif
@@ -513,7 +512,7 @@ public struct AgentsHomeViewController: View {
 
                     // Foreground Layer: Floating `/` Slash Popup (above composer) + Banner + Docked Composer
                     VStack(spacing: 10) {
-                        if !slashMatches.isEmpty && !isShowingModelPopover {
+                        if !slashMatches.isEmpty {
                             SlashCommandAutocompletePopupView(
                                 commands: slashMatches,
                                 language: lang,
@@ -548,7 +547,6 @@ public struct AgentsHomeViewController: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
-        .composerModelPopoverOverlay(store: store, isPresented: $isShowingModelPopover)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agents-home-screen")
         .onAppear {
@@ -569,14 +567,6 @@ public struct AgentsHomeViewController: View {
             } else {
                 syncSelectedProjectWithLiveStore()
             }
-        }
-        .onChange(of: activeHomeSheet) { _, nextSheet in
-            if nextSheet != nil {
-                isShowingModelPopover = false
-            }
-        }
-        .onDisappear {
-            isShowingModelPopover = false
         }
         .sheet(item: $activeHomeSheet) { modal in
             switch modal {
@@ -713,37 +703,59 @@ public struct AgentsHomeViewController: View {
                 }
 
                 Section {
-                    Toggle(isOn: hostSelectionBinding(for: .allHosts)) {
-                        Label(lang.t("All Hosts (Cloud & Local)", "全部主机（云端与本地）"), systemImage: "square.stack.3d.up")
+                    let isAllHostsSelected = isHostSelected(.allHosts)
+                    Button {
+                        store.selectHostScope(.allHosts)
+                    } label: {
+                        Label(
+                            lang.t("All Hosts (Cloud & Local)", "全部主机（云端与本地）"),
+                            systemImage: isAllHostsSelected ? "square.stack.3d.up.fill" : "square.stack.3d.up"
+                        )
                     }
+                    .accessibilityAddTraits(isAllHostsSelected ? .isSelected : [])
 
-                    Toggle(isOn: hostSelectionBinding(for: .antigravityCloud)) {
-                        Label(lang.t("Antigravity (Cloud)", "Antigravity（云端）"), systemImage: "cloud")
+                    let isCloudSelected = isHostSelected(.antigravityCloud)
+                    Button {
+                        store.selectHostScope(.antigravityCloud)
+                    } label: {
+                        Label(
+                            lang.t("Antigravity (Cloud)", "Antigravity（云端）"),
+                            systemImage: isCloudSelected ? "cloud.fill" : "cloud"
+                        )
                     }
+                    .accessibilityAddTraits(isCloudSelected ? .isSelected : [])
 
                     if store.hasPairedBackend {
                         ForEach(pairedLocalHosts, id: \.instanceId) { host in
                             let target = HostFilterTarget.localHost(id: host.instanceId, name: host.hostname)
                             let online = isLocalHostOnline(host)
-                            Toggle(isOn: hostSelectionBinding(for: target)) {
+                            let selected = isHostSelected(target)
+                            Button {
+                                store.selectHostScope(target)
+                            } label: {
                                 Label {
                                     Text(host.hostname)
                                 } icon: {
-                                    deviceStatusMenuIcon(isOnline: online)
+                                    deviceStatusMenuIcon(isOnline: online, isSelected: selected)
                                 }
                             }
                             .accessibilityLabel("\(host.hostname), \(online ? lang.t("Online", "在线") : lang.t("Offline", "离线"))")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     } else {
                         let mbpTarget = HostFilterTarget.localHost(id: "host-mbp-m4", name: "MacBook Pro")
-                        Toggle(isOn: hostSelectionBinding(for: mbpTarget)) {
+                        let selected = isHostSelected(mbpTarget)
+                        Button {
+                            store.selectHostScope(mbpTarget)
+                        } label: {
                             Label {
                                 Text("MacBook Pro")
                             } icon: {
-                                deviceStatusMenuIcon(isOnline: true)
+                                deviceStatusMenuIcon(isOnline: true, isSelected: selected)
                             }
                         }
                         .accessibilityLabel(lang.t("MacBook Pro, Online", "MacBook Pro，在线"))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             } label: {
@@ -978,7 +990,6 @@ public struct AgentsHomeViewController: View {
                 placeholderOverride: lang.t("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
                 isHomeComposer: true,
                 isRemoteSessionOverride: isSelectedProjectCloud,
-                isModelPopoverPresented: $isShowingModelPopover,
                 externalDraftText: $homeDraftText,
                 presentsInlineSlashPopup: false,
                 onSubmitDraft: { promptText in
@@ -1605,8 +1616,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
 
                     drawerPrimaryNavRow(
-                        icon: "briefcase",
-                        title: lang.t("Customizations", "自定义"),
+                        icon: "puzzlepiece.extension",
+                        title: lang.t("Plugins", "插件"),
                         testId: "drawer-nav-customizations"
                     ) {
                         if let onOpenCustomizations {
@@ -2216,15 +2227,16 @@ private struct GlobalConversationSearchSheet: View {
 
 #if canImport(UIKit)
 @MainActor
-private enum DeviceStatusMenuIconRenderer {
+internal enum DeviceStatusMenuIconRenderer {
     private static var cache: [String: UIImage] = [:]
 
-    /// Renders a `24×20pt` always-original `UIImage` combining `laptopcomputer` with a top-right
-    /// online (solid emerald dot) or offline (hollow coral ring) status indicator
-    /// so iOS `UIMenu` preserves status color instead of flattening SF Symbols to template monochrome.
-    static func image(isOnline: Bool, isDark: Bool = true, scale: CGFloat) -> UIImage {
+    /// Renders a `24×20pt` always-original `UIImage` combining `laptopcomputer` (hollow when unselected,
+    /// solid-filled silhouette when selected) with a top-right online (solid emerald dot) or offline
+    /// (hollow coral ring) status indicator so iOS `UIMenu` preserves status color and selection weight
+    /// without reserving a leading checkmark gutter.
+    static func image(isOnline: Bool, isSelected: Bool = false, isDark: Bool = true, scale: CGFloat) -> UIImage {
         let clampedScale = max(scale, 2.0)
-        let cacheKey = "\(isOnline ? "online" : "offline")-\(isDark ? "dark" : "light")-\(Int((clampedScale * 10).rounded()))"
+        let cacheKey = "\(isOnline ? "online" : "offline")-\(isSelected ? "selected" : "unselected")-\(isDark ? "dark" : "light")-\(Int((clampedScale * 10).rounded()))"
         if let cached = cache[cacheKey] {
             return cached
         }
@@ -2235,15 +2247,18 @@ private enum DeviceStatusMenuIconRenderer {
         format.scale = clampedScale
         format.opaque = false
 
+        let glyphAlpha: CGFloat = isOnline
+            ? (isSelected ? 0.96 : 0.94)
+            : (isSelected ? 0.80 : 0.48)
+        let glyphColor = AntigravityTheme.inkReadingUIColor
+            .resolvedColor(with: traits)
+            .withAlphaComponent(glyphAlpha)
+
         let renderer = UIGraphicsImageRenderer(size: canvasSize, format: format)
         let rendered = renderer.image { ctx in
             let cg = ctx.cgContext
-            let glyphColor = AntigravityTheme.inkReadingUIColor
-                .resolvedColor(with: traits)
-                .withAlphaComponent(isOnline ? 0.94 : 0.48)
             let symbolConfig = UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
-            if let baseSymbol = UIImage(systemName: "laptopcomputer", withConfiguration: symbolConfig)?
-                .withTintColor(glyphColor, renderingMode: .alwaysOriginal) {
+            if let baseSymbol = UIImage(systemName: "laptopcomputer", withConfiguration: symbolConfig) {
                 let symbolSize = baseSymbol.size
                 let drawRect = CGRect(
                     x: max(0, (21.5 - symbolSize.width) * 0.5),
@@ -2251,7 +2266,20 @@ private enum DeviceStatusMenuIconRenderer {
                     width: symbolSize.width,
                     height: symbolSize.height
                 )
-                baseSymbol.draw(in: drawRect)
+                if isSelected,
+                   let filledImage = filledSilhouetteImage(
+                       baseSymbol: baseSymbol,
+                       drawRect: drawRect,
+                       canvasSize: canvasSize,
+                       tintColor: glyphColor,
+                       scale: clampedScale
+                   ) {
+                    filledImage.draw(in: CGRect(origin: .zero, size: canvasSize))
+                } else {
+                    baseSymbol
+                        .withTintColor(glyphColor, renderingMode: .alwaysOriginal)
+                        .draw(in: drawRect)
+                }
             }
 
             let dotCenter = CGPoint(x: 19.5, y: 4.8)
@@ -2294,6 +2322,96 @@ private enum DeviceStatusMenuIconRenderer {
 
         cache[cacheKey] = rendered
         return rendered
+    }
+
+    /// Fills the enclosed screen interior of the `laptopcomputer` SF Symbol along each horizontal scanline
+    /// while preserving its exact outer anti-aliased silhouette, producing a native-looking solid variant.
+    private static func filledSilhouetteImage(
+        baseSymbol: UIImage,
+        drawRect: CGRect,
+        canvasSize: CGSize,
+        tintColor: UIColor,
+        scale: CGFloat
+    ) -> UIImage? {
+        let maskFormat = UIGraphicsImageRendererFormat()
+        maskFormat.scale = scale
+        maskFormat.opaque = false
+        let maskImage = UIGraphicsImageRenderer(size: canvasSize, format: maskFormat).image { _ in
+            baseSymbol
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+                .draw(in: drawRect)
+        }
+        guard let cgMask = maskImage.cgImage else { return nil }
+
+        let width = cgMask.width
+        let height = cgMask.height
+        guard width > 0, height > 0 else { return nil }
+
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 1
+        guard tintColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
+            return nil
+        }
+
+        let filledCG: CGImage? = pixels.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress,
+                  let bitmapContext = CGContext(
+                      data: baseAddress,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: width * 4,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  ) else {
+                return nil
+            }
+            bitmapContext.draw(cgMask, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+            let bytes = rawBuffer
+            for y in 0..<height {
+                let rowOffset = y * width
+                var firstX = -1
+                var lastX = -1
+                for x in 0..<width {
+                    if bytes[(rowOffset + x) * 4 + 3] >= 128 {
+                        if firstX == -1 { firstX = x }
+                        lastX = x
+                    }
+                }
+                if firstX >= 0 && lastX > firstX {
+                    for x in firstX...lastX {
+                        bytes[(rowOffset + x) * 4 + 3] = 255
+                    }
+                }
+                for x in 0..<width {
+                    let idx = (rowOffset + x) * 4
+                    let maskAlpha = CGFloat(bytes[idx + 3]) / 255.0
+                    if maskAlpha > 0 {
+                        let outAlpha = maskAlpha * alpha
+                        bytes[idx + 0] = UInt8(min(255, max(0, (red * outAlpha * 255.0).rounded())))
+                        bytes[idx + 1] = UInt8(min(255, max(0, (green * outAlpha * 255.0).rounded())))
+                        bytes[idx + 2] = UInt8(min(255, max(0, (blue * outAlpha * 255.0).rounded())))
+                        bytes[idx + 3] = UInt8(min(255, max(0, (outAlpha * 255.0).rounded())))
+                    } else {
+                        bytes[idx + 0] = 0
+                        bytes[idx + 1] = 0
+                        bytes[idx + 2] = 0
+                        bytes[idx + 3] = 0
+                    }
+                }
+            }
+            return bitmapContext.makeImage()
+        }
+
+        guard let filledCG else { return nil }
+        return UIImage(cgImage: filledCG, scale: scale, orientation: .up)
     }
 }
 #endif

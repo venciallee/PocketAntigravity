@@ -103,7 +103,7 @@ One release pipeline produces **both** your **GitHub Releases sideload APK** (Ob
 2. **App Access (Critical — Reviewers Have No Paired PC!):**
    - Select **"All or some functionality is restricted"** → Add instruction:
      > **Name:** Offline Interactive Demo Mode  
-     > **Instructions:** Launch the app and tap **"Try Offline Demo"** on the Welcome screen. No desktop host, account, or credentials are required. You can browse sample projects and conversations, open the sidebar drawer, inspect live chat steps, submit structured question replies, review implementation plans and line-level code diffs, toggle Automations, and adjust theme/language settings. Tap **"Exit Demo"** in the top banner or Settings at any time to return to host pairing.
+     > **Instructions:** Launch the app, tap **"Get Started"**, and choose **"Try Offline Demo"** in the Connect sheet. No desktop host, account, or credentials are required. You can browse sample projects and conversations, open the sidebar drawer, inspect live chat steps, submit structured question replies, review implementation plans and line-level code diffs, toggle Automations, and adjust theme/language settings. Tap **"Exit Demo"** in the top banner or Settings at any time to return to host pairing.
 3. **Ads:** `No, my app does not contain ads`.
 4. **Data Safety:**
    - Does your app collect or share any of the required user data types? → **No** (no developer-operated backend; all connections go strictly to the user's own paired endpoint; credentials stay on-device in encrypted Keystore/Tink).

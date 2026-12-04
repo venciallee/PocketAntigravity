@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -82,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.antigravityColors
@@ -154,9 +154,27 @@ fun AutomationsScreen(
             val targetProjectSlug = if (coordinator.isVerificationMode) {
                 "ledger-svc"
             } else {
-                workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
-                    ?: workspaceState.projects.firstOrNull()?.name
-                    ?: "Antigravity Cloud"
+                val activeHost = connectionState.activeHost
+                val localProjects = workspaceState.projects.filter {
+                    it.runtime != dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD && !it.isNoProject
+                }
+                val activeHostProjects = if (activeHost != null) {
+                    localProjects.filter { proj ->
+                        val projUuid = proj.originInstanceUuid?.trim().orEmpty()
+                        if (projUuid.isNotEmpty() && activeHost.instanceId.isNotBlank() && activeHost.instanceId != "unpaired") {
+                            projUuid == activeHost.instanceId
+                        } else {
+                            proj.hostName == activeHost.hostname
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                activeHostProjects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
+                    ?: activeHostProjects.firstOrNull()?.name
+                    ?: localProjects.firstOrNull { it.id == workspaceState.selectedProjectId }?.name
+                    ?: localProjects.firstOrNull()?.name
+                    ?: "This Computer"
             }
             coordinator.workspaceStore.createAutomationFromPrompt(
                 client = rpcClient,
@@ -775,14 +793,10 @@ fun AutomationDetailScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton(
+            AntigravityBackButton(
                 onClick = onBack,
-                modifier = Modifier
-                    .size(AntigravityDesignTokens.MinTouchTarget)
-                    .testTag("btn-back"),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr("Back", "返回"), tint = colors.inkReading)
-            }
+                modifier = Modifier.testTag("btn-back"),
+            )
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
@@ -829,7 +843,7 @@ fun AutomationDetailScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (isPaused) colors.surfaceElevated else Color(0xFF15291E),
+                    color = if (isPaused) colors.surfaceElevated else colors.statusDone.copy(alpha = if (colors.isDark) 0.18f else 0.14f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

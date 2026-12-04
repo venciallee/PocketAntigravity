@@ -11,6 +11,7 @@ public struct RemotePairingViewController: View {
     @Bindable public var store: AntigravitySessionStore
     public var externalScannerTrigger: Binding<Bool>?
     public var onConnected: (() -> Void)?
+    public var onBack: (() -> Void)?
     public var onDismiss: (() -> Void)?
 
     @State private var pendingRelayURL: String = ""
@@ -23,11 +24,13 @@ public struct RemotePairingViewController: View {
         store: AntigravitySessionStore,
         externalScannerTrigger: Binding<Bool>? = nil,
         onConnected: (() -> Void)? = nil,
+        onBack: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
         self.externalScannerTrigger = externalScannerTrigger
         self.onConnected = onConnected
+        self.onBack = onBack
         self.onDismiss = onDismiss
     }
 
@@ -74,29 +77,10 @@ public struct RemotePairingViewController: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .center) {
-                        Text(lang.t("Settings", "设置"))
-                            .font(.system(size: 32, weight: .bold))
-                            .tracking(-0.5)
-                            .foregroundStyle(AntigravityTheme.textPrimary)
-                        Spacer()
-                        Button {
-                            if let onDismiss {
-                                onDismiss()
-                            } else {
-                                store.activeRoute = .tabRoot
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.textPrimary)
-                                .frame(width: 34, height: 34)
-                                .background(Circle().fill(AntigravityTheme.surfaceElevated))
-                                .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("btn-settings-close")
-                    }
+                    Text(lang.t("Settings", "设置"))
+                        .font(.system(size: 32, weight: .bold))
+                        .tracking(-0.5)
+                        .foregroundStyle(AntigravityTheme.textPrimary)
                     Text(lang.t(
                         "Scan Antigravity Desktop's Remote Control QR code — works over Wi-Fi & 5G",
                         "扫描 Antigravity 桌面端的远程控制二维码 — 支持 Wi-Fi 与 5G"
@@ -593,8 +577,24 @@ public struct RemotePairingViewController: View {
                 aboutAndCopyrightCard
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 4)
             .padding(.bottom, 28)
+        }
+        .antigravitySoftTopScrollEdge()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            AntigravityFloatingBackBar(
+                backAccessibilityLabel: lang.t("Back", "返回"),
+                backAccessibilityIdentifier: "btn-settings-back",
+                onBack: {
+                    if let onBack {
+                        onBack()
+                    } else if let onDismiss {
+                        onDismiss()
+                    } else {
+                        store.activeRoute = .tabRoot
+                    }
+                }
+            )
         }
         .refreshable {
             if store.hasPairedBackend && !store.isVerificationMode {

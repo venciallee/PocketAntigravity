@@ -605,10 +605,14 @@ public final class WatchAppStore {
                 self.snapshot.sessions[idx].statusSubtitle = "Step \(self.snapshot.sessions[idx].currentStepIndex) of \(self.snapshot.sessions[idx].totalSteps)"
                 self.snapshot.sessions[idx].pendingApproval = nil
             }
-            if self.snapshot.activeApproval?.id == approval.id {
-                self.snapshot.activeApproval = nil
+            let nextPending = self.snapshot.sessions.first(where: {
+                $0.status == .waitingApproval && $0.pendingApproval != nil
+            })?.pendingApproval
+            if self.snapshot.activeApproval?.id == approval.id || self.snapshot.activeApproval == nil {
+                self.snapshot.activeApproval = nextPending
             }
-            self.activeApprovalSheet = nil
+            let remainingWaiting = self.snapshot.sessions.filter { $0.status == .waitingApproval }.count
+            self.activeApprovalSheet = (!self.isVerificationMode && nextPending != nil) ? nextPending : nil
             WatchHaptics.success()
             self.persistCachedSnapshot()
             self.sendCommand(
@@ -621,7 +625,8 @@ public final class WatchAppStore {
                     wristVerified: true
                 )
             )
-            self.showToast(effectiveScope == .always ? "Always allowed" : "Allowed")
+            let baseToast = effectiveScope == .always ? "Always allowed" : "Allowed"
+            self.showToast(remainingWaiting > 0 ? "\(baseToast) · \(remainingWaiting) more waiting" : baseToast)
             if !self.isVerificationMode {
                 let spoken = WatchSpokenSummaryFormatter.approvalResolvedSummary(approved: true, scope: effectiveScope)
                 self.voiceEngine.speakSummary(spoken, isVerificationMode: false)
@@ -637,10 +642,14 @@ public final class WatchAppStore {
             snapshot.sessions[idx].statusSubtitle = "Denied"
             snapshot.sessions[idx].pendingApproval = nil
         }
-        if snapshot.activeApproval?.id == approval.id {
-            snapshot.activeApproval = nil
+        let nextPending = snapshot.sessions.first(where: {
+            $0.status == .waitingApproval && $0.pendingApproval != nil
+        })?.pendingApproval
+        if snapshot.activeApproval?.id == approval.id || snapshot.activeApproval == nil {
+            snapshot.activeApproval = nextPending
         }
-        activeApprovalSheet = nil
+        let remainingWaiting = snapshot.sessions.filter { $0.status == .waitingApproval }.count
+        activeApprovalSheet = (!isVerificationMode && nextPending != nil) ? nextPending : nil
         WatchHaptics.click()
         persistCachedSnapshot()
         sendCommand(
@@ -650,7 +659,7 @@ public final class WatchAppStore {
                 stepIndex: approval.stepIndex
             )
         )
-        showToast("Denied")
+        showToast(remainingWaiting > 0 ? "Denied · \(remainingWaiting) more waiting" : "Denied")
         if !isVerificationMode {
             let spoken = WatchSpokenSummaryFormatter.approvalResolvedSummary(approved: false, scope: .once)
             voiceEngine.speakSummary(spoken, isVerificationMode: false)

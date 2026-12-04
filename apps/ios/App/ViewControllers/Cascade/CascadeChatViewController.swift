@@ -35,7 +35,6 @@ public struct CascadeChatViewController: View {
     @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
-    @State private var isShowingModelPopover: Bool = false
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var chatDraftText: String
     @State private var chatComposerHeight: CGFloat = 116
@@ -90,9 +89,11 @@ public struct CascadeChatViewController: View {
     }
 
     private var localSelectableProjects: [ProjectWorkspace] {
+        let draftHostId = activePendingDraft?.originInstanceUuid ?? store.activeHost.instanceId
+        let draftHostName = activePendingDraft?.originHostName ?? store.activeHost.hostname
         let activeHostScope = AgentsHostFilterScope.localHost(
-            id: store.activeHost.instanceId,
-            name: store.activeHost.hostname
+            id: draftHostId,
+            name: draftHostName
         )
         return store.projects.filter { proj in
             guard proj.runtime != .cloud && !proj.isNoProject else { return false }
@@ -109,11 +110,22 @@ public struct CascadeChatViewController: View {
                 return nil
             }
             return store.projects.first(where: { $0.id == draft.projectSlug })
+                ?? store.projects.first(where: {
+                    $0.name == draft.projectSlug
+                        && ($0.runtime == .cloud) == draft.isCloud
+                        && (draft.isCloud
+                            || draft.originInstanceUuid == nil
+                            || $0.originInstanceUuid == draft.originInstanceUuid)
+                })
                 ?? store.projects.first(where: { $0.name == draft.projectSlug && ($0.runtime == .cloud) == draft.isCloud })
                 ?? store.projects.first(where: { $0.name == draft.projectSlug })
         }
         if let summary = store.activeSummary {
             let summaryIsCloud = store.isSummaryCloudRuntime(summary)
+            if AntigravityCloudDetector.isNoProjectSlug(summary.projectSlug)
+                && !summary.projectSlug.lowercased().hasPrefix("host:") {
+                return nil
+            }
             return store.projects.first(where: { $0.id == summary.projectSlug })
                 ?? store.projects.first(where: { $0.name == summary.projectSlug && ($0.runtime == .cloud) == summaryIsCloud })
                 ?? store.projects.first(where: { $0.name == summary.projectSlug })
@@ -142,10 +154,13 @@ public struct CascadeChatViewController: View {
         }
         if !store.hasPairedBackend { return true }
         let hostTitle = store.activeSummary?.originHostName
+            ?? activePendingDraft?.originHostName
             ?? activeProjectWorkspace?.hostName
             ?? store.activeHost.hostname
         return store.isLocalHostOnline(
-            instanceId: store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid,
+            instanceId: store.activeSummary?.originInstanceUuid
+                ?? activePendingDraft?.originInstanceUuid
+                ?? activeProjectWorkspace?.originInstanceUuid,
             hostname: hostTitle
         )
     }
@@ -163,10 +178,14 @@ public struct CascadeChatViewController: View {
             }
             return base
         }
-        let originUuid = store.activeSummary?.originInstanceUuid ?? activeProjectWorkspace?.originInstanceUuid
+        let originUuid = store.activeSummary?.originInstanceUuid
+            ?? activePendingDraft?.originInstanceUuid
+            ?? activeProjectWorkspace?.originInstanceUuid
         return store.resolvedHostName(
             forInstanceUuid: originUuid,
-            fallback: store.activeSummary?.originHostName ?? activeProjectWorkspace?.hostName
+            fallback: store.activeSummary?.originHostName
+                ?? activePendingDraft?.originHostName
+                ?? activeProjectWorkspace?.hostName
         )
     }
 
@@ -849,7 +868,6 @@ public struct CascadeChatViewController: View {
                         ChatComposerView(
                             store: store,
                             isRemoteSessionOverride: isActiveSessionCloud,
-                            isModelPopoverPresented: $isShowingModelPopover,
                             externalDraftText: $chatDraftText,
                             presentsInlineSlashPopup: false
                         )
@@ -863,7 +881,7 @@ public struct CascadeChatViewController: View {
                         }
                     }
 
-                    if !chatSlashMatches.isEmpty && !isShowingModelPopover {
+                    if !chatSlashMatches.isEmpty {
                         SlashCommandAutocompletePopupView(
                             commands: chatSlashMatches,
                             language: lang,
@@ -885,7 +903,6 @@ public struct CascadeChatViewController: View {
             }
         }
         .background(AntigravityTheme.canvasObsidian)
-        .composerModelPopoverOverlay(store: store, isPresented: $isShowingModelPopover)
         .onChange(of: store.composerDraftText) { _, newValue in
             if chatDraftText != newValue {
                 chatDraftText = newValue
@@ -914,7 +931,6 @@ public struct CascadeChatViewController: View {
             }
         }
         .onChange(of: store.activeCascadeId) { _, newCid in
-            isShowingModelPopover = false
             if (store.hasPairedBackend || store.isLiveBackendConnected)
                 && !newCid.isEmpty
                 && (store.stepsByCascadeId[newCid] ?? []).isEmpty
@@ -963,7 +979,6 @@ public struct CascadeChatViewController: View {
             }
         }
         .onDisappear {
-            isShowingModelPopover = false
             pendingRevertStep = nil
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil
@@ -1405,7 +1420,7 @@ public struct CascadeChatViewController: View {
                 Image(systemName: "desktopcomputer")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
-                Text(store.activeHost.hostname)
+                Text(activeHostDisplayName)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
                     .lineLimit(1)
@@ -1471,23 +1486,19 @@ public struct CascadeChatViewController: View {
         let envBadgeAccessibilityValue = isActiveSessionCloud ? "cloud" : "local"
 
         return HStack(spacing: 8) {
-            Button {
+            AntigravityBackButton(
+                diameter: 38,
+                iconSize: 15.5,
+                accessibilityLabel: lang.t("Back", "返回"),
+                accessibilityIdentifier: "btn-back-sessions"
+            ) {
                 store.discardPendingDraftConversation()
                 if let onBack {
                     onBack()
                 } else {
                     store.activeRoute = .tabRoot
                 }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(lang.t("Back", "返回"))
-            .accessibilityIdentifier("btn-back-sessions")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(navTitle)
@@ -1624,8 +1635,9 @@ public struct CascadeChatViewController: View {
             }
             .accessibilityIdentifier("btn-chat-more")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 4)
     }
 
     // MARK: - Above-Composer Status Strip

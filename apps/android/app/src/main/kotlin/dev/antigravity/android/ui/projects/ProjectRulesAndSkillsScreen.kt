@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
@@ -66,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.antigravityColors
@@ -193,37 +193,31 @@ fun ProjectRulesAndSkillsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(
+            AntigravityBackButton(
                 onClick = onBack,
-                modifier = Modifier
-                    .size(AntigravityDesignTokens.MinTouchTarget)
-                    .testTag("btn-back"),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = tr("Back", "返回"), tint = colors.inkReading)
-            }
+                modifier = Modifier.testTag("btn-back"),
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
-                    text = if (isGlobalCustomizations) tr("Customizations", "自定义") else tr("Rules & skills", "规则与技能"),
+                    text = if (isGlobalCustomizations) tr("Plugins", "插件") else tr("Rules & skills", "规则与技能"),
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.Normal),
                     color = colors.inkReading,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("customizations-title"),
                 )
-                val subtitle = if (isGlobalCustomizations) {
-                    activeHostLabel ?: tr("Installed plugins", "已安装插件")
-                } else {
-                    projectName.ifBlank { "ledger-svc" }
+                if (!isGlobalCustomizations) {
+                    Text(
+                        text = projectName.ifBlank { "ledger-svc" },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
             if (!coordinator.isVerificationMode) {
                 IconButton(
@@ -276,7 +270,7 @@ fun ProjectRulesAndSkillsScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = tr("Search customizations...", "搜索已安装插件…"),
+                                text = tr("Search plugins...", "搜索已安装插件…"),
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
                                 color = colors.inkMuted,
                             )
@@ -715,13 +709,13 @@ fun ProjectRulesAndSkillsScreen(
         Text(
             text = if (catalog.supportsPluginToggle) {
                 tr(
-                    "Phone can view and switch plugins on or off. Marketplace installs, editing rules / SKILL.md and API keys stay in Antigravity Desktop → Customizations.",
-                    "移动端支持查看及开关插件；插件市场安装、编辑规则 / SKILL.md 与 API 密钥请在 Antigravity Desktop → Customizations 中操作。",
+                    "Phone can view and switch plugins on or off. Marketplace installs, editing rules / SKILL.md and API keys stay in Antigravity Desktop → Plugins.",
+                    "移动端支持查看及开关插件；插件市场安装、编辑规则 / SKILL.md 与 API 密钥请在 Antigravity 桌面端 → 插件中操作。",
                 )
             } else {
                 tr(
-                    "Read-only view of plugins installed on Antigravity Desktop. Switching plugins, Marketplace installs, editing rules / SKILL.md and API keys stay in Antigravity Desktop → Customizations.",
-                    "当前为只读视图，展示 Antigravity 桌面端已安装的插件。启停插件、插件市场安装、编辑规则 / SKILL.md 与 API 密钥请在 Antigravity Desktop → Customizations 中操作。",
+                    "Read-only view of plugins installed on Antigravity Desktop. Switching plugins, Marketplace installs, editing rules / SKILL.md and API keys stay in Antigravity Desktop → Plugins.",
+                    "当前为只读视图，展示 Antigravity 桌面端已安装的插件。启停插件、插件市场安装、编辑规则 / SKILL.md 与 API 密钥请在 Antigravity 桌面端 → 插件中操作。",
                 )
             },
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
@@ -835,13 +829,13 @@ private fun LiveCustomizationsStateCard(
                 },
                 message = if (hostName != null) {
                     tr(
-                        "No installed plugins were reported by $hostName. Install plugins in Antigravity Desktop → Customizations.",
-                        "$hostName 未返回已安装的插件。请在 Antigravity 桌面端 → Customizations 中安装插件。",
+                        "No installed plugins were reported by $hostName. Install plugins in Antigravity Desktop → Plugins.",
+                        "$hostName 未返回已安装的插件。请在 Antigravity 桌面端 → 插件中安装。",
                     )
                 } else {
                     tr(
-                        "Install plugins in Antigravity Desktop → Customizations.",
-                        "请在 Antigravity 桌面端 → Customizations 中安装插件。",
+                        "Install plugins in Antigravity Desktop → Plugins.",
+                        "请在 Antigravity 桌面端 → 插件中安装。",
                     )
                 },
                 showRetry = false,
