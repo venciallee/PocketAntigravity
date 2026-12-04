@@ -4,6 +4,8 @@ import dev.antigravity.shared.model.CascadeStep
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.RequestedInteraction
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -578,11 +580,11 @@ class HostCapabilityRegistryAndCompatTest {
         // 3. Wire payload parity with Antigravity Browser `agent_response_feedback_submitted`
         val capturedBodies = mutableListOf<kotlinx.serialization.json.JsonObject>()
         var failNextWith404 = false
-        val mockEngine = io.ktor.client.engine.mock.MockEngine { req ->
+        val mockEngine = MockEngine { req ->
             val path = req.url.encodedPath
             if (path.endsWith("/RecordAnalyticsEvent")) {
                 if (failNextWith404) {
-                    return@MockEngine io.ktor.client.engine.mock.respond(
+                    return@MockEngine respond(
                         content = """{"code":"unimplemented","message":"unknown method"}""",
                         status = io.ktor.http.HttpStatusCode.NotFound,
                         headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
@@ -590,13 +592,13 @@ class HostCapabilityRegistryAndCompatTest {
                 }
                 val text = (req.body as io.ktor.http.content.TextContent).text
                 capturedBodies.add(json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject)
-                return@MockEngine io.ktor.client.engine.mock.respond(
+                return@MockEngine respond(
                     content = """{}""",
                     status = io.ktor.http.HttpStatusCode.OK,
                     headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
                 )
             }
-            io.ktor.client.engine.mock.respond(
+            respond(
                 content = """{}""",
                 status = io.ktor.http.HttpStatusCode.OK,
                 headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
