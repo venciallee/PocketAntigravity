@@ -57,6 +57,21 @@ public struct WatchApprovalNotificationView: View {
     }
 
     public var body: some View {
+        Group {
+            if isShowingDetails {
+                WatchApprovalDetailsSheetView(approval: approval) {
+                    isShowingDetails = false
+                }
+            } else {
+                approvalMainScrollBody
+            }
+        }
+        .background(WatchTheme.canvas.ignoresSafeArea())
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .toolbar(.hidden, for: .automatic)
+    }
+
+    private var approvalMainScrollBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
@@ -97,7 +112,7 @@ public struct WatchApprovalNotificationView: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text("Show details")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(WatchTheme.accentPeriwinkle)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 8.5, weight: .bold))
@@ -113,7 +128,8 @@ public struct WatchApprovalNotificationView: View {
                                     .foregroundStyle(WatchTheme.emerald)
                             }
                         }
-                        .padding(.top, 1)
+                        .frame(minHeight: 22)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("watch.approval.showDetails")
@@ -245,19 +261,11 @@ public struct WatchApprovalNotificationView: View {
             .padding(.horizontal, 10)
         }
         .contentMargins(.vertical, 0, for: .scrollContent)
-        .background(WatchTheme.canvas.ignoresSafeArea())
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
-        .toolbar(.hidden, for: .automatic)
-        .sheet(isPresented: $isShowingDetails) {
-            WatchApprovalDetailsSheetView(approval: approval) {
-                isShowingDetails = false
-            }
-        }
     }
 }
 
-/// Progressive-disclosure sheet presented from `Show details` on `W08` showing full command,
-/// working directory, risk tier explanation, and scope rules without crowding the primary buttons.
+/// Progressive-disclosure view presented inline from `Show details` on `W08` (works both in-app and inside
+/// watchOS interactive Long-Look Notifications) showing full command, working directory, risk tier, and scope rules.
 public struct WatchApprovalDetailsSheetView: View {
     public let approval: WatchPendingApproval
     public var onDismiss: () -> Void
@@ -279,22 +287,23 @@ public struct WatchApprovalDetailsSheetView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
-                    Text(approval.riskLevel.badgeTitle)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(riskColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(WatchTheme.card))
-                    Spacer(minLength: 4)
                     WatchCircleChromeButton(
-                        systemName: "xmark",
-                        diameter: 26,
-                        iconSize: 11,
+                        systemName: "chevron.left",
+                        diameter: WatchTheme.topChromeDiameter,
+                        iconSize: 13,
                         accessibilityId: "watch.approval.detailsDone",
                         action: onDismiss
                     )
+                    Text(approval.riskLevel.badgeTitle)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(riskColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(WatchTheme.card))
+                        .accessibilityIdentifier("watch.approval.detailsRiskBadge")
+                    Spacer(minLength: 0)
                 }
-                .padding(.top, 4)
+                .padding(.top, WatchTheme.topSafeInsetCompact)
 
                 Text(approval.riskReason)
                     .font(.system(size: 11.5, weight: .medium))
@@ -326,6 +335,7 @@ public struct WatchApprovalDetailsSheetView: View {
                             .font(.system(size: 11, weight: .regular, design: .monospaced))
                             .foregroundStyle(WatchTheme.inkBody)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("watch.approval.detailsCwd")
                     }
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -352,11 +362,14 @@ public struct WatchApprovalDetailsSheetView: View {
                 .foregroundStyle(WatchTheme.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 2)
-                .padding(.bottom, 10)
+                .padding(.bottom, 14)
             }
             .padding(.horizontal, 8)
         }
+        .contentMargins(.vertical, 0, for: .scrollContent)
         .background(WatchTheme.canvas.ignoresSafeArea())
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .toolbar(.hidden, for: .automatic)
         .accessibilityIdentifier("watch.approval.detailsSheet")
     }
 }

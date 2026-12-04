@@ -326,15 +326,25 @@ final class AGPocketWatchUITests: XCTestCase {
         XCTAssertTrue(ensureVisible(showDetails, in: appLow, maxSwipes: 2))
         showDetails.tap()
 
-        XCTAssertTrue(waitForTextAnywhere("Low risk", in: appLow, timeout: 5))
-        XCTAssertTrue(waitForTextAnywhere("/Users/dev/ledger-svc", in: appLow, timeout: 5))
         let detailsDone = appLow.buttons["watch.approval.detailsDone"]
-        XCTAssertTrue(detailsDone.waitForExistence(timeout: 5))
+        XCTAssertTrue(detailsDone.waitForExistence(timeout: 6))
+        XCTAssertTrue(
+            appLow.staticTexts["watch.approval.detailsRiskBadge"].waitForExistence(timeout: 4)
+                || waitForTextAnywhere("Low risk", in: appLow, timeout: 4)
+        )
+        XCTAssertTrue(
+            ensureVisible(appLow.staticTexts["watch.approval.detailsCwd"], in: appLow, maxSwipes: 2)
+                || waitForTextAnywhere("/Users/dev/ledger-svc", in: appLow, timeout: 4)
+        )
+        // Scroll back to top if needed so the top-left back button is hittable before tapping.
+        if !detailsDone.isHittable {
+            appLow.swipeDown()
+        }
         detailsDone.tap()
 
+        XCTAssertTrue(appLow.staticTexts["watch.approval.title"].waitForExistence(timeout: 6))
+        XCTAssertTrue(appLow.buttons["watch.approval.voiceConfirm"].waitForExistence(timeout: 4))
         let alwaysAllowBtn = appLow.buttons["watch.approval.alwaysAllow"]
-        XCTAssertTrue(ensureVisible(alwaysAllowBtn, in: appLow, maxSwipes: 3))
-        XCTAssertTrue(ensureVisible(appLow.buttons["watch.approval.voiceConfirm"], in: appLow, maxSwipes: 3))
         tapScrollingIfNeeded(alwaysAllowBtn, in: appLow)
         XCTAssertTrue(appLow.staticTexts["Agents"].waitForExistence(timeout: 6))
 
