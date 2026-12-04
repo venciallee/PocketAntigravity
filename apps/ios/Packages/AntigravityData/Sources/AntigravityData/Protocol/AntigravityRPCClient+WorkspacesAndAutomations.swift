@@ -64,18 +64,33 @@ extension AntigravityRPCClient {
     }
 
     public func createProjectWorkspace(draft: NewProjectDraft) async throws -> ProjectWorkspace {
-        let repoName = draft.selectedRepo?.fullName ?? draft.projectName
-        if channel == .cloudRelay && draft.runsOn == .cloud {
+        let isCloud = draft.runsOn == .cloud
+        let slug = draft.resolvedProjectName()
+        let effectiveGithubRepo: GitHubRepoItem? = {
+            guard isCloud else { return nil }
+            if draft.source == .noResource || draft.source == .driveFolder { return nil }
+            return draft.selectedRepo
+        }()
+        let effectiveDriveLinks: [String] = {
+            guard isCloud else { return [] }
+            if draft.source == .noResource { return [] }
+            if draft.source == .githubRepo && draft.driveResourceLinks.isEmpty { return [] }
+            return draft.driveResourceLinks
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }()
+        let repoName = effectiveGithubRepo?.fullName ?? slug
+        if channel == .cloudRelay && isCloud {
             let allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
             let newProjectId = UUID().uuidString.lowercased()
             if !directOnePlatformCloudUnsupported && !unsupportedDirectOnePlatformMethods.contains("CreateProject") {
                 let startTs = Date()
                 let reqBytes = DirectOnePlatformCodec.encodeCreateProjectRequest(
                     projectId: newProjectId,
-                    title: draft.projectName,
+                    title: slug,
                     setupScript: draft.envSetupScript,
-                    githubRepoFullName: draft.selectedRepo?.fullName,
-                    driveLinks: draft.driveResourceLinks
+                    githubRepoFullName: effectiveGithubRepo?.fullName,
+                    driveLinks: effectiveDriveLinks
                 )
                 let res = try await callDirectOnePlatformUnary(
                     rpcMethod: "CreateProject",
@@ -86,7 +101,7 @@ extension AntigravityRPCClient {
                 case .ok(let payload):
                     let decoded = DirectOnePlatformCodec.decodeCreateProjectResponse(payload)
                     let finalId = decoded?.id ?? newProjectId
-                    let finalName = decoded?.name ?? draft.projectName
+                    let finalName = decoded?.name ?? slug
                     let cloudUri = decoded?.workspaceUri ?? "cloud://\(repoName)"
                     let created = ProjectWorkspace(
                         id: finalId,
@@ -95,7 +110,7 @@ extension AntigravityRPCClient {
                         workspaceUri: cloudUri,
                         runtime: .cloud,
                         hostName: "Antigravity",
-                        activeBranch: decoded?.activeBranch ?? draft.selectedRepo?.defaultBranch ?? "main",
+                        activeBranch: decoded?.activeBranch ?? effectiveGithubRepo?.defaultBranch ?? "main",
                         cloudProjectId: finalId,
                         originInstanceUuid: nil
                     )
@@ -105,11 +120,11 @@ extension AntigravityRPCClient {
                     return created
                 case .notFound(let detail):
                     if !allowDesktopFallback {
-                        throw Self.toDirectCloudRPCError(operation: "create project", reason: detail)
+                        throw makeDirectCloudRPCError(operation: "create project", reason: detail)
                     }
                 case .unavailable(let reason):
                     if !allowDesktopFallback {
-                        throw Self.toDirectCloudRPCError(
+                        throw makeDirectCloudRPCError(
                             operation: "create project",
                             reason: reason,
                             timedOut: reason == "timeout"
@@ -117,16 +132,16 @@ extension AntigravityRPCClient {
                     }
                 }
             } else if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "create project", reason: "disabled")
+                throw makeDirectCloudRPCError(operation: "create project", reason: "disabled")
             }
 
             var projectObj: [String: JSONValue] = [
                 "id": .string(newProjectId),
-                "name": .string(draft.projectName),
+                "name": .string(slug),
                 "backendType": .string("BACKEND_TYPE_REMOTE_AICODE")
             ]
             var resourceEntries: [JSONValue] = []
-            if let repo = draft.selectedRepo {
+            if let repo = effectiveGithubRepo {
                 resourceEntries.append(
                     .object([
                         "remoteResource": .object([
@@ -137,7 +152,7 @@ extension AntigravityRPCClient {
                     ])
                 )
             }
-            for link in draft.driveResourceLinks where !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            for link in effectiveDriveLinks {
                 resourceEntries.append(
                     .object([
                         "remoteResource": .object([
@@ -163,7 +178,7 @@ extension AntigravityRPCClient {
             )
             let returnedProj = res["project"]?.objectValue
             let finalId = Self.nonEmptyString(returnedProj?["id"]?.stringValue) ?? newProjectId
-            let finalName = Self.nonEmptyString(returnedProj?["name"]?.stringValue) ?? draft.projectName
+            let finalName = Self.nonEmptyString(returnedProj?["name"]?.stringValue) ?? slug
             let cloudUri = "cloud://\(repoName)"
             let created = ProjectWorkspace(
                 id: finalId,
@@ -172,7 +187,7 @@ extension AntigravityRPCClient {
                 workspaceUri: cloudUri,
                 runtime: .cloud,
                 hostName: "Antigravity",
-                activeBranch: draft.selectedRepo?.defaultBranch ?? "main",
+                activeBranch: effectiveGithubRepo?.defaultBranch ?? "main",
                 cloudProjectId: finalId,
                 originInstanceUuid: resolvedInstanceUuid
             )
@@ -180,36 +195,52 @@ extension AntigravityRPCClient {
             return created
         }
 
+        let targetInstanceOverride: String? = isCloud
+            ? nil
+            : Self.nonEmptyString(draft.targetHostId)
         var body: [String: JSONValue] = [
-            "name": .string(draft.projectName),
-            "runtime": .string(draft.runsOn.rawValue),
-            "source": .string(draft.source.rawValue),
-            "repository": .string(repoName),
-            "branchWorktree": .string(draft.branchWorktree)
+            "name": .string(slug),
+            "runtime": .string(isCloud ? "cloud" : "local")
         ]
-        if !draft.driveResourceLinks.isEmpty {
-            body["googleDriveLinks"] = .array(draft.driveResourceLinks.map(JSONValue.string))
-        }
-        if !draft.uploadedFilePaths.isEmpty {
-            body["uploadedFilePaths"] = .array(draft.uploadedFilePaths.map(JSONValue.string))
-        }
-        if !draft.envSetupScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            body["envSetupScript"] = .string(draft.envSetupScript)
+        if isCloud {
+            body["source"] = .string(draft.source.rawValue)
+            body["repository"] = .string(repoName)
+            if !effectiveDriveLinks.isEmpty {
+                body["googleDriveLinks"] = .array(effectiveDriveLinks.map(JSONValue.string))
+            }
+            if !draft.uploadedFilePaths.isEmpty {
+                body["uploadedFilePaths"] = .array(draft.uploadedFilePaths.map(JSONValue.string))
+            }
+            if !draft.envSetupScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                body["envSetupScript"] = .string(draft.envSetupScript)
+            }
+        } else {
+            let trimmedFolder = draft.localFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedFolder.isEmpty {
+                body["folderPath"] = .string(trimmedFolder)
+            }
         }
         let res = try await callUnaryJSON(
             method: "CreateProjectWorkspace",
-            body: body
+            body: body,
+            instanceUuidOverride: targetInstanceOverride
         )
         let workspaceUri = res["workspaceUri"]?.stringValue
-            ?? (draft.runsOn == .cloud ? "cloud://\(repoName)" : "file:///Users/wl/code/\(draft.projectName)")
+            ?? (isCloud ? "cloud://\(repoName)" : draft.resolvedLocalWorkspaceURI(slug: slug))
+        let resolvedHostName: String = {
+            if isCloud { return "Antigravity" }
+            let explicit = draft.targetHostName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return explicit.isEmpty ? (targetHostName.isEmpty ? initialHostName : targetHostName) : explicit
+        }()
         return ProjectWorkspace(
-            id: draft.projectName,
-            name: draft.projectName,
-            pathDisplay: draft.runsOn == .cloud ? "cloud://\(repoName)" : "~/code/\(draft.projectName)",
+            id: slug,
+            name: slug,
+            pathDisplay: isCloud ? "cloud://\(repoName)" : draft.resolvedLocalPathDisplay(slug: slug),
             workspaceUri: workspaceUri,
             runtime: draft.runsOn,
-            hostName: draft.runsOn == .cloud ? "Antigravity" : draft.runsOn.rawValue,
-            activeBranch: draft.selectedRepo?.defaultBranch ?? "main"
+            hostName: resolvedHostName,
+            activeBranch: effectiveGithubRepo?.defaultBranch ?? "main",
+            originInstanceUuid: isCloud ? nil : (targetInstanceOverride ?? resolvedInstanceUuid)
         )
     }
 

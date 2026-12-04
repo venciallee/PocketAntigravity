@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
@@ -52,6 +54,7 @@ import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -690,7 +693,13 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-turbo").performClick()
-        assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.activePermissionPreset)
+        composeRule.waitForIdle()
+        assertEquals(
+            AgentPermissionPreset.TURBO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+        // Composer popover updates the draft/conversation override without mutating global Settings
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, coordinator.settingsStore.state.value.localPermissionPreset)
 
         // Open Slash Menu from composer
         val coordinator2 = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
@@ -1798,19 +1807,24 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover and updates composer pill
+        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover, shows `From settings`, and updates draft without mutating global Settings
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Permissions for this conversation", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("From settings", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").performClick()
+        composeRule.waitForIdle()
 
-        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
-        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.activePermissionPreset)
+        assertEquals(
+            AgentPermissionPreset.AUTO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, coordinator.settingsStore.state.value.localPermissionPreset)
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
         composeRule.onNodeWithContentDescription("Permissions Auto", useUnmergedTree = true).assertIsDisplayed()
 
-        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote preset
+        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote draft override
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
         composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
@@ -1819,7 +1833,45 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Remote Permissions", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("preset-option-auto").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("preset-option-request_review").performClick()
+        composeRule.waitForIdle()
 
+        assertEquals(
+            AgentPermissionPreset.REQUEST_REVIEW,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = true),
+        )
+        assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
+        assertEquals(
+            AgentPermissionPreset.AUTO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+    }
+
+    @Test
+    fun atc32b_settingsPermissionsProvidesThisComputerAndRemoteTabsWithOfflineSyncGuard() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SETTINGS,
+            )
+        }
+
+        composeRule.onNodeWithTag("row-settings-more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-permissions-scope-local").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().assertIsDisplayed()
+
+        // Local tab updates global localPermissionPreset
+        composeRule.onNodeWithTag("permission-preset-auto").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
+
+        // Switching to Remote tab shows 3 Remote presets (no Auto) and updates remotePermissionPreset
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("permission-preset-remote-auto").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("permission-preset-remote-request_review").performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals(AgentPermissionPreset.REQUEST_REVIEW, coordinator.settingsStore.state.value.remotePermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
     }
@@ -4199,9 +4251,34 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals("cloud:demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
 
-        // 2. Sidebar drawer groups projects under Local & Cloud headers and keeps empty cross-runtime same-name project visible
+        // 2. Default Sidebar drawer (`Group by = Project`) omits Local/Cloud headers and shows per-project Local/Cloud icons
         composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("project-header-demo-service").assertIsDisplayed().assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-header-cloud:demo-service").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-header-cloud:ledger-svc").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-runtime-icon-demo-service", useUnmergedTree = true).assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-runtime-icon-cloud:demo-service", useUnmergedTree = true).assert(hasStateDescription("cloud"))
+
+        val defaultLocalDemoBounds = composeRule.onNodeWithTag("project-header-demo-service").getUnclippedBoundsInRoot()
+        val defaultCloudDemoBounds = composeRule.onNodeWithTag("project-header-cloud:demo-service").getUnclippedBoundsInRoot()
+        val defaultLocalSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
+        val defaultCloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        assertTrue(defaultLocalSessionBounds.top > defaultLocalDemoBounds.top && defaultLocalSessionBounds.top < defaultCloudDemoBounds.top)
+        assertTrue(defaultCloudSessionBounds.top > defaultCloudDemoBounds.top)
+
+        // 3. Switch `Group by` to `Local / Cloud` (DisplayGroupBy.HOST) -> Local & Cloud headers render with nested project indentation
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.HOST, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
 
         composeRule.onNodeWithTag("sidebar-projects-section-local").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-projects-section-cloud").assertIsDisplayed()
@@ -4216,12 +4293,33 @@ class AndroidInteractiveE2eTest {
         assertTrue(sidebarLocalHeader.top < sidebarLocalDemo.top)
         assertTrue(sidebarLocalDemo.top < sidebarCloudHeader.top)
         assertTrue(sidebarCloudHeader.top < sidebarCloudDemo.top)
+        // Nested visual hierarchy: projects are indented inside Local / Cloud parent headers, and conversations indent further
+        assertTrue(sidebarLocalDemo.left > sidebarLocalHeader.left)
+        assertTrue(sidebarCloudDemo.left > sidebarCloudHeader.left)
 
         // Verify bare-slug Cloud session lands under Cloud section, NOT swallowed by Local demo-service
-        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
-        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue(localSessionBounds.top > sidebarLocalDemo.top && localSessionBounds.top < sidebarCloudHeader.top)
         assertTrue(cloudSessionBounds.top > sidebarCloudDemo.top)
+        assertTrue(localSessionBounds.left > sidebarLocalDemo.left)
+        assertTrue(cloudSessionBounds.left > sidebarCloudDemo.left)
+
+        // 4. Switch `Group by` to `None` -> flat conversation list with no runtime or project headers
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.NONE, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-header-demo-service").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Local demo-service session").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud demo-service session").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -4308,6 +4406,287 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Recents · online-mac", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc65_createProjectHidesOfflineDevicesShowsRealHostnamesAndSimplifiesForm() {
+        // 1. All desktop devices offline + Cloud online -> never shows "MacBook Pro" or local segment
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val winHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "win-pc-1",
+            hostname = "Windows-Workstation",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = winHost,
+            knownHosts = listOf(winHost),
+            statusText = "Cloud Only",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "win-pc-1",
+                        name = "Windows-Workstation",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+                latencyMs = 28,
+                succeededInstanceUuids = emptyList(),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // No fake MacBook Pro, no local desktop toggle, no env-setup or branch/worktree clutter
+        assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("runtime-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("input-project-branch").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("switch-new-worktree").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("runtime-cloud").assertIsDisplayed()
+
+        // Submit disabled until a name is typed; Cloud project can be created with just a name (resources optional)
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsNotEnabled()
+        composeRule.onNodeWithTag("input-project-name").performTextInput("cloud-notes")
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled()
+
+        // Selecting Drive hides GitHub search & repo rows and shows only Drive URL input
+        composeRule.onNodeWithTag("source-drive").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("input-drive-url").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("input-repo-search").fetchSemanticsNodes().size)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc66_createProjectMultiOnlineHostsSwitchAndSubmitDesktopWorkspace() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val winHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "win-pc-1",
+            hostname = "Windows-Workstation",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+            isOnline = true,
+        )
+        val linuxHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "linux-box-2",
+            hostname = "Linux-DevBox",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/linux-box-2",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = winHost,
+            knownHosts = listOf(winHost, linuxHost),
+            statusText = "Connected",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "win-pc-1",
+                        name = "Windows-Workstation",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "linux-box-2",
+                        name = "Linux-DevBox",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "offline-laptop",
+                        name = "Offline-Laptop",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+                latencyMs = 22,
+                succeededInstanceUuids = listOf("win-pc-1", "linux-box-2"),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Defaults to first online host ("Windows-Workstation") and hides all Cloud-only fields
+        composeRule.onNodeWithText("Windows-Workstation").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("source-github").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("source-drive").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("input-local-folder-path").assertIsDisplayed()
+
+        // Tap active local segment to open multi-device switcher -> Offline-Laptop is absent; switch to Linux-DevBox
+        composeRule.onNodeWithTag("runtime-local").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("host-option-linux-box-2").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("host-option-offline-laptop").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("host-option-linux-box-2").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Linux-DevBox").assertIsDisplayed()
+
+        // Typing only a folder path enables Create and derives the project name cleanly
+        composeRule.onNodeWithTag("input-local-folder-path").performScrollTo().performTextInput("/Users/dev/code/sample-svc")
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val created = coordinator.workspaceStore.state.value.projects.firstOrNull { it.name == "sample-svc" }
+        assertNotNull(created)
+        assertEquals("Linux-DevBox", created?.hostName)
+        assertEquals("linux-box-2", created?.originInstanceUuid)
+        assertEquals("file:///Users/dev/code/sample-svc", created?.workspaceUri)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc63_homeDisplaysSingleConnectingIndicatorInHostPillWithoutDuplicateBanner() {
+        val releaseServer = java.util.concurrent.CountDownLatch(1)
+        val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            try {
+                val client = serverSocket.accept()
+                client.use {
+                    releaseServer.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            } catch (_: Exception) {
+                // Socket closed during cleanup.
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost.copy(
+            endpointUrl = "http://127.0.0.1:${serverSocket.localPort}",
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Offline · MacBook Pro",
+            isCloudOnline = false,
+        )
+        coordinator.connectionStore.markAllChannelHostsOffline(
+            errorMessage = "offline",
+            preserveCloudOnline = false,
+        )
+        coordinator.isVerificationMode = false
+
+        val connectThread = Thread {
+            kotlinx.coroutines.runBlocking {
+                runCatching {
+                    coordinator.connectionStore.connectDirectLan(
+                        endpointUrlString = "http://127.0.0.1:${serverSocket.localPort}",
+                        csrfToken = "test-csrf",
+                        hostName = "MacBook Pro",
+                        isRestoringSavedSession = true,
+                    )
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!coordinator.connectionState.value.isConnecting && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertTrue(
+                "Expected connectionState.isConnecting to become true while handshake is paused",
+                coordinator.connectionState.value.isConnecting,
+            )
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Single inline spinner inside the top host switcher pill, zero duplicate 'Connecting to ...' banner
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Connecting"))
+            assertEquals(
+                1,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithText("Connecting to", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+
+            // Once connected, spinner disappears and pill transitions to Online
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = macHost,
+                knownHosts = listOf(macHost),
+                statusText = "Connected · MacBook Pro · 24ms",
+                isCloudOnline = false,
+            )
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Online"))
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+        } finally {
+            releaseServer.countDown()
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            runCatching { serverSocket.close() }
+            connectThread.join(1_000L)
+            acceptThread.join(1_000L)
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
     }
 }
 

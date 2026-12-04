@@ -99,12 +99,18 @@ public data class AgentDisplayOptions(
 
 @Serializable(with = ProjectRuntimeTargetSerializer::class)
 public enum class ProjectRuntimeTarget(public val displayTitle: String) {
-    MAC_BOOK_PRO("MacBook Pro"),
+    MAC_BOOK_PRO("Desktop"),
     CLOUD("Cloud");
+
+    public val isLocalDevice: Boolean
+        get() = this == MAC_BOOK_PRO
+
+    public val isCloud: Boolean
+        get() = this == CLOUD
 
     public val descriptionText: String
         get() = when (this) {
-            MAC_BOOK_PRO -> "Runs locally on your paired workstation with direct filesystem access."
+            MAC_BOOK_PRO -> "Runs locally on your paired desktop device with direct filesystem access."
             CLOUD -> "Runs in its own cloud VM and keeps working while your computer sleeps."
         }
 }
@@ -117,6 +123,7 @@ public object ProjectRuntimeTargetSerializer : ResilientEnumSerializer<ProjectRu
 
 @Serializable(with = ProjectSourceKindSerializer::class)
 public enum class ProjectSourceKind(public val displayTitle: String) {
+    NONE("None"),
     GITHUB_REPO("GitHub repository"),
     DRIVE_FOLDER("Drive folder"),
 }
@@ -138,15 +145,112 @@ public data class GitHubRepoItem(
 @Serializable
 public data class NewProjectDraft(
     public val runsOn: ProjectRuntimeTarget = ProjectRuntimeTarget.CLOUD,
-    public val source: ProjectSourceKind = ProjectSourceKind.GITHUB_REPO,
+    public val source: ProjectSourceKind = ProjectSourceKind.NONE,
     public val repoSearchQuery: String = "",
     public val selectedRepo: GitHubRepoItem? = null,
-    public val branchWorktree: String = "main · New worktree",
-    public val projectName: String = "ledger-svc-cloud",
+    public val branchWorktree: String = "",
+    public val projectName: String = "",
     public val driveResourceLinks: List<String> = emptyList(),
     public val uploadedFilePaths: List<String> = emptyList(),
     public val envSetupScript: String = "",
+    public val targetHostId: String? = null,
+    public val targetHostName: String = "",
+    public val localFolderPath: String = "",
+) {
+    public fun resolvedProjectName(): String {
+        val explicit = projectName.trim()
+        if (explicit.isNotEmpty()) return explicit
+        if (runsOn == ProjectRuntimeTarget.MAC_BOOK_PRO) {
+            val pathName = localFolderPath.trim()
+                .trimEnd('/', '\\')
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .trim()
+            if (pathName.isNotEmpty()) return pathName
+        }
+        val repoSlug = selectedRepo?.fullName?.substringAfterLast('/')?.trim().orEmpty()
+        if (repoSlug.isNotEmpty()) return repoSlug
+        return "new-project"
+    }
+
+    public fun resolvedLocalPathDisplay(slug: String = resolvedProjectName()): String {
+        val explicitPath = localFolderPath.trim()
+        return if (explicitPath.isNotEmpty()) explicitPath else "~/code/$slug"
+    }
+
+    public fun resolvedLocalWorkspaceUri(slug: String = resolvedProjectName()): String {
+        val explicitPath = localFolderPath.trim()
+        if (explicitPath.isEmpty()) return "file:///Users/dev/code/$slug"
+        if (explicitPath.startsWith("file://", ignoreCase = true)) return explicitPath
+        val normalizedSlashes = explicitPath.replace('\\', '/')
+        return when {
+            normalizedSlashes.startsWith("/") -> "file://$normalizedSlashes"
+            normalizedSlashes.startsWith("~/") -> "file:///Users/dev/${normalizedSlashes.removePrefix("~/")}"
+            normalizedSlashes.length >= 2 && normalizedSlashes[1] == ':' -> "file:///$normalizedSlashes"
+            else -> "file:///Users/dev/code/$normalizedSlashes"
+        }
+    }
+}
+
+public data class NewProjectOnlineHost(
+    public val instanceId: String,
+    public val displayName: String,
 )
+
+public data class NewProjectTargetResolution(
+    public val onlineHosts: List<NewProjectOnlineHost>,
+    public val isCloudAvailable: Boolean,
+    public val defaultRuntime: ProjectRuntimeTarget?,
+    public val defaultHost: NewProjectOnlineHost?,
+) {
+    public val hasAnyAvailableTarget: Boolean
+        get() = onlineHosts.isNotEmpty() || isCloudAvailable
+
+    public val canSwitchLocalHosts: Boolean
+        get() = onlineHosts.size > 1
+}
+
+public object NewProjectTargetResolver {
+    public fun resolve(
+        onlineHosts: List<NewProjectOnlineHost>,
+        isCloudAvailable: Boolean,
+        preferredHostScope: AgentsHostFilterScope,
+    ): NewProjectTargetResolution {
+        val dedupedHosts = onlineHosts
+            .filter { it.instanceId.isNotBlank() && it.displayName.isNotBlank() }
+            .distinctBy { it.instanceId }
+
+        if (dedupedHosts.isEmpty()) {
+            return NewProjectTargetResolution(
+                onlineHosts = emptyList(),
+                isCloudAvailable = isCloudAvailable,
+                defaultRuntime = if (isCloudAvailable) ProjectRuntimeTarget.CLOUD else null,
+                defaultHost = null,
+            )
+        }
+
+        val preferredLocalHost = when (preferredHostScope) {
+            is AgentsHostFilterScope.LocalHost -> dedupedHosts.firstOrNull {
+                it.instanceId == preferredHostScope.id ||
+                    it.displayName.equals(preferredHostScope.name, ignoreCase = true)
+            } ?: dedupedHosts.first()
+            else -> dedupedHosts.first()
+        }
+
+        val defaultRuntime = if (preferredHostScope is AgentsHostFilterScope.AntigravityCloud && isCloudAvailable) {
+            ProjectRuntimeTarget.CLOUD
+        } else {
+            ProjectRuntimeTarget.MAC_BOOK_PRO
+        }
+
+        return NewProjectTargetResolution(
+            onlineHosts = dedupedHosts,
+            isCloudAvailable = isCloudAvailable,
+            defaultRuntime = defaultRuntime,
+            defaultHost = preferredLocalHost,
+        )
+    }
+}
 
 /**
  * Pure Kotlin Multiplatform detector & URI normalizer for Antigravity Cloud VM (`Jetski Remote Agents`),
@@ -410,6 +514,32 @@ public object AntigravityCloudDetector {
         if ('/' in a && '/' !in b) return a
         return b.ifEmpty { a }
     }
+
+    /** Returns `true` when [raw] is a standard 36-character hyphenated UUID (`8-4-4-4-12` hex). */
+    public fun isStandardHyphenatedUuid(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length != 36) return false
+        for (idx in trimmed.indices) {
+            val ch = trimmed[idx]
+            if (idx == 8 || idx == 13 || idx == 18 || idx == 23) {
+                if (ch != '-') return false
+            } else {
+                val isHex = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                if (!isHex) return false
+            }
+        }
+        return true
+    }
+
+    /** Returns `true` when [rawUri] is a synthetic `cloud://<uuid>` URI (optionally matching [matchingId]). */
+    public fun isSyntheticUuidCloudUri(rawUri: String, matchingId: String? = null): Boolean {
+        val trimmed = rawUri.trim()
+        if (!trimmed.startsWith("cloud://", ignoreCase = true)) return false
+        val tail = trimmed.drop("cloud://".length).trim('/')
+        if (!isStandardHyphenatedUuid(tail)) return false
+        val expected = matchingId?.trim()
+        return expected.isNullOrEmpty() || tail.equals(expected, ignoreCase = true)
+    }
 }
 
 @Serializable
@@ -419,7 +549,7 @@ public data class ProjectWorkspace(
     public val pathDisplay: String,
     public val workspaceUri: String,
     public val runtime: ProjectRuntimeTarget = ProjectRuntimeTarget.MAC_BOOK_PRO,
-    public val hostName: String = "MacBook Pro",
+    public val hostName: String = "Desktop",
     public val activeBranch: String = "main",
     public val worktrees: List<String> = listOf("main"),
     public val isExpandedInHome: Boolean = true,
@@ -989,6 +1119,16 @@ public enum class AgentPermissionPreset(
     public val usesTerminalSandbox: Boolean
         get() = this == DEFAULT_POLICY || this == AUTO
 
+    /** Canonical proto3 enum number for `.exa.codeium_common_pb.AgentPermissionPreset`. */
+    public val protoEnumInt: Int
+        get() = when (this) {
+            DEFAULT_POLICY -> 1
+            REQUEST_REVIEW -> 2
+            TURBO -> 3
+            AUTO -> 6
+            INHERIT_GLOBAL -> 0
+        }
+
     /** Resolves concrete preset for the target runtime (`Auto` is local-only; `Inherit Global` resolves to runtime default). */
     public fun resolveForRuntime(isRemote: Boolean): AgentPermissionPreset = when {
         this == INHERIT_GLOBAL -> defaultPreset(isRemote = isRemote)
@@ -1001,12 +1141,50 @@ public enum class AgentPermissionPreset(
         public val DEFAULT_SANDBOXED: AgentPermissionPreset
             get() = DEFAULT_POLICY
 
-        public fun fromRaw(raw: String): AgentPermissionPreset? =
+        public fun fromRaw(raw: String): AgentPermissionPreset? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
             entries.firstOrNull {
-                it.rawValue.equals(raw, ignoreCase = true) ||
-                    it.wireValue.equals(raw, ignoreCase = true) ||
-                    it.name.equals(raw, ignoreCase = true)
+                it.rawValue.equals(trimmed, ignoreCase = true) ||
+                    it.wireValue.equals(trimmed, ignoreCase = true) ||
+                    it.name.equals(trimmed, ignoreCase = true)
+            }?.let { return it }
+            return fromProtoValue(rawInt = trimmed.toIntOrNull(), rawString = trimmed)
+        }
+
+        /**
+         * Parses `.exa.codeium_common_pb.AgentPermissionPreset` from protojson (integer or prefixed/unprefixed string).
+         * Returns `null` for `UNSPECIFIED (0)`, `NONE (5)`, `INHERIT_GLOBAL`, or unknown sentinel values.
+         */
+        public fun fromProtoValue(rawInt: Int? = null, rawString: String? = null): AgentPermissionPreset? {
+            if (rawInt != null) {
+                return when (rawInt) {
+                    1 -> DEFAULT_POLICY
+                    2 -> REQUEST_REVIEW
+                    3 -> TURBO
+                    4, 6 -> AUTO // VETTED (4) and AUTO (6) both resolve to Auto on local runtimes
+                    0, 5 -> null // UNSPECIFIED (0) / NONE (5)
+                    else -> null
+                }
             }
+            val normalized = rawString?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return null
+            normalized.toIntOrNull()?.let { parsedInt ->
+                return fromProtoValue(rawInt = parsedInt, rawString = null)
+            }
+            return when {
+                normalized == "UNSPECIFIED" ||
+                    normalized.endsWith("_UNSPECIFIED") ||
+                    normalized == "NONE" ||
+                    normalized.endsWith("_NONE") ||
+                    normalized == "INHERIT_GLOBAL" ||
+                    normalized.endsWith("_INHERIT_GLOBAL") -> null
+                normalized == "REQUEST_REVIEW" || normalized.endsWith("_REQUEST_REVIEW") -> REQUEST_REVIEW
+                normalized == "DEFAULT" || normalized == "DEFAULT_POLICY" || normalized.endsWith("_DEFAULT") -> DEFAULT_POLICY
+                normalized == "AUTO" || normalized.endsWith("_AUTO") || normalized == "VETTED" || normalized.endsWith("_VETTED") -> AUTO
+                normalized == "TURBO" || normalized.endsWith("_TURBO") -> TURBO
+                else -> null
+            }
+        }
 
         public fun availablePresets(isRemote: Boolean): List<AgentPermissionPreset> =
             if (isRemote) listOf(REQUEST_REVIEW, DEFAULT_POLICY, TURBO)
@@ -1016,6 +1194,27 @@ public enum class AgentPermissionPreset(
             if (isRemote) TURBO else DEFAULT_POLICY
     }
 }
+
+/**
+ * Snapshot of live permission presets synced from the paired Antigravity Desktop host:
+ * - [localPreset]: `This Computer` global preset from `JetboxReadUserConfig` / `JetboxSubscribeToState` (`userConfig.userSettings`).
+ * - [remotePreset]: `Remote` global preset from `GetPermissionSettings` (`globalPreset`).
+ */
+@Serializable
+public data class SyncedPermissionSettingsSnapshot(
+    public val localPreset: AgentPermissionPreset? = null,
+    public val remotePreset: AgentPermissionPreset? = null,
+    public val localSyncedFromHost: Boolean = false,
+    public val remoteSyncedFromHost: Boolean = false,
+    public val hostInstanceId: String? = null,
+    public val hostName: String? = null,
+)
+
+@Serializable
+public data class PermissionPresetWriteResult(
+    public val succeeded: Boolean,
+    public val errorMessage: String? = null,
+)
 
 public object AgentPermissionPresetSerializer : ResilientEnumSerializer<AgentPermissionPreset>(
     serialName = "dev.antigravity.shared.model.AgentPermissionPreset",

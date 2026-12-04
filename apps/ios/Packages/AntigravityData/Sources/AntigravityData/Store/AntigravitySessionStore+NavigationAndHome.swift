@@ -33,6 +33,71 @@ extension AntigravitySessionStore {
         return result
     }
 
+    /// Online paired desktop hosts for New Project creation, with authoritative live names.
+    public func onlineLocalHostsForProjectCreation() -> [NewProjectOnlineHost] {
+        if !hasPairedBackend {
+            if isVerificationMode,
+               activeHost.instanceId != "unpaired",
+               activeHost.instanceId != "antigravity-cloud",
+               activeHost.hostname.lowercased() != "cloud" {
+                let name = activeHost.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+                return [
+                    NewProjectOnlineHost(
+                        instanceId: activeHost.instanceId,
+                        displayName: name.isEmpty ? "Desktop" : name
+                    )
+                ]
+            }
+            return []
+        }
+        guard isDeviceNetworkReachable else { return [] }
+
+        if activeHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
+            var seen = Set<String>()
+            return availableRelayInstances.compactMap { inst -> NewProjectOnlineHost? in
+                guard inst.status.isReachable else { return nil }
+                let uuid = inst.uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !uuid.isEmpty, seen.insert(uuid).inserted else { return nil }
+                let rawName = inst.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = hosts.first(where: { $0.instanceId == uuid })?.hostname.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let resolved = rawName.isEmpty ? fallback : rawName
+                guard !resolved.isEmpty else { return nil }
+                return NewProjectOnlineHost(instanceId: uuid, displayName: resolved)
+            }
+        }
+
+        return pairedLocalHosts.compactMap { host -> NewProjectOnlineHost? in
+            guard isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname) else { return nil }
+            let resolved = resolvedHostName(forInstanceUuid: host.instanceId, fallback: host.hostname)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return NewProjectOnlineHost(
+                instanceId: host.instanceId,
+                displayName: resolved.isEmpty ? "Desktop" : resolved
+            )
+        }
+    }
+
+    /// Resolves available targets and default selection for `CreateProjectSheetView`:
+    /// - 0 online devices -> Cloud only (if online), never a fake "MacBook Pro"
+    /// - 1 online device  -> Selected by default (unless scoped to Cloud), showing real device name
+    /// - N online devices -> Default one selected (honoring active scope), switchable among online devices & Cloud
+    public func resolveNewProjectTargets() -> NewProjectTargetResolution {
+        let onlineHosts = onlineLocalHostsForProjectCreation()
+        let cloudAvailable: Bool = {
+            if !hasPairedBackend { return isVerificationMode }
+            guard isDeviceNetworkReachable else { return false }
+            if activeHost.channel == .cloudRelay {
+                return (isCloudOnline || hasAnyOnlineLocalHost) && !isCloudReauthRequired
+            }
+            return isLiveBackendConnected && activeHost.isOnline
+        }()
+        return NewProjectTargetResolver.resolve(
+            onlineHosts: onlineHosts,
+            isCloudAvailable: cloudAvailable,
+            preferredHostScope: selectedHostScope
+        )
+    }
+
     /// Evaluates whether a specific local host (by `instanceId` and/or `hostname`) is currently online,
     /// without falsely falling back to a different device's status.
     public func isLocalHostOnline(instanceId: String?, hostname: String?) -> Bool {
@@ -1196,7 +1261,8 @@ extension AntigravitySessionStore {
                     hydratingCascadeIds.remove(copy.cascadeId)
                     settledEmptyTitleCascadeIds.remove(copy.cascadeId)
                 }
-                if existing.isCloud && !copy.isCloud {
+                let existingWasMisclassifiedLocal = Self.isMisclassifiedLocalSummary(existing, comparedTo: remote)
+                if existing.isCloud && !copy.isCloud && !existingWasMisclassifiedLocal {
                     copy.isCloud = true
                     copy.originHostName = "Antigravity"
                 }
@@ -1210,12 +1276,18 @@ extension AntigravitySessionStore {
                     existingArchived: existing.isArchived,
                     incoming: remote
                 )
+                copy.permissionPreset = resolveMergedPermissionPreset(
+                    existingPreset: existing.permissionPreset,
+                    incoming: remote
+                )
                 copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(1, copy.stepCount)
-                copy.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
-                    ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
+                copy.cloudProjectId = existingWasMisclassifiedLocal
+                    ? nil
+                    : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                        ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -1267,8 +1339,7 @@ extension AntigravitySessionStore {
         }
 
         let remoteIds = Set(mergedList.map(\.cascadeId))
-        let returnedCloudCount = mergedList.filter(\.isCloud).count
-        let oldestReturnedCloudDate = returnedCloudCount >= 20
+        let oldestReturnedCloudDate = (result.refreshedCloud && result.hasMoreCloudPages)
             ? mergedList.filter(\.isCloud).map(\.updatedAt).min()
             : nil
 
@@ -1598,6 +1669,12 @@ extension AntigravitySessionStore {
             forceFullSync: true
         )
         guard self.hostSwitchGeneration == generation else { return false }
+        markPermissionsHostDisconnected()
+        if isLiveBackendConnected && activeHost.isOnline {
+            Task { [weak self] in
+                await self?.refreshPermissionSettings(instanceUuidOverride: host.instanceId)
+            }
+        }
         startSummarySubscriptionStream()
         return isLiveBackendConnected && activeHost.isOnline
     }

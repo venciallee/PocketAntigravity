@@ -8,10 +8,10 @@ Executes two automated Watch verification stages:
      - Validates all 3 normative Watch spec documents (`01-prd-and-ux-spec.md`,
        `02-tech-architecture-and-sync.md`, `03-unit-and-e2e-test-plan.md`).
      - Validates 100% `accessibilityIdentifier` parity across IR <-> `apps/ios/Watch/**/*.swift` <->
-       `tests/watchos-ui/AGPocketWatchUITests.swift`.
+       `tests/watchos-ui/PocketAGYWatchUITests.swift`.
      - Validates Swift 6 watchOS architectural invariants (`Package.swift` `.watchOS(.v11)`, `WatchTheme.swift`
        OLED token parity, `WatchAppStore` decoupled from `NSObject`, `WatchApprovalNotificationController.isInteractive`,
-       `project.yml` `AGPocketWatch` + `AGPocketWatchUITests`, 1024x1024 RGB Watch AppIcon).
+       `project.yml` `PocketAGYWatch` + `PocketAGYWatchUITests`, 1024x1024 RGB Watch AppIcon).
   2. Stage W2 (Interactive Headless Chromium E2E at exact Series 10 46mm `208x248pt @2x` = `416x496px`):
      - Executes all 12 Watch E2E test cases (`WTC-01`..`WTC-12`) including live click navigation,
        device switching & offline guard, Walkthrough -> See changes, compact Accept all, grouped
@@ -164,10 +164,10 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
     watch_swift_files = sorted(watch_dir.rglob("*.swift")) if watch_dir.exists() else []
     combined_watch_swift = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in watch_swift_files)
 
-    uitest_path = repo_root / "tests" / "watchos-ui" / "AGPocketWatchUITests.swift"
+    uitest_path = repo_root / "tests" / "watchos-ui" / "PocketAGYWatchUITests.swift"
     uitest_swift = uitest_path.read_text(encoding="utf-8", errors="ignore") if uitest_path.is_file() else ""
     if not uitest_swift:
-        errors.append("Missing tests/watchos-ui/AGPocketWatchUITests.swift")
+        errors.append("Missing tests/watchos-ui/PocketAGYWatchUITests.swift")
 
     missing_views: list[str] = []
     missing_swift_ids: list[str] = []
@@ -190,10 +190,10 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
     if missing_swift_ids:
         errors.append(f"Missing required Watch accessibilityIdentifiers in SwiftUI views: {missing_swift_ids}")
     if missing_uitest_ids:
-        errors.append(f"Missing Watch accessibilityIdentifiers coverage in AGPocketWatchUITests.swift: {missing_uitest_ids}")
+        errors.append(f"Missing Watch accessibilityIdentifiers coverage in PocketAGYWatchUITests.swift: {missing_uitest_ids}")
     if not missing_views and not missing_swift_ids and not missing_uitest_ids:
         checks.append(
-            f"100% Watch view & accessibilityIdentifier parity ({total_ids} selectors across {len(watch_swift_files)} Watch Swift files + AGPocketWatchUITests)"
+            f"100% Watch view & accessibilityIdentifier parity ({total_ids} selectors across {len(watch_swift_files)} Watch Swift files + PocketAGYWatchUITests)"
         )
 
     # 6. Architectural, Swift 6 & Six Product Guardrail Invariants
@@ -255,11 +255,11 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
 
     proj_text = (repo_root / "project.yml").read_text(encoding="utf-8")
     for required_tok in (
-        "AGPocketWatch:",
-        "AGPocketWatchWidgets:",
-        "AGPocketWatchUITests:",
-        "target: AGPocketWatch",
-        "target: AGPocketWatchWidgets",
+        "PocketAGYWatch:",
+        "PocketAGYWatchWidgets:",
+        "PocketAGYWatchUITests:",
+        "target: PocketAGYWatch",
+        "target: PocketAGYWatchWidgets",
         "WKApplication: true",
         "pocketagy-watch",
     ):
@@ -315,7 +315,7 @@ def inspect_watch_spec_and_contracts(repo_root: Path = ROOT) -> dict[str, Any]:
         "testWTC17_ApprovalShowDetailsTieredGrantsAndRiskGuard",
     ):
         if v12_test not in uitest_swift:
-            errors.append(f"AGPocketWatchUITests.swift missing v1.2 E2E test: {v12_test}")
+            errors.append(f"PocketAGYWatchUITests.swift missing v1.2 E2E test: {v12_test}")
 
     icon_path = repo_root / "apps" / "ios" / "Watch" / "Resources" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
     if not icon_path.is_file():
@@ -340,7 +340,7 @@ WATCH_INTERACTIVE_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=208, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>AGPocketWatch E2E Harness</title>
+<title>PocketAGYWatch E2E Harness</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
   html, body {

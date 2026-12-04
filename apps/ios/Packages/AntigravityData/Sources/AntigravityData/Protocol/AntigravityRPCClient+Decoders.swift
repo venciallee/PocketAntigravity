@@ -1097,6 +1097,13 @@ extension AntigravityRPCClient {
         }
         if hideFromList { return true }
 
+        let isSoftDeleted = containers.contains { container in
+            container["deleted"]?.boolValue == true
+                || container["isDeleted"]?.boolValue == true
+                || container["is_deleted"]?.boolValue == true
+        }
+        if isSoftDeleted { return true }
+
         let sourceTokens: [String] = containers.flatMap { container in
             [
                 container["source"]?.stringValue,
@@ -1269,33 +1276,48 @@ extension AntigravityRPCClient {
             || AntigravityCloudDetector.isCloudWorkspaceURI(rawUri, cascadeId: cascadeId, sourceHint: sourceHint)
 
         let isScratchPlayground = AntigravityCloudDetector.isPlaygroundScratchURI(rawUri)
-        let hasConcreteLocalUri = !isCloud && !rawUri.isEmpty && !isScratchPlayground
-        let cloudProjectId = (isCloud || (!hasConcreteLocalUri && rawUri.isEmpty)) ? rawProjectId : nil
-        let localProjectId = hasConcreteLocalUri ? rawProjectId : nil
+        let isCloudProjectContext = isCloud || (forceCloud && (rawUri.isEmpty || isScratchPlayground))
+        let cloudProjectId = isCloudProjectContext ? rawProjectId : nil
+        let localProjectId = (!isCloudProjectContext && !isCloud) ? rawProjectId : nil
         let isUnassigned = (cloudProjectId ?? "").isEmpty && (localProjectId ?? "").isEmpty && (rawUri.isEmpty || isScratchPlayground)
 
         let uri: String
         if isUnassigned {
             uri = isScratchPlayground ? rawUri : ""
         } else if rawUri.isEmpty, let cpid = cloudProjectId, !cpid.isEmpty {
-            uri = "cloud://\(cpid)"
+            uri = AntigravityCloudDetector.isStandardHyphenatedUuid(cpid) ? "" : "cloud://\(cpid)"
+        } else if rawUri.isEmpty {
+            uri = ""
         } else {
-            uri = AntigravityCloudDetector.normalizeWorkspaceURI(rawUri, isCloud: isCloud)
+            let normalized = AntigravityCloudDetector.normalizeWorkspaceURI(rawUri, isCloud: isCloud)
+            uri = (isCloud && AntigravityCloudDetector.isSyntheticUuidCloudUri(normalized)) ? "" : normalized
         }
 
         let explicitSlug = (obj["projectSlug"]?.stringValue ?? obj["project"]?.stringValue)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonUuidCloudProjectId = cloudProjectId.flatMap {
+            AntigravityCloudDetector.isStandardHyphenatedUuid($0) ? nil : $0
+        }
         let slug: String
-        if let explicitSlug, !explicitSlug.isEmpty, !AntigravityCloudDetector.isNoProjectSlug(explicitSlug) {
+        if let explicitSlug,
+           !explicitSlug.isEmpty,
+           !AntigravityCloudDetector.isNoProjectSlug(explicitSlug),
+           !AntigravityCloudDetector.isStandardHyphenatedUuid(explicitSlug) {
             slug = explicitSlug
         } else if isUnassigned {
             slug = AntigravityCloudDetector.noProjectDisplayName
         } else if rawUri.isEmpty, let cpid = cloudProjectId, !cpid.isEmpty {
-            slug = cpid
+            slug = AntigravityCloudDetector.isStandardHyphenatedUuid(cpid)
+                ? AntigravityCloudDetector.noProjectDisplayName
+                : cpid
+        } else if rawUri.isEmpty {
+            slug = AntigravityCloudDetector.noProjectDisplayName
         } else if rawUri.hasPrefix("cloud://") {
             let trimmedCloud = rawUri.replacingOccurrences(of: "cloud://", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            slug = trimmedCloud.isEmpty || AntigravityCloudDetector.isNoProjectSlug(trimmedCloud)
-                ? (cloudProjectId ?? AntigravityCloudDetector.noProjectDisplayName)
+            slug = trimmedCloud.isEmpty
+                || AntigravityCloudDetector.isNoProjectSlug(trimmedCloud)
+                || AntigravityCloudDetector.isStandardHyphenatedUuid(trimmedCloud)
+                ? (nonUuidCloudProjectId ?? AntigravityCloudDetector.noProjectDisplayName)
                 : trimmedCloud
         } else if rawUri.hasPrefix("https://github.com/") {
             let trimmedGH = rawUri.replacingOccurrences(of: "https://github.com/", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -1303,23 +1325,27 @@ extension AntigravityRPCClient {
         } else if rawUri.contains("://") && !rawUri.hasPrefix("file://") {
             let decodedRaw = rawUri.removingPercentEncoding ?? rawUri
             let lastComp = ((URL(string: decodedRaw)?.path ?? decodedRaw) as NSString).lastPathComponent
-            slug = lastComp.isEmpty || AntigravityCloudDetector.isNoProjectSlug(lastComp)
-                ? (cloudProjectId ?? AntigravityCloudDetector.noProjectDisplayName)
+            slug = lastComp.isEmpty
+                || AntigravityCloudDetector.isNoProjectSlug(lastComp)
+                || (isCloud && AntigravityCloudDetector.isStandardHyphenatedUuid(lastComp))
+                ? (nonUuidCloudProjectId ?? AntigravityCloudDetector.noProjectDisplayName)
                 : lastComp
         } else {
             let cleanPath = (rawUri.removingPercentEncoding ?? rawUri)
                 .replacingOccurrences(of: "file://", with: "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let lastComp = (cleanPath as NSString).lastPathComponent
-            if !lastComp.isEmpty && !AntigravityCloudDetector.isNoProjectSlug(lastComp) {
+            if !lastComp.isEmpty
+                && !AntigravityCloudDetector.isNoProjectSlug(lastComp)
+                && !(isCloud && AntigravityCloudDetector.isStandardHyphenatedUuid(lastComp)) {
                 slug = lastComp
             } else {
-                slug = cloudProjectId ?? AntigravityCloudDetector.noProjectDisplayName
+                slug = nonUuidCloudProjectId ?? AntigravityCloudDetector.noProjectDisplayName
             }
         }
 
         let branch: String
-        if isUnassigned {
+        if isUnassigned || (rawUri.isEmpty && (cloudProjectId ?? "").isEmpty) {
             branch = ""
         } else {
             branch = selectedWorkspace?["gitBranch"]?.stringValue
@@ -1391,6 +1417,12 @@ extension AntigravityRPCClient {
             ?? annotations?["archived"]?.boolValue
             ?? annotations?["isArchived"]?.boolValue
             ?? false
+        let permissionPreset = Self.parseAgentPermissionPreset(
+            annotations?["permissionPreset"]
+                ?? annotations?["permission_preset"]
+                ?? obj["permissionPreset"]
+                ?? obj["permission_preset"]
+        )
 
         let explicitSubtitle = obj["statusSubtitle"]?.stringValue
         let subtitle = Self.buildLiveStatusSubtitle(
@@ -1426,6 +1458,7 @@ extension AntigravityRPCClient {
             localProjectId: localProjectId,
             originHostName: isCloud ? "Antigravity" : nil,
             lastUserViewTime: lastViewedDate,
+            permissionPreset: permissionPreset,
             hasResolvedTitle: hasResolvedTitle,
             hasAuthoritativeAnnotations: hasAuthoritativeAnnotations
         )
@@ -1807,5 +1840,75 @@ extension AntigravityRPCClient {
         }
 
         return result
+    }
+
+    // MARK: - Synced Permissions Decoding (`JetboxReadUserConfig` / `JetboxSubscribeToState` / `GetPermissionSettings`)
+
+    /// Parses `.exa.codeium_common_pb.AgentPermissionPreset` from a protojson `JSONValue` (int or string).
+    public static func parseAgentPermissionPreset(_ value: JSONValue?) -> AgentPermissionPreset? {
+        guard let value else { return nil }
+        if let intVal = value.intValue {
+            return AgentPermissionPreset.fromProtoValue(rawInt: intVal)
+        }
+        if let strVal = value.stringValue {
+            return AgentPermissionPreset.fromProtoValue(rawString: strVal)
+        }
+        return nil
+    }
+
+    /// Resolves the paired Desktop (`This Computer`) global permission preset from a
+    /// `JetboxReadUserConfig` or `JetboxSubscribeToState` payload (`userConfig.userSettings`).
+    public static func decodeLocalPermissionPresetFromUserConfig(_ root: [String: JSONValue]) -> AgentPermissionPreset? {
+        let stateObj = root["state"]?.objectValue
+        let userConfig = root["userConfig"]?.objectValue
+            ?? root["user_config"]?.objectValue
+            ?? stateObj?["userConfig"]?.objectValue
+            ?? stateObj?["user_config"]?.objectValue
+        guard let userSettings = userConfig?["userSettings"]?.objectValue
+            ?? userConfig?["user_settings"]?.objectValue
+            ?? root["userSettings"]?.objectValue
+            ?? root["user_settings"]?.objectValue else {
+            return nil
+        }
+
+        if let explicitPreset = parseAgentPermissionPreset(
+            userSettings["permissionPreset"] ?? userSettings["permission_preset"]
+        ) {
+            return explicitPreset.resolvedForRuntime(isRemote: false)
+        }
+
+        let autoExecVal = userSettings["autoExecutionPolicy"] ?? userSettings["auto_execution_policy"]
+        let autoExecInt = autoExecVal?.intValue ?? autoExecVal?.stringValue.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let autoExecStr = (autoExecVal?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let sandboxEnabled = userSettings["enableTerminalSandbox"]?.boolValue
+            ?? userSettings["enable_terminal_sandbox"]?.boolValue
+
+        if autoExecInt == 3 || autoExecStr == "EAGER" || autoExecStr.hasSuffix("_EAGER") {
+            return .turbo
+        }
+        if autoExecInt == 2 || autoExecStr == "AUTO" || autoExecStr.hasSuffix("_AUTO") {
+            return .auto
+        }
+        if autoExecInt == 4 || autoExecStr == "PROCEED_IN_SANDBOX" || autoExecStr.hasSuffix("_PROCEED_IN_SANDBOX") {
+            return .defaultPolicy
+        }
+        if autoExecInt == 1 || autoExecStr == "OFF" || autoExecStr.hasSuffix("_OFF") {
+            return (sandboxEnabled == true) ? .defaultPolicy : .requestReview
+        }
+        return .defaultPolicy
+    }
+
+    /// Resolves the `Remote` global permission preset from a `GetPermissionSettings` response.
+    public static func decodeRemotePermissionPresetFromSettings(_ root: [String: JSONValue]) -> AgentPermissionPreset {
+        let rawVal = root["globalPreset"] ?? root["global_preset"] ?? root["preset"]
+        let parsed = parseAgentPermissionPreset(rawVal)
+        switch parsed {
+        case .requestReview:
+            return .requestReview
+        case .defaultPolicy, .auto:
+            return .defaultPolicy
+        case .turbo, .inheritGlobal, .none:
+            return .turbo
+        }
     }
 }

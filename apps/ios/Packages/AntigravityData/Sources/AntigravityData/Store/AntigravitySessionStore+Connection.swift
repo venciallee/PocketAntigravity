@@ -519,7 +519,7 @@ extension AntigravitySessionStore {
         guard !isVerificationMode else { return }
         let trimmedHost = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayHost = trimmedHost.isEmpty
-            ? (channel == .cloudRelay ? "Antigravity Desktop" : "MacBook Pro")
+            ? (channel == .cloudRelay ? "Antigravity Desktop" : "Desktop")
             : trimmedHost
         let fallbackURL = URL(string: SAPISIDHashGenerator.defaultOrigin)!
         let resolvedURL = URL(string: endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallbackURL
@@ -602,7 +602,7 @@ extension AntigravitySessionStore {
            !backendURL.isEmpty {
             let hostName = environment["ANTIGRAVITY_HOST_NAME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             beginOptimisticConnectingSession(
-                hostName: (hostName?.isEmpty == false ? hostName! : "MacBook Pro"),
+                hostName: (hostName?.isEmpty == false ? hostName! : "Desktop"),
                 channel: .directHost,
                 endpointURLString: backendURL,
                 isRestoringSaved: false
@@ -753,7 +753,7 @@ extension AntigravitySessionStore {
            let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value {
             let csrf = comps.queryItems?.first(where: { $0.name == "csrf" })?.value ?? ""
             let sha256 = comps.queryItems?.first(where: { $0.name == "sha256" })?.value
-            let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "MacBook Pro"
+            let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "Desktop"
             return await connectDirectLAN(
                 endpointURLString: targetURL,
                 csrfToken: csrf,
@@ -792,7 +792,7 @@ extension AntigravitySessionStore {
         endpointURLString: String,
         csrfToken: String,
         certSHA256: String? = nil,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         isRestoringSavedSession: Bool = false
     ) async -> Bool {
         let wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
@@ -1682,6 +1682,12 @@ extension AntigravitySessionStore {
             accountPlanDisplayName = nil
             isStarterOrFreeTier = false
             upgradeSubscriptionUri = nil
+            conversationPermissionPresets.removeAll()
+            draftLocalPermissionOverride = nil
+            draftRemotePermissionOverride = nil
+            markPermissionsHostDisconnected()
+            syncedPermissionHostName = nil
+            permissionSyncError = nil
         }
         preferencesStore.set(nil, forKey: Self.userDisplayNameDefaultsKey)
         _ = await projectionStore.drainOutbox()
@@ -1793,6 +1799,12 @@ extension AntigravitySessionStore {
             (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in
                 await self?.refreshUserProfile()
+            }
+        }
+        if !localPermissionSyncedFromHost &&
+            (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
+            Task { [weak self] in
+                await self?.refreshPermissionSettings()
             }
         }
         startSummarySubscriptionStream()
@@ -1967,13 +1979,12 @@ extension AntigravitySessionStore {
 
             var cachedProjects: [ProjectWorkspace] = []
             var cachedCloudProjects: [ProjectWorkspace] = []
-            var cachedSummariesById: [String: CascadeSummary] = [:]
             for shard in shards {
                 for proj in shard.projects where !Self.esddFixtureProjectIds.contains(proj.id) {
                     var copy = proj
                     if copy.runtime != .cloud && copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = shard.instanceId ?? offlineHost.instanceId
-                        if copy.hostName.isEmpty || copy.hostName == "MacBook Pro" {
+                        if copy.hostName.isEmpty || copy.hostName == "MacBook Pro" || copy.hostName == "Desktop" {
                             copy.hostName = shard.hostname.isEmpty ? offlineHost.hostname : shard.hostname
                         }
                     }
@@ -1982,8 +1993,18 @@ extension AntigravitySessionStore {
                         cachedCloudProjects.append(copy)
                     }
                 }
+            }
+            var knownCloudProjectIds = Set<String>()
+            for cp in cachedCloudProjects {
+                if !cp.id.isEmpty { knownCloudProjectIds.insert(cp.id.lowercased()) }
+                if let cpid = cp.cloudProjectId, !cpid.isEmpty { knownCloudProjectIds.insert(cpid.lowercased()) }
+            }
+            var cachedSummariesById: [String: CascadeSummary] = [:]
+            for shard in shards {
                 for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId) {
-                    var copy = s
+                    var copy = shard.isCloud
+                        ? s
+                        : Self.healCachedLocalShardSummary(s, knownCloudProjectIds: knownCloudProjectIds)
                     if !copy.isCloud && copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = shard.instanceId ?? offlineHost.instanceId
                         copy.originHostName = copy.originHostName ?? (shard.hostname.isEmpty ? offlineHost.hostname : shard.hostname)
@@ -2309,10 +2330,65 @@ extension AntigravitySessionStore {
         }
     }
 
+    internal static func isMisclassifiedLocalSummary(
+        _ existing: CascadeSummary,
+        comparedTo incoming: CascadeSummary
+    ) -> Bool {
+        guard !incoming.isCloud else { return false }
+        let incomingLocalId = incoming.localProjectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let existingCloudId = existing.cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !incomingLocalId.isEmpty && !existingCloudId.isEmpty
+            && incomingLocalId.caseInsensitiveCompare(existingCloudId) == .orderedSame {
+            return true
+        }
+        return !existing.cascadeId.contains("/")
+            && existing.originInstanceUuid?.isEmpty == false
+            && AntigravityCloudDetector.isSyntheticUuidCloudUri(
+                existing.workspaceUri,
+                matchingId: existingCloudId.isEmpty ? nil : existingCloudId
+            )
+    }
+
+    internal static func healCachedLocalShardSummary(
+        _ summary: CascadeSummary,
+        knownCloudProjectIds: Set<String>
+    ) -> CascadeSummary {
+        guard !summary.cascadeId.contains("/"),
+              let rawCpid = summary.cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawCpid.isEmpty,
+              AntigravityCloudDetector.isStandardHyphenatedUuid(rawCpid),
+              !knownCloudProjectIds.contains(rawCpid.lowercased()) else {
+            return summary
+        }
+        let hasSyntheticUri = summary.workspaceUri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || AntigravityCloudDetector.isSyntheticUuidCloudUri(summary.workspaceUri, matchingId: rawCpid)
+        guard hasSyntheticUri else { return summary }
+        var healed = summary
+        healed.isCloud = false
+        healed.localProjectId = healed.localProjectId ?? rawCpid
+        healed.cloudProjectId = nil
+        healed.workspaceUri = ""
+        healed.projectSlug = AntigravityCloudDetector.noProjectDisplayName
+        healed.branchName = ""
+        return healed
+    }
+
     internal static func normalizeNoProjectSummary(_ s: inout CascadeSummary) {
         guard !esddFixtureCascadeIds.contains(s.cascadeId) else { return }
         if let cpid = s.cloudProjectId, AntigravityCloudDetector.nonSentinelCloudProjectId(cpid) == nil {
             s.cloudProjectId = nil
+        }
+        let strippedSlug = AntigravityCloudDetector.stripProjectScopePrefix(s.projectSlug)
+        let hasSyntheticUuidSlug = AntigravityCloudDetector.isStandardHyphenatedUuid(strippedSlug)
+            && (s.workspaceUri.isEmpty || AntigravityCloudDetector.isSyntheticUuidCloudUri(s.workspaceUri))
+        if hasSyntheticUuidSlug {
+            let hasCloudPrefix = s.projectSlug.lowercased().hasPrefix("cloud:")
+            s.projectSlug = hasCloudPrefix
+                ? "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
+                : AntigravityCloudDetector.noProjectDisplayName
+            s.workspaceUri = ""
+            s.branchName = ""
+            return
         }
         guard (s.cloudProjectId ?? "").isEmpty else { return }
         if AntigravityCloudDetector.isGenericContainerURI(s.workspaceUri) {
@@ -2396,6 +2472,7 @@ extension AntigravitySessionStore {
         }
 
         // Link Cloud summaries (by projectId, workspaceUri, or owner/repo label) to their canonical Cloud project,
+        // resolve local summaries with `localProjectId` (and empty `workspaceUri`) to their local project,
         // and normalize unassigned / legacy `"workspace"` / `"outside-of-project"` / `"No Project"` / scratch playground summaries to `"Recents"`.
         for idx in summaries.indices {
             if let cp = AntigravityRPCClient.matchCloudProject(for: summaries[idx], cloudProjects: validCloudProjects) {
@@ -2404,6 +2481,35 @@ extension AntigravitySessionStore {
                 summaries[idx].projectSlug = cp.name
                 summaries[idx].workspaceUri = cp.workspaceUri
                 summaries[idx].originHostName = "Antigravity"
+            } else if !summaries[idx].isCloud,
+                      summaries[idx].workspaceUri.isEmpty,
+                      let lid = summaries[idx].localProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !lid.isEmpty {
+                let sOrigin = summaries[idx].originInstanceUuid
+                if let matchedWs = workspaces.first(where: { ws in
+                    !ws.isCloud
+                        && ws.localProjectId?.caseInsensitiveCompare(lid) == .orderedSame
+                        && (sOrigin == nil || ws.originInstanceUuid == nil || ws.originInstanceUuid == sOrigin)
+                }) {
+                    summaries[idx].projectSlug = matchedWs.displayName
+                    summaries[idx].workspaceUri = matchedWs.workspaceUri
+                    if summaries[idx].branchName.isEmpty {
+                        summaries[idx].branchName = matchedWs.activeBranch
+                    }
+                } else if let matchedProj = nonDemoExisting.first(where: { proj in
+                    !proj.isNoProject
+                        && proj.runtime != .cloud
+                        && proj.localProjectId?.caseInsensitiveCompare(lid) == .orderedSame
+                        && (sOrigin == nil || proj.originInstanceUuid == nil || proj.originInstanceUuid == sOrigin)
+                }) {
+                    summaries[idx].projectSlug = matchedProj.name
+                    summaries[idx].workspaceUri = matchedProj.workspaceUri
+                    if summaries[idx].branchName.isEmpty {
+                        summaries[idx].branchName = matchedProj.activeBranch
+                    }
+                } else {
+                    normalizeNoProjectSummary(&summaries[idx])
+                }
             } else {
                 normalizeNoProjectSummary(&summaries[idx])
             }
@@ -3048,7 +3154,8 @@ extension AntigravitySessionStore {
                     copy.title = existing.title
                     copy.hasResolvedTitle = true
                 }
-                if existing.isCloud && !copy.isCloud {
+                let existingWasMisclassifiedLocal = Self.isMisclassifiedLocalSummary(existing, comparedTo: remote)
+                if existing.isCloud && !copy.isCloud && !existingWasMisclassifiedLocal {
                     copy.isCloud = true
                     copy.originHostName = "Antigravity"
                 }
@@ -3061,12 +3168,18 @@ extension AntigravitySessionStore {
                     existingArchived: existing.isArchived,
                     incoming: remote
                 )
+                copy.permissionPreset = resolveMergedPermissionPreset(
+                    existingPreset: existing.permissionPreset,
+                    incoming: remote
+                )
                 copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(existing.totalSteps, copy.stepCount)
-                copy.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
-                    ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
+                copy.cloudProjectId = existingWasMisclassifiedLocal
+                    ? nil
+                    : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                        ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -3076,8 +3189,7 @@ extension AntigravitySessionStore {
             return copy
         }
         let incomingSummaryIds = Set(mergedIncomingSummaries.map(\.cascadeId))
-        let incomingCloudCount = mergedIncomingSummaries.filter(\.isCloud).count
-        let oldestIncomingCloudDate = incomingCloudCount >= 20
+        let oldestIncomingCloudDate = handshake.hasMoreCloudPages
             ? mergedIncomingSummaries.filter(\.isCloud).map(\.updatedAt).min()
             : nil
         let now = Date()
@@ -3209,6 +3321,7 @@ extension AntigravitySessionStore {
             }
             if hostOnline {
                 await self?.refreshUserProfile()
+                await self?.refreshPermissionSettings()
                 await self?.refreshModelCatalog()
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()

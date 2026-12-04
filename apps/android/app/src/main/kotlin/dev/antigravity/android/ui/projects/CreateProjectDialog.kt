@@ -1,5 +1,7 @@
 package dev.antigravity.android.ui.projects
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -24,8 +27,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -44,10 +48,9 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,18 +58,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
-import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -78,9 +80,19 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 /**
- * UE05_CREATE_PROJECT (`and-new-project.png`): Material 3 Full-Screen Dialog matching
- * `and-new-project.png` with top-right primary Create pill, SegmentedButton runtime picker,
- * FilterChip source toggles, RadioButton repo list, Branch dropdown, New worktree switch, and Name field.
+ * UE05_CREATE_PROJECT: Simplified, Antigravity-Web-aligned Material 3 Full-Screen Dialog.
+ *
+ * Device targeting rules (powered by shared KMP `ConnectionState.resolveNewProjectTargets`):
+ * - 0 online desktop hosts -> never shows a fake "MacBook Pro"; selects Cloud if available,
+ *   otherwise displays an explicit offline notice and disables submission.
+ * - 1 online desktop host  -> shows the actual device hostname and selects it by default
+ *   (unless opened while scoped to Cloud).
+ * - N online desktop hosts -> defaults to one online host (honoring active scope) and provides
+ *   a switcher menu among online desktop hosts and Cloud.
+ *
+ * Form fields dynamically adapt to the selected runtime:
+ * - Cloud mode: Project Name + optional Resource attachment (GitHub or Google Drive).
+ * - Desktop mode: Project Name + optional Folder path on the selected online device.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,29 +103,102 @@ fun CreateProjectScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
+    val context = LocalContext.current
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
+    val connectionState by coordinator.connectionState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    val repos = remember(workspaceState.availableRepos) {
-        workspaceState.availableRepos.ifEmpty { defaultFallbackRepos }
+    val targetResolution = remember(connectionState, coordinator.isVerificationMode) {
+        connectionState.resolveNewProjectTargets(isVerificationMode = coordinator.isVerificationMode)
     }
 
-    var runsOn by remember { mutableStateOf(workspaceState.newProjectDraft.runsOn) }
-    var sourceKind by remember { mutableStateOf(workspaceState.newProjectDraft.source) }
-    var repoSearchQuery by remember { mutableStateOf(workspaceState.newProjectDraft.repoSearchQuery) }
-    var selectedRepo by remember {
-        mutableStateOf(workspaceState.newProjectDraft.selectedRepo ?: repos.firstOrNull())
+    val repos = remember(workspaceState.availableRepos, coordinator.isVerificationMode) {
+        if (coordinator.isVerificationMode) {
+            workspaceState.availableRepos.ifEmpty { defaultFallbackRepos }
+        } else {
+            workspaceState.availableRepos
+        }
     }
-    var selectedBranch by remember { mutableStateOf("main") }
-    var branchMenuExpanded by remember { mutableStateOf(false) }
-    var newWorktreeEnabled by remember { mutableStateOf(true) }
+
+    var runsOn by remember {
+        mutableStateOf(targetResolution.defaultRuntime ?: ProjectRuntimeTarget.CLOUD)
+    }
+    var selectedHostId by remember {
+        mutableStateOf(targetResolution.defaultHost?.instanceId)
+    }
+    var hostMenuExpanded by remember { mutableStateOf(false) }
+
+    var sourceKind by remember { mutableStateOf(ProjectSourceKind.NONE) }
+    var repoSearchQuery by remember { mutableStateOf("") }
+    var selectedRepo by remember { mutableStateOf<GitHubRepoItem?>(null) }
     var projectName by remember {
-        mutableStateOf(
-            workspaceState.newProjectDraft.projectName
-                .ifBlank { "ledger-svc" }
-                .removeSuffix("-cloud"),
-        )
+        mutableStateOf(if (coordinator.isVerificationMode) "ledger-svc" else "")
     }
+    var lastAutoFilledName by remember {
+        mutableStateOf(if (coordinator.isVerificationMode) "ledger-svc" else "")
+    }
+    var localFolderPath by remember { mutableStateOf("") }
+    var driveFolderUrl by remember { mutableStateOf("") }
+
+    LaunchedEffect(targetResolution) {
+        val currentValidHost = selectedHostId?.let { id ->
+            targetResolution.onlineHosts.firstOrNull { it.instanceId == id }
+        }
+        if (currentValidHost == null) {
+            selectedHostId = targetResolution.defaultHost?.instanceId
+        }
+        if (runsOn == ProjectRuntimeTarget.MAC_BOOK_PRO &&
+            targetResolution.onlineHosts.isEmpty() &&
+            targetResolution.isCloudAvailable
+        ) {
+            runsOn = ProjectRuntimeTarget.CLOUD
+        } else if (runsOn == ProjectRuntimeTarget.CLOUD &&
+            !targetResolution.isCloudAvailable &&
+            targetResolution.onlineHosts.isNotEmpty()
+        ) {
+            runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO
+        }
+    }
+
+    val selectedOnlineHost = remember(selectedHostId, targetResolution) {
+        targetResolution.onlineHosts.firstOrNull { it.instanceId == selectedHostId }
+            ?: targetResolution.defaultHost
+            ?: targetResolution.onlineHosts.firstOrNull()
+    }
+
+    val effectiveRunsOn: ProjectRuntimeTarget? = remember(runsOn, targetResolution) {
+        if (!targetResolution.hasAnyAvailableTarget) {
+            null
+        } else if (runsOn == ProjectRuntimeTarget.CLOUD) {
+            if (targetResolution.isCloudAvailable) ProjectRuntimeTarget.CLOUD else ProjectRuntimeTarget.MAC_BOOK_PRO
+        } else if (targetResolution.onlineHosts.isNotEmpty()) {
+            ProjectRuntimeTarget.MAC_BOOK_PRO
+        } else if (targetResolution.isCloudAvailable) {
+            ProjectRuntimeTarget.CLOUD
+        } else {
+            null
+        }
+    }
+
+    val derivedNameFromFolderPath = remember(localFolderPath) {
+        localFolderPath.trim()
+            .trimEnd('/', '\\')
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .trim()
+    }
+
+    val effectiveSubmittedName = remember(projectName, effectiveRunsOn, derivedNameFromFolderPath) {
+        val trimmed = projectName.trim()
+        when {
+            trimmed.isNotEmpty() -> trimmed
+            effectiveRunsOn == ProjectRuntimeTarget.MAC_BOOK_PRO -> derivedNameFromFolderPath
+            else -> ""
+        }
+    }
+
+    val canSubmit = targetResolution.hasAnyAvailableTarget &&
+        (coordinator.isVerificationMode || effectiveSubmittedName.isNotEmpty())
 
     val filteredRepos = remember(repos, repoSearchQuery) {
         val q = repoSearchQuery.trim().lowercase()
@@ -160,14 +245,26 @@ fun CreateProjectScreen(
 
             Button(
                 onClick = {
-                    val trimmedName = projectName.trim().ifBlank { "ledger-svc-cloud" }
+                    val activeTarget = effectiveRunsOn ?: return@Button
+                    val isCloud = activeTarget == ProjectRuntimeTarget.CLOUD
+                    val trimmedName = effectiveSubmittedName.ifBlank { "new-project" }
+                    val trimmedDrive = driveFolderUrl.trim()
                     val draft = NewProjectDraft(
-                        runsOn = runsOn,
-                        source = sourceKind,
+                        runsOn = activeTarget,
+                        source = if (isCloud) sourceKind else ProjectSourceKind.NONE,
                         repoSearchQuery = repoSearchQuery,
-                        selectedRepo = selectedRepo,
-                        branchWorktree = if (newWorktreeEnabled) "$selectedBranch · New worktree" else selectedBranch,
+                        selectedRepo = if (isCloud && sourceKind == ProjectSourceKind.GITHUB_REPO) selectedRepo else null,
+                        branchWorktree = "",
                         projectName = trimmedName,
+                        driveResourceLinks = if (isCloud && sourceKind == ProjectSourceKind.DRIVE_FOLDER && trimmedDrive.isNotEmpty()) {
+                            listOf(trimmedDrive)
+                        } else {
+                            emptyList()
+                        },
+                        envSetupScript = "",
+                        targetHostId = if (isCloud) null else selectedOnlineHost?.instanceId,
+                        targetHostName = if (isCloud) "" else selectedOnlineHost?.displayName.orEmpty(),
+                        localFolderPath = if (isCloud) "" else localFolderPath.trim(),
                     )
                     coordinator.workspaceStore.updateNewProjectDraft { draft }
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -176,6 +273,7 @@ fun CreateProjectScreen(
                     }
                     onCreated()
                 },
+                enabled = canSubmit,
                 modifier = Modifier
                     .defaultMinSize(minHeight = 42.dp)
                     .testTag("btn-create-project-submit"),
@@ -183,6 +281,8 @@ fun CreateProjectScreen(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.accentPeriwinkle,
                     contentColor = colors.inkOnPrimaryCta,
+                    disabledContainerColor = colors.accentPeriwinkle.copy(alpha = 0.35f),
+                    disabledContentColor = colors.inkOnPrimaryCta.copy(alpha = 0.65f),
                 ),
             ) {
                 Text(
@@ -201,360 +301,606 @@ fun CreateProjectScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 6.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Runs on
+            // 2. Runs on (Online Devices & Cloud)
             Text(
                 text = tr("Runs on", "运行环境"),
                 style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                 color = colors.accentPeriwinkle,
             )
 
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("runtime-segmented-row"),
-            ) {
-                SegmentedButton(
-                    selected = runsOn == ProjectRuntimeTarget.MAC_BOOK_PRO,
-                    onClick = { runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = {
-                        if (runsOn == ProjectRuntimeTarget.MAC_BOOK_PRO) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        } else {
-                            Icon(Icons.Rounded.Computer, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    },
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = colors.surfaceActiveTab,
-                        activeContentColor = colors.pillActiveForeground,
-                        inactiveContainerColor = colors.canvasObsidian,
-                        inactiveContentColor = colors.inkReading,
-                        activeBorderColor = colors.cardBorder,
-                        inactiveBorderColor = colors.cardBorder,
-                    ),
-                    modifier = Modifier.testTag("runtime-mac"),
-                ) {
-                    Text("MacBook Pro", maxLines = 1)
-                }
-
-                SegmentedButton(
-                    selected = runsOn == ProjectRuntimeTarget.CLOUD,
-                    onClick = { runsOn = ProjectRuntimeTarget.CLOUD },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = {
-                        if (runsOn == ProjectRuntimeTarget.CLOUD) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
-                    },
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = colors.surfaceActiveTab,
-                        activeContentColor = colors.pillActiveForeground,
-                        inactiveContainerColor = colors.canvasObsidian,
-                        inactiveContentColor = colors.inkReading,
-                        activeBorderColor = colors.cardBorder,
-                        inactiveBorderColor = colors.cardBorder,
-                    ),
-                    modifier = Modifier.testTag("runtime-cloud"),
-                ) {
-                    Text(tr("Cloud", "云端"), maxLines = 1)
-                }
-            }
-
-            Text(
-                text = if (runsOn == ProjectRuntimeTarget.CLOUD) {
-                    tr(
-                        "Runs in its own cloud VM and keeps working while your computer sleeps.",
-                        "在独立云端虚拟机中运行，电脑休眠时也可继续执行。",
-                    )
-                } else {
-                    tr(
-                        "Runs directly on your paired MacBook Pro with local filesystem access.",
-                        "直接在已配对的 MacBook Pro 本地运行，可直接访问本地文件系统。",
-                    )
-                },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
-                color = colors.inkSecondary,
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Source
-            Text(
-                text = tr("Source", "代码来源"),
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                color = colors.accentPeriwinkle,
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(
-                    selected = sourceKind == ProjectSourceKind.GITHUB_REPO,
-                    onClick = { sourceKind = ProjectSourceKind.GITHUB_REPO },
-                    label = { Text(tr("GitHub repository", "GitHub 仓库")) },
-                    leadingIcon = if (sourceKind == ProjectSourceKind.GITHUB_REPO) {
-                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    } else null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.surfaceActiveTab,
-                        selectedLabelColor = colors.pillActiveForeground,
-                        selectedLeadingIconColor = colors.pillActiveForeground,
-                        containerColor = colors.canvasObsidian,
-                        labelColor = colors.inkReading,
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = sourceKind == ProjectSourceKind.GITHUB_REPO,
-                        borderColor = colors.cardBorder,
-                        selectedBorderColor = colors.surfaceActiveTab,
-                    ),
-                    modifier = Modifier.testTag("source-github"),
-                )
-
-                FilterChip(
-                    selected = sourceKind == ProjectSourceKind.DRIVE_FOLDER,
-                    onClick = { sourceKind = ProjectSourceKind.DRIVE_FOLDER },
-                    label = { Text(tr("Drive folder", "云端硬盘文件夹")) },
-                    leadingIcon = if (sourceKind == ProjectSourceKind.DRIVE_FOLDER) {
-                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    } else null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.surfaceActiveTab,
-                        selectedLabelColor = colors.pillActiveForeground,
-                        selectedLeadingIconColor = colors.pillActiveForeground,
-                        containerColor = colors.canvasObsidian,
-                        labelColor = colors.inkReading,
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = sourceKind == ProjectSourceKind.DRIVE_FOLDER,
-                        borderColor = colors.cardBorder,
-                        selectedBorderColor = colors.surfaceActiveTab,
-                    ),
-                    modifier = Modifier.testTag("source-drive"),
-                )
-            }
-
-            // Rounded Search repositories pill
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(100.dp),
-                color = colors.surfaceCard,
-            ) {
-                Row(
+            if (!targetResolution.hasAnyAvailableTarget) {
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .testTag("banner-no-online-targets"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    val searchReposHint = tr("Search repositories", "搜索仓库")
-                    BasicTextField(
-                        value = repoSearchQuery,
-                        onValueChange = { repoSearchQuery = it },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("input-repo-search"),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkReading),
-                        cursorBrush = SolidColor(colors.accentPeriwinkle),
-                        decorationBox = { inner ->
-                            if (repoSearchQuery.isEmpty()) {
-                                Text(
-                                    text = searchReposHint,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
-                                    color = colors.inkMuted,
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                }
-            }
-
-            // RadioButton Repo List
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                filteredRepos.forEach { repo ->
-                    val isSelected = selectedRepo?.id == repo.id
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selectedRepo = repo
-                                projectName = repo.fullName.substringAfter("/")
-                            }
-                            .padding(vertical = 8.dp)
-                            .testTag("repo-row-${repo.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        RadioButton(
-                            selected = isSelected,
-                            onClick = {
-                                selectedRepo = repo
-                                projectName = repo.fullName.substringAfter("/")
-                            },
-                            colors = RadioButtonDefaults.colors(
-                                selectedColor = colors.accentPeriwinkle,
-                                unselectedColor = colors.inkSecondary,
-                            ),
+                        Icon(
+                            imageVector = Icons.Rounded.WifiOff,
+                            contentDescription = null,
+                            tint = colors.statusError,
+                            modifier = Modifier.size(20.dp),
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = repo.fullName,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 15.5.sp,
-                                ),
+                                text = tr("No online devices or Cloud connection", "暂无在线设备或云端连接"),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.inkReading,
                             )
                             Text(
-                                text = repo.visibilityLabel,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                text = tr(
+                                    "Connect a desktop device or sign in to Antigravity Cloud before creating a project.",
+                                    "请先连接一台在线桌面设备，或登录 Antigravity 云端后再创建项目。",
+                                ),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                 color = colors.inkSecondary,
                             )
                         }
                     }
                 }
-            }
-
-            val missingRepoPrefix = tr("Missing a repo? ", "没找到目标仓库？")
-            val configureGithubText = tr("Configure on GitHub", "前往 GitHub 配置")
-            Text(
-                text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = colors.inkSecondary)) {
-                        append(missingRepoPrefix)
-                    }
-                    withStyle(SpanStyle(color = colors.accentPeriwinkle, fontWeight = FontWeight.Medium)) {
-                        append(configureGithubText)
-                    }
-                },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Branch & worktree
-            Text(
-                text = tr("Branch & worktree", "分支与工作树"),
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                color = colors.accentPeriwinkle,
-            )
-
-            Box(modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = selectedBranch,
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text(tr("Branch", "分支")) },
-                    trailingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowDropDown,
-                            contentDescription = tr("Select branch", "选择分支"),
-                            tint = colors.inkSecondary,
-                        )
-                    },
+            } else if (targetResolution.onlineHosts.isEmpty()) {
+                // 0 online desktop hosts + Cloud online -> show Cloud directly, never a fake device name
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { branchMenuExpanded = true }
-                        .testTag("input-project-branch"),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = FontFamily.Monospace,
-                        color = colors.inkReading,
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.accentPeriwinkle,
-                        unfocusedBorderColor = colors.cardBorder,
-                        focusedLabelColor = colors.accentPeriwinkle,
-                        unfocusedLabelColor = colors.inkSecondary,
-                        focusedContainerColor = colors.canvasObsidian,
-                        unfocusedContainerColor = colors.canvasObsidian,
-                    ),
-                )
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clickable { branchMenuExpanded = true },
-                )
-                DropdownMenu(
-                    expanded = branchMenuExpanded,
-                    onDismissRequest = { branchMenuExpanded = false },
-                    containerColor = colors.surfacePopover,
+                        .testTag("runtime-cloud"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.cardBorder),
                 ) {
-                    listOf("main", "develop", "feat/ratelimit").forEach { br ->
-                        DropdownMenuItem(
-                            text = { Text(br, color = colors.inkReading, fontFamily = FontFamily.Monospace) },
-                            onClick = {
-                                selectedBranch = br
-                                branchMenuExpanded = false
-                            },
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cloud,
+                            contentDescription = null,
+                            tint = colors.accentPeriwinkle,
+                            modifier = Modifier.size(18.dp),
                         )
+                        Text(
+                            text = tr("Cloud", "云端"),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkReading,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accentPeriwinkle),
+                            )
+                            Text(
+                                text = tr("Online", "在线"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                            )
+                        }
                     }
                 }
-            }
 
-            // New worktree Switch row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { newWorktreeEnabled = !newWorktreeEnabled }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = tr("New worktree", "新建工作树"),
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                        color = colors.inkReading,
-                    )
-                    Text(
-                        text = tr(
-                            "Keep this project's changes off your checkout",
-                            "将此项目的修改与当前检出目录隔离",
-                        ),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                        color = colors.inkSecondary,
-                    )
-                }
-                Switch(
-                    checked = newWorktreeEnabled,
-                    onCheckedChange = { newWorktreeEnabled = it },
-                    modifier = Modifier.testTag("switch-new-worktree"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.inkOnPrimaryCta,
-                        checkedTrackColor = colors.accentPeriwinkle,
-                        uncheckedThumbColor = colors.inkSecondary,
-                        uncheckedTrackColor = colors.surfaceElevated,
+                Text(
+                    text = tr(
+                        "No desktop devices are online. This project will run in Antigravity Cloud.",
+                        "当前没有在线的桌面设备，该项目将在云端运行。",
                     ),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    color = colors.inkSecondary,
+                )
+            } else {
+                val activeDesktopName = selectedOnlineHost?.displayName ?: tr("Desktop", "桌面设备")
+                val segmentCount = if (targetResolution.isCloudAvailable) 2 else 1
+
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("runtime-segmented-row"),
+                    ) {
+                        val isLocalSelected = effectiveRunsOn == ProjectRuntimeTarget.MAC_BOOK_PRO
+                        SegmentedButton(
+                            selected = isLocalSelected,
+                            onClick = {
+                                if (isLocalSelected && targetResolution.canSwitchLocalHosts) {
+                                    hostMenuExpanded = true
+                                } else {
+                                    runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO
+                                    if (selectedHostId == null) {
+                                        selectedHostId = targetResolution.defaultHost?.instanceId
+                                    }
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = segmentCount),
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.statusDone),
+                                )
+                            },
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = colors.surfaceActiveTab,
+                                activeContentColor = colors.pillActiveForeground,
+                                inactiveContainerColor = colors.canvasObsidian,
+                                inactiveContentColor = colors.inkReading,
+                                activeBorderColor = colors.cardBorder,
+                                inactiveBorderColor = colors.cardBorder,
+                            ),
+                            modifier = Modifier.testTag("runtime-local"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = activeDesktopName,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (targetResolution.canSwitchLocalHosts) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowDropDown,
+                                        contentDescription = tr("Switch online device", "切换在线设备"),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (targetResolution.isCloudAvailable) {
+                            val isCloudSelected = effectiveRunsOn == ProjectRuntimeTarget.CLOUD
+                            SegmentedButton(
+                                selected = isCloudSelected,
+                                onClick = {
+                                    hostMenuExpanded = false
+                                    runsOn = ProjectRuntimeTarget.CLOUD
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = segmentCount),
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isCloudSelected) Icons.Rounded.Check else Icons.Rounded.Cloud,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = colors.surfaceActiveTab,
+                                    activeContentColor = colors.pillActiveForeground,
+                                    inactiveContainerColor = colors.canvasObsidian,
+                                    inactiveContentColor = colors.inkReading,
+                                    activeBorderColor = colors.cardBorder,
+                                    inactiveBorderColor = colors.cardBorder,
+                                ),
+                                modifier = Modifier.testTag("runtime-cloud"),
+                            ) {
+                                Text(tr("Cloud", "云端"), maxLines = 1)
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = hostMenuExpanded,
+                        onDismissRequest = { hostMenuExpanded = false },
+                        containerColor = colors.surfacePopover,
+                    ) {
+                        targetResolution.onlineHosts.forEach { host ->
+                            val isChosen = host.instanceId == selectedOnlineHost?.instanceId
+                            DropdownMenuItem(
+                                modifier = Modifier.testTag("host-option-${host.instanceId}"),
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.statusDone),
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = host.displayName,
+                                        color = colors.inkReading,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                trailingIcon = if (isChosen) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = colors.accentPeriwinkle,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    selectedHostId = host.instanceId
+                                    runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO
+                                    hostMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (effectiveRunsOn == ProjectRuntimeTarget.CLOUD) {
+                        tr(
+                            "Runs in Antigravity Cloud and keeps working while your computer sleeps.",
+                            "在 Antigravity 云端运行，电脑休眠时也可继续执行。",
+                        )
+                    } else {
+                        tr(
+                            "Opens or creates a project workspace on $activeDesktopName.",
+                            "在 $activeDesktopName 上打开或创建本地项目工作区。",
+                        )
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+                    color = colors.inkSecondary,
                 )
             }
 
-            // Project Name OutlinedTextField (highlighted periwinkle outline matching `and-new-project.png`)
-            OutlinedTextField(
-                value = projectName,
-                onValueChange = { projectName = it },
-                label = { Text(tr("Name", "项目名称")) },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("input-project-name"),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkReading),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.accentPeriwinkle,
-                    unfocusedBorderColor = colors.accentPeriwinkle,
-                    focusedLabelColor = colors.accentPeriwinkle,
-                    unfocusedLabelColor = colors.accentPeriwinkle,
-                    focusedContainerColor = colors.canvasObsidian,
-                    unfocusedContainerColor = colors.canvasObsidian,
-                ),
-            )
+            // 3. Target-Specific Minimal Form Fields
+            when (effectiveRunsOn) {
+                ProjectRuntimeTarget.CLOUD -> {
+                    OutlinedTextField(
+                        value = projectName,
+                        onValueChange = { projectName = it },
+                        label = { Text(tr("Project name", "项目名称")) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input-project-name"),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkReading),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentPeriwinkle,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedLabelColor = colors.accentPeriwinkle,
+                            unfocusedLabelColor = colors.inkSecondary,
+                            focusedContainerColor = colors.canvasObsidian,
+                            unfocusedContainerColor = colors.canvasObsidian,
+                        ),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = tr("Resources · Optional", "资源 · 可选"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                            color = colors.accentPeriwinkle,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (sourceKind != ProjectSourceKind.NONE) {
+                            Text(
+                                text = tr("Clear", "清除"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                                modifier = Modifier
+                                    .clickable {
+                                        sourceKind = ProjectSourceKind.NONE
+                                        selectedRepo = null
+                                        driveFolderUrl = ""
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("btn-clear-resource"),
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val isGithub = sourceKind == ProjectSourceKind.GITHUB_REPO
+                        FilterChip(
+                            selected = isGithub,
+                            onClick = {
+                                sourceKind = if (isGithub) ProjectSourceKind.NONE else ProjectSourceKind.GITHUB_REPO
+                            },
+                            label = { Text(tr("GitHub", "GitHub")) },
+                            leadingIcon = if (isGithub) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.surfaceActiveTab,
+                                selectedLabelColor = colors.pillActiveForeground,
+                                selectedLeadingIconColor = colors.pillActiveForeground,
+                                containerColor = colors.canvasObsidian,
+                                labelColor = colors.inkReading,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isGithub,
+                                borderColor = colors.cardBorder,
+                                selectedBorderColor = colors.surfaceActiveTab,
+                            ),
+                            modifier = Modifier.testTag("source-github"),
+                        )
+
+                        val isDrive = sourceKind == ProjectSourceKind.DRIVE_FOLDER
+                        FilterChip(
+                            selected = isDrive,
+                            onClick = {
+                                sourceKind = if (isDrive) ProjectSourceKind.NONE else ProjectSourceKind.DRIVE_FOLDER
+                            },
+                            label = { Text(tr("Google Drive", "Google Drive")) },
+                            leadingIcon = if (isDrive) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.surfaceActiveTab,
+                                selectedLabelColor = colors.pillActiveForeground,
+                                selectedLeadingIconColor = colors.pillActiveForeground,
+                                containerColor = colors.canvasObsidian,
+                                labelColor = colors.inkReading,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isDrive,
+                                borderColor = colors.cardBorder,
+                                selectedBorderColor = colors.surfaceActiveTab,
+                            ),
+                            modifier = Modifier.testTag("source-drive"),
+                        )
+                    }
+
+                    if (sourceKind == ProjectSourceKind.GITHUB_REPO) {
+                        if (repos.isEmpty()) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceCard,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = tr("No GitHub repositories connected.", "暂未连接 GitHub 仓库。"),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                                        color = colors.inkSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = tr("Configure", "去配置"),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.accentPeriwinkle,
+                                        modifier = Modifier.clickable {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/installations")),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(100.dp),
+                                color = colors.surfaceCard,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    val searchReposHint = tr("Search repositories", "搜索仓库")
+                                    BasicTextField(
+                                        value = repoSearchQuery,
+                                        onValueChange = { repoSearchQuery = it },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("input-repo-search"),
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkReading),
+                                        cursorBrush = SolidColor(colors.accentPeriwinkle),
+                                        decorationBox = { inner ->
+                                            if (repoSearchQuery.isEmpty()) {
+                                                Text(
+                                                    text = searchReposHint,
+                                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                                                    color = colors.inkMuted,
+                                                )
+                                            }
+                                            inner()
+                                        },
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                filteredRepos.forEach { repo ->
+                                    val isSelected = selectedRepo?.id == repo.id
+                                    val onSelectRepo = {
+                                        if (isSelected) {
+                                            selectedRepo = null
+                                        } else {
+                                            selectedRepo = repo
+                                            val slug = repo.fullName.substringAfter("/")
+                                            val cur = projectName.trim()
+                                            if (cur.isEmpty() || cur == lastAutoFilledName) {
+                                                projectName = slug
+                                                lastAutoFilledName = slug
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(onClick = onSelectRepo)
+                                            .padding(vertical = 8.dp)
+                                            .testTag("repo-row-${repo.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = onSelectRepo,
+                                            colors = RadioButtonDefaults.colors(
+                                                selectedColor = colors.accentPeriwinkle,
+                                                unselectedColor = colors.inkSecondary,
+                                            ),
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = repo.fullName,
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 15.5.sp,
+                                                ),
+                                                color = colors.inkReading,
+                                            )
+                                            Text(
+                                                text = repo.visibilityLabel,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                                color = colors.inkSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = tr("Missing a repo? Configure on GitHub", "找不到仓库？前往 GitHub 配置"),
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.accentPeriwinkle,
+                                modifier = Modifier.clickable {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/installations")),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    } else if (sourceKind == ProjectSourceKind.DRIVE_FOLDER) {
+                        OutlinedTextField(
+                            value = driveFolderUrl,
+                            onValueChange = { driveFolderUrl = it },
+                            label = { Text(tr("Google Drive folder link", "Google Drive 文件夹链接")) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input-drive-url"),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkReading),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.accentPeriwinkle,
+                                unfocusedBorderColor = colors.cardBorder,
+                                focusedLabelColor = colors.accentPeriwinkle,
+                                unfocusedLabelColor = colors.inkSecondary,
+                                focusedContainerColor = colors.canvasObsidian,
+                                unfocusedContainerColor = colors.canvasObsidian,
+                            ),
+                        )
+                    }
+
+                    Text(
+                        text = tr(
+                            "Connected resources are mounted in your cloud environment. You can skip this and add resources later.",
+                            "关联的资源将挂载到云端环境中，也可以直接留空跳过。",
+                        ),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+                        color = colors.inkMuted,
+                    )
+                }
+
+                ProjectRuntimeTarget.MAC_BOOK_PRO -> {
+                    val hostName = selectedOnlineHost?.displayName ?: tr("Desktop", "桌面设备")
+                    Text(
+                        text = tr("Workspace", "本地工作区"),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                        color = colors.accentPeriwinkle,
+                    )
+
+                    OutlinedTextField(
+                        value = projectName,
+                        onValueChange = { projectName = it },
+                        label = { Text(tr("Name", "项目名称")) },
+                        placeholder = if (derivedNameFromFolderPath.isNotEmpty()) {
+                            { Text(derivedNameFromFolderPath, color = colors.inkMuted) }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input-project-name"),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkReading),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentPeriwinkle,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedLabelColor = colors.accentPeriwinkle,
+                            unfocusedLabelColor = colors.inkSecondary,
+                            focusedContainerColor = colors.canvasObsidian,
+                            unfocusedContainerColor = colors.canvasObsidian,
+                        ),
+                    )
+
+                    OutlinedTextField(
+                        value = localFolderPath,
+                        onValueChange = { localFolderPath = it },
+                        label = { Text(tr("Folder path (optional)", "文件夹路径（可选）")) },
+                        placeholder = {
+                            Text(
+                                text = tr("/path/to/folder on $hostName", "$hostName 上的目录绝对路径"),
+                                color = colors.inkMuted,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input-local-folder-path"),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = colors.inkReading,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accentPeriwinkle,
+                            unfocusedBorderColor = colors.cardBorder,
+                            focusedLabelColor = colors.accentPeriwinkle,
+                            unfocusedLabelColor = colors.inkSecondary,
+                            focusedContainerColor = colors.canvasObsidian,
+                            unfocusedContainerColor = colors.canvasObsidian,
+                        ),
+                    )
+                }
+
+                null -> {
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+            }
         }
     }
 }

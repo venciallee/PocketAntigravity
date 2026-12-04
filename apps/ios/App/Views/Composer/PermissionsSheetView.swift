@@ -2,10 +2,12 @@ import SwiftUI
 import AntigravityData
 
 /// Reusable Antigravity 2.x Local & Remote Permissions preset card (`Request Review`, `Default`, `Auto`, `Turbo`).
-/// Mirrors Antigravity Desktop's `Remote Permissions` / `Permissions` selector in Matte Obsidian + Liquid Glass.
+/// Mirrors Antigravity Desktop & Web's `This Computer` / `Remote` Settings and per-conversation Permissions selector.
 public struct PermissionsPresetListCard: View {
     @Bindable public var store: AntigravitySessionStore
     public var isRemoteOverride: Bool?
+    public var isGlobalSettings: Bool
+    public var conversationCascadeId: String?
     public var accessibilityIdPrefix: String
     public var footerTextOverride: String?
     public var onSelectPreset: ((AgentPermissionPreset) -> Void)?
@@ -13,12 +15,16 @@ public struct PermissionsPresetListCard: View {
     public init(
         store: AntigravitySessionStore,
         isRemoteOverride: Bool? = nil,
+        isGlobalSettings: Bool = false,
+        conversationCascadeId: String? = nil,
         accessibilityIdPrefix: String = "permission-row",
         footerTextOverride: String? = nil,
         onSelectPreset: ((AgentPermissionPreset) -> Void)? = nil
     ) {
         self.store = store
         self.isRemoteOverride = isRemoteOverride
+        self.isGlobalSettings = isGlobalSettings
+        self.conversationCascadeId = conversationCascadeId
         self.accessibilityIdPrefix = accessibilityIdPrefix
         self.footerTextOverride = footerTextOverride
         self.onSelectPreset = onSelectPreset
@@ -30,8 +36,18 @@ public struct PermissionsPresetListCard: View {
         isRemoteOverride ?? store.isActiveSessionCloud
     }
 
-    private var selectedPreset: AgentPermissionPreset {
+    private var globalSettingsPreset: AgentPermissionPreset {
         store.permissionPreset(isRemote: isRemote)
+    }
+
+    private var selectedPreset: AgentPermissionPreset {
+        if isGlobalSettings {
+            return globalSettingsPreset
+        }
+        return store.effectivePermissionPreset(
+            for: conversationCascadeId,
+            isRemoteOverride: isRemote
+        )
     }
 
     private var presets: [AgentPermissionPreset] {
@@ -68,8 +84,8 @@ public struct PermissionsPresetListCard: View {
                 Text(
                     footerTextOverride ?? (
                         isRemote
-                            ? lang.t("Remote sessions default to Turbo inside an isolated Cloud VM.", "远程会话在隔离的云端虚拟机中默认使用极速模式。")
-                            : lang.t("Controls terminal commands and tool approvals on the next turn.", "控制下一轮对话的终端命令与工具审批策略。")
+                            ? lang.t("Applies to this conversation. Remote global default is managed in Settings.", "仅作用于当前对话。云端全局默认策略请在设置中修改。")
+                            : lang.t("Applies to this conversation without changing your Mac/PC Settings.", "仅作用于当前对话，不会修改 Mac/PC 全局设置。")
                     )
                 )
                 .font(.system(size: 12))
@@ -83,12 +99,25 @@ public struct PermissionsPresetListCard: View {
 
     private func presetRow(_ preset: AgentPermissionPreset) -> some View {
         let isSelected = (selectedPreset == preset)
-        let isDefault = preset == defaultPreset
+        let isFromSettings = !isGlobalSettings && (preset == globalSettingsPreset)
+        let isRuntimeDefaultBadge = isGlobalSettings && (preset == defaultPreset && preset != .defaultPolicy)
         let accentColor: Color = (preset == .turbo) ? AntigravityTheme.statusWaiting : AntigravityTheme.accentPeriwinkle
 
         return Button {
             withAnimation(.snappy(duration: 0.2)) {
-                store.setActivePermissionPreset(preset, isRemoteOverride: isRemote)
+                if isGlobalSettings {
+                    Task {
+                        _ = await store.updateGlobalPermissionPreset(preset, isRemote: isRemote)
+                    }
+                } else {
+                    Task {
+                        _ = await store.updateConversationPermissionPreset(
+                            preset,
+                            for: conversationCascadeId,
+                            isRemoteOverride: isRemote
+                        )
+                    }
+                }
             }
             onSelectPreset?(preset)
         } label: {
@@ -109,7 +138,17 @@ public struct PermissionsPresetListCard: View {
                             .foregroundStyle(AntigravityTheme.inkReading)
                             .lineLimit(1)
 
-                        if isDefault && preset != .defaultPolicy {
+                        if isFromSettings {
+                            Text(lang.t("From settings", "来自设置"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(AntigravityTheme.inkSecondary.opacity(0.14))
+                                .clipShape(Capsule())
+                        } else if isRuntimeDefaultBadge {
                             HStack(spacing: 3) {
                                 Text(lang.t("Default", "默认"))
                                 Image(systemName: "info.circle")
@@ -158,6 +197,7 @@ public struct PermissionsPresetListCard: View {
 public struct PermissionsSheetView: View {
     @Bindable public var store: AntigravitySessionStore
     public var isRemoteOverride: Bool?
+    public var conversationCascadeId: String?
     public var onDismiss: (() -> Void)?
 
     public static let sheetSurfaceColor = AntigravityTheme.surfaceSheet
@@ -165,10 +205,12 @@ public struct PermissionsSheetView: View {
     public init(
         store: AntigravitySessionStore,
         isRemoteOverride: Bool? = nil,
+        conversationCascadeId: String? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
         self.isRemoteOverride = isRemoteOverride
+        self.conversationCascadeId = conversationCascadeId
         self.onDismiss = onDismiss
     }
 
@@ -178,10 +220,24 @@ public struct PermissionsSheetView: View {
         isRemoteOverride ?? store.isActiveSessionCloud
     }
 
+    private var resolvedCascadeId: String {
+        if let conversationCascadeId {
+            return conversationCascadeId
+        }
+        if store.activeRoute == .tabRoot {
+            return ""
+        }
+        return store.activeCascadeId
+    }
+
     private var headerTitle: String {
-        resolvedIsRemote
-            ? lang.t("Remote Permissions", "远程权限")
-            : lang.t("Permissions", "权限设置")
+        if resolvedIsRemote {
+            return lang.t("Remote Permissions", "远程权限")
+        }
+        if !resolvedCascadeId.isEmpty && store.hasConversationPermissionOverride(for: resolvedCascadeId, isRemoteOverride: false) {
+            return lang.t("This Conversation", "当前对话权限")
+        }
+        return lang.t("Permissions", "权限设置")
     }
 
     public var body: some View {
@@ -229,7 +285,9 @@ public struct PermissionsSheetView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 PermissionsPresetListCard(
                     store: store,
-                    isRemoteOverride: resolvedIsRemote
+                    isRemoteOverride: resolvedIsRemote,
+                    isGlobalSettings: false,
+                    conversationCascadeId: resolvedCascadeId
                 )
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
@@ -239,7 +297,7 @@ public struct PermissionsSheetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Self.sheetSurfaceColor.ignoresSafeArea())
-        .sensoryFeedback(.selection, trigger: store.permissionPreset(isRemote: resolvedIsRemote))
+        .sensoryFeedback(.selection, trigger: store.effectivePermissionPreset(for: resolvedCascadeId, isRemoteOverride: resolvedIsRemote))
     }
 }
 
@@ -275,8 +333,22 @@ public struct PermissionsPresetPopoverView: View {
         AgentPermissionPreset.availablePresets(isRemote: resolvedIsRemote)
     }
 
-    private var selectedPreset: AgentPermissionPreset {
+    private var targetCascadeId: String {
+        if showHomeBackdrop || store.activeRoute == .tabRoot {
+            return ""
+        }
+        return store.activeCascadeId
+    }
+
+    private var globalPreset: AgentPermissionPreset {
         store.permissionPreset(isRemote: resolvedIsRemote)
+    }
+
+    private var selectedPreset: AgentPermissionPreset {
+        store.effectivePermissionPreset(
+            for: targetCascadeId,
+            isRemoteOverride: resolvedIsRemote
+        )
     }
 
     public var body: some View {
@@ -319,13 +391,20 @@ public struct PermissionsPresetPopoverView: View {
 
                     ForEach(presets) { preset in
                         let isSelected = (selectedPreset == preset)
+                        let isFromSettings = (preset == globalPreset)
                         let shieldColor: Color = {
                             if isSelected { return AntigravityTheme.accentPeriwinkle }
                             if preset == .turbo { return AntigravityTheme.statusWaiting }
                             return AntigravityTheme.textBody
                         }()
                         Button {
-                            store.setActivePermissionPreset(preset, isRemoteOverride: resolvedIsRemote)
+                            Task {
+                                _ = await store.updateConversationPermissionPreset(
+                                    preset,
+                                    for: targetCascadeId,
+                                    isRemoteOverride: resolvedIsRemote
+                                )
+                            }
                             onDismiss?()
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
@@ -335,9 +414,20 @@ public struct PermissionsPresetPopoverView: View {
                                     .padding(.top, 2)
 
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(preset.localizedTitle(for: lang))
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.textPrimary)
+                                    HStack(spacing: 6) {
+                                        Text(preset.localizedTitle(for: lang))
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundStyle(AntigravityTheme.textPrimary)
+                                        if isFromSettings {
+                                            Text(lang.t("From settings", "来自设置"))
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(AntigravityTheme.textSecondary.opacity(0.16))
+                                                .clipShape(Capsule())
+                                        }
+                                    }
                                     Text(preset.localizedSummaryDescription(for: lang))
                                         .font(.system(size: 13.5, weight: .regular))
                                         .foregroundStyle(AntigravityTheme.textSecondary)

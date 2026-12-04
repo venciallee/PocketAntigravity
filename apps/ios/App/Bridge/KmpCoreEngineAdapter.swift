@@ -639,6 +639,71 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public var supportsNativePermissionSync: Bool { true }
+
+    public func fetchSyncedPermissionSettings(
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.SyncedPermissionSettingsSnapshot? {
+        do {
+            guard let snapshot = try await coordinator.refreshPermissionSettings(
+                instanceUuidOverride: instanceUuidOverride
+            ) else {
+                return nil
+            }
+            return KmpModelConverters.toSwiftPermissionSettingsSnapshot(snapshot)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func updateGlobalPermissionPreset(
+        _ preset: AntigravityData.AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.PermissionPresetWriteResult {
+        do {
+            guard let kmpPreset = KmpBridgeHelpers.shared.permissionPresetFromRaw(rawValue: preset.rawValue) else {
+                return AntigravityData.PermissionPresetWriteResult(succeeded: false)
+            }
+            let res = try await coordinator.updateGlobalPermissionPreset(
+                preset: kmpPreset,
+                isRemote: isRemote,
+                instanceUuidOverride: instanceUuidOverride
+            )
+            return AntigravityData.PermissionPresetWriteResult(
+                succeeded: res.succeeded,
+                errorMessage: res.errorMessage
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func updateConversationPermissionPreset(
+        cascadeId: String?,
+        preset: AntigravityData.AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.PermissionPresetWriteResult {
+        do {
+            guard let kmpPreset = KmpBridgeHelpers.shared.permissionPresetFromRaw(rawValue: preset.rawValue) else {
+                return AntigravityData.PermissionPresetWriteResult(succeeded: false)
+            }
+            let res = try await coordinator.updateConversationPermissionPreset(
+                cascadeId: cascadeId,
+                preset: kmpPreset,
+                isRemote: isRemote,
+                instanceUuidOverride: instanceUuidOverride
+            )
+            return AntigravityData.PermissionPresetWriteResult(
+                succeeded: res.succeeded,
+                errorMessage: res.errorMessage
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var lastHandshakeDiagnostic: String {
         coordinator.lastHandshakeDiagnostic()
     }

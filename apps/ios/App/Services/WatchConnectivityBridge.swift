@@ -4,7 +4,7 @@ import AntigravityData
 import WatchConnectivity
 #endif
 
-/// Synchronizes live `AntigravitySessionStore` state from iPhone (`AGPocket`) to Apple Watch (`AGPocketWatch`)
+/// Synchronizes live `AntigravitySessionStore` state from iPhone (`PocketAGY`) to Apple Watch (`PocketAGYWatch`)
 /// over `WatchConnectivity`, and executes Watch remote actions (device switching, approval allow/deny,
 /// voice reply, accept-all changes, and iPhone Handoff) directly on the live session store.
 @MainActor
