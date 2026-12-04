@@ -1627,26 +1627,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
     public var canonicalDisplayName: String { Self.canonicalDisplayName(for: displayName) }
 
     public func resolvedDisabledBadge(language: AppLanguage = .english) -> String {
-        if let explicit = badgeTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !explicit.isEmpty,
-           explicit.caseInsensitiveCompare("New") != .orderedSame {
-            switch explicit.lowercased() {
-            case "paid pro": return language.t("Paid Pro", "付费 Pro")
-            case "paid ultra": return language.t("Paid Ultra", "付费 Ultra")
-            case "paid", "pro / ultra", "pro/ultra": return language.t("Paid Pro", "需付费订阅")
-            case "upgrade", "upgrade required": return language.t("Upgrade", "需升级")
-            case "unavailable", "disabled", "locked": return language.t("Unavailable", "已禁用")
-            default: return explicit
-            }
-        }
-        if requiresPaidPlan || requiresUpgradeNote != nil {
-            let note = requiresUpgradeNote?.lowercased() ?? ""
-            if note.contains("ultra") && !note.contains("pro") {
-                return language.t("Paid Ultra", "付费 Ultra")
-            }
-            return language.t("Paid Pro", "付费 Pro")
-        }
-        return language.t("Unavailable", "已禁用")
+        language.t("Unavailable", "不可用")
     }
 
     public var shortOrchestratorRoleLabel: String {
@@ -2236,23 +2217,18 @@ public enum OfficialGoogleSubscriptionLinks {
     public static var iosGoogleOneAppStoreURL: URL? { URL(string: iosGoogleOneAppStoreURLString) }
     public static var iosGoogleAppStoreURL: URL? { URL(string: iosGoogleAppStoreURLString) }
 
-    public static func paidModelsSectionHeader(language: AppLanguage, hasPaidPlanRestriction: Bool) -> String {
-        if hasPaidPlanRestriction {
-            return language.t(
-                "Available on paid Google AI Pro and Ultra plans. Not included with your current plan.",
-                "需订阅 Google AI Pro 或 Ultra 付费套餐，当前账号套餐暂不包含。"
-            )
-        }
+    public static func paidModelsSectionHeader(language: AppLanguage, hasPaidPlanRestriction: Bool = false) -> String {
+        _ = hasPaidPlanRestriction
         return language.t(
-            "Currently unavailable on your account or remote host.",
-            "当前账号或远程主机暂不可用以下模型。"
+            "Unavailable on your current account",
+            "当前账号暂不可用"
         )
     }
 
     public static func thirdPartyPurchaseNotice(language: AppLanguage) -> String {
         language.t(
-            "This is a third-party app and does not support purchasing subscriptions. Download the official Google or Google One app to subscribe to Google AI Pro or Ultra, then tap Refresh.",
-            "本应用为第三方客户端，不支持应用内购买。请下载官方 Google 或 Google One 应用购买 Google AI Pro / Ultra 订阅，开通后点击刷新即可同步。"
+            "This is a third-party app and does not support purchases. To use this model, please download the official Google or Google One app to subscribe, then tap Refresh.",
+            "本 App 是第三方应用，不支持购买。如需使用此模型，请下载官方 Google 或 Google One 应用购买，开通后点击刷新即可同步。"
         )
     }
 }

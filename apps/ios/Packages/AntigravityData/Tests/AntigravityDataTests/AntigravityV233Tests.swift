@@ -1474,8 +1474,8 @@ final class AntigravityV233Tests: XCTestCase {
         let disabled = CascadeModelConfig.disabledModels(slice.models)
         XCTAssertEqual(disabled.map(\.displayName), ["Gemini 4 Carbon", "Gemini 4 Neon", "Claude Opus 5.5", "Claude Sonnet 5.5"])
         XCTAssertTrue(disabled.allSatisfy { $0.isDisabled && $0.requiresPaidPlan && $0.supportedEfforts.isEmpty && !$0.isNewBadge })
-        XCTAssertEqual(disabled[0].resolvedDisabledBadge(language: .english), "Paid Pro")
-        XCTAssertEqual(disabled[0].resolvedDisabledBadge(language: .zhHans), "付费 Pro")
+        XCTAssertEqual(disabled[0].resolvedDisabledBadge(language: .english), "Unavailable")
+        XCTAssertEqual(disabled[0].resolvedDisabledBadge(language: .zhHans), "不可用")
 
         XCTAssertEqual(slice.validIds, Set(["MODEL_PLACEHOLDER_M49", "MODEL_PLACEHOLDER_M48"]))
         XCTAssertEqual(slice.defaultModelId, "MODEL_PLACEHOLDER_M49")
