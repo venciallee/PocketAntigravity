@@ -1,14 +1,11 @@
 package dev.antigravity.android.ui.home
 
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -57,7 +54,6 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -121,9 +117,9 @@ import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
+import dev.antigravity.android.ui.chat.ComposerMorphingToolbar
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
-import dev.antigravity.android.ui.chat.VoiceRecordingToolbar
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
 import dev.antigravity.android.ui.chat.rememberVoiceDictationController
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
@@ -1350,13 +1346,33 @@ fun AgentsHomeScreen(
                         }
 
                         // Inner text input + bottom toolbar container (aligned with iOS ChatComposerView)
+                        val homeInputFocusRequester = remember { FocusRequester() }
+                        var homeEditHandoffHighlight by remember { mutableStateOf(false) }
+                        val homeCardBorderColor by animateColorAsState(
+                            targetValue = if (voiceController.isVoiceSessionUiActive) {
+                                colors.accentPeriwinkle.copy(alpha = 0.28f)
+                            } else {
+                                colors.cardBorder
+                            },
+                            animationSpec = tween(durationMillis = 280),
+                            label = "home-composer-border",
+                        )
+                        val homeEditHighlightBg by animateColorAsState(
+                            targetValue = if (homeEditHandoffHighlight) {
+                                colors.accentPeriwinkle.copy(alpha = 0.14f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(durationMillis = if (homeEditHandoffHighlight) 160 else 320),
+                            label = "home-voice-edit-handoff",
+                        )
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
                             shape = RoundedCornerShape(20.dp),
                             color = colors.surfaceElevated.copy(alpha = if (colors.isDark) 0.65f else 0.55f),
-                            border = BorderStroke(1.dp, colors.cardBorder),
+                            border = BorderStroke(1.dp, homeCardBorderColor),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1397,6 +1413,9 @@ fun AgentsHomeScreen(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(homeEditHighlightBg)
+                                        .focusRequester(homeInputFocusRequester)
                                         .testTag("home-composer-input"),
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = 16.sp,
@@ -1422,170 +1441,150 @@ fun AgentsHomeScreen(
                                 )
 
                                 val canSendHome = draftText.isNotBlank() || workspaceState.attachedComposerChips.isNotEmpty()
-                                AnimatedContent(
-                                    targetState = voiceController.isVoiceSessionUiActive,
-                                    transitionSpec = {
-                                        (fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.97f))
-                                            .togetherWith(fadeOut(tween(140)) + scaleOut(tween(180), targetScale = 0.97f))
-                                    },
-                                    label = "home-composer-voice-toolbar",
-                                ) { showHomeVoiceBar ->
-                                    if (showHomeVoiceBar) {
-                                        VoiceRecordingToolbar(
-                                            samples = voiceController.waveformSamples,
-                                            isStarting = voiceController.isStarting,
-                                            isFinishingForSend = voiceController.isFinishingForSend,
-                                            canSend = canSendHome,
-                                            isMidTurnSteer = false,
-                                            onCancel = {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                voiceController.cancelRecordingAndRestoreDraft()
-                                            },
-                                            onStopToEdit = {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                voiceController.stopRecordingAndKeepDraft()
-                                            },
-                                            onDirectSend = {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                voiceController.finishRecordingAndSend {
-                                                    submitHomePrompt()
-                                                }
-                                            },
-                                        )
+                                val homeVoiceContextHint = remember(draftText, scopedSummaries) {
+                                    buildList {
+                                        draftText.trim().takeIf { it.isNotEmpty() }?.let(::add)
+                                        scopedSummaries.take(3)
+                                            .map { it.title.trim() }
+                                            .filter { it.isNotEmpty() && it != "New Conversation" }
+                                            .forEach(::add)
+                                    }.joinToString(" ").ifBlank { null }
+                                }
+                                var homeVoiceMenuExpanded by remember { mutableStateOf(false) }
+
+                                // Persistent shared-anchor bottom toolbar with interruptible iOS-style spring morph
+                                ComposerMorphingToolbar(
+                                    isVoiceActive = voiceController.isVoiceSessionUiActive,
+                                    isVoiceStarting = voiceController.isStarting,
+                                    isFinishingForSend = voiceController.isFinishingForSend,
+                                    waveformSamples = voiceController.waveformSamples,
+                                    canSend = canSendHome,
+                                    showStreamingStop = false,
+                                    showSteerIcon = false,
+                                    addContextTestTag = "btn-add-context",
+                                    addIconTint = colors.inkReading,
+                                    highlightAddContext = highlightAddContextButton,
+                                    micTestTag = "btn-voice-mode",
+                                    micIconTint = colors.inkLabel,
+                                    micIconSizeDp = 20f,
+                                    primarySendTestTag = "btn-home-send",
+                                    idleSendBackground = if (canSendHome) {
+                                        colors.accentPeriwinkle
                                     } else {
+                                        colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
+                                    },
+                                    idleSendForeground = if (canSendHome) {
+                                        colors.inkOnPrimaryCta
+                                    } else {
+                                        colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
+                                    },
+                                    sendContentDescription = tr("Send", "发送"),
+                                    onAddContext = onOpenAddContext,
+                                    onCancelVoice = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        voiceController.cancelRecordingAndRestoreDraft()
+                                    },
+                                    onStartVoice = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        voiceController.toggleRecording(
+                                            existingDraft = draftText,
+                                            appLanguage = lang,
+                                            contextTextHint = homeVoiceContextHint,
+                                        ) { updated ->
+                                            draftText = updated
+                                        }
+                                    },
+                                    onLongClickMic = { homeVoiceMenuExpanded = true },
+                                    onStopVoiceToEdit = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        voiceController.stopRecordingAndKeepDraft()
+                                        if (draftText.isNotBlank()) {
+                                            runCatching { homeInputFocusRequester.requestFocus() }
+                                            scope.launch {
+                                                homeEditHandoffHighlight = true
+                                                delay(260L)
+                                                homeEditHandoffHighlight = false
+                                            }
+                                        }
+                                    },
+                                    onPrimaryAction = { submitHomePrompt() },
+                                    onDirectSendVoice = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        voiceController.finishRecordingAndSend {
+                                            submitHomePrompt()
+                                        }
+                                    },
+                                    idleCenterContent = {
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    keyboardController?.hide()
+                                                    focusManager.clearFocus()
+                                                    onOpenModelPicker()
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                                .testTag("btn-model-picker"),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                    // Add context (+) button
-                                    Surface(
-                                        onClick = onOpenAddContext,
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .testTag("btn-add-context"),
-                                        shape = CircleShape,
-                                        color = if (highlightAddContextButton) colors.surfaceActiveTab else Color.Transparent,
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Add,
-                                                contentDescription = tr("Add context", "添加上下文"),
-                                                tint = colors.inkReading,
-                                                modifier = Modifier.size(21.dp),
-                                            )
-                                        }
-                                    }
-
-                                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) opening Claude-style native Model & Usage bottom sheet
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                keyboardController?.hide()
-                                                focusManager.clearFocus()
-                                                onOpenModelPicker()
-                                            }
-                                            .padding(horizontal = 4.dp, vertical = 6.dp)
-                                            .testTag("btn-model-picker"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = modelPillParts.name,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            ),
-                                            color = colors.inkReading,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (!modelPillParts.effort.isNullOrBlank()) {
                                             Text(
-                                                text = modelPillParts.effort,
+                                                text = modelPillParts.name,
                                                 style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.Normal,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
                                                 ),
-                                                color = colors.inkSecondary,
+                                                color = colors.inkReading,
                                                 maxLines = 1,
-                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
                                             )
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = tr("Select model", "选择模型"),
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
-
-                                    // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield, aligned with iOS & CascadeChatScreen)
-                                    Surface(
-                                        onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .semantics { stateDescription = activePermissionPreset.rawValue }
-                                            .testTag("btn-permissions-preset"),
-                                        shape = CircleShape,
-                                        color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
+                                            if (!modelPillParts.effort.isNullOrBlank()) {
+                                                Text(
+                                                    text = modelPillParts.effort,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.Normal,
+                                                    ),
+                                                    color = colors.inkSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
                                             Icon(
-                                                imageVector = activePermissionPreset.semanticIcon.toMaterialIcon(),
-                                                contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
-                                                tint = when {
-                                                    activePermissionPreset == AgentPermissionPreset.TURBO -> colors.statusWaiting
-                                                    highlightPermissionsPill -> colors.accentPeriwinkle
-                                                    else -> colors.inkSecondary
-                                                },
-                                                modifier = Modifier.size(18.dp),
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = tr("Select model", "选择模型"),
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(15.dp),
                                             )
                                         }
-                                    }
 
-                                    val homeVoiceContextHint = remember(draftText, scopedSummaries) {
-                                        buildList {
-                                            draftText.trim().takeIf { it.isNotEmpty() }?.let(::add)
-                                            scopedSummaries.take(3)
-                                                .map { it.title.trim() }
-                                                .filter { it.isNotEmpty() && it != "New Conversation" }
-                                                .forEach(::add)
-                                        }.joinToString(" ").ifBlank { null }
-                                    }
-
-                                    var homeVoiceMenuExpanded by remember { mutableStateOf(false) }
-                                    Box {
-                                        Box(
+                                        // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield, aligned with iOS & CascadeChatScreen)
+                                        Surface(
+                                            onClick = { onOpenPermissionsPreset(isSelectedProjectCloud) },
                                             modifier = Modifier
                                                 .size(34.dp)
-                                                .clip(CircleShape)
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                        voiceController.toggleRecording(
-                                                            existingDraft = draftText,
-                                                            appLanguage = lang,
-                                                            contextTextHint = homeVoiceContextHint,
-                                                        ) { updated ->
-                                                            draftText = updated
-                                                        }
-                                                    },
-                                                    onLongClick = { homeVoiceMenuExpanded = true },
-                                                )
-                                                .testTag("btn-voice-mode"),
-                                            contentAlignment = Alignment.Center,
+                                                .semantics { stateDescription = activePermissionPreset.rawValue }
+                                                .testTag("btn-permissions-preset"),
+                                            shape = CircleShape,
+                                            color = if (highlightPermissionsPill) colors.surfaceActiveTab else Color.Transparent,
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Mic,
-                                                contentDescription = tr("Dictate message", "语音听写"),
-                                                tint = colors.inkLabel,
-                                                modifier = Modifier.size(20.dp),
-                                            )
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = activePermissionPreset.semanticIcon.toMaterialIcon(),
+                                                    contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
+                                                    tint = when {
+                                                        activePermissionPreset == AgentPermissionPreset.TURBO -> colors.statusWaiting
+                                                        highlightPermissionsPill -> colors.accentPeriwinkle
+                                                        else -> colors.inkSecondary
+                                                    },
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
                                         }
+                                    },
+                                    voiceLanguageMenuContent = {
                                         VoiceLanguageDropdownMenu(
                                             expanded = homeVoiceMenuExpanded,
                                             selectedLanguage = voiceController.preferredLanguage,
@@ -1601,36 +1600,8 @@ fun AgentsHomeScreen(
                                                 )
                                             },
                                         )
-                                    }
-
-                                    Surface(
-                                        onClick = { submitHomePrompt() },
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .testTag("btn-home-send"),
-                                        shape = CircleShape,
-                                        color = if (canSendHome) {
-                                            colors.accentPeriwinkle
-                                        } else {
-                                            colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
-                                        },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                                contentDescription = tr("Send", "发送"),
-                                                tint = if (canSendHome) {
-                                                    colors.inkOnPrimaryCta
-                                                } else {
-                                                    colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
-                                                },
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                        }
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
                     }

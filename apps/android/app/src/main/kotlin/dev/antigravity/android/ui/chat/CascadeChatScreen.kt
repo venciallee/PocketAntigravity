@@ -1,16 +1,15 @@
 package dev.antigravity.android.ui.chat
 
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -75,7 +74,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
@@ -4282,11 +4280,33 @@ private fun ChatComposerCard(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val view = LocalView.current
+    val composerScope = rememberCoroutineScope()
+    val inputFocusRequester = remember { FocusRequester() }
     val isVoiceRecording = voiceController.isRecording
     val isVoiceStarting = voiceController.isStarting
     val isVoiceFinishing = voiceController.isFinishingForSend
     val isVoiceToolbarActive = voiceController.isVoiceSessionUiActive
     val voiceErrorMessage = voiceController.errorMessage
+    var editHandoffHighlight by remember { mutableStateOf(false) }
+
+    val cardBorderColor by animateColorAsState(
+        targetValue = if (isVoiceToolbarActive) {
+            colors.accentPeriwinkle.copy(alpha = 0.28f)
+        } else {
+            colors.cardBorder
+        },
+        animationSpec = tween(durationMillis = 280),
+        label = "chat-composer-border",
+    )
+    val editHighlightBg by animateColorAsState(
+        targetValue = if (editHandoffHighlight) {
+            colors.accentPeriwinkle.copy(alpha = 0.14f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = if (editHandoffHighlight) 160 else 320),
+        label = "chat-voice-edit-handoff",
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -4300,7 +4320,7 @@ private fun ChatComposerCard(
                 .padding(3.dp),
             shape = RoundedCornerShape(20.dp),
             color = colors.surfaceCard,
-            border = BorderStroke(1.dp, colors.cardBorder),
+            border = BorderStroke(1.dp, cardBorderColor),
         ) {
             Column(
                 modifier = Modifier
@@ -4333,6 +4353,8 @@ private fun ChatComposerCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(editHighlightBg)
                         .padding(horizontal = 2.dp),
                 ) {
                     if (draftText.isEmpty()) {
@@ -4365,156 +4387,157 @@ private fun ChatComposerCard(
                         maxLines = 4,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(inputFocusRequester)
                             .testTag("composer-text-input"),
                     )
                 }
 
                 val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
                 val showStopAction = !hasContent && isCascadeStreaming
-                val showSteerPrimaryIcon = hasContent && isMidTurnStreaming && defaultMidTurnIsSteer
+                val showSteerPrimaryIcon = (hasContent || isVoiceToolbarActive) && isMidTurnStreaming && defaultMidTurnIsSteer
+                var chatVoiceMenuExpanded by remember { mutableStateOf(false) }
+                var sendStrategyMenuExpanded by remember { mutableStateOf(false) }
 
-                // Single-line Bottom Composer Toolbar: morphs in-place into Claude-style recording controls during dictation
-                AnimatedContent(
-                    targetState = isVoiceToolbarActive,
-                    transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.97f))
-                            .togetherWith(fadeOut(tween(140)) + scaleOut(tween(180), targetScale = 0.97f))
+                // Persistent shared-anchor bottom toolbar with interruptible iOS-style spring morph
+                ComposerMorphingToolbar(
+                    isVoiceActive = isVoiceToolbarActive,
+                    isVoiceStarting = isVoiceStarting,
+                    isFinishingForSend = isVoiceFinishing,
+                    waveformSamples = voiceController.waveformSamples,
+                    canSend = hasContent,
+                    showStreamingStop = showStopAction,
+                    showSteerIcon = showSteerPrimaryIcon,
+                    addContextTestTag = "composer-btn-add-context",
+                    addIconTint = colors.inkLabel,
+                    highlightAddContext = false,
+                    micTestTag = "composer-btn-voice",
+                    micIconTint = colors.inkSecondary,
+                    micIconSizeDp = 19f,
+                    primarySendTestTag = if (showStopAction) "composer-btn-stop" else "composer-btn-send",
+                    idleSendBackground = when {
+                        hasContent -> colors.accentPeriwinkle
+                        showStopAction -> colors.composerStopBackground
+                        else -> colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
                     },
-                    label = "chat-composer-voice-toolbar",
-                ) { showVoiceBar ->
-                    if (showVoiceBar) {
-                        VoiceRecordingToolbar(
-                            samples = voiceController.waveformSamples,
-                            isStarting = isVoiceStarting,
-                            isFinishingForSend = isVoiceFinishing,
-                            canSend = hasContent,
-                            isMidTurnSteer = isMidTurnStreaming && defaultMidTurnIsSteer,
-                            onCancel = {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                voiceController.cancelRecordingAndRestoreDraft()
-                            },
-                            onStopToEdit = {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                voiceController.stopRecordingAndKeepDraft()
-                            },
-                            onDirectSend = {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                voiceController.finishRecordingAndSend {
-                                    onSendWithStrategy(null)
-                                }
-                            },
-                        )
+                    idleSendForeground = if (hasContent) {
+                        colors.inkOnPrimaryCta
                     } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                    IconButton(
-                        onClick = onAddContext,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .testTag("composer-btn-add-context"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = tr("Add context", "添加上下文"),
-                            tint = colors.inkLabel,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-
-                    // Single-line Model & Effort selector (`Gemini 4 Neon Extra High ⌄`) opening Claude-style native Model & Usage bottom sheet
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                                onOpenModelAndMode()
+                        colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
+                    },
+                    sendContentDescription = when {
+                        showSteerPrimaryIcon -> tr("Steer agent at next step", "下一步立即引导代理")
+                        isMidTurnStreaming && hasContent -> tr("Queue follow-up message", "排队等待当前轮结束发送")
+                        else -> tr("Send message", "发送消息")
+                    },
+                    onAddContext = onAddContext,
+                    onCancelVoice = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        voiceController.cancelRecordingAndRestoreDraft()
+                    },
+                    onStartVoice = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        onOpenVoice()
+                    },
+                    onLongClickMic = { chatVoiceMenuExpanded = true },
+                    onStopVoiceToEdit = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        voiceController.stopRecordingAndKeepDraft()
+                        if (draftText.isNotBlank()) {
+                            runCatching { inputFocusRequester.requestFocus() }
+                            composerScope.launch {
+                                editHandoffHighlight = true
+                                delay(260L)
+                                editHandoffHighlight = false
                             }
-                            .padding(horizontal = 4.dp, vertical = 6.dp)
-                            .testTag("composer-pill-model"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(
-                            text = modelParts.name,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.inkReading,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (!modelParts.effort.isNullOrBlank()) {
+                        }
+                    },
+                    onPrimaryAction = {
+                        if (showStopAction) {
+                            onStop()
+                        } else if (hasContent) {
+                            onSendWithStrategy(null)
+                        }
+                    },
+                    onLongClickPrimarySend = {
+                        if (hasContent && isMidTurnStreaming) {
+                            sendStrategyMenuExpanded = true
+                        }
+                    },
+                    onDirectSendVoice = {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        voiceController.finishRecordingAndSend {
+                            onSendWithStrategy(null)
+                        }
+                    },
+                    idleCenterContent = {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    onOpenModelAndMode()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .testTag("composer-pill-model"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
                             Text(
-                                text = modelParts.effort,
+                                text = modelParts.name,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
                                 ),
-                                color = colors.inkSecondary,
+                                color = colors.inkReading,
                                 maxLines = 1,
-                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (!modelParts.effort.isNullOrBlank()) {
+                                Text(
+                                    text = modelParts.effort,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Normal,
+                                    ),
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = tr("Select model", "选择模型"),
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = tr("Select model", "选择模型"),
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
 
-                    // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield)
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onOpenPermissionsPreset)
-                            .semantics { stateDescription = permissionPreset.rawValue }
-                            .testTag("composer-pill-permissions"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = permissionPreset.semanticIcon.toMaterialIcon(),
-                            contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
-                            tint = if (permissionPreset == AgentPermissionPreset.TURBO) {
-                                colors.statusWaiting
-                            } else {
-                                colors.inkSecondary
-                            },
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
-
-                    var chatVoiceMenuExpanded by remember { mutableStateOf(false) }
-                    Box {
+                        // Compact Permissions Preset trigger (eye / lock / checkmark-shield / alert-shield)
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .combinedClickable(
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        onOpenVoice()
-                                    },
-                                    onLongClick = { chatVoiceMenuExpanded = true },
-                                )
-                                .testTag("composer-btn-voice"),
+                                .clickable(onClick = onOpenPermissionsPreset)
+                                .semantics { stateDescription = permissionPreset.rawValue }
+                                .testTag("composer-pill-permissions"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = tr("Dictate message", "语音听写"),
-                                tint = colors.inkSecondary,
-                                modifier = Modifier.size(19.dp),
+                                imageVector = permissionPreset.semanticIcon.toMaterialIcon(),
+                                contentDescription = tr("Permissions $permissionLabel", "权限 $permissionLabel"),
+                                tint = if (permissionPreset == AgentPermissionPreset.TURBO) {
+                                    colors.statusWaiting
+                                } else {
+                                    colors.inkSecondary
+                                },
+                                modifier = Modifier.size(17.dp),
                             )
                         }
+                    },
+                    voiceLanguageMenuContent = {
                         VoiceLanguageDropdownMenu(
                             expanded = chatVoiceMenuExpanded,
                             selectedLanguage = voiceController.preferredLanguage,
@@ -4530,73 +4553,8 @@ private fun ChatComposerCard(
                                 )
                             },
                         )
-                    }
-
-                    var sendStrategyMenuExpanded by remember { mutableStateOf(false) }
-
-                    Box {
-                        Surface(
-                            modifier = Modifier.size(36.dp),
-                            shape = CircleShape,
-                            color = when {
-                                hasContent -> colors.accentPeriwinkle
-                                showStopAction -> colors.composerStopBackground
-                                else -> colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.22f else 0.16f)
-                            },
-                            border = if (showStopAction) BorderStroke(1.dp, colors.cardBorder) else null,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(CircleShape)
-                                    .combinedClickable(
-                                        enabled = hasContent || showStopAction,
-                                        onClick = {
-                                            if (showStopAction) {
-                                                onStop()
-                                            } else if (hasContent) {
-                                                onSendWithStrategy(null)
-                                            }
-                                        },
-                                        onLongClick = {
-                                            if (hasContent && isMidTurnStreaming) {
-                                                sendStrategyMenuExpanded = true
-                                            }
-                                        },
-                                    )
-                                    .testTag(if (showStopAction) "composer-btn-stop" else "composer-btn-send"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (showStopAction) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(11.5.dp)
-                                            .clip(RoundedCornerShape(2.5.dp))
-                                            .background(colors.composerStopIcon),
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (showSteerPrimaryIcon) {
-                                            Icons.Rounded.Bolt
-                                        } else {
-                                            Icons.AutoMirrored.Rounded.ArrowForward
-                                        },
-                                        contentDescription = when {
-                                            showSteerPrimaryIcon -> tr("Steer agent at next step", "下一步立即引导代理")
-                                            isMidTurnStreaming && hasContent -> tr("Queue follow-up message", "排队等待当前轮结束发送")
-                                            else -> tr("Send message", "发送消息")
-                                        },
-                                        tint = if (hasContent) {
-                                            colors.inkOnPrimaryCta
-                                        } else {
-                                            colors.accentPeriwinkle.copy(alpha = if (colors.isDark) 0.80f else 0.85f)
-                                        },
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-
+                    },
+                    sendDropdownMenuContent = {
                         DropdownMenu(
                             expanded = sendStrategyMenuExpanded,
                             onDismissRequest = { sendStrategyMenuExpanded = false },
@@ -4643,10 +4601,8 @@ private fun ChatComposerCard(
                                 },
                             )
                         }
-                    }
-                }
-            }
-        }
+                    },
+                )
             }
         }
     }
