@@ -6,6 +6,7 @@ import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.RequestedInteraction
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -43,12 +44,13 @@ class HostCapabilityRegistryAndCompatTest {
 
     @Test
     fun hostCapabilityRegistryCoversCoreAndOptionalMethods() {
-        assertEquals(17, HostCapability.entries.size)
+        assertEquals(18, HostCapability.entries.size)
         assertEquals(HostCapability.TURN_DIFF, HostCapability.capabilityForMethod("GetTurnDiff"))
         assertEquals(HostCapability.GIT_VCS, HostCapability.capabilityForMethod("GitCommit"))
         assertEquals(HostCapability.SIDE_QUESTION, HostCapability.capabilityForMethod("SendSideQuestion"))
         assertEquals(HostCapability.CUSTOMIZATIONS_CATALOG, HostCapability.capabilityForMethod("RestartMcpServer"))
         assertEquals(HostCapability.AGENT_STATE_PAGING, HostCapability.capabilityForMethod("RequestAgentStatePageUpdate"))
+        assertEquals(HostCapability.ANALYTICS_FEEDBACK, HostCapability.capabilityForMethod("RecordAnalyticsEvent"))
 
         // Core baseline methods must NEVER be permanently negative-cached
         assertFalse(HostCapability.shouldNegativeCacheOnUnimplemented("SendUserCascadeMessage"))
@@ -590,7 +592,7 @@ class HostCapabilityRegistryAndCompatTest {
                         headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
                     )
                 }
-                val text = (req.body as io.ktor.http.content.TextContent).text
+                val text = req.body.toByteArray().decodeToString()
                 capturedBodies.add(json.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject)
                 return@MockEngine respond(
                     content = """{}""",
