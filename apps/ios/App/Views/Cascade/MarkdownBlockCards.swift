@@ -196,7 +196,7 @@ internal struct MarkdownPluginCardView: View {
                 Text(displayTitle)
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
-                Text(lang.t("Plugin · Connect in Antigravity Customizations", "插件 · 在 Antigravity 自定义设置中连接"))
+                Text(lang.t("Plugin · Connect in Antigravity Plugins", "插件 · 在 Antigravity 插件中连接"))
                     .font(.system(size: 12))
                     .foregroundStyle(AntigravityTheme.inkSecondary)
             }

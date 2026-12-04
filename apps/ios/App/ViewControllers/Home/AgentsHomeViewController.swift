@@ -1645,8 +1645,8 @@ public struct AgentsSidebarDrawerPanelView: View {
                     }
 
                     drawerPrimaryNavRow(
-                        icon: "briefcase",
-                        title: lang.t("Customizations", "自定义"),
+                        icon: "puzzlepiece.extension",
+                        title: lang.t("Plugins", "插件"),
                         testId: "drawer-nav-customizations"
                     ) {
                         if let onOpenCustomizations {

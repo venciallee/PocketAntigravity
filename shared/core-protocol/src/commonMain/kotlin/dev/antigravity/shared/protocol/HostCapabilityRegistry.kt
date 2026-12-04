@@ -157,7 +157,7 @@ public enum class HostCapability(
         rpcMethods = listOf("SetPermissionPreset"),
     ),
     CUSTOMIZATIONS_CATALOG(
-        displayTitle = "Customizations & MCP Controls",
+        displayTitle = "Plugins & MCP Controls",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
         rpcMethods = listOf("GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"),
     ),

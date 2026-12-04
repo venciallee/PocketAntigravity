@@ -96,7 +96,7 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-new-conversation").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer-automations").assertIsDisplayed()
-        composeRule.onNodeWithTag("drawer-customizations").assertIsDisplayed()
+        composeRule.onNodeWithTag("drawer-customizations").assertIsDisplayed().assertTextContains("Plugins")
         composeRule.onNodeWithTag("project-header-ledger-svc").assertIsDisplayed()
         composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").assertIsDisplayed()
         composeRule.onNodeWithTag("drawer-settings").assertIsDisplayed()
@@ -838,6 +838,9 @@ class AndroidInteractiveE2eTest {
         )
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("customizations-title").assertIsDisplayed().assertTextContains("Plugins")
+        assertEquals(0, composeRule.onAllNodesWithText("Dev MacBook").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Showing installed plugins on Dev MacBook", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("plugin-row-github-tools").assertIsDisplayed()
         composeRule.onNodeWithTag("status-plugin-github-tools").assertIsDisplayed()
         composeRule.onNodeWithTag("plugin-row-antigravity-core").assertIsDisplayed()
