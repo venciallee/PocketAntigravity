@@ -112,7 +112,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .sideQuestion: return "/btw Side Questions"
         case .revertToStep: return "Revert Conversation to Step"
         case .permissionPreset: return "Per-Conversation Permission Preset"
-        case .customizationsCatalog: return "Customizations & MCP Controls"
+        case .customizationsCatalog: return "Plugins & MCP Controls"
         case .fullTextSearch: return "Server Full-Text Search"
         case .backgroundTaskControl: return "Background Task & Subagent Control"
         case .thinkingEffortExtra: return "Extra Thinking Effort (XHigh)"

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
@@ -53,7 +54,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1909,8 +1909,8 @@ fun AgentsSidebarDrawerContent(
             modifier = Modifier.testTag("drawer-automations"),
         )
         DrawerNavItem(
-            icon = Icons.Rounded.WorkOutline,
-            label = tr("Customizations", "自定义配置"),
+            icon = Icons.Rounded.Extension,
+            label = tr("Plugins", "插件"),
             onClick = onOpenCustomizations,
             modifier = Modifier.testTag("drawer-customizations"),
         )

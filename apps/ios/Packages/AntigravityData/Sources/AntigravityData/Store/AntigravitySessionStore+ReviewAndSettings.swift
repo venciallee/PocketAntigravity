@@ -859,7 +859,7 @@ extension AntigravitySessionStore {
             customizationsLoadPhase = .disconnected
             customizationsHostName = "Cloud"
             customizationsScopeKey = scopeKey
-            customizationsErrorMessage = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Customizations."
+            customizationsErrorMessage = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Plugins."
             isRefreshingCustomizations = false
             return
         }
