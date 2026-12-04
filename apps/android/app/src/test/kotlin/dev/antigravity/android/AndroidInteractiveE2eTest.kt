@@ -10,6 +10,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
@@ -1317,6 +1319,57 @@ class AndroidInteractiveE2eTest {
         val reloaded = dev.antigravity.android.ui.chat.VoiceDictationController(app)
         assertEquals(dev.antigravity.shared.model.VoiceDictationLanguage.ZH_CN, reloaded.preferredLanguage)
         reloaded.selectLanguage(dev.antigravity.shared.model.VoiceDictationLanguage.AUTO)
+    }
+
+    @Test
+    fun atc30b_voiceRecordingToolbarRendersControlsAndHandlesCancelStopDirectSend() {
+        var cancelClicks = 0
+        var stopClicks = 0
+        var sendClicks = 0
+        var canSend by mutableStateOf(false)
+        var isFinishing by mutableStateOf(false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.VoiceRecordingToolbar(
+                    samples = listOf(0f, 0.2f, 0.7f, 0.4f),
+                    isStarting = false,
+                    isFinishingForSend = isFinishing,
+                    canSend = canSend,
+                    isMidTurnSteer = false,
+                    onCancel = { cancelClicks += 1 },
+                    onStopToEdit = { stopClicks += 1 },
+                    onDirectSend = { sendClicks += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("composer-voice-recording-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-voice-waveform").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsDisplayed()
+
+        // Empty draft -> direct send disabled; cancel and stop active
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").performClick()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").performClick()
+        assertEquals(1, cancelClicks)
+        assertEquals(1, stopClicks)
+
+        // Once speech text is present -> direct send activates
+        composeRule.runOnIdle { canSend = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-send").performClick()
+        assertEquals(1, sendClicks)
+
+        // While finishing for direct send -> stop & send disable to prevent duplicate submits; cancel remains active
+        composeRule.runOnIdle { isFinishing = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsEnabled()
     }
 
     @Test

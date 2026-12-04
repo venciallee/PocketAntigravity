@@ -1990,12 +1990,89 @@ public struct VoiceDictationDraftSession: Sendable, Equatable {
         latestTranscript = ""
     }
 
+    /// Cancels an active dictation session and returns the exact pre-dictation `draftPrefix` so the
+    /// UI can roll back speech transcribed during this session without losing pre-existing typed
+    /// text. Returns `nil` when no session was active.
+    @discardableResult
+    public mutating func cancelAndRestoreDraft() -> String? {
+        guard isActive else { return nil }
+        let restored = draftPrefix
+        cancelSession()
+        return restored
+    }
+
     public mutating func finishSession(sessionId: UInt64) {
         guard self.sessionId == sessionId else { return }
         isActive = false
         draftPrefix = ""
         lastAppliedDraft = nil
         latestTranscript = ""
+    }
+}
+
+/// Pure cross-platform acoustic amplitude normalizer & rolling bar history helper mirroring
+/// `shared/core-model/VoiceDictationLanguage.kt` (`VoiceWaveformNormalizer`).
+public enum VoiceWaveformNormalizer {
+    public static let defaultBarCount: Int = 36
+
+    private static let linearNoiseFloorRms: Double = 0.004
+    private static let linearMinDb: Double = -50.0
+    private static let linearMaxDb: Double = -8.0
+
+    private static let androidMinRmsDb: Float = -0.5
+    private static let androidMaxRmsDb: Float = 10.0
+
+    public static func initialSamples(count: Int = defaultBarCount) -> [Float] {
+        guard count > 0 else { return [] }
+        return Array(repeating: 0, count: count)
+    }
+
+    /// Normalizes a linear PCM RMS amplitude (`0.0...1.0`, e.g. from iOS `AVAudioEngine`) into `0...1`.
+    public static func normalizeLinearRms(_ rms: Double) -> Float {
+        guard rms.isFinite, rms >= linearNoiseFloorRms else { return 0 }
+        let db = 20.0 * log10(max(rms, 1e-6))
+        let linear = min(max((db - linearMinDb) / (linearMaxDb - linearMinDb), 0.0), 1.0)
+        return Float(min(max(pow(linear, 0.85), 0.0), 1.0))
+    }
+
+    /// Normalizes Android `RecognitionListener.onRmsChanged(rmsdB)` into `0...1` for cross-platform parity.
+    public static func normalizeAndroidRmsDb(_ rmsDb: Float) -> Float {
+        guard rmsDb.isFinite, rmsDb > androidMinRmsDb else { return 0 }
+        let linear = min(max((rmsDb - androidMinRmsDb) / (androidMaxRmsDb - androidMinRmsDb), 0), 1)
+        return Float(min(max(pow(Double(linear), 0.85), 0.0), 1.0))
+    }
+
+    /// Applies fast-attack / natural-decay envelope smoothing between consecutive waveform ticks.
+    public static func smoothLevel(previous: Float, incoming: Float) -> Float {
+        let prev = min(max(previous, 0), 1)
+        let next = min(max(incoming, 0), 1)
+        let blended = next >= prev
+            ? (prev * 0.30 + next * 0.70)
+            : (prev * 0.62 + next * 0.38)
+        return blended < 0.02 ? 0 : min(max(blended, 0), 1)
+    }
+
+    /// Shifts a rolling waveform buffer left by 1 slot and appends `sample` at the right edge.
+    public static func appendSample(
+        to history: [Float],
+        sample: Float,
+        capacity: Int = defaultBarCount
+    ) -> [Float] {
+        guard capacity > 0 else { return [] }
+        let clamped = min(max(sample, 0), 1)
+        let keepCount = capacity - 1
+        var result: [Float] = []
+        result.reserveCapacity(capacity)
+        let padCount = max(0, keepCount - history.count)
+        if padCount > 0 {
+            result.append(contentsOf: repeatElement(Float(0), count: padCount))
+        }
+        let startIdx = max(0, history.count - keepCount)
+        for idx in startIdx..<history.count {
+            result.append(min(max(history[idx], 0), 1))
+        }
+        result.append(clamped)
+        return result
     }
 }
 
