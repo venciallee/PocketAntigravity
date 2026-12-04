@@ -4179,7 +4179,7 @@ class AndroidInteractiveE2eTest {
                     name = "mbp-repo",
                     pathDisplay = "~/code/mbp-repo",
                     workspaceUri = "file:///Users/dev/code/mbp-repo",
-                    runtime = ProjectRuntimeTarget.MACBOOK_PRO,
+                    runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
                     hostName = "MacBook Pro",
                     originInstanceUuid = onlineHostId,
                 ),
