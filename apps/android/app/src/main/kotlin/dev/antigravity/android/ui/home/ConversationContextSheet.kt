@@ -32,11 +32,11 @@ import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Unarchive
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -403,94 +403,148 @@ fun ConversationContextSheetScreen(
                 }
             }
         }
-    }
 
-    if (showRenameDialog) {
-        val trimmedDraft = renameDraft.trim()
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            containerColor = colors.surfacePopover,
-            title = {
-                Text(
-                    text = tr("Rename Conversation", "重命名会话"),
-                    color = colors.inkReading,
-                )
-            },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    placeholder = { Text(tr("Conversation name", "会话名称"), color = colors.inkMuted) },
+        if (showRenameDialog) {
+            val trimmedDraft = renameDraft.trim()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor)
+                    .clickable(onClick = { showRenameDialog = false })
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("rename-dialog-input"),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = trimmedDraft.isNotEmpty(),
-                    onClick = {
-                        coordinator.renameConversation(targetCascadeId, trimmedDraft)
-                        showRenameDialog = false
-                        onDismiss()
-                    },
-                    modifier = Modifier.testTag("rename-dialog-save"),
+                        .clickable(enabled = false, onClick = {})
+                        .testTag("rename-conversation-dialog"),
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.surfacePopover,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    tonalElevation = 6.dp,
                 ) {
-                    Text(tr("Save", "保存"), color = colors.accentPeriwinkle)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            text = tr("Rename Conversation", "重命名会话"),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkReading,
+                        )
+                        OutlinedTextField(
+                            value = renameDraft,
+                            onValueChange = { renameDraft = it },
+                            singleLine = true,
+                            placeholder = { Text(tr("Conversation name", "会话名称"), color = colors.inkMuted) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rename-dialog-input"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = colors.surfaceInput,
+                                unfocusedContainerColor = colors.surfaceInput,
+                                focusedBorderColor = colors.accentPeriwinkle,
+                                unfocusedBorderColor = colors.cardBorder,
+                                focusedTextColor = colors.inkReading,
+                                unfocusedTextColor = colors.inkReading,
+                            ),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { showRenameDialog = false },
+                                modifier = Modifier.testTag("rename-dialog-cancel"),
+                            ) {
+                                Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                            }
+                            TextButton(
+                                enabled = trimmedDraft.isNotEmpty(),
+                                onClick = {
+                                    coordinator.renameConversation(targetCascadeId, trimmedDraft)
+                                    showRenameDialog = false
+                                    onDismiss()
+                                },
+                                modifier = Modifier.testTag("rename-dialog-save"),
+                            ) {
+                                Text(tr("Save", "保存"), color = colors.accentPeriwinkle)
+                            }
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showRenameDialog = false },
-                    modifier = Modifier.testTag("rename-dialog-cancel"),
-                ) {
-                    Text(tr("Cancel", "取消"), color = colors.inkSecondary)
-                }
-            },
-        )
-    }
+            }
+        }
 
-    if (showDeleteConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirmDialog = false },
-            containerColor = colors.surfacePopover,
-            title = {
-                Text(
-                    text = tr("Delete Conversation?", "删除此会话？"),
-                    color = colors.inkReading,
-                )
-            },
-            text = {
-                Text(
-                    text = tr(
-                        "\"$title\" will be permanently deleted.",
-                        "“$title”将被永久删除，无法恢复。",
-                    ),
-                    color = colors.inkSecondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirmDialog = false
-                        coordinator.deleteConversation(targetCascadeId)
-                        onDismiss()
-                    },
-                    modifier = Modifier.testTag("delete-dialog-confirm"),
+        if (showDeleteConfirmDialog) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrimColor)
+                    .clickable(onClick = { showDeleteConfirmDialog = false })
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = false, onClick = {})
+                        .testTag("delete-conversation-dialog"),
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.surfacePopover,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    tonalElevation = 6.dp,
                 ) {
-                    Text(tr("Delete", "删除"), color = colors.statusError)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = tr("Delete Conversation?", "删除此会话？"),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkReading,
+                        )
+                        Text(
+                            text = tr(
+                                "\"$title\" will be permanently deleted.",
+                                "“$title”将被永久删除，无法恢复。",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { showDeleteConfirmDialog = false },
+                                modifier = Modifier.testTag("delete-dialog-cancel"),
+                            ) {
+                                Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                            }
+                            TextButton(
+                                onClick = {
+                                    showDeleteConfirmDialog = false
+                                    coordinator.deleteConversation(targetCascadeId)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.testTag("delete-dialog-confirm"),
+                            ) {
+                                Text(tr("Delete", "删除"), color = colors.statusError)
+                            }
+                        }
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteConfirmDialog = false },
-                    modifier = Modifier.testTag("delete-dialog-cancel"),
-                ) {
-                    Text(tr("Cancel", "取消"), color = colors.inkSecondary)
-                }
-            },
-        )
+            }
+        }
     }
 }
 
