@@ -121,6 +121,13 @@ extension AntigravitySessionStore {
         case .rulesAndSkills:
             selectedTab = .agents
             selectedProjectId = "ledger-svc"
+            customizationsPresentationScope = .project(
+                projectId: "ledger-svc",
+                projectName: "ledger-svc",
+                workspaceUri: "file:///Users/wl/code/ledger-svc",
+                originInstanceUuid: "macbook-pro-local",
+                isCloud: false
+            )
             activeRoute = .rulesAndSkills
         case .settings:
             selectedTab = .settings
@@ -980,6 +987,17 @@ extension AntigravitySessionStore {
         store.isInitialSessionCheckComplete = true
         store.isCloudOnline = true
         store.userDisplayName = "Alex"
+        store.customizations = CustomizationsCatalog.defaultCatalog
+        store.customizationsLoadPhase = .loaded
+        store.customizationsHostName = macHost.hostname
+        store.customizationsScopeKey = "project:file:///Users/wl/code/ledger-svc"
+        store.customizationsPresentationScope = .project(
+            projectId: "ledger-svc",
+            projectName: "ledger-svc",
+            workspaceUri: "file:///Users/wl/code/ledger-svc",
+            originInstanceUuid: "macbook-pro-local",
+            isCloud: false
+        )
         store.appearancePreferences.appearanceMode = .dark
         store.usageQuota = ModelUsageQuota(
             geminiWeeklyRemaining: 0.48,

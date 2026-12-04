@@ -1108,6 +1108,11 @@ public object EsddVerificationFixtures {
             overview = overviewSnapshot,
             swarmBoard = swarmBoard,
         )
+        coordinator.settingsStore.seedVerificationCustomizations(
+            catalog = dev.antigravity.shared.model.CustomizationsCatalog.defaultCatalog,
+            hostName = macHost.hostname,
+            scopeKey = "project:ledger-svc",
+        )
     }
 
     public fun configureCoordinatorForVerifyScene(

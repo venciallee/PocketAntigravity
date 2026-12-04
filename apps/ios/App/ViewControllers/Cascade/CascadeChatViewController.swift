@@ -1590,7 +1590,21 @@ public struct CascadeChatViewController: View {
                     store.currentRoute = .turnDiffReview
                 }
                 Button {
-                    store.activeRoute = .rulesAndSkills
+                    if let activeSummary = store.activeSummary,
+                       !AntigravityCloudDetector.isNoProjectSlug(activeSummary.projectSlug) {
+                        store.customizationsPresentationScope = .project(
+                            projectId: store.selectedProjectId,
+                            projectName: activeSummary.projectSlug,
+                            workspaceUri: activeSummary.workspaceUri,
+                            originInstanceUuid: activeSummary.originInstanceUuid,
+                            isCloud: activeSummary.isCloud
+                        )
+                        store.activeRoute = .rulesAndSkills
+                    } else if let proj = store.selectedProject {
+                        store.openProjectCustomizations(projectId: proj.id)
+                    } else {
+                        store.openGlobalCustomizations()
+                    }
                 } label: {
                     Label(lang.t("Rules & Skills", "规则与技能"), systemImage: "doc.text")
                 }

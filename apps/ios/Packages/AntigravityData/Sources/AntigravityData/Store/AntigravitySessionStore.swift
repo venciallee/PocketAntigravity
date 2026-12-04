@@ -348,8 +348,14 @@ public final class AntigravitySessionStore {
     public var sideQuestionThread: SideQuestionThread = SideQuestionThread()
     public var queuedMessages: [QueuedMessageItem] = []
     public var voiceModeState: VoiceModeState = VoiceModeState()
-    public var customizations: CustomizationsCatalog = CustomizationsCatalog.defaultCatalog
-    /// True once `customizations` has been hydrated from a real host fetch or persisted live cache
+    public var customizations: CustomizationsCatalog = CustomizationsCatalog.empty
+    public var customizationsLoadPhase: CustomizationsLoadPhase = .idle
+    public var customizationsErrorMessage: String? = nil
+    public var customizationsHostName: String? = nil
+    public var customizationsScopeKey: String? = nil
+    public var customizationsPresentationScope: CustomizationsPresentationScope = .global
+    public var isRefreshingCustomizations: Bool = false
+    /// True once `customizations` has been hydrated from a real host fetch
     /// (prevents offline ESDD fixture skills from polluting live hosts' `/` slash menu).
     public var hasLiveCustomizationsCatalog: Bool = false
     public var appearancePreferences: AppAppearancePreferences = AppAppearancePreferences()

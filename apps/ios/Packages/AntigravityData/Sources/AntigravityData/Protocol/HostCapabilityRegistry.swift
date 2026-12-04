@@ -156,7 +156,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .sideQuestion: return ["SendSideQuestion"]
         case .revertToStep: return ["RevertConversationToStep"]
         case .permissionPreset: return ["SetPermissionPreset"]
-        case .customizationsCatalog: return ["GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"]
+        case .customizationsCatalog: return ["GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"]
         case .fullTextSearch: return ["SearchAllConversations"]
         case .backgroundTaskControl: return ["CancelBackgroundTask", "StopSubagent"]
         case .agentStatePaging: return ["RequestAgentStatePageUpdate"]
@@ -186,7 +186,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .revertToStep
         case "SetPermissionPreset":
             return .permissionPreset
-        case "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin":
+        case "GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin":
             return .customizationsCatalog
         case "SearchAllConversations":
             return .fullTextSearch

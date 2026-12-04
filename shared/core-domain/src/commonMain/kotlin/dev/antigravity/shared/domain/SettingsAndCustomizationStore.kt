@@ -6,6 +6,7 @@ import dev.antigravity.shared.model.AppLanguage
 import dev.antigravity.shared.model.CascadeExecutionMode
 import dev.antigravity.shared.model.CascadeModelConfig
 import dev.antigravity.shared.model.CustomizationsCatalog
+import dev.antigravity.shared.model.CustomizationsLoadPhase
 import dev.antigravity.shared.model.LiveModelCatalogResult
 import dev.antigravity.shared.model.ModelUsageQuota
 import dev.antigravity.shared.model.PermissionRuleEntry
@@ -51,7 +52,12 @@ public data class SettingsState(
     public val localPermissionPreset: AgentPermissionPreset = AgentPermissionPreset.DEFAULT_POLICY,
     public val remotePermissionPreset: AgentPermissionPreset = AgentPermissionPreset.TURBO,
     public val permissionRules: List<PermissionRuleEntry> = emptyList(),
-    public val customizations: CustomizationsCatalog = CustomizationsCatalog.defaultCatalog,
+    public val customizations: CustomizationsCatalog = CustomizationsCatalog.empty,
+    public val customizationsLoadPhase: CustomizationsLoadPhase = CustomizationsLoadPhase.IDLE,
+    public val customizationsErrorMessage: String? = null,
+    public val customizationsHostName: String? = null,
+    public val customizationsScopeKey: String? = null,
+    public val isRefreshingCustomizations: Boolean = false,
     public val hasLiveCustomizationsCatalog: Boolean = false,
     public val appearance: AppAppearancePreferences = AppAppearancePreferences(),
     public val isRefreshingModels: Boolean = false,
@@ -318,39 +324,142 @@ public class SettingsAndCustomizationStore(
         }
     }
 
+    public fun seedVerificationCustomizations(
+        catalog: CustomizationsCatalog = CustomizationsCatalog.defaultCatalog,
+        hostName: String = "MacBook Pro",
+        scopeKey: String = "project:ledger-svc",
+    ) {
+        _state.update { prev ->
+            prev.copy(
+                customizations = catalog,
+                customizationsLoadPhase = CustomizationsLoadPhase.LOADED,
+                customizationsErrorMessage = null,
+                customizationsHostName = hostName,
+                customizationsScopeKey = scopeKey,
+                isRefreshingCustomizations = false,
+            )
+        }
+    }
+
+    public fun resetCustomizations() {
+        _state.update { prev ->
+            prev.copy(
+                customizations = CustomizationsCatalog.empty,
+                customizationsLoadPhase = CustomizationsLoadPhase.IDLE,
+                customizationsErrorMessage = null,
+                customizationsHostName = null,
+                customizationsScopeKey = null,
+                isRefreshingCustomizations = false,
+                hasLiveCustomizationsCatalog = false,
+            )
+        }
+    }
+
     public fun resetLiveCustomizationsCatalog() {
-        _state.update { it.copy(hasLiveCustomizationsCatalog = false) }
+        resetCustomizations()
+    }
+
+    public fun setCustomizationsDisconnected(
+        scopeKey: String,
+        hostName: String?,
+        message: String,
+    ) {
+        _state.update { prev ->
+            prev.copy(
+                customizations = CustomizationsCatalog.empty,
+                customizationsLoadPhase = CustomizationsLoadPhase.DISCONNECTED,
+                customizationsErrorMessage = message,
+                customizationsHostName = hostName,
+                customizationsScopeKey = scopeKey,
+                isRefreshingCustomizations = false,
+                hasLiveCustomizationsCatalog = false,
+            )
+        }
     }
 
     @Throws(Throwable::class)
     public suspend fun refreshCustomizations(
         client: AntigravityKmpRpcClient?,
+        workspaceUris: List<String> = emptyList(),
+        scopeKey: String = if (workspaceUris.isEmpty()) "global" else "project:${workspaceUris.first()}",
+        hostName: String? = null,
+        instanceUuidOverride: String? = null,
     ): CustomizationsCatalog {
-        if (client == null) return _state.value.customizations
+        if (client == null) {
+            setCustomizationsDisconnected(
+                scopeKey = scopeKey,
+                hostName = hostName,
+                message = "Connect to Antigravity Desktop to view installed plugins.",
+            )
+            return CustomizationsCatalog.empty
+        }
+        val effectiveHostName = hostName?.takeIf { it.isNotBlank() } ?: client.host.hostname
+        val scopeOrHostChanged = _state.value.customizationsScopeKey != scopeKey ||
+            _state.value.customizationsHostName != effectiveHostName
+        _state.update { prev ->
+            prev.copy(
+                customizations = if (scopeOrHostChanged) CustomizationsCatalog.empty else prev.customizations,
+                customizationsLoadPhase = CustomizationsLoadPhase.LOADING,
+                customizationsErrorMessage = null,
+                customizationsHostName = effectiveHostName,
+                customizationsScopeKey = scopeKey,
+                isRefreshingCustomizations = true,
+                lastCapabilityError = null,
+            )
+        }
         return try {
-            val catalog = client.fetchCustomizationsCatalog()
+            val catalog = client.fetchCustomizationsCatalog(
+                workspaceUris = workspaceUris,
+                instanceUuidOverride = instanceUuidOverride,
+            )
             _state.update { prev ->
                 prev.copy(
                     customizations = catalog,
+                    customizationsLoadPhase = CustomizationsLoadPhase.LOADED,
+                    customizationsErrorMessage = null,
+                    customizationsHostName = effectiveHostName,
+                    customizationsScopeKey = scopeKey,
+                    isRefreshingCustomizations = false,
                     hasLiveCustomizationsCatalog = true,
-                    availableAgentPersonas = catalog.customAgents.ifEmpty { prev.availableAgentPersonas },
+                    availableAgentPersonas = if (catalog.customAgents.isNotEmpty()) {
+                        (listOf("Default") + catalog.customAgents).distinct()
+                    } else {
+                        prev.availableAgentPersonas
+                    },
                     lastCapabilityError = null,
                 )
             }
             catalog
         } catch (c: CancellationException) {
+            _state.update { it.copy(isRefreshingCustomizations = false) }
             throw c
         } catch (e: Throwable) {
-            val msg = if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+            val isUnimplemented = ProtocolCompatibilityEngine.isMethodUnimplementedError(e)
+            val msg = if (isUnimplemented) {
                 client.capabilityProfile().userFacingUnsupportedMessage(HostCapability.CUSTOMIZATIONS_CATALOG)
             } else {
-                e.message ?: "Failed to refresh customizations"
+                ProtocolCompatibilityEngine.formatUserFacingRpcError(e)
+            }
+            _state.update { prev ->
+                prev.copy(
+                    customizations = CustomizationsCatalog.empty,
+                    customizationsLoadPhase = if (isUnimplemented) {
+                        CustomizationsLoadPhase.UNSUPPORTED
+                    } else {
+                        CustomizationsLoadPhase.ERROR
+                    },
+                    customizationsErrorMessage = msg,
+                    customizationsHostName = effectiveHostName,
+                    customizationsScopeKey = scopeKey,
+                    isRefreshingCustomizations = false,
+                )
             }
             recordCapabilityError(msg)
-            _state.value.customizations
+            CustomizationsCatalog.empty
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun restartMcpServer(
         client: AntigravityKmpRpcClient?,
         serverName: String,
@@ -380,10 +489,12 @@ public class SettingsAndCustomizationStore(
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun togglePlugin(
         client: AntigravityKmpRpcClient?,
         pluginId: String,
         isEnabled: Boolean? = null,
+        instanceUuidOverride: String? = null,
     ) {
         val previous = _state.value.customizations
         val currentPlugin = previous.plugins.firstOrNull { it.id == pluginId }
@@ -405,10 +516,15 @@ public class SettingsAndCustomizationStore(
             onUnsupported = ::recordCapabilityError,
             rollback = { _state.update { it.copy(customizations = previous) } },
         ) { rpc ->
-            rpc.togglePlugin(pluginId = pluginId, isEnabled = targetEnabled)
+            rpc.togglePlugin(
+                pluginId = pluginId,
+                isEnabled = targetEnabled,
+                instanceUuidOverride = instanceUuidOverride,
+            )
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun installPlugin(
         client: AntigravityKmpRpcClient?,
         pluginId: String,

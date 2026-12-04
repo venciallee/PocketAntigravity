@@ -56,6 +56,7 @@ LEGACY_UNSUPPORTED_METHODS = {
     "SendSideQuestion",
     "RevertConversationToStep",
     "SetPermissionPreset",
+    "GetAllPlugins",
     "GetCustomizationsCatalog",
     "RestartMcpServer",
     "TogglePlugin",

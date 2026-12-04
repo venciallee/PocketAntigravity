@@ -525,6 +525,49 @@ class LiveMockServer:
                                 "threadId": inner_req.get("threadId", "btw-cloud-1"),
                                 "answer": f"Cloud Relay /btw answer for '{q}'",
                             }
+                        elif inner_method == "GetAllPlugins":
+                            ws_uris = inner_req.get("workspaceUris") or []
+                            plugins_list = [
+                                {
+                                    "name": "github-tools",
+                                    "displayName": "GitHub",
+                                    "description": "PRs, Issues & Actions",
+                                    "path": "/Users/dev/.gemini/config/plugins/github-tools",
+                                    "disabled": False,
+                                    "isGlobal": True,
+                                    "skills": [
+                                        {
+                                            "name": "github:review-pr",
+                                            "description": "Review pull request diffs",
+                                            "content": "# Huge SKILL.md body that must not be stored verbatim",
+                                        }
+                                    ],
+                                    "mcpServers": [{"name": "github", "transport": "remote-oauth", "state": "connected"}],
+                                },
+                                {
+                                    "name": "antigravity-core",
+                                    "displayName": "Antigravity Core",
+                                    "description": "Built-in developer tools",
+                                    "path": "/Users/dev/.gemini/antigravity/builtin/plugins/antigravity-core",
+                                    "disabled": False,
+                                    "isGlobal": True,
+                                    "skills": [],
+                                    "mcpServers": [],
+                                },
+                            ]
+                            if ws_uris:
+                                plugins_list.append(
+                                    {
+                                        "name": "perf-audit",
+                                        "displayName": "Perf Audit",
+                                        "description": "Benchmark regression checks",
+                                        "path": "/Users/dev/code/ledger-svc/.agents/plugins/perf-audit",
+                                        "disabled": True,
+                                        "isGlobal": False,
+                                        "rules": [{"absolutePath": "/Users/dev/code/ledger-svc/.agents/plugins/perf-audit/rules/AGENTS.md"}],
+                                    }
+                                )
+                            payload_obj = {"plugins": plugins_list}
                         elif inner_method == "GetCustomizationsCatalog":
                             payload_obj = {
                                 "skills": [
@@ -1034,6 +1077,54 @@ class LiveMockServer:
                             "answer": f"Read-only /btw answer: checked token bucket mutex for '{q}' without mutating main context.",
                         },
                     )
+                    return
+
+                if method == "GetAllPlugins":
+                    outer_state.record(method, req)
+                    ws_uris = req.get("workspaceUris") or []
+                    plugins_list = [
+                        {
+                            "name": "github-tools",
+                            "displayName": "GitHub",
+                            "description": "PRs, Issues & Actions",
+                            "path": "/Users/dev/.gemini/config/plugins/github-tools",
+                            "disabled": False,
+                            "isGlobal": True,
+                            "skills": [
+                                {
+                                    "name": "github:review-pr",
+                                    "description": "Review pull request diffs",
+                                    "content": "# Huge SKILL.md body that must not be stored verbatim",
+                                }
+                            ],
+                            "mcpServers": [{"name": "github", "transport": "remote-oauth", "state": "connected", "toolCount": 18}],
+                            "hooksJson": "{\"PreToolUse\":[]}",
+                        },
+                        {
+                            "name": "antigravity-core",
+                            "displayName": "Antigravity Core",
+                            "description": "Built-in developer tools",
+                            "path": "/Users/dev/.gemini/antigravity/builtin/plugins/antigravity-core",
+                            "disabled": False,
+                            "isGlobal": True,
+                            "skills": [],
+                            "mcpServers": [],
+                        },
+                    ]
+                    if ws_uris:
+                        plugins_list.append(
+                            {
+                                "name": "perf-audit",
+                                "displayName": "Perf Audit",
+                                "description": "Benchmark regression checks",
+                                "path": "/Users/dev/code/ledger-svc/.agents/plugins/perf-audit",
+                                "disabled": True,
+                                "isGlobal": False,
+                                "rules": [{"absolutePath": "/Users/dev/code/ledger-svc/.agents/plugins/perf-audit/rules/AGENTS.md"}],
+                                "agents": [{"agent": {"name": "bench-runner"}}],
+                            }
+                        )
+                    self._send_json(200, {"plugins": plugins_list})
                     return
 
                 if method == "GetCustomizationsCatalog":

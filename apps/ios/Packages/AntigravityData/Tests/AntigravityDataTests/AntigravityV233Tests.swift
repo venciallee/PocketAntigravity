@@ -1439,6 +1439,99 @@ final class AntigravityV233Tests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testLiveCustomizationsNeverSeedFakeDefaultCatalogAndParseGetAllPlugins() async {
+        // 1. Fresh live store MUST start empty/idle with zero demo Firebase/Datadog/go-testing data
+        let liveStore = AntigravitySessionStore(
+            activeHost: RemoteHostInstance(
+                instanceId: "host-live-test",
+                hostname: "Dev MacBook",
+                channel: .cloudRelay,
+                endpointURL: URL(string: "https://antigravity.google.com/r/host-live-test")!,
+                isOnline: false
+            ),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore(),
+            createInitialRPCClient: false
+        )
+        XCTAssertTrue(liveStore.customizations.isEmpty)
+        XCTAssertEqual(liveStore.customizationsLoadPhase, .idle)
+        XCTAssertEqual(liveStore.customizations.loadedTokensLabel, "")
+        XCTAssertFalse(liveStore.customizations.plugins.contains(where: { $0.name == "Firebase" || $0.name == "Datadog" }))
+
+        // 2. Unpaired live refresh reports `.disconnected` and stays empty
+        liveStore.openGlobalCustomizations()
+        XCTAssertEqual(liveStore.customizationsPresentationScope, .global)
+        await liveStore.refreshCustomizations()
+        XCTAssertEqual(liveStore.customizationsLoadPhase, .disconnected)
+        XCTAssertTrue(liveStore.customizations.isEmpty)
+        XCTAssertNotNil(liveStore.customizationsErrorMessage)
+
+        // 3. Real `GetAllPlugins` parser handles built-in, global, disabled workspace plugins + strips empty fallback
+        let realPayload: [String: JSONValue] = [
+            "plugins": .array([
+                .object([
+                    "name": .string("github-tools"),
+                    "displayName": .string("GitHub"),
+                    "description": .string("PRs, Issues & Actions"),
+                    "path": .string("/Users/dev/.gemini/config/plugins/github-tools"),
+                    "disabled": .bool(false),
+                    "isGlobal": .bool(true),
+                    "skills": .array([
+                        .object([
+                            "name": .string("github:review-pr"),
+                            "description": .string("Review pull requests"),
+                            "content": .string("# Massive SKILL.md content")
+                        ])
+                    ]),
+                    "mcpServers": .array([
+                        .object(["name": .string("github"), "state": .string("connected")])
+                    ])
+                ]),
+                .object([
+                    "name": .string("antigravity-core"),
+                    "displayName": .string("Antigravity Core"),
+                    "path": .string("/Users/dev/.gemini/antigravity/builtin/plugins/antigravity-core"),
+                    "disabled": .bool(false),
+                    "isGlobal": .bool(true)
+                ]),
+                .object([
+                    "name": .string("perf-audit"),
+                    "displayName": .string("Perf Audit"),
+                    "path": .string("/Users/dev/code/ledger-svc/.agents/plugins/perf-audit"),
+                    "disabled": .bool(true),
+                    "isGlobal": .bool(false),
+                    "rules": .array([
+                        .object(["absolutePath": .string("/Users/dev/code/ledger-svc/.agents/plugins/perf-audit/rules/AGENTS.md")])
+                    ])
+                ])
+            ])
+        ]
+        let parsed = AntigravityRPCClient.parseGetAllPluginsResponse(realPayload, extraCustomAgents: ["Default", "demo-reviewer"])
+        XCTAssertEqual(parsed.plugins.count, 3)
+        XCTAssertFalse(parsed.supportsPluginToggle)
+        XCTAssertEqual(parsed.loadedTokensLabel, "")
+        XCTAssertEqual(parsed.plugins[0].name, "GitHub")
+        XCTAssertEqual(parsed.plugins[0].scope, "Global")
+        XCTAssertTrue(parsed.plugins[0].isEnabled)
+        XCTAssertFalse(parsed.plugins[0].isBuiltIn)
+        XCTAssertEqual(parsed.plugins[0].skillCount, 1)
+        XCTAssertEqual(parsed.plugins[0].mcpServerCount, 1)
+        XCTAssertTrue(parsed.plugins[1].isBuiltIn)
+        XCTAssertEqual(parsed.plugins[1].scope, "Built-in")
+        XCTAssertFalse(parsed.plugins[2].isEnabled)
+        XCTAssertEqual(parsed.plugins[2].scope, "Workspace")
+        XCTAssertEqual(parsed.skills.map(\.name), ["github:review-pr"])
+        XCTAssertTrue(parsed.rules.isEmpty, "Disabled plugin rules must not be shown as active")
+        XCTAssertEqual(parsed.customAgents, ["demo-reviewer"])
+
+        // 4. Empty responses NEVER fall back to fake `defaultCatalog`
+        XCTAssertTrue(AntigravityRPCClient.parseGetAllPluginsResponse([:]).isEmpty)
+        XCTAssertTrue(AntigravityRPCClient.parseCustomizationsCatalogResponse([:]).isEmpty)
+    }
+
     // MARK: - TC-31: Starter Account Model Catalog Sync, Disabled Paid Pro Models & Third-Party Store Links
 
     func testTC31_StarterAccountModelCatalogPreservesDisabledPaidModelsAndStoreLinks() async throws {

@@ -159,7 +159,7 @@ public enum class HostCapability(
     CUSTOMIZATIONS_CATALOG(
         displayTitle = "Customizations & MCP Controls",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"),
+        rpcMethods = listOf("GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"),
     ),
     FULL_TEXT_SEARCH(
         displayTitle = "Server Full-Text Search",

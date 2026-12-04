@@ -688,6 +688,12 @@ extension AntigravitySessionStore {
         if isInteractiveDemoMode {
             isInteractiveDemoMode = false
             isVerificationMode = false
+            hasLiveCustomizationsCatalog = false
+            customizations = .empty
+            customizationsLoadPhase = .idle
+            customizationsErrorMessage = nil
+            customizationsHostName = nil
+            customizationsScopeKey = nil
         }
         guard let url = URL(string: endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
               url.scheme != nil else {
@@ -850,6 +856,12 @@ extension AntigravitySessionStore {
         if isInteractiveDemoMode {
             isInteractiveDemoMode = false
             isVerificationMode = false
+            hasLiveCustomizationsCatalog = false
+            customizations = .empty
+            customizationsLoadPhase = .idle
+            customizationsErrorMessage = nil
+            customizationsHostName = nil
+            customizationsScopeKey = nil
         }
         let trimmedInput = relayURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         var parsedTarget = RemoteHostInstance.parseRemoteControlTarget(
@@ -1339,6 +1351,13 @@ extension AntigravitySessionStore {
         availableModels = demo.availableModels
         usageQuota = demo.usageQuota
         userDisplayName = demo.userDisplayName
+        customizations = demo.customizations
+        customizationsLoadPhase = .loaded
+        customizationsErrorMessage = nil
+        customizationsHostName = demo.activeHost.hostname
+        customizationsScopeKey = "global"
+        isRefreshingCustomizations = false
+        hasLiveCustomizationsCatalog = false
         composerAttachments = []
         composerDraftText = ""
 
@@ -1457,6 +1476,12 @@ extension AntigravitySessionStore {
             workspaces = []
             summaries = []
             automations = []
+            customizations = .empty
+            customizationsLoadPhase = .idle
+            customizationsErrorMessage = nil
+            customizationsHostName = nil
+            customizationsScopeKey = nil
+            isRefreshingCustomizations = false
             stepsByCascadeId = [:]
             recentlyCreatedCascadeExpiryById.removeAll()
             knownCloudCascadeIds.removeAll()

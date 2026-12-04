@@ -902,6 +902,46 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
+    fun liveSettingsStoreDefaultsToEmptyCustomizationsAndReportsDisconnectedStates() = runTest {
+        val freshSettings = SettingsAndCustomizationStore()
+        assertTrue(freshSettings.state.value.customizations.isEmpty)
+        assertEquals(
+            dev.antigravity.shared.model.CustomizationsLoadPhase.IDLE,
+            freshSettings.state.value.customizationsLoadPhase,
+        )
+        assertEquals("", freshSettings.state.value.customizations.loadedTokensLabel)
+        assertFalse(freshSettings.state.value.customizations.plugins.any { it.name == "Firebase" || it.name == "Datadog" })
+
+        val coordinator = AntigravityCoreCoordinator()
+        // Unpaired live global customizations must report DISCONNECTED with empty catalog (never fake demo data)
+        val globalCatalog = coordinator.refreshCustomizations(workspaceUri = null)
+        assertTrue(globalCatalog.isEmpty)
+        assertEquals(
+            dev.antigravity.shared.model.CustomizationsLoadPhase.DISCONNECTED,
+            coordinator.settingsStore.state.value.customizationsLoadPhase,
+        )
+        assertTrue(
+            coordinator.settingsStore.state.value.customizationsErrorMessage?.contains("Connect to Antigravity Desktop") == true,
+        )
+
+        // Cloud workspace must report DISCONNECTED explaining local Desktop inventory is unavailable
+        val cloudCatalog = coordinator.refreshCustomizations(
+            workspaceUri = "cloud://acme/web-console",
+            isCloudProject = true,
+        )
+        assertTrue(cloudCatalog.isEmpty)
+        assertEquals(
+            dev.antigravity.shared.model.CustomizationsLoadPhase.DISCONNECTED,
+            coordinator.settingsStore.state.value.customizationsLoadPhase,
+        )
+        assertEquals("Cloud", coordinator.settingsStore.state.value.customizationsHostName)
+        assertTrue(
+            coordinator.settingsStore.state.value.customizationsErrorMessage?.contains("Cloud workspaces") == true,
+        )
+        coordinator.close()
+    }
+
+    @Test
     fun interactiveDemoModeEntersPopulatesFixturesPreservesLanguageAndExitsCleanly() = runTest {
         val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
         assertFalse(coordinator.isInteractiveDemoMode)

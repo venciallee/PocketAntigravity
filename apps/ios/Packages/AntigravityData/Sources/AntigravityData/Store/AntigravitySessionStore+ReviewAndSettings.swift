@@ -592,10 +592,6 @@ extension AntigravitySessionStore {
         if let quota = await projectionStore.loadUsageQuota() {
             usageQuota = quota
         }
-        if let custom = await projectionStore.loadCustomizations() {
-            customizations = custom
-            hasLiveCustomizationsCatalog = true
-        }
     }
 
 
@@ -822,17 +818,181 @@ extension AntigravitySessionStore {
     }
 
 
-    // MARK: - Customizations Hub (Skills, Rules, MCP Servers, Plugins Marketplace, Hooks)
+    // MARK: - Customizations Hub (Lightweight Remote Plugins & Project Rules/Skills)
 
-    public func refreshCustomizations() async {
-        guard let client = rpcClient, (hasPairedBackend || isLiveBackendConnected) else { return }
+    public func openGlobalCustomizations() {
+        customizationsPresentationScope = .global
+        activeRoute = .rulesAndSkills
+    }
+
+    public func openProjectCustomizations(projectId: String) {
+        selectProject(projectId)
+        let project = projects.first(where: { $0.id == projectId || $0.name == projectId })
+            ?? selectedProject
+        let isCloud = project?.runtime == .cloud
+            || (project.map { AntigravityCloudDetector.isCloudWorkspaceURI($0.workspaceUri) } ?? false)
+        customizationsPresentationScope = .project(
+            projectId: project?.id ?? projectId,
+            projectName: project?.name ?? projectId,
+            workspaceUri: project?.workspaceUri,
+            originInstanceUuid: project?.originInstanceUuid,
+            isCloud: isCloud
+        )
+        activeRoute = .rulesAndSkills
+    }
+
+    public func refreshCustomizations(
+        scope: CustomizationsPresentationScope? = nil
+    ) async {
+        let effectiveScope = scope ?? customizationsPresentationScope
+        let scopeKey = effectiveScope.scopeKey
+
+        if isVerificationMode && !hasPairedBackend {
+            customizationsLoadPhase = .loaded
+            isRefreshingCustomizations = false
+            return
+        }
+
+        if case .project(_, _, let wsUri, _, let isCloud) = effectiveScope,
+           isCloud || (wsUri.map { AntigravityCloudDetector.isCloudWorkspaceURI($0) } ?? false) {
+            customizations = .empty
+            customizationsLoadPhase = .disconnected
+            customizationsHostName = "Cloud"
+            customizationsScopeKey = scopeKey
+            customizationsErrorMessage = "Cloud workspaces do not expose local Desktop plugin inventory. Manage plugins in Antigravity Desktop → Customizations."
+            isRefreshingCustomizations = false
+            return
+        }
+
+        let hasEngine = (kmpEngine?.supportsNativeCustomizations == true)
+        guard hasPairedBackend || isLiveBackendConnected,
+              hasEngine || rpcClient != nil else {
+            customizations = .empty
+            customizationsLoadPhase = .disconnected
+            customizationsHostName = nil
+            customizationsScopeKey = scopeKey
+            customizationsErrorMessage = "Connect to Antigravity Desktop to view installed plugins."
+            isRefreshingCustomizations = false
+            return
+        }
+
+        var targetInstanceUuid: String?
+        var workspaceUris: [String] = []
+        if case .project(_, _, let wsUri, let originUuid, _) = effectiveScope {
+            if let cleanedUri = wsUri?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cleanedUri.isEmpty,
+               !AntigravityCloudDetector.isCloudWorkspaceURI(cleanedUri) {
+                workspaceUris = [cleanedUri]
+            }
+            if let cleanedOrigin = originUuid?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cleanedOrigin.isEmpty {
+                targetInstanceUuid = cleanedOrigin
+            }
+        }
+
+        var targetHostName: String = activeHost.hostname
+        if activeHost.channel == .cloudRelay {
+            let allInstances = availableRelayInstances
+            let reachable = allInstances.filter { $0.status.isReachable }
+            if let explicitId = targetInstanceUuid,
+               let matched = allInstances.first(where: { $0.uuid == explicitId }) {
+                targetHostName = matched.name.isEmpty ? targetHostName : matched.name
+                if !matched.status.isReachable {
+                    customizations = .empty
+                    customizationsLoadPhase = .disconnected
+                    customizationsHostName = targetHostName
+                    customizationsScopeKey = scopeKey
+                    customizationsErrorMessage = "\(targetHostName) is currently offline. Bring Antigravity Desktop online to inspect installed plugins."
+                    isRefreshingCustomizations = false
+                    return
+                }
+            } else if targetInstanceUuid == nil {
+                switch selectedHostScope {
+                case .localHost(let id, let name):
+                    if let matched = allInstances.first(where: { $0.uuid == id }) {
+                        targetHostName = matched.name.isEmpty ? name : matched.name
+                        if !matched.status.isReachable {
+                            customizations = .empty
+                            customizationsLoadPhase = .disconnected
+                            customizationsHostName = targetHostName
+                            customizationsScopeKey = scopeKey
+                            customizationsErrorMessage = "\(targetHostName) is currently offline. Bring Antigravity Desktop online to inspect installed plugins."
+                            isRefreshingCustomizations = false
+                            return
+                        }
+                        targetInstanceUuid = matched.uuid
+                    } else if isLiveBackendConnected && !activeHost.instanceId.hasPrefix("cloud-") {
+                        targetInstanceUuid = id
+                        targetHostName = name
+                    } else {
+                        customizations = .empty
+                        customizationsLoadPhase = .disconnected
+                        customizationsHostName = name
+                        customizationsScopeKey = scopeKey
+                        customizationsErrorMessage = "\(name) is currently offline. Bring Antigravity Desktop online to inspect installed plugins."
+                        isRefreshingCustomizations = false
+                        return
+                    }
+                case .allHosts, .antigravityCloud:
+                    let preferred = reachable.first(where: { $0.uuid == activeHost.instanceId })
+                        ?? reachable.first
+                    if let preferred {
+                        targetInstanceUuid = preferred.uuid
+                        targetHostName = preferred.name.isEmpty ? targetHostName : preferred.name
+                    } else if !isLiveBackendConnected || activeHost.instanceId.hasPrefix("cloud-") {
+                        customizations = .empty
+                        customizationsLoadPhase = .disconnected
+                        customizationsHostName = nil
+                        customizationsScopeKey = scopeKey
+                        customizationsErrorMessage = "No reachable Antigravity Desktop host is online. Bring Antigravity Desktop online to view installed plugins."
+                        isRefreshingCustomizations = false
+                        return
+                    }
+                }
+            }
+        }
+
+        let scopeOrHostChanged = customizationsScopeKey != scopeKey || customizationsHostName != targetHostName
+        if scopeOrHostChanged {
+            customizations = .empty
+        }
+        customizationsLoadPhase = .loading
+        customizationsErrorMessage = nil
+        customizationsHostName = targetHostName
+        customizationsScopeKey = scopeKey
+        isRefreshingCustomizations = true
+
         do {
-            let fetched = try await client.fetchCustomizationsCatalog()
+            let fetched: CustomizationsCatalog
+            if let engine = kmpEngine, engine.supportsNativeCustomizations {
+                fetched = try await engine.fetchCustomizationsCatalog(
+                    workspaceUris: workspaceUris,
+                    instanceUuidOverride: targetInstanceUuid
+                )
+            } else if let client = rpcClient {
+                fetched = try await client.fetchCustomizationsCatalog(
+                    workspaceUris: workspaceUris,
+                    instanceUuidOverride: targetInstanceUuid
+                )
+            } else {
+                fetched = .empty
+            }
             customizations = fetched
+            customizationsLoadPhase = .loaded
+            customizationsErrorMessage = nil
+            isRefreshingCustomizations = false
             hasLiveCustomizationsCatalog = true
-            await projectionStore.saveCustomizations(fetched)
             await refreshHostCapabilitiesFromClient()
+        } catch is CancellationError {
+            isRefreshingCustomizations = false
         } catch {
+            let isUnimplemented = ProtocolCompatibilityEngine.isMethodUnimplementedError(error)
+            customizations = .empty
+            customizationsLoadPhase = isUnimplemented ? .unsupported : .error
+            customizationsErrorMessage = isUnimplemented
+                ? "Remote plugin inventory is not supported by \(targetHostName)."
+                : ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            isRefreshingCustomizations = false
             await refreshHostCapabilitiesFromClient()
         }
     }
@@ -869,22 +1029,31 @@ extension AntigravitySessionStore {
         if let idx = customizations.plugins.firstIndex(where: { $0.id == pluginId }) {
             customizations.plugins[idx].isEnabled = isEnabled
         }
-        let snapshot = customizations
-        let storeRef = projectionStore
         let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        let engineRef = (kmpEngine?.supportsNativeCustomizations == true) ? kmpEngine : nil
         let clientRef = rpcClient
+        guard engineRef != nil || clientRef != nil else { return }
         Task { [weak self] in
-            await storeRef.saveCustomizations(snapshot)
-            guard let clientRef else { return }
             do {
-                try await clientRef.togglePlugin(pluginId: pluginId, isEnabled: isEnabled)
+                if let engineRef {
+                    try await engineRef.togglePlugin(
+                        pluginId: pluginId,
+                        isEnabled: isEnabled,
+                        instanceUuidOverride: nil
+                    )
+                } else if let clientRef {
+                    try await clientRef.togglePlugin(
+                        pluginId: pluginId,
+                        isEnabled: isEnabled,
+                        instanceUuidOverride: nil
+                    )
+                }
                 await self?.refreshHostCapabilitiesFromClient()
             } catch {
                 guard let self, isLive else { return }
                 if let prev = previousPlugin,
                    let idx = self.customizations.plugins.firstIndex(where: { $0.id == pluginId }) {
                     self.customizations.plugins[idx] = prev
-                    await storeRef.saveCustomizations(self.customizations)
                 }
                 await self.handleLiveCapabilityWriteError(
                     error,

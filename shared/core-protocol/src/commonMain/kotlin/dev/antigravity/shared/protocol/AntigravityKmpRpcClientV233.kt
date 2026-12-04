@@ -969,6 +969,8 @@ internal object V233RpcPayloadCodec {
                 is JsonPrimitive -> nonEmpty(item.contentOrNull)
                 is JsonObject -> nonEmpty(item.str("name"))
                     ?: nonEmpty(item.str("displayName"))
+                    ?: nonEmpty(item.obj("agent")?.str("name"))
+                    ?: nonEmpty(item.obj("agent")?.str("displayName"))
                     ?: nonEmpty(item.str("id"))
                 else -> null
             }
@@ -1392,7 +1394,208 @@ internal object V233RpcPayloadCodec {
         )
     }
 
-    fun parseCustomizationsCatalog(res: JsonObject): CustomizationsCatalog {
+    fun parseGetAllPluginsResponse(
+        res: JsonObject,
+        extraCustomAgents: List<String> = emptyList(),
+    ): CustomizationsCatalog {
+        val rawPlugins = res.arr("plugins") ?: JsonArray(emptyList())
+        val plugins = mutableListOf<PluginCatalogItem>()
+        val skills = mutableListOf<SkillSummary>()
+        val rules = mutableListOf<RuleSummary>()
+        val mcpServers = mutableListOf<McpServerStatusItem>()
+        val hooks = mutableListOf<LifecycleHookItem>()
+        val customAgents = mutableListOf<String>()
+        val seenPluginIds = mutableSetOf<String>()
+        val seenSkillNames = mutableSetOf<String>()
+        val seenRuleNames = mutableSetOf<String>()
+        val seenServerNames = mutableSetOf<String>()
+        val seenAgentNames = mutableSetOf<String>()
+
+        for (el in rawPlugins) {
+            val obj = el as? JsonObject ?: continue
+            val path = obj.str("path") ?: ""
+            val dirName = path.trimEnd('/').substringAfterLast('/').trim()
+            val rawName = nonEmpty(obj.str("name")) ?: dirName
+            val displayName = nonEmpty(obj.str("displayName")) ?: rawName
+            val pluginId = nonEmpty(obj.str("id")) ?: dirName.ifEmpty { rawName }
+            if (pluginId.isEmpty() || displayName.isEmpty() || !seenPluginIds.add(pluginId)) continue
+
+            val disabled = obj.bool("disabled") ?: false
+            val isEnabled = obj.bool("isEnabled") ?: !disabled
+            val isBuiltIn = path.contains("/builtin/plugins/", ignoreCase = true) ||
+                (obj.bool("isBuiltIn") == true) ||
+                (obj.bool("isBuiltin") == true)
+            val isGlobal = obj.bool("isGlobal") ?: false
+            val explicitScope = nonEmpty(obj.str("scope"))
+            val scope = explicitScope ?: when {
+                isBuiltIn -> "Built-in"
+                isGlobal -> "Global"
+                else -> "Workspace"
+            }
+
+            // Parse bundled components without retaining large inline SKILL.md / rule contents
+            val rawSkills = obj.arr("skills") ?: JsonArray(emptyList())
+            val rawRules = obj.arr("rules") ?: JsonArray(emptyList())
+            val rawAgents = obj.arr("agents") ?: JsonArray(emptyList())
+            val rawMcpServers = obj.arr("mcpServers") ?: JsonArray(emptyList())
+            val hasHooks = !obj.str("hooksJson").isNullOrBlank() || !(obj.arr("hooks").isNullOrEmpty())
+
+            var firstMcpError: String? = nonEmpty(obj.str("mcpStartupError"))
+            for (srvEl in rawMcpServers) {
+                val srvObj = srvEl as? JsonObject ?: continue
+                val srvName = nonEmpty(srvObj.str("name")) ?: continue
+                val srvErr = nonEmpty(srvObj.str("errorMessage")) ?: nonEmpty(srvObj.str("error"))
+                if (firstMcpError == null && srvErr != null) {
+                    firstMcpError = srvErr
+                }
+                if (isEnabled && seenServerNames.add(srvName)) {
+                    val stateStr = (srvObj.str("state") ?: if (srvErr != null) "error" else "connected").lowercase()
+                    mcpServers.add(
+                        McpServerStatusItem(
+                            name = srvName,
+                            transport = nonEmpty(srvObj.str("transport")) ?: "stdio",
+                            isConnected = srvObj.bool("isConnected") ?: (srvErr == null && stateStr == "connected"),
+                            toolCount = srvObj.int("toolCount") ?: 0,
+                            errorMessage = srvErr,
+                            missingCommandHint = nonEmpty(srvObj.str("missingCommandHint")),
+                            oauthConnected = srvObj.bool("oauthConnected") ?: true,
+                        ),
+                    )
+                }
+            }
+
+            if (isEnabled) {
+                for (skillEl in rawSkills) {
+                    val skillObj = skillEl as? JsonObject ?: continue
+                    val skillName = nonEmpty(skillObj.str("name")) ?: continue
+                    if (!seenSkillNames.add(skillName)) continue
+                    val skillDesc = nonEmpty(skillObj.str("description"))
+                        ?.lineSequence()?.firstOrNull()?.trim()?.take(140)
+                        ?: "From plugin $displayName"
+                    skills.add(
+                        SkillSummary(
+                            name = skillName,
+                            description = skillDesc,
+                            scope = "Plugin",
+                            isEnabled = true,
+                        ),
+                    )
+                }
+
+                for (ruleEl in rawRules) {
+                    val ruleObj = ruleEl as? JsonObject ?: continue
+                    val absPath = nonEmpty(ruleObj.str("absolutePath")) ?: nonEmpty(ruleObj.str("path")) ?: ""
+                    val ruleName = nonEmpty(ruleObj.str("name"))
+                        ?: absPath.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
+                        ?: continue
+                    if (!seenRuleNames.add(ruleName)) continue
+                    val preview = nonEmpty(ruleObj.str("description"))
+                        ?: nonEmpty(ruleObj.str("preview"))
+                        ?: "From plugin $displayName"
+                    rules.add(
+                        RuleSummary(
+                            name = ruleName,
+                            scope = if (isGlobal || isBuiltIn) "Global" else "Workspace",
+                            preview = preview.take(160),
+                            isActive = true,
+                        ),
+                    )
+                }
+
+                for (agentEl in rawAgents) {
+                    val agentName = when (agentEl) {
+                        is JsonPrimitive -> nonEmpty(agentEl.contentOrNull)
+                        is JsonObject -> nonEmpty(agentEl.obj("agent")?.str("name"))
+                            ?: nonEmpty(agentEl.obj("agent")?.str("displayName"))
+                            ?: nonEmpty(agentEl.str("name"))
+                            ?: nonEmpty(agentEl.str("displayName"))
+                        else -> null
+                    }
+                    if (agentName != null && seenAgentNames.add(agentName)) {
+                        customAgents.add(agentName)
+                    }
+                }
+
+                if (hasHooks) {
+                    hooks.add(
+                        LifecycleHookItem(
+                            id = "hook-$pluginId",
+                            event = "PluginHook",
+                            command = displayName,
+                            isEnabled = true,
+                        ),
+                    )
+                }
+            }
+
+            val componentSummary = buildList {
+                if (rawSkills.isNotEmpty()) add("${rawSkills.size} ${if (rawSkills.size == 1) "skill" else "skills"}")
+                if (rawMcpServers.isNotEmpty()) add("${rawMcpServers.size} ${if (rawMcpServers.size == 1) "MCP server" else "MCP servers"}")
+                if (rawRules.isNotEmpty()) add("${rawRules.size} ${if (rawRules.size == 1) "rule" else "rules"}")
+                if (rawAgents.isNotEmpty()) add("${rawAgents.size} ${if (rawAgents.size == 1) "agent" else "agents"}")
+                if (hasHooks) add("hooks")
+            }.joinToString(" · ")
+
+            val manifestDescription = nonEmpty(obj.str("description"))
+                ?.lineSequence()?.firstOrNull()?.trim()?.take(160)
+            val summary = manifestDescription
+                ?: componentSummary.ifEmpty { if (isBuiltIn) "Built-in plugin" else "Installed plugin" }
+
+            val authorName = when (val authorEl = obj["author"]) {
+                is JsonPrimitive -> nonEmpty(authorEl.contentOrNull)
+                is JsonObject -> nonEmpty(authorEl.str("name"))
+                else -> null
+            }
+
+            plugins.add(
+                PluginCatalogItem(
+                    id = pluginId,
+                    name = displayName,
+                    summary = summary,
+                    isInstalled = true,
+                    isEnabled = isEnabled,
+                    provider = authorName ?: nonEmpty(obj.str("provider")) ?: displayName,
+                    isFeaturedPartner = obj.bool("isFeaturedPartner") ?: false,
+                    accountSignedIn = obj.bool("accountSignedIn") ?: false,
+                    mcpStartupError = firstMcpError,
+                    suggestedPrompts = (obj.arr("suggestedPrompts") ?: JsonArray(emptyList()))
+                        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+                        .take(3),
+                    scope = scope,
+                    directoryName = dirName,
+                    isBuiltIn = isBuiltIn,
+                    skillCount = rawSkills.size,
+                    ruleCount = rawRules.size,
+                    agentCount = rawAgents.size,
+                    mcpServerCount = rawMcpServers.size,
+                    hasHooks = hasHooks,
+                ),
+            )
+        }
+
+        for (agent in extraCustomAgents) {
+            val cleaned = agent.trim()
+            if (cleaned.isNotEmpty() && !cleaned.equals("Default", ignoreCase = true) && seenAgentNames.add(cleaned)) {
+                customAgents.add(cleaned)
+            }
+        }
+
+        return CustomizationsCatalog(
+            skills = skills,
+            rules = rules,
+            mcpServers = mcpServers,
+            plugins = plugins,
+            hooks = hooks,
+            customAgents = customAgents,
+            loadedTokensLabel = nonEmpty(res.str("loadedTokensLabel")) ?: "",
+            supportsPluginToggle = res.bool("supportsToggle") == true,
+        )
+    }
+
+    fun parseCustomizationsCatalog(
+        res: JsonObject,
+        extraCustomAgents: List<String> = emptyList(),
+    ): CustomizationsCatalog {
         val skills = (res.arr("skills") ?: JsonArray(emptyList())).mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             val name = nonEmpty(obj.str("name")) ?: return@mapNotNull null
@@ -1413,8 +1616,21 @@ internal object V233RpcPayloadCodec {
                 isActive = obj.bool("isActive") ?: true,
             )
         }
-        val agents = (res.arr("customAgents") ?: JsonArray(emptyList()))
-            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+        val agents = buildList {
+            val seen = mutableSetOf<String>()
+            for (el in (res.arr("customAgents") ?: JsonArray(emptyList()))) {
+                val name = (el as? JsonPrimitive)?.contentOrNull?.trim()
+                if (!name.isNullOrEmpty() && !name.equals("Default", ignoreCase = true) && seen.add(name)) {
+                    add(name)
+                }
+            }
+            for (name in extraCustomAgents) {
+                val cleaned = name.trim()
+                if (cleaned.isNotEmpty() && !cleaned.equals("Default", ignoreCase = true) && seen.add(cleaned)) {
+                    add(cleaned)
+                }
+            }
+        }
         val servers = (res.arr("mcpServers") ?: JsonArray(emptyList())).mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
             val name = nonEmpty(obj.str("name")) ?: return@mapNotNull null
@@ -1434,11 +1650,12 @@ internal object V233RpcPayloadCodec {
             val obj = el as? JsonObject ?: return@mapNotNull null
             val id = nonEmpty(obj.str("id")) ?: return@mapNotNull null
             val name = nonEmpty(obj.str("name")) ?: return@mapNotNull null
+            val isBuiltIn = (obj.bool("isBuiltIn") == true) || (obj.bool("isBuiltin") == true)
             PluginCatalogItem(
                 id = id,
                 name = name,
                 summary = obj.str("summary") ?: obj.str("description") ?: "",
-                isInstalled = obj.bool("isInstalled") ?: false,
+                isInstalled = obj.bool("isInstalled") ?: true,
                 isEnabled = obj.bool("isEnabled") ?: true,
                 provider = nonEmpty(obj.str("provider")) ?: name,
                 isFeaturedPartner = obj.bool("isFeaturedPartner") ?: false,
@@ -1446,6 +1663,9 @@ internal object V233RpcPayloadCodec {
                 mcpStartupError = nonEmpty(obj.str("mcpStartupError")),
                 suggestedPrompts = (obj.arr("suggestedPrompts") ?: JsonArray(emptyList()))
                     .mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
+                scope = nonEmpty(obj.str("scope")) ?: if (isBuiltIn) "Built-in" else "Global",
+                directoryName = nonEmpty(obj.str("directoryName")) ?: "",
+                isBuiltIn = isBuiltIn,
             )
         }
         val hooks = (res.arr("hooks") ?: JsonArray(emptyList())).mapIndexedNotNull { idx, el ->
@@ -1462,21 +1682,15 @@ internal object V233RpcPayloadCodec {
             )
         }
 
-        val hasExplicitCatalogPayload = res.containsKey("skills") ||
-            res.containsKey("rules") ||
-            res.containsKey("mcpServers") ||
-            res.containsKey("plugins") ||
-            res.containsKey("hooks")
-        if (!hasExplicitCatalogPayload && skills.isEmpty() && rules.isEmpty() && servers.isEmpty() && plugins.isEmpty()) {
-            return CustomizationsCatalog.defaultCatalog
-        }
         return CustomizationsCatalog(
             skills = skills,
             rules = rules,
             mcpServers = servers,
             plugins = plugins,
             hooks = hooks,
-            customAgents = agents.ifEmpty { listOf("Default") },
+            customAgents = agents,
+            loadedTokensLabel = nonEmpty(res.str("loadedTokensLabel")) ?: "",
+            supportsPluginToggle = res.bool("supportsToggle") ?: true,
         )
     }
 

@@ -972,6 +972,13 @@ public struct PluginCatalogItem: Codable, Sendable, Equatable, Identifiable {
     public var accountSignedIn: Bool
     public var mcpStartupError: String?
     public var suggestedPrompts: [String]
+    public var directoryName: String
+    public var isBuiltIn: Bool
+    public var skillCount: Int
+    public var ruleCount: Int
+    public var agentCount: Int
+    public var mcpServerCount: Int
+    public var hasHooks: Bool
 
     public init(
         id: String,
@@ -984,7 +991,14 @@ public struct PluginCatalogItem: Codable, Sendable, Equatable, Identifiable {
         isFeaturedPartner: Bool = false,
         accountSignedIn: Bool = false,
         mcpStartupError: String? = nil,
-        suggestedPrompts: [String] = []
+        suggestedPrompts: [String] = [],
+        directoryName: String = "",
+        isBuiltIn: Bool = false,
+        skillCount: Int = 0,
+        ruleCount: Int = 0,
+        agentCount: Int = 0,
+        mcpServerCount: Int = 0,
+        hasHooks: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -997,12 +1011,20 @@ public struct PluginCatalogItem: Codable, Sendable, Equatable, Identifiable {
         self.accountSignedIn = accountSignedIn
         self.mcpStartupError = mcpStartupError
         self.suggestedPrompts = suggestedPrompts
+        self.directoryName = directoryName
+        self.isBuiltIn = isBuiltIn
+        self.skillCount = skillCount
+        self.ruleCount = ruleCount
+        self.agentCount = agentCount
+        self.mcpServerCount = mcpServerCount
+        self.hasHooks = hasHooks
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, description, scope
         case isInstalled, isEnabled, isFeaturedPartner, accountSignedIn
         case mcpStartupError, suggestedPrompts
+        case directoryName, isBuiltIn, skillCount, ruleCount, agentCount, mcpServerCount, hasHooks
     }
 
     public init(from decoder: Decoder) throws {
@@ -1018,6 +1040,13 @@ public struct PluginCatalogItem: Codable, Sendable, Equatable, Identifiable {
         self.accountSignedIn = try c.decodeIfPresent(Bool.self, forKey: .accountSignedIn) ?? false
         self.mcpStartupError = try c.decodeIfPresent(String.self, forKey: .mcpStartupError)
         self.suggestedPrompts = try c.decodeIfPresent([String].self, forKey: .suggestedPrompts) ?? []
+        self.directoryName = try c.decodeIfPresent(String.self, forKey: .directoryName) ?? ""
+        self.isBuiltIn = try c.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? false
+        self.skillCount = try c.decodeIfPresent(Int.self, forKey: .skillCount) ?? 0
+        self.ruleCount = try c.decodeIfPresent(Int.self, forKey: .ruleCount) ?? 0
+        self.agentCount = try c.decodeIfPresent(Int.self, forKey: .agentCount) ?? 0
+        self.mcpServerCount = try c.decodeIfPresent(Int.self, forKey: .mcpServerCount) ?? 0
+        self.hasHooks = try c.decodeIfPresent(Bool.self, forKey: .hasHooks) ?? false
     }
 }
 
@@ -1046,6 +1075,53 @@ public struct LifecycleHookItem: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public enum CustomizationsLoadPhase: String, Sendable, Equatable {
+    case idle
+    case loading
+    case loaded
+    case disconnected
+    case unsupported
+    case error
+}
+
+public enum CustomizationsPresentationScope: Sendable, Equatable, Hashable {
+    case global
+    case project(
+        projectId: String?,
+        projectName: String,
+        workspaceUri: String?,
+        originInstanceUuid: String?,
+        isCloud: Bool
+    )
+
+    public var isGlobal: Bool {
+        if case .global = self { return true }
+        return false
+    }
+
+    public var scopeKey: String {
+        switch self {
+        case .global:
+            return "global"
+        case .project(let projectId, let projectName, let workspaceUri, _, _):
+            let anchor = workspaceUri?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let anchor, !anchor.isEmpty {
+                return "project:\(anchor)"
+            }
+            return "project:\(projectId ?? projectName)"
+        }
+    }
+
+    public var displayProjectName: String? {
+        switch self {
+        case .global:
+            return nil
+        case .project(_, let projectName, _, _, _):
+            return projectName
+        }
+    }
+}
+
 public struct CustomizationsCatalog: Codable, Sendable, Equatable {
     public var skills: [SkillSummary]
     public var rules: [RuleSummary]
@@ -1054,15 +1130,26 @@ public struct CustomizationsCatalog: Codable, Sendable, Equatable {
     public var plugins: [PluginCatalogItem]
     public var hooks: [LifecycleHookItem]
     public var loadedTokensLabel: String
+    public var supportsPluginToggle: Bool
+
+    public var isEmpty: Bool {
+        skills.isEmpty
+            && rules.isEmpty
+            && customAgents.isEmpty
+            && mcpServers.isEmpty
+            && plugins.isEmpty
+            && hooks.isEmpty
+    }
 
     public init(
         skills: [SkillSummary] = [],
         rules: [RuleSummary] = [],
-        customAgents: [String] = ["Default"],
+        customAgents: [String] = [],
         mcpServers: [McpServerStatusItem] = [],
         plugins: [PluginCatalogItem] = [],
         hooks: [LifecycleHookItem] = [],
-        loadedTokensLabel: String = "6.2k tokens"
+        loadedTokensLabel: String = "",
+        supportsPluginToggle: Bool = false
     ) {
         self.skills = skills
         self.rules = rules
@@ -1071,22 +1158,26 @@ public struct CustomizationsCatalog: Codable, Sendable, Equatable {
         self.plugins = plugins
         self.hooks = hooks
         self.loadedTokensLabel = loadedTokensLabel
+        self.supportsPluginToggle = supportsPluginToggle
     }
 
     private enum CodingKeys: String, CodingKey {
-        case skills, rules, customAgents, mcpServers, plugins, hooks, loadedTokensLabel
+        case skills, rules, customAgents, mcpServers, plugins, hooks, loadedTokensLabel, supportsPluginToggle
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.skills = try c.decodeIfPresent([SkillSummary].self, forKey: .skills) ?? []
         self.rules = try c.decodeIfPresent([RuleSummary].self, forKey: .rules) ?? []
-        self.customAgents = try c.decodeIfPresent([String].self, forKey: .customAgents) ?? ["Default"]
+        self.customAgents = try c.decodeIfPresent([String].self, forKey: .customAgents) ?? []
         self.mcpServers = try c.decodeIfPresent([McpServerStatusItem].self, forKey: .mcpServers) ?? []
         self.plugins = try c.decodeIfPresent([PluginCatalogItem].self, forKey: .plugins) ?? []
         self.hooks = try c.decodeIfPresent([LifecycleHookItem].self, forKey: .hooks) ?? []
-        self.loadedTokensLabel = try c.decodeIfPresent(String.self, forKey: .loadedTokensLabel) ?? "6.2k tokens"
+        self.loadedTokensLabel = try c.decodeIfPresent(String.self, forKey: .loadedTokensLabel) ?? ""
+        self.supportsPluginToggle = try c.decodeIfPresent(Bool.self, forKey: .supportsPluginToggle) ?? false
     }
+
+    public static let empty = CustomizationsCatalog()
 
     public static let defaultCatalog = CustomizationsCatalog(
         skills: [
@@ -1118,7 +1209,10 @@ public struct CustomizationsCatalog: Codable, Sendable, Equatable {
                 isEnabled: true,
                 isFeaturedPartner: true,
                 accountSignedIn: true,
-                suggestedPrompts: ["Inspect Crashlytics regressions for latest build"]
+                suggestedPrompts: ["Inspect Crashlytics regressions for latest build"],
+                directoryName: "firebase",
+                skillCount: 2,
+                mcpServerCount: 1
             ),
             PluginCatalogItem(
                 id: "plugin-datadog",
@@ -1131,13 +1225,16 @@ public struct CustomizationsCatalog: Codable, Sendable, Equatable {
                 isFeaturedPartner: true,
                 accountSignedIn: false,
                 mcpStartupError: "MCP needs an API key",
-                suggestedPrompts: ["Check p99 latency on /transfers"]
+                suggestedPrompts: ["Check p99 latency on /transfers"],
+                directoryName: "datadog",
+                mcpServerCount: 1
             )
         ],
         hooks: [
             LifecycleHookItem(eventName: "PreToolUse", matcher: "run_command", command: "scripts/verify-safe-cmd.sh", timeoutSeconds: 30)
         ],
-        loadedTokensLabel: "6.2k tokens"
+        loadedTokensLabel: "6.2k tokens",
+        supportsPluginToggle: true
     )
 }
 

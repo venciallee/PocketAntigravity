@@ -134,9 +134,37 @@ class V233AndCompatMatrixE2eTest {
             client.stopSubagent("cas-rate-limiter", "sub-1")
             client.revertConversationToStep("cas-rate-limiter", 2)
 
-            // 5. Customizations & Full-Text Search & Automations
+            // 5. Customizations (`GetAllPlugins` + `GetAllCustomAgentConfigs`) & Full-Text Search & Automations
             val customizations = client.fetchCustomizationsCatalog()
-            assertTrue(customizations.skills.isNotEmpty() || customizations.mcpServers.isNotEmpty())
+            assertTrue(customizations.plugins.any { it.name == "GitHub" && !it.isBuiltIn && it.isEnabled })
+            assertTrue(customizations.plugins.any { it.name == "Antigravity Core" && it.isBuiltIn })
+            assertEquals("", customizations.loadedTokensLabel)
+            assertFalse(customizations.supportsPluginToggle)
+            assertTrue(customizations.skills.any { it.name == "github:review-pr" && it.scope == "Plugin" })
+
+            val projectCustomizations = client.fetchCustomizationsCatalog(
+                workspaceUris = listOf("file:///Users/dev/code/ledger-svc"),
+            )
+            assertTrue(
+                projectCustomizations.plugins.any { it.name == "Perf Audit" && it.scope == "Workspace" && !it.isEnabled },
+                "Workspace-scoped GetAllPlugins must include disabled workspace plugin",
+            )
+            assertFalse(
+                projectCustomizations.rules.any { it.name == "AGENTS.md" },
+                "Disabled plugin rules must not be surfaced as active workspace rules",
+            )
+
+            // Empty server payloads MUST remain empty (never fall back to fake defaultCatalog)
+            val emptyPluginsCatalog = V233RpcPayloadCodec.parseGetAllPluginsResponse(
+                kotlinx.serialization.json.JsonObject(emptyMap()),
+            )
+            assertTrue(emptyPluginsCatalog.isEmpty)
+            assertEquals("", emptyPluginsCatalog.loadedTokensLabel)
+            val emptyLegacyCatalog = V233RpcPayloadCodec.parseCustomizationsCatalog(
+                kotlinx.serialization.json.JsonObject(emptyMap()),
+            )
+            assertTrue(emptyLegacyCatalog.isEmpty)
+
             client.restartMcpServer("github")
             client.togglePlugin("github", isEnabled = true)
             val hits = client.searchAllConversations("rate limiter")
