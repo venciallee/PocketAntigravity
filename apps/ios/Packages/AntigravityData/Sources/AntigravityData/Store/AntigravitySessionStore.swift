@@ -341,6 +341,9 @@ public final class AntigravitySessionStore {
     public var customizationsScopeKey: String? = nil
     public var customizationsPresentationScope: CustomizationsPresentationScope = .global
     public var isRefreshingCustomizations: Bool = false
+    /// True once `customizations` has been hydrated from a real host fetch
+    /// (prevents offline ESDD fixture skills from polluting live hosts' `/` slash menu).
+    public var hasLiveCustomizationsCatalog: Bool = false
     public var appearancePreferences: AppAppearancePreferences = AppAppearancePreferences()
     public var diffCompareMode: DiffCompareMode = .turn
     public var gitCommitDraft: GitCommitDraft = GitCommitDraft()

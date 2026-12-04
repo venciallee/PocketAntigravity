@@ -1372,8 +1372,10 @@ public struct CascadeStepCellView: View {
 /// First-class error renderer for upstream `CORTEX_STEP_TYPE_ERROR_MESSAGE` steps
 /// (including legacy offline-cached steps decoded before explicit `errorMessage` support).
 ///
-/// - Terminal errors (the latest renderable step in the active trajectory) render as a prominent
-///   red error card with `Copy debug info` and `Retry` CTA.
+/// - Terminal errors (the latest renderable step in the active trajectory) render as a compact
+///   coral-tinted collapsible disclosure card inspired by Antigravity Desktop: concise headline
+///   + optional 1-line cause by default, expanding on tap to reveal `Error ID` and full technical
+///   details (`Sherlog`, `TraceID`, HTTP headers), paired with `Copy debug info` and a rich cobalt `Retry` CTA.
 /// - Non-terminal / recovered / auto-retried errors (e.g. `API error (attempt 1)` followed by a
 ///   subsequent retry step or newer turn) collapse into a subtle single-line gray disclosure row
 ///   so they don't clutter the transcript, while still expanding on tap to expose details & debug info.
@@ -1385,45 +1387,39 @@ private struct ErrorMessageStepCardView: View {
     @State private var isDetailExpanded: Bool = false
     @State private var didCopyDebugInfo: Bool = false
 
+    private var presentation: ErrorMessagePresentation {
+        step.resolveErrorPresentation()
+    }
+
     private var primaryMessage: String? {
-        let candidates: [String?] = [
-            step.errorMessage?.message,
-            step.fallbackSummary,
-            step.plannerResponse?.response
-        ]
-        for candidate in candidates {
-            guard var text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
-                continue
-            }
-            if text.hasPrefix("⚠️") {
-                text = String(text.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if !text.isEmpty {
-                return text
-            }
-        }
-        return nil
+        presentation.headline
+    }
+
+    private var fallbackErrorText: String {
+        lang.t(
+            "Antigravity Desktop encountered an error while processing this turn.",
+            "Antigravity 桌面端在处理本轮请求时遇到错误。"
+        )
+    }
+
+    private var displayHeadline: String {
+        primaryMessage ?? fallbackErrorText
+    }
+
+    private var shortReason: String? {
+        presentation.shortReason
     }
 
     private var detailText: String? {
-        guard let detail = step.errorMessage?.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !detail.isEmpty,
-              detail != primaryMessage else {
-            return nil
-        }
-        return detail
+        presentation.detail
     }
 
     private var rawErrorCode: String? {
-        guard let code = step.errorMessage?.errorCode?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !code.isEmpty else {
-            return nil
-        }
-        return code
+        presentation.errorCode
     }
 
-    private var badgeLabel: String {
-        rawErrorCode ?? lang.t("ERROR", "错误")
+    private var errorIdLabel: String? {
+        presentation.errorId
     }
 
     private var isTerminalError: Bool {
@@ -1504,11 +1500,15 @@ private struct ErrorMessageStepCardView: View {
                     if let message = primaryMessage {
                         AntigravityMarkdownView(markdown: message, variant: .thought, store: store)
                     } else {
-                        Text(lang.t(
-                            "Antigravity Desktop encountered an error while processing this turn.",
-                            "Antigravity 桌面端在处理本轮请求时遇到错误。"
-                        ))
+                        Text(fallbackErrorText)
                             .font(.system(size: 13))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let reason = shortReason {
+                        Text(reason)
+                            .font(.system(size: 12.5))
                             .foregroundStyle(AntigravityTheme.inkSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1535,37 +1535,103 @@ private struct ErrorMessageStepCardView: View {
     }
 
     private var terminalErrorCardBody: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.statusError)
-                Text(lang.t("Error", "出错了"))
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.statusError)
-                Spacer()
-                Text(badgeLabel)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.statusError)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(AntigravityTheme.statusError.opacity(0.14), in: Capsule())
-            }
+        let canExpand = presentation.hasExpandableContent
 
-            if let message = primaryMessage {
-                AntigravityMarkdownView(markdown: message, variant: .assistant, store: store)
-            } else {
-                Text(lang.t(
-                    "Antigravity Desktop encountered an error while processing this turn.",
-                    "Antigravity 桌面端在处理本轮请求时遇到错误。"
-                ))
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                guard canExpand else { return }
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    isDetailExpanded.toggle()
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.statusError)
+                            .padding(.top, 2)
 
-            detailDisclosureBlock
+                        Text(displayHeadline)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .lineLimit(isDetailExpanded ? nil : 2)
+                            .truncationMode(.tail)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Spacer(minLength: 4)
+
+                        HStack(spacing: 5) {
+                            if let code = rawErrorCode {
+                                Text(code)
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(AntigravityTheme.statusError)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(AntigravityTheme.statusError.opacity(0.14), in: Capsule())
+                            }
+                            if canExpand {
+                                Image(systemName: isDetailExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    .padding(.top, 2)
+                            }
+                        }
+                    }
+
+                    if let reason = shortReason {
+                        Text(reason)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.inkSecondary)
+                            .lineLimit(isDetailExpanded ? nil : 1)
+                            .truncationMode(.tail)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 20)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("btn-step-error-toggle-\(step.stepIndex)")
+
+            if isDetailExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    Rectangle()
+                        .fill(AntigravityTheme.subtleDivider)
+                        .frame(height: 0.75)
+
+                    if let errId = errorIdLabel {
+                        Text("Error ID: \(errId)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                            .textSelection(.enabled)
+                    }
+
+                    if let detail = detailText {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            Text(detail)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        }
+                        .frame(maxHeight: 200)
+                        .background(
+                            AntigravityTheme.surfaceCodeBlock,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(AntigravityTheme.glassHairline, lineWidth: 0.75)
+                        )
+                    }
+                }
+                .accessibilityIdentifier("panel-step-error-details-\(step.stepIndex)")
+            }
 
             HStack(spacing: 8) {
                 copyDebugInfoButton
@@ -1578,36 +1644,41 @@ private struct ErrorMessageStepCardView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                             Text(lang.t("Retry", "重试"))
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 6)
-                        .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5.5)
+                        .background(AntigravityTheme.accentCobaltCTA, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("btn-step-error-retry-\(step.stepIndex)")
                 }
             }
-            .padding(.top, 2)
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(AntigravityTheme.surfaceCard)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(AntigravityTheme.surfaceDiffRemove)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(AntigravityTheme.surfaceErrorCardTint)
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(AntigravityTheme.statusError.opacity(0.32), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(AntigravityTheme.borderErrorCard, lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("step-error-\(step.stepIndex)")
     }
 
@@ -1632,13 +1703,16 @@ private struct ErrorMessageStepCardView: View {
             .buttonStyle(.plain)
 
             if isDetailExpanded {
-                Text(detail)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .textSelection(.enabled)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(detail)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                }
+                .frame(maxHeight: 200)
+                .background(AntigravityTheme.surfaceCodeBlock, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
     }
@@ -1649,16 +1723,20 @@ private struct ErrorMessageStepCardView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: didCopyDebugInfo ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                 Text(didCopyDebugInfo
                      ? lang.t("Copied", "已复制")
                      : lang.t("Copy debug info", "复制调试信息"))
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
             }
             .foregroundStyle(AntigravityTheme.inkSecondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(AntigravityTheme.surfaceBadge, in: Capsule())
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(AntigravityTheme.surfaceSubtleBox, in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(AntigravityTheme.glassHairline, lineWidth: 0.75)
+            )
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("btn-step-error-copy-\(step.stepIndex)")

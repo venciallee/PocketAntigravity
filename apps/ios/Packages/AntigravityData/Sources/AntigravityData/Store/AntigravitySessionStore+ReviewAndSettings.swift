@@ -978,6 +978,7 @@ extension AntigravitySessionStore {
             customizationsLoadPhase = .loaded
             customizationsErrorMessage = nil
             isRefreshingCustomizations = false
+            hasLiveCustomizationsCatalog = true
             await refreshHostCapabilitiesFromClient()
         } catch is CancellationError {
             isRefreshingCustomizations = false

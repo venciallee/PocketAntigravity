@@ -566,7 +566,11 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_screens"] = ["UE07_CHAT_AND_COMPOSER"]
         return res
 
-    if norm in {"apps/ios/App/Views/Composer/ChatComposerView.swift", "apps/ios/App/Views/Composer/PermissionsSheetView.swift"}:
+    if norm in {
+        "apps/ios/App/Views/Composer/ChatComposerView.swift",
+        "apps/ios/App/Views/Composer/PermissionsSheetView.swift",
+        "apps/ios/App/Views/Composer/SlashCommandAutocompletePopupView.swift",
+    }:
         res = _empty_impact("ui-composer", "Chat Composer or Permissions sheet (UE07) changed")
         res["gate3_ios_build"] = True
         res["xcuitests"] = [

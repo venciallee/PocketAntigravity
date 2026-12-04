@@ -54,6 +54,7 @@ public data class SettingsState(
     public val customizationsHostName: String? = null,
     public val customizationsScopeKey: String? = null,
     public val isRefreshingCustomizations: Boolean = false,
+    public val hasLiveCustomizationsCatalog: Boolean = false,
     public val appearance: AppAppearancePreferences = AppAppearancePreferences(),
     public val isRefreshingModels: Boolean = false,
     public val lastCapabilityError: String? = null,
@@ -349,8 +350,13 @@ public class SettingsAndCustomizationStore(
                 customizationsHostName = null,
                 customizationsScopeKey = null,
                 isRefreshingCustomizations = false,
+                hasLiveCustomizationsCatalog = false,
             )
         }
+    }
+
+    public fun resetLiveCustomizationsCatalog() {
+        resetCustomizations()
     }
 
     public fun setCustomizationsDisconnected(
@@ -366,6 +372,7 @@ public class SettingsAndCustomizationStore(
                 customizationsHostName = hostName,
                 customizationsScopeKey = scopeKey,
                 isRefreshingCustomizations = false,
+                hasLiveCustomizationsCatalog = false,
             )
         }
     }
@@ -413,6 +420,7 @@ public class SettingsAndCustomizationStore(
                     customizationsHostName = effectiveHostName,
                     customizationsScopeKey = scopeKey,
                     isRefreshingCustomizations = false,
+                    hasLiveCustomizationsCatalog = true,
                     availableAgentPersonas = if (catalog.customAgents.isNotEmpty()) {
                         (listOf("Default") + catalog.customAgents).distinct()
                     } else {

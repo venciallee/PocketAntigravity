@@ -28,6 +28,8 @@ public struct AgentsHomeViewController: View {
     @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
+    @State private var homeDraftText: String = ""
+    @State private var homeComposerHeight: CGFloat = 152
 
     private enum HomeModalSheet: String, Identifiable {
         case globalSearch
@@ -368,77 +370,139 @@ public struct AgentsHomeViewController: View {
         }
     }
 
+    private var activeHomeSlashCommands: [SlashCommandItem] {
+        guard !store.isSlashPopupDismissedManually else { return [] }
+        return store.filteredSlashCommands(
+            for: homeDraftText,
+            isRemoteOverride: isSelectedProjectCloud,
+            isNewConversation: true
+        )
+    }
+
+    private func handleHomeSlashSelection(_ cmd: SlashCommandItem) {
+        if cmd.executionKind == .clientAction {
+            homeDraftText = ""
+            #if canImport(UIKit)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            #endif
+            _ = store.executeImmediateSlashClientAction(cmd)
+            return
+        }
+        homeDraftText = SlashCommandItem.applySelection(cmd, toDraft: homeDraftText)
+    }
+
     public var body: some View {
+        let slashMatches = activeHomeSlashCommands
         VStack(spacing: 0) {
             topNavigationBar
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
 
-            if usesLiveStoreData && isConnectingToHost {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(AntigravityTheme.accentPeriwinkle)
-                    Text(lang.t("Connecting to \(selectedHostDisplayName)...", "正在连接 \(selectedHostDisplayName)..."))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Capsule().fill(AntigravityTheme.surfaceCard))
-                .overlay(
-                    Capsule()
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+            GeometryReader { proxy in
+                let bottomDockReserve = max(
+                    homeComposerHeight + (waitingApprovalConversation != nil ? 74 : 16),
+                    168
                 )
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("agents-loading-conversations")
-            }
+                let popupMaxHeight = min(
+                    300,
+                    max(168, proxy.size.height - max(homeComposerHeight, 148) - 24)
+                )
 
-            if usesLiveStoreData
-                && store.activeHost.channel == .cloudRelay
-                && (store.isCloudReauthRequired
-                    || store.connectionStatusText.contains("Expired")
-                    || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
-                    || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
-                googleSessionExpiredBanner
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-            } else if usesLiveStoreData,
-                      let syncErr = store.connectionErrorText,
-                      syncErr.contains("Cloud state sync failed") {
-                cloudSyncErrorBanner(syncErr)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-            }
+                ZStack(alignment: .bottom) {
+                    // Background Layer: Status/Error Banners + Centered Hero Greeting (`Main.png`)
+                    VStack(spacing: 0) {
+                        if usesLiveStoreData && isConnectingToHost {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(AntigravityTheme.accentPeriwinkle)
+                                Text(lang.t("Connecting to \(selectedHostDisplayName)...", "正在连接 \(selectedHostDisplayName)..."))
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(AntigravityTheme.textSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(AntigravityTheme.surfaceCard))
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                            )
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("agents-loading-conversations")
+                        }
 
-            Spacer(minLength: 24)
+                        if usesLiveStoreData
+                            && store.activeHost.channel == .cloudRelay
+                            && (store.isCloudReauthRequired
+                                || store.connectionStatusText.contains("Expired")
+                                || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false)
+                                || (store.connectionErrorText?.lowercased().contains("sign-in required") ?? false)) {
+                            googleSessionExpiredBanner
+                                .padding(.horizontal, 16)
+                                .padding(.top, 10)
+                        } else if usesLiveStoreData,
+                                  let syncErr = store.connectionErrorText,
+                                  syncErr.contains("Cloud state sync failed") {
+                            cloudSyncErrorBanner(syncErr)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 10)
+                        }
 
-            // Centered Hero Greeting (`Main.png`)
-            Text(store.homeHeroGreetingText)
-                .font(.system(size: 30, weight: .bold))
-                .tracking(-0.5)
-                .lineSpacing(3)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(AntigravityTheme.textPrimary)
-                .padding(.horizontal, 28)
-                .accessibilityIdentifier("home-hero-greeting")
+                        Spacer(minLength: 16)
 
-            Spacer(minLength: 24)
+                        // Centered Hero Greeting (`Main.png`)
+                        Text(store.homeHeroGreetingText)
+                            .font(.system(size: 30, weight: .bold))
+                            .tracking(-0.5)
+                            .lineSpacing(3)
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(AntigravityTheme.textPrimary)
+                            .padding(.horizontal, 28)
+                            .accessibilityIdentifier("home-hero-greeting")
 
-            // Bottom Docked Banner + Project-Aware Composer
-            VStack(spacing: 12) {
-                if let waiting = waitingApprovalConversation {
-                    needsApprovalBanner(waiting)
+                        Spacer(minLength: 16)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, bottomDockReserve)
+
+                    // Foreground Layer: Floating `/` Slash Popup (above composer) + Banner + Docked Composer
+                    VStack(spacing: 10) {
+                        if !slashMatches.isEmpty {
+                            SlashCommandAutocompletePopupView(
+                                commands: slashMatches,
+                                language: lang,
+                                maxHeight: popupMaxHeight,
+                                onSelect: { cmd in
+                                    handleHomeSlashSelection(cmd)
+                                },
+                                onDismiss: {
+                                    store.isSlashPopupDismissedManually = true
+                                }
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+
+                        if slashMatches.isEmpty, let waiting = waitingApprovalConversation {
+                            needsApprovalBanner(waiting)
+                        }
+
+                        homeComposerContainer
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                                if newHeight > 1, abs(homeComposerHeight - newHeight) > 1 {
+                                    homeComposerHeight = newHeight
+                                }
+                            }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+                    .animation(.easeOut(duration: 0.16), value: slashMatches.map(\.id))
                 }
-
-                homeComposerContainer
+                .frame(width: proxy.size.width, height: proxy.size.height)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
@@ -840,6 +904,8 @@ public struct AgentsHomeViewController: View {
                 placeholderOverride: lang.t("Ask anything, @ to mention, / for actions", "输入任何内容，@ 引用上下文，/ 快捷操作"),
                 isHomeComposer: true,
                 isRemoteSessionOverride: isSelectedProjectCloud,
+                externalDraftText: $homeDraftText,
+                presentsInlineSlashPopup: false,
                 onSubmitDraft: { promptText in
                     let slug = resolvedSelectedProject?.id
                         ?? (usesLiveStoreData ? AntigravityCloudDetector.noProjectDisplayName : "ledger-svc")

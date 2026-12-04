@@ -743,6 +743,9 @@ extension AntigravitySessionStore {
                 client: candidateClient,
                 handshake: handshake
             )
+            Task { [weak self] in
+                await self?.refreshCustomizations()
+            }
             startKmpSummarySubscriptionIfNeeded()
             let savedCredentials = SavedBackendCredentials(
                 endpointURLString: url.absoluteString,
@@ -1382,6 +1385,7 @@ extension AntigravitySessionStore {
         refreshingHostScopeKeys.removeAll()
         isRefreshingRelayHosts = false
         if !isVerificationMode {
+            hasLiveCustomizationsCatalog = false
             hosts = []
             projects = []
             workspaces = []
@@ -1502,13 +1506,17 @@ extension AntigravitySessionStore {
         if wasSuspended {
             connectionLifecyclePhase = .connecting
         }
+        if wasSuspended || !isLiveBackendConnected {
+            await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
+        }
 
         await refreshWorkspacesAndSummaries(
             forceFullSync: true,
             includeAutomations: selectedTab == .automations,
             verifyRelayEndToEnd: true
         )
-        if userDisplayName == nil {
+        if userDisplayName == nil &&
+            (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in
                 await self?.refreshUserProfile()
             }
@@ -1555,6 +1563,10 @@ extension AntigravitySessionStore {
             }
             return
         }
+
+        let resetReason = userInitiated ? "user_reconnect" : "auto_reconnect"
+        await rpcClient?.resetTransportConnectionPool(reason: resetReason, force: userInitiated)
+        await kmpEngine?.resetTransportConnectionPool(reason: resetReason, force: userInitiated)
 
         await refreshWorkspacesAndSummaries(
             forceFullSync: true,
@@ -2432,12 +2444,15 @@ extension AntigravitySessionStore {
     /// Queries the connected `language_server` / `agy` daemon for live models, dual-pool usage quota, custom agents, and Cloud GitHub repos.
     public func refreshModelCatalog(forceRefresh: Bool = false) async {
         guard let client = rpcClient else { return }
-        let result = await client.fetchModelCatalog(forceRefresh: forceRefresh)
-        if let quota = result.usageQuota {
-            usageQuota = quota
-            await projectionStore.saveUsageQuota(quota)
+        let canQueryLocalHost = activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost
+        if canQueryLocalHost || forceRefresh {
+            let result = await client.fetchModelCatalog(forceRefresh: forceRefresh)
+            if let quota = result.usageQuota {
+                usageQuota = quota
+                await projectionStore.saveUsageQuota(quota)
+            }
+            applyModelCatalogResult(result)
         }
-        applyModelCatalogResult(result)
 
         let cloudRepos = await client.fetchCloudGitHubRepos()
         if !cloudRepos.isEmpty {
@@ -2866,7 +2881,6 @@ extension AntigravitySessionStore {
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()
             } else if isCloudRelay && cloudOnline {
-                await self?.refreshUserProfile()
                 await self?.refreshModelCatalog()
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()
@@ -2897,6 +2911,13 @@ extension AntigravitySessionStore {
     /// `AntigravityRPCClient`) and caches the real signed-in user's greeting name for instant cold starts.
     public func refreshUserProfile() async {
         guard !isVerificationMode || hasPairedBackend || isLiveBackendConnected else { return }
+        let knownLocalCloudHostOffline = activeHost.channel == .cloudRelay
+            && !isLiveBackendConnected
+            && !hasAnyOnlineLocalHost
+            && (!availableRelayInstances.isEmpty || activeHost.instanceId != "unpaired")
+        if knownLocalCloudHostOffline {
+            return
+        }
         var resolvedName: String? = nil
         if let engine = kmpEngine {
             resolvedName = await engine.fetchUserDisplayName()

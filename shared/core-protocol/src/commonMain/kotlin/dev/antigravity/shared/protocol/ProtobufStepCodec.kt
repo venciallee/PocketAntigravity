@@ -1419,21 +1419,27 @@ public object ProtobufStepCodec {
     private fun decodeErrorMessage(data: ByteArray): ErrorMessagePayload {
         val field1 = extractMessageField(data, 1)
         if (field1 != null && field1.isNotEmpty()) {
-            val nestedStrings = extractOrderedReadableStrings(field1)
-            if (nestedStrings.isNotEmpty()) {
-                val primary = nestedStrings.first()
-                val detail = nestedStrings.drop(1).firstOrNull { it != primary }
+            val deepField1 = extractOrderedReadableStringsDeep(field1, maxDepth = 3)
+            if (deepField1.isNotEmpty()) {
+                val primary = deepField1.first()
+                val detail = deepField1.drop(1)
+                    .filter { it != primary }
+                    .joinToString("\n\n")
+                    .takeIf { it.isNotBlank() }
                 return ErrorMessagePayload(message = primary, detail = detail)
             }
-            val direct = nonEmpty(field1.decodeToString())
+            val direct = nonEmpty(decodeValidatedUtf8String(field1, allowNewlines = true)?.trim())
             if (direct != null && isHumanReadableText(direct)) {
                 return ErrorMessagePayload(message = direct)
             }
         }
-        val topStrings = extractOrderedReadableStrings(data)
-        if (topStrings.isNotEmpty()) {
-            val primary = topStrings.first()
-            val detail = topStrings.drop(1).firstOrNull { it != primary }
+        val deepTop = extractOrderedReadableStringsDeep(data, maxDepth = 3)
+        if (deepTop.isNotEmpty()) {
+            val primary = deepTop.first()
+            val detail = deepTop.drop(1)
+                .filter { it != primary }
+                .joinToString("\n\n")
+                .takeIf { it.isNotBlank() }
             return ErrorMessagePayload(message = primary, detail = detail)
         }
         val fallback = extractReadableSummaryFromUnknownSubmessage(data).orEmpty()

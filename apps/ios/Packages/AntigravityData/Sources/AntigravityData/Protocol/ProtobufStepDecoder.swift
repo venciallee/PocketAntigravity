@@ -1554,19 +1554,21 @@ public enum ProtobufStepCodec {
 
     private static func decodeErrorMessage(_ data: Data) -> ErrorMessagePayload {
         if let field1 = extractMessageField(data, targetField: 1), !field1.isEmpty {
-            let nestedStrings = extractOrderedReadableStrings(field1)
-            if let primary = nestedStrings.first {
-                let detail = nestedStrings.dropFirst().first { $0 != primary }
+            let deepField1 = extractOrderedReadableStringsDeep(field1, maxDepth: 3)
+            if let primary = deepField1.first {
+                let extra = deepField1.dropFirst().filter { $0 != primary }
+                let detail = extra.isEmpty ? nil : extra.joined(separator: "\n\n")
                 return ErrorMessagePayload(message: primary, detail: detail)
             }
-            if let direct = nonEmpty(String(data: field1, encoding: .utf8)),
+            if let direct = nonEmpty(decodeValidatedUtf8String(field1, allowNewlines: true)?.trimmingCharacters(in: .whitespacesAndNewlines)),
                isHumanReadableText(direct) {
                 return ErrorMessagePayload(message: direct)
             }
         }
-        let topStrings = extractOrderedReadableStrings(data)
-        if let primary = topStrings.first {
-            let detail = topStrings.dropFirst().first { $0 != primary }
+        let deepTop = extractOrderedReadableStringsDeep(data, maxDepth: 3)
+        if let primary = deepTop.first {
+            let extra = deepTop.dropFirst().filter { $0 != primary }
+            let detail = extra.isEmpty ? nil : extra.joined(separator: "\n\n")
             return ErrorMessagePayload(message: primary, detail: detail)
         }
         return ErrorMessagePayload(message: extractReadableSummaryFromUnknownSubmessage(data) ?? "")

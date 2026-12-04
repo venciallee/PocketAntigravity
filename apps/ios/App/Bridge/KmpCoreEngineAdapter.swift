@@ -499,6 +499,10 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         try? await coordinator.onForeground()
     }
 
+    public func resetTransportConnectionPool(reason: String, force: Bool) async {
+        try? await coordinator.resetTransportConnectionPool(reason: reason, force: force)
+    }
+
     public func disconnectAndClearCredentials() async {
         try? await coordinator.disconnectAndClearCredentials()
     }
@@ -611,6 +615,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func summaryUpdatesStream() -> AsyncStream<[AntigravityData.CascadeSummary]> { AsyncStream { $0.finish() } }
     public func onBackground() {}
     public func onForeground() async {}
+    public func resetTransportConnectionPool(reason: String, force: Bool) async {}
     public func disconnectAndClearCredentials() async {}
     public func fetchUserDisplayName() async -> String? { nil }
     public func resolveGitHubPullRequests(_ pullRequests: [AntigravityData.GitHubPullRequestInfo], forceRefresh: Bool) async -> [AntigravityData.GitHubPullRequestInfo] { [] }
