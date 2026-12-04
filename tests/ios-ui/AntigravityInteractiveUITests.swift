@@ -682,10 +682,40 @@ final class AntigravityInteractiveUITests: XCTestCase {
             archResearchRow.waitForExistence(timeout: 6),
             "Cloud project conversation 'Antigravity iOS App Architecture Research' must render inside Sidebar Drawer"
         )
+        let localProjectsSection = app.descendants(matching: .any)["sidebar-projects-section-local"].firstMatch
+        XCTAssertTrue(
+            localProjectsSection.waitForExistence(timeout: 5),
+            "Sidebar Drawer Projects list must display a 'Local' runtime section header"
+        )
+        let cloudProjectsSection = app.descendants(matching: .any)["sidebar-projects-section-cloud"].firstMatch
+        XCTAssertTrue(
+            cloudProjectsSection.waitForExistence(timeout: 5),
+            "Sidebar Drawer Projects list must display a 'Cloud' runtime section header"
+        )
+        let sampleLocalHeader = app.buttons["project-header-sample_app_ai"]
+        XCTAssertTrue(
+            sampleLocalHeader.waitForExistence(timeout: 5),
+            "Local project header 'sample_app_ai' must render inside Sidebar Drawer"
+        )
         let iosCloudHeader = app.buttons["project-header-iOSAntigravity"]
         XCTAssertTrue(
             iosCloudHeader.waitForExistence(timeout: 5),
             "Cloud VM project header 'iOSAntigravity' must render inside Sidebar Drawer"
+        )
+        XCTAssertLessThan(
+            localProjectsSection.frame.minY,
+            sampleLocalHeader.frame.minY,
+            "Local section header must appear above local project rows"
+        )
+        XCTAssertLessThan(
+            sampleLocalHeader.frame.minY,
+            cloudProjectsSection.frame.minY,
+            "Local project rows must appear above Cloud section header"
+        )
+        XCTAssertLessThan(
+            cloudProjectsSection.frame.minY,
+            iosCloudHeader.frame.minY,
+            "Cloud section header must appear above Cloud project rows"
         )
         let recentsHeader = app.buttons["project-header-Recents"]
         XCTAssertTrue(
