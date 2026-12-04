@@ -3715,6 +3715,9 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("chat-env-badge")
             .assertIsDisplayed()
             .assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("chat-header-divider")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("local"))
         val localBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()
         assertTrue(
             "Local environment icon badge should stay compact without text label (got ${localBadgeBounds.right - localBadgeBounds.left})",
@@ -3725,6 +3728,9 @@ class AndroidInteractiveE2eTest {
         coordinator.chatStore.setActiveCascade(cloudCid)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("chat-env-badge")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("chat-header-divider")
             .assertIsDisplayed()
             .assert(hasStateDescription("cloud"))
         val cloudBadgeBounds = composeRule.onNodeWithTag("chat-env-badge").getUnclippedBoundsInRoot()

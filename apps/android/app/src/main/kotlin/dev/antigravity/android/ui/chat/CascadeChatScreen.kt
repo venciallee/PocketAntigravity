@@ -473,14 +473,15 @@ fun CascadeChatScreen(
             .background(colors.canvasObsidian),
         containerColor = colors.canvasObsidian,
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
@@ -632,6 +633,20 @@ fun CascadeChatScreen(
                         tint = colors.inkReading,
                     )
                 }
+                }
+                HorizontalDivider(
+                    thickness = if (resolvedIsCloud) 1.dp else 0.5.dp,
+                    color = if (resolvedIsCloud) {
+                        colors.accentPeriwinkle.copy(alpha = 0.25f)
+                    } else {
+                        colors.subtleDivider
+                    },
+                    modifier = Modifier
+                        .semantics {
+                            stateDescription = if (resolvedIsCloud) "cloud" else "local"
+                        }
+                        .testTag("chat-header-divider"),
+                )
             }
         },
         bottomBar = {
