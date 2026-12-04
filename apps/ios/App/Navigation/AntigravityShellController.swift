@@ -195,12 +195,14 @@ public struct AntigravityRootContainerView: View {
     @Binding public var activeVerifyCase: ESDDVerifySceneCase?
 
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.antigravityDesignProfile) private var designProfile
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: ShellTab
     @State private var activeModalSheet: ModalSheetDestination?
     @State private var navigationPath: [ShellPushDestination] = []
     @State private var settingsScannerTriggered: Bool = false
     @State private var drawerMounted: Bool = false
-    @State private var visualDrawerProgress: CGFloat = 1.0
+    @State private var visualDrawerProgress: CGFloat = 0.0
     @State private var isDraggingDrawer: Bool = false
     @State private var shellWidth: CGFloat = 393.0
     @State private var drawerAnimationGeneration: Int = 0
@@ -243,6 +245,7 @@ public struct AntigravityRootContainerView: View {
                 interactiveNavigationView
             }
         }
+        .antigravityDesignProfileAuto()
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .onChange(of: store.activeRoute) { _, newRoute in
             if activeVerifyCase == nil {
@@ -294,6 +297,14 @@ public struct AntigravityRootContainerView: View {
         let clampedProgress = min(max(visualDrawerProgress, 0.0), 1.0)
         let slideOriginX: CGFloat = (layoutDirection == .rightToLeft ? drawerWidth : -drawerWidth)
         let dragOffsetX: CGFloat = slideOriginX * (1.0 - clampedProgress)
+        let backgroundParallaxX: CGFloat = (layoutDirection == .rightToLeft ? -1.0 : 1.0) * clampedProgress * designProfile.drawerBackgroundParallaxPt
+        let drawerShape = UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: designProfile.drawerTrailingCornerRadius,
+            topTrailingRadius: designProfile.drawerTrailingCornerRadius,
+            style: .continuous
+        )
 
         ZStack(alignment: .leading) {
             NavigationStack(path: $navigationPath) {
@@ -309,11 +320,12 @@ public struct AntigravityRootContainerView: View {
                     )
                 }
             }
+            .offset(x: drawerMounted ? backgroundParallaxX : 0.0)
             .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
 
-            // Slide-over Left Sidebar Drawer (`UE01B`)
+            // Slide-over Left Sidebar Drawer (`UE01B`) — single continuous progress physics
             if drawerMounted {
-                Color.black.opacity(0.62)
+                Color.black.opacity(0.46)
                     .ignoresSafeArea()
                     .opacity(clampedProgress)
                     .contentShape(Rectangle())
@@ -322,7 +334,6 @@ public struct AntigravityRootContainerView: View {
                         closeSidebarDrawer()
                     }
                     .accessibilityIdentifier("sidebar-drawer-scrim")
-                    .transition(.opacity)
                     .zIndex(49)
 
                 AgentsSidebarDrawerPanelView(
@@ -332,23 +343,23 @@ public struct AntigravityRootContainerView: View {
                         closeSidebarDrawer()
                     },
                     onNewConversation: {
-                        closeSidebarDrawer(immediate: true)
+                        closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .agents
                         store.activeRoute = .tabRoot
                     },
                     onOpenAutomations: {
-                        closeSidebarDrawer(immediate: true)
+                        closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .automations
                         store.activeRoute = .tabRoot
                     },
                     onOpenCustomizations: {
-                        closeSidebarDrawer(immediate: true)
+                        closeSidebarDrawer()
                         store.openGlobalCustomizations()
                     },
                     onOpenSettings: {
-                        closeSidebarDrawer(immediate: true)
+                        closeSidebarDrawer()
                         store.activeRoute = .pairingSettings
                     },
                     onOpenDisplayOptions: {
@@ -358,29 +369,35 @@ public struct AntigravityRootContainerView: View {
                         activeModalSheet = .createProject
                     },
                     onSelectProject: { slug in
-                        closeSidebarDrawer(immediate: true)
+                        closeSidebarDrawer()
                         navigationPath.removeAll()
                         selectedTab = .agents
                         store.selectProject(slug)
                     },
                     onOpenProjectCustomizations: { slug in
-                        closeSidebarDrawer(immediate: true)
+                        closeSidebarDrawer()
                         store.openProjectCustomizations(projectId: slug)
                     },
                     onOpenConversation: { convId in
-                        closeSidebarDrawer(immediate: true)
+                        closeSidebarDrawer()
                         selectedTab = .agents
                         openOrCreateConversation(convId, defaultProjectSlug: store.selectedProjectId)
                     }
                 )
                 .frame(width: drawerWidth)
                 .frame(maxHeight: .infinity)
+                .clipShape(drawerShape)
+                .shadow(
+                    color: Color.black.opacity(0.24 * clampedProgress),
+                    radius: 24,
+                    x: layoutDirection == .rightToLeft ? -6 : 6,
+                    y: 0
+                )
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .offset(x: dragOffsetX)
                 .allowsHitTesting((store.isSidebarPresented || isDraggingDrawer) && clampedProgress > 0.01)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("sidebar-drawer-panel")
-                .transition(.offset(x: slideOriginX))
                 .zIndex(50)
             }
         }
@@ -404,8 +421,8 @@ public struct AntigravityRootContainerView: View {
                 onDragChanged: { progress in
                     handleSidebarDragChanged(progress)
                 },
-                onDragEnded: { shouldOpen in
-                    handleSidebarDragEnded(shouldOpen: shouldOpen)
+                onDragEnded: { shouldOpen, normalizedVelocity in
+                    handleSidebarDragEnded(shouldOpen: shouldOpen, normalizedVelocity: normalizedVelocity)
                 }
             )
             .frame(width: 0, height: 0)
@@ -517,6 +534,10 @@ public struct AntigravityRootContainerView: View {
                             isPresentedAsNativeSheet: true,
                             onDismiss: { store.presentedSheet = nil }
                         )
+                        .antigravityAdaptiveSheet(
+                            detents: [.fraction(0.80), .large],
+                            fallbackBackground: ModelAndModeSheetView.sheetSurfaceColor
+                        )
                     case .addContext, .fileMentionPicker:
                         AddContextSheetView(
                             store: store,
@@ -525,10 +546,10 @@ public struct AntigravityRootContainerView: View {
                             isPresentedAsNativeSheet: true,
                             onDismiss: { store.presentedSheet = nil }
                         )
-                        .presentationDetents([.fraction(0.86), .large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(28)
-                        .presentationBackground(AntigravityTheme.surfaceSheet)
+                        .antigravityAdaptiveSheet(
+                            detents: [.fraction(0.86), .large],
+                            fallbackBackground: AntigravityTheme.surfaceSheet
+                        )
                     case .displayOptions:
                         DisplayOptionsSheetView(store: store, onDismiss: { store.presentedSheet = nil })
                     case .createProject:
@@ -637,27 +658,38 @@ public struct AntigravityRootContainerView: View {
         }
     }
 
-    private func animateDrawerOpen(fromCurrentProgress: Bool) {
+    private func animateDrawerOpen(
+        fromCurrentProgress: Bool,
+        initialVelocity: CGFloat = 0.0
+    ) {
         drawerAnimationGeneration &+= 1
+        let gen = drawerAnimationGeneration
         if !drawerMounted {
-            if visualDrawerProgress < 0.999 {
-                var resetTransaction = Transaction()
-                resetTransaction.disablesAnimations = true
-                withTransaction(resetTransaction) {
+            var mountTransaction = Transaction()
+            mountTransaction.disablesAnimations = true
+            withTransaction(mountTransaction) {
+                visualDrawerProgress = 0.0
+                drawerMounted = true
+            }
+            Task { @MainActor in
+                guard drawerAnimationGeneration == gen,
+                      store.isSidebarPresented,
+                      !isDraggingDrawer else { return }
+                withAnimation(AntigravityMotion.drawerOpen(reduceMotion: reduceMotion)) {
                     visualDrawerProgress = 1.0
                 }
             }
-            withAnimation(.spring(duration: 0.34, bounce: 0.0)) {
-                drawerMounted = true
-            }
         } else if fromCurrentProgress || visualDrawerProgress < 0.999 {
-            withAnimation(.spring(duration: 0.30, bounce: 0.0)) {
+            let animation = abs(initialVelocity) > 0.05
+                ? AntigravityMotion.drawerSettle(initialVelocity: initialVelocity, reduceMotion: reduceMotion)
+                : AntigravityMotion.drawerOpen(reduceMotion: reduceMotion)
+            withAnimation(animation) {
                 visualDrawerProgress = 1.0
             }
         }
     }
 
-    private func animateDrawerClosed() {
+    private func animateDrawerClosed(initialVelocity: CGFloat = 0.0) {
         drawerAnimationGeneration &+= 1
         let gen = drawerAnimationGeneration
         guard drawerMounted else { return }
@@ -670,7 +702,10 @@ public struct AntigravityRootContainerView: View {
             }
             return
         }
-        withAnimation(.spring(duration: 0.24, bounce: 0.0)) {
+        let animation = abs(initialVelocity) > 0.05
+            ? AntigravityMotion.drawerSettle(initialVelocity: initialVelocity, reduceMotion: reduceMotion)
+            : AntigravityMotion.drawerClose(reduceMotion: reduceMotion)
+        withAnimation(animation) {
             visualDrawerProgress = 0.0
         } completion: {
             if drawerAnimationGeneration == gen && !store.isSidebarPresented && !isDraggingDrawer && visualDrawerProgress <= 0.001 {
@@ -682,10 +717,9 @@ public struct AntigravityRootContainerView: View {
                 }
             }
         }
-        // Guaranteed fallback unmount if simultaneous NavigationStack / store mutations
-        // interrupt the SwiftUI animation completion callback on iOS 18+.
+        // Generous safety fallback unmount only after the spring has fully settled so it never clips motion.
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
+            try? await Task.sleep(for: .milliseconds(520))
             guard drawerAnimationGeneration == gen, !store.isSidebarPresented, !isDraggingDrawer, drawerMounted else { return }
             var unmountTransaction = Transaction()
             unmountTransaction.disablesAnimations = true
@@ -715,20 +749,19 @@ public struct AntigravityRootContainerView: View {
         visualDrawerProgress = progress
     }
 
-    private func handleSidebarDragEnded(shouldOpen: Bool) {
+    private func handleSidebarDragEnded(shouldOpen: Bool, normalizedVelocity: CGFloat) {
         isDraggingDrawer = false
         if shouldOpen {
+            AntigravityHaptics.softImpact()
             if !store.isSidebarPresented {
                 store.isSidebarPresented = true
-            } else {
-                animateDrawerOpen(fromCurrentProgress: true)
             }
+            animateDrawerOpen(fromCurrentProgress: true, initialVelocity: normalizedVelocity)
         } else {
             if store.isSidebarPresented {
                 store.isSidebarPresented = false
-            } else {
-                animateDrawerClosed()
             }
+            animateDrawerClosed(initialVelocity: normalizedVelocity)
         }
     }
 
@@ -811,7 +844,7 @@ public struct AntigravityRootContainerView: View {
                 stackDepth: navigationPath.count,
                 allowsInteractivePop: canPopNavigation,
                 onPopFallback: {
-                    withAnimation(.easeInOut(duration: 0.24)) {
+                    withAnimation(AntigravityMotion.navigationPop(reduceMotion: reduceMotion)) {
                         popTopDestination()
                     }
                 }
@@ -1345,7 +1378,7 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
     var currentProgress: (@MainActor () -> CGFloat)?
     var onDragBegan: (@MainActor (CGFloat) -> Void)?
     var onDragChanged: (@MainActor (CGFloat) -> Void)?
-    var onDragEnded: (@MainActor (Bool) -> Void)?
+    var onDragEnded: (@MainActor (Bool, CGFloat) -> Void)?
 
     override init() {
         super.init()
@@ -1408,12 +1441,13 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
                 let shouldClose = (progress <= 0.72) || (vx <= -320.0 && dx <= -18.0)
                 shouldOpen = !shouldClose
             }
+            let normalizedVelocity = min(max(vx / max(drawerWidth, 1.0), -14.0), 14.0)
             trackedScrollPans.removeAll()
-            onDragEnded?(shouldOpen)
+            onDragEnded?(shouldOpen, normalizedVelocity)
 
         case .cancelled, .failed:
             trackedScrollPans.removeAll()
-            onDragEnded?(dragStartProgress >= 0.5)
+            onDragEnded?(dragStartProgress >= 0.5, 0.0)
 
         default:
             break
@@ -1607,7 +1641,7 @@ private struct SidebarDrawerGestureInstaller: UIViewControllerRepresentable {
     let currentProgress: @MainActor () -> CGFloat
     let onDragBegan: @MainActor (CGFloat) -> Void
     let onDragChanged: @MainActor (CGFloat) -> Void
-    let onDragEnded: @MainActor (Bool) -> Void
+    let onDragEnded: @MainActor (Bool, CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> SidebarDrawerGestureAnchorViewController {
         syncHandler()

@@ -577,8 +577,10 @@ public struct AgentsHomeViewController: View {
                         activeHomeSheet = nil
                     }
                 )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .antigravityAdaptiveSheet(
+                    detents: [.medium, .large],
+                    fallbackBackground: AntigravityTheme.surfaceSheet
+                )
 
             case .displayOptions:
                 DisplayOptionsSheetView(store: store, onDismiss: { activeHomeSheet = nil })
@@ -1534,7 +1536,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 Spacer()
 
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(AntigravityMotion.disclosure()) {
                         isSearchExpanded.toggle()
                         if !isSearchExpanded { searchQuery = "" }
                     }
@@ -2213,6 +2215,8 @@ private struct GlobalConversationSearchSheet: View {
     var onSelectProject: (String) -> Void
     var onDismiss: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isSearchFieldFocused: Bool
     @State private var query: String = ""
 
     private var lang: AppLanguage {
@@ -2232,6 +2236,7 @@ private struct GlobalConversationSearchSheet: View {
     }
 
     var body: some View {
+        let matches = matchingConversations
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
@@ -2239,6 +2244,7 @@ private struct GlobalConversationSearchSheet: View {
                 TextField(lang.t("Search conversations & projects", "搜索对话与项目"), text: $query)
                     .font(.system(size: 16))
                     .foregroundStyle(AntigravityTheme.textPrimary)
+                    .focused($isSearchFieldFocused)
                     .onChange(of: query) { _, newValue in
                         if !store.isVerificationMode {
                             Task { await store.runFullTextConversationSearch(newValue) }
@@ -2246,12 +2252,26 @@ private struct GlobalConversationSearchSheet: View {
                     }
                     .accessibilityIdentifier("global-search-input")
 
+                if !query.isEmpty {
+                    Button {
+                        withAnimation(AntigravityMotion.contentCrossfade(reduceMotion: reduceMotion)) {
+                            query = ""
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(AntigravityTheme.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
+
                 Button(lang.t("Cancel", "取消")) {
                     onDismiss()
                 }
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                .buttonStyle(.plain)
+                .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
             }
             .padding(.horizontal, 14)
             .frame(height: 46)
@@ -2264,8 +2284,9 @@ private struct GlobalConversationSearchSheet: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(matchingConversations) { summary in
+                    ForEach(matches) { summary in
                         Button {
+                            AntigravityHaptics.selection()
                             onSelectConversation(summary.cascadeId)
                         } label: {
                             HStack(spacing: 12) {
@@ -2295,7 +2316,7 @@ private struct GlobalConversationSearchSheet: View {
                                     .fill(AntigravityTheme.surfaceCard)
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.985))
                         .onAppear {
                             store.requestPreloadForVisibleConversation(summary.cascadeId)
                         }
@@ -2303,9 +2324,21 @@ private struct GlobalConversationSearchSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+                .animation(AntigravityMotion.contentCrossfade(reduceMotion: reduceMotion), value: matches.map(\.cascadeId))
             }
         }
-        .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .antigravitySheetContentBackground(
+            isPresentedAsNativeSheet: true,
+            fallbackColor: AntigravityTheme.surfaceSheet
+        )
+        .onAppear {
+            if !store.isVerificationMode {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    isSearchFieldFocused = true
+                }
+            }
+        }
     }
 }
 

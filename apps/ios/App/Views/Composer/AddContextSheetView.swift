@@ -67,6 +67,8 @@ public struct AddContextSheetView: View {
     public var onPickDeviceFile: (() -> Void)?
     public var onDismiss: (() -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.antigravityDesignProfile) private var designProfile
     @State private var searchQuery: String = ""
     @State private var activeCategoryFilter: CategoryTile? = nil
     @State private var selectedItemIds: Set<String>
@@ -317,24 +319,34 @@ public struct AddContextSheetView: View {
                         }
                     }
                     popoverCategoryRow(icon: "paperclip", title: lang.t("Files", "文件"), trailingLabel: nil, testId: "ctx-menu-files") {
-                        activeCategoryFilter = .files
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .files
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "folder", title: lang.t("Folder", "文件夹"), trailingLabel: nil, testId: "ctx-menu-folder") {
-                        activeCategoryFilter = .folder
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .folder
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "at", title: lang.t("Mentions", "引用"), trailingLabel: nil, testId: "ctx-menu-mentions") {
-                        activeCategoryFilter = .mentions
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .mentions
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "slash.circle", title: lang.t("Actions", "快捷指令"), trailingLabel: nil, testId: "ctx-menu-actions") {
-                        activeCategoryFilter = .actions
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .actions
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "externaldrive", title: lang.t("Drive", "云端硬盘"), trailingLabel: lang.t("Set up", "去配置"), testId: "ctx-menu-drive") {
-                        activeCategoryFilter = nil
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = nil
+                            isExpandedToPicker = true
+                        }
                     }
                 }
                 .padding(.bottom, 10)
@@ -465,7 +477,10 @@ public struct AddContextSheetView: View {
                     ForEach(CategoryTile.allCases) { tile in
                         let isSelected = activeCategoryFilter == tile
                         Button {
-                            activeCategoryFilter = (activeCategoryFilter == tile) ? nil : tile
+                            AntigravityHaptics.selection()
+                            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                                activeCategoryFilter = (activeCategoryFilter == tile) ? nil : tile
+                            }
                         } label: {
                             VStack(spacing: 6) {
                                 Image(systemName: tile.iconName)
@@ -487,7 +502,7 @@ public struct AddContextSheetView: View {
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                         .accessibilityIdentifier(tile.testId)
                     }
                 }
@@ -617,6 +632,7 @@ public struct AddContextSheetView: View {
                     Spacer()
 
                     Button {
+                        AntigravityHaptics.lightImpact()
                         commitSelection()
                     } label: {
                         Text(lang.t("Add to message", "添加到消息"))
@@ -627,13 +643,17 @@ public struct AddContextSheetView: View {
                             .background(AntigravityTheme.accentPeriwinkle)
                             .clipShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                     .accessibilityIdentifier("btn-add-to-message")
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
             }
-            .background(AntigravityTheme.surfaceSheet)
+            .background(
+                isPresentedAsNativeSheet && designProfile.usesNativeGlassSheetBackdrop
+                    ? Color.clear
+                    : AntigravityTheme.surfaceSheet
+            )
             .clipShape(
                 RoundedRectangle(
                     cornerRadius: isPresentedAsNativeSheet ? 0 : 28,
@@ -641,16 +661,23 @@ public struct AddContextSheetView: View {
                 )
             )
         }
-        .background(isPresentedAsNativeSheet ? AntigravityTheme.surfaceSheet : AntigravityTheme.canvasObsidian)
+        .background(
+            isPresentedAsNativeSheet
+                ? (designProfile.usesNativeGlassSheetBackdrop ? Color.clear : AntigravityTheme.surfaceSheet)
+                : AntigravityTheme.canvasObsidian
+        )
+        .sensoryFeedback(.selection, trigger: selectedItemIds.count)
     }
 
     private func contextRowButton(_ row: ContextRowSpec) -> some View {
         let isSelected = selectedItemIds.contains(row.id)
         return Button {
-            if isSelected {
-                selectedItemIds.remove(row.id)
-            } else {
-                selectedItemIds.insert(row.id)
+            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                if isSelected {
+                    selectedItemIds.remove(row.id)
+                } else {
+                    selectedItemIds.insert(row.id)
+                }
             }
         } label: {
             HStack(spacing: 12) {

@@ -15,6 +15,7 @@ public struct ModelAndModeSheetView: View {
     public static let sheetSurfaceColor = AntigravityTheme.surfaceSheet
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showMoreModels: Bool = false
     @State private var showUsagePage: Bool = false
@@ -76,7 +77,10 @@ public struct ModelAndModeSheetView: View {
             if isPresentedAsNativeSheet {
                 sheetInnerContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .background(Self.sheetSurfaceColor.ignoresSafeArea())
+                    .antigravitySheetContentBackground(
+                        isPresentedAsNativeSheet: true,
+                        fallbackColor: Self.sheetSurfaceColor
+                    )
             } else {
                 ZStack(alignment: .bottom) {
                     AntigravityTheme.canvasObsidian.ignoresSafeArea()
@@ -150,7 +154,7 @@ public struct ModelAndModeSheetView: View {
                 HStack {
                     if showUsagePage {
                         Button {
-                            withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+                            withAnimation(AntigravityMotion.sheetSubpage(reduceMotion: reduceMotion)) {
                                 showUsagePage = false
                             }
                         } label: {
@@ -291,7 +295,7 @@ public struct ModelAndModeSheetView: View {
             if let orch = activeOrchestrator {
                 VStack(alignment: .leading, spacing: 12) {
                     Button {
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
                             selectModelOption(orch)
                         }
                     } label: {
@@ -321,41 +325,25 @@ public struct ModelAndModeSheetView: View {
                     .accessibilityIdentifier("model-row-orchestrator")
 
                     if isOrchSelected && orchestratorModels.count > 1 {
-                        HStack(spacing: 4) {
-                            ForEach(orchestratorModels, id: \.modelId) { preset in
-                                let isPresetSelected = preset.containsModelId(store.selectedModelConfig.modelId)
-                                Button {
+                        let selectedOrchId = orchestratorModels.first(where: { $0.containsModelId(store.selectedModelConfig.modelId) })?.modelId ?? orch.modelId
+                        AntigravitySegmentedPill(
+                            options: orchestratorModels.map(\.modelId),
+                            selected: selectedOrchId,
+                            minItemHeight: 34,
+                            label: { id in
+                                orchestratorModels.first(where: { $0.modelId == id })?.shortOrchestratorRoleLabel ?? id
+                            },
+                            accessibilityId: { id in
+                                let short = orchestratorModels.first(where: { $0.modelId == id })?.shortOrchestratorRoleLabel.lowercased() ?? id
+                                return "orchestrator-chip-\(short)"
+                            },
+                            onSelect: { id in
+                                if let preset = orchestratorModels.first(where: { $0.modelId == id }) {
                                     selectModelOption(preset)
-                                } label: {
-                                    Text(preset.shortOrchestratorRoleLabel)
-                                        .font(.system(size: 13.5, weight: isPresetSelected ? .semibold : .regular))
-                                        .foregroundStyle(isPresetSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.85)
-                                        .frame(maxWidth: .infinity, minHeight: 34)
-                                        .background(
-                                            Group {
-                                                if isPresetSelected {
-                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .fill(AntigravityTheme.surfaceActiveTabSlot)
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                                                        )
-                                                }
-                                            }
-                                        )
-                                        .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("orchestrator-chip-\(preset.shortOrchestratorRoleLabel.lowercased())")
                             }
-                        }
-                        .padding(4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .fill(AntigravityTheme.surfaceObsidian)
                         )
+                        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -387,7 +375,7 @@ public struct ModelAndModeSheetView: View {
 
                 // More models expandable footer row
                 Button {
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
                         showMoreModels.toggle()
                     }
                 } label: {
@@ -432,7 +420,7 @@ public struct ModelAndModeSheetView: View {
 
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
                     selectModelOption(model)
                 }
             } label: {
@@ -479,41 +467,15 @@ public struct ModelAndModeSheetView: View {
 
             // Step 2: Inline Thinking Effort selector showing ONLY the selected model's supported tiers
             if isSelected && supportsEfforts {
-                HStack(spacing: 4) {
-                    ForEach(model.supportedEfforts, id: \.self) { effort in
-                        let isEffortSelected = (store.selectedModelConfig.effort == effort)
-                        Button {
-                            selectEffortOption(effort)
-                        } label: {
-                            Text(effortDisplayLabel(effort))
-                                .font(.system(size: 13.5, weight: isEffortSelected ? .semibold : .regular))
-                                .foregroundStyle(isEffortSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkSecondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                                .background(
-                                    Group {
-                                        if isEffortSelected {
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .fill(AntigravityTheme.surfaceActiveTabSlot)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                                                )
-                                        }
-                                    }
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("effort-chip-\(effort.rawValue.lowercased())")
-                    }
-                }
-                .padding(4)
-                .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(AntigravityTheme.surfaceObsidian)
+                AntigravitySegmentedPill(
+                    options: model.supportedEfforts,
+                    selected: store.selectedModelConfig.effort,
+                    minItemHeight: 36,
+                    label: { effortDisplayLabel($0) },
+                    accessibilityId: { "effort-chip-\($0.rawValue.lowercased())" },
+                    onSelect: { selectEffortOption($0) }
                 )
+                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
         }
         .padding(.horizontal, 18)
@@ -718,7 +680,7 @@ public struct ModelAndModeSheetView: View {
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                     Spacer()
                     Button {
-                        withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+                        withAnimation(AntigravityMotion.sheetSubpage(reduceMotion: reduceMotion)) {
                             showUsagePage = true
                         }
                         if isLivePairedMode {

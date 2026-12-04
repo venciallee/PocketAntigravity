@@ -3,7 +3,6 @@ package dev.antigravity.android.ui
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,6 +44,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.antigravity.android.core.platform.CloudRelayCookieBridge
+import dev.antigravity.android.core.ui.motion.AntigravityMotion
+import dev.antigravity.android.core.ui.theme.AntigravityDesignProfile
 import dev.antigravity.android.core.ui.theme.AntigravityTheme
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.ui.automations.AutomationDetailScreen
@@ -226,6 +227,8 @@ fun AntigravityAppRoot(
         focusManager.clearFocus()
     }
 
+    val designProfile = remember { AntigravityDesignProfile.forSdkInt() }
+
     fun openDrawer(immediate: Boolean = false) {
         dismissKeyboard()
         isDrawerOpen = true
@@ -239,7 +242,7 @@ fun AntigravityAppRoot(
             } else {
                 drawerProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.94f, stiffness = 380f),
+                    animationSpec = AntigravityMotion.drawerOpenSpring(designProfile),
                 )
             }
         }
@@ -261,7 +264,7 @@ fun AntigravityAppRoot(
             } else {
                 drawerProgress.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.94f, stiffness = 440f),
+                    animationSpec = AntigravityMotion.drawerCloseSpring(designProfile),
                 )
             }
         }
@@ -773,7 +776,7 @@ fun AntigravityAppRoot(
                                         drawerProgress.animateTo(
                                             targetValue = if (shouldOpen) 1f else 0f,
                                             initialVelocity = normalizedVelocity,
-                                            animationSpec = spring(dampingRatio = 0.94f, stiffness = 400f),
+                                            animationSpec = AntigravityMotion.drawerSettleSpring(designProfile),
                                         )
                                     }
                                     break
