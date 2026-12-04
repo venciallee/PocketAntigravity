@@ -211,19 +211,17 @@ fun ProjectRulesAndSkillsScreen(
                     color = colors.inkReading,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("customizations-title"),
                 )
-                val subtitle = if (isGlobalCustomizations) {
-                    activeHostLabel ?: tr("Installed plugins", "已安装插件")
-                } else {
-                    projectName.ifBlank { "ledger-svc" }
+                if (!isGlobalCustomizations) {
+                    Text(
+                        text = projectName.ifBlank { "ledger-svc" },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
             if (!coordinator.isVerificationMode) {
                 IconButton(

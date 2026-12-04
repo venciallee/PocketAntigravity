@@ -836,6 +836,9 @@ class AndroidInteractiveE2eTest {
         )
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("customizations-title").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("Dev MacBook").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Showing installed plugins on Dev MacBook", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("plugin-row-github-tools").assertIsDisplayed()
         composeRule.onNodeWithTag("status-plugin-github-tools").assertIsDisplayed()
         composeRule.onNodeWithTag("plugin-row-antigravity-core").assertIsDisplayed()

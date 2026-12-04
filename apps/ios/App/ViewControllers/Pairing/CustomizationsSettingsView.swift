@@ -199,31 +199,17 @@ public struct CustomizationsSettingsView: View {
     }
 
     private var titleHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(
-                    isGlobalMode
-                        ? lang.t("Customizations", "自定义")
-                        : lang.t("Rules & skills", "规则与技能")
-                )
-                .font(.system(size: 32, weight: .bold))
-                .tracking(-0.5)
-                .foregroundStyle(AntigravityTheme.textPrimary)
-
-                if isGlobalMode, let hostName = activeHostLabel {
-                    Text(hostName)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(AntigravityTheme.surfaceBadge)
-                        )
-                }
-            }
-        }
+        Text(
+            isGlobalMode
+                ? lang.t("Customizations", "自定义")
+                : lang.t("Rules & skills", "规则与技能")
+        )
+        .font(.system(size: 32, weight: .bold))
+        .tracking(-0.5)
+        .foregroundStyle(AntigravityTheme.textPrimary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .accessibilityIdentifier("customizations-title")
     }
 
     // MARK: - Global Customizations Mode (Antigravity Web-Inspired Lightweight Installed Plugins)
