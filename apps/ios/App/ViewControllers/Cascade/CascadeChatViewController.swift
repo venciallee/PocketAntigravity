@@ -35,7 +35,6 @@ public struct CascadeChatViewController: View {
     @State private var latestScrollLayoutSnapshot: ChatScrollLayoutSnapshot = .empty
     @State private var initialSettleSnapCount: Int = 0
     @State private var isSettlingAutoScroll: Bool = false
-    @State private var isShowingModelPopover: Bool = false
     @State private var pendingRevertStep: CascadeStep? = nil
     @State private var chatDraftText: String
     @State private var chatComposerHeight: CGFloat = 116
@@ -869,7 +868,6 @@ public struct CascadeChatViewController: View {
                         ChatComposerView(
                             store: store,
                             isRemoteSessionOverride: isActiveSessionCloud,
-                            isModelPopoverPresented: $isShowingModelPopover,
                             externalDraftText: $chatDraftText,
                             presentsInlineSlashPopup: false
                         )
@@ -883,7 +881,7 @@ public struct CascadeChatViewController: View {
                         }
                     }
 
-                    if !chatSlashMatches.isEmpty && !isShowingModelPopover {
+                    if !chatSlashMatches.isEmpty {
                         SlashCommandAutocompletePopupView(
                             commands: chatSlashMatches,
                             language: lang,
@@ -905,7 +903,6 @@ public struct CascadeChatViewController: View {
             }
         }
         .background(AntigravityTheme.canvasObsidian)
-        .composerModelPopoverOverlay(store: store, isPresented: $isShowingModelPopover)
         .onChange(of: store.composerDraftText) { _, newValue in
             if chatDraftText != newValue {
                 chatDraftText = newValue
@@ -934,7 +931,6 @@ public struct CascadeChatViewController: View {
             }
         }
         .onChange(of: store.activeCascadeId) { _, newCid in
-            isShowingModelPopover = false
             if (store.hasPairedBackend || store.isLiveBackendConnected)
                 && !newCid.isEmpty
                 && (store.stepsByCascadeId[newCid] ?? []).isEmpty
@@ -983,7 +979,6 @@ public struct CascadeChatViewController: View {
             }
         }
         .onDisappear {
-            isShowingModelPopover = false
             pendingRevertStep = nil
             olderMessagesLoadTask?.cancel()
             olderMessagesLoadTask = nil

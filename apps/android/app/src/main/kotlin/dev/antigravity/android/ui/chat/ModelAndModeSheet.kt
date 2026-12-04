@@ -3,7 +3,9 @@ package dev.antigravity.android.ui.chat
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -51,10 +55,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
@@ -91,8 +98,12 @@ fun ModelAndModeSheetScreen(
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val connectionState by coordinator.connectionState.collectAsState()
     var showMoreModels by remember { mutableStateOf(false) }
-    var showUsageDetails by remember { mutableStateOf(false) }
+    var showUsagePage by remember { mutableStateOf(false) }
     var selectedLockedModelForNotice by remember { mutableStateOf<CascadeModelConfig?>(null) }
+
+    BackHandler(enabled = showUsagePage) {
+        showUsagePage = false
+    }
 
     val selectedModelId = settingsState.selectedModelId
     val selectedEffort = settingsState.selectedEffort
@@ -180,12 +191,14 @@ fun ModelAndModeSheetScreen(
             border = BorderStroke(1.dp, colors.cardBorder),
             tonalElevation = 4.dp,
         ) {
+            val bodyScrollState = rememberScrollState()
+            LaunchedEffect(showUsagePage) {
+                bodyScrollState.scrollTo(0)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 22.dp),
+                    .navigationBarsPadding(),
             ) {
                 // Drag Handle
                 Box(
@@ -197,22 +210,60 @@ fun ModelAndModeSheetScreen(
                         .background(colors.sheetHandle),
                 )
 
-                // Header: Model (left) + live Refresh + Done (right)
+                // Header: Model (or `< Model` + `Usage`) + live Refresh + Done
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 24.dp, end = 14.dp, bottom = 6.dp),
+                        .padding(start = if (showUsagePage) 12.dp else 24.dp, end = 14.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = tr("Model", "模型"),
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontSize = 23.sp,
-                            fontWeight = FontWeight.Normal,
-                        ),
-                        color = colors.inkReading,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (showUsagePage) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showUsagePage = false }
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .testTag("btn-usage-back"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = tr("Back to models", "返回模型"),
+                                tint = colors.accentPeriwinkle,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = tr("Model", "模型"),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.accentPeriwinkle,
+                            )
+                        }
+                        Text(
+                            text = tr("Usage", "用量"),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = colors.inkReading,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 10.dp),
+                        )
+                    } else {
+                        Text(
+                            text = tr("Model", "模型"),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontSize = 23.sp,
+                                fontWeight = FontWeight.Normal,
+                            ),
+                            color = colors.inkReading,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     if (isLivePairedMode) {
                         IconButton(
                             onClick = {
@@ -259,6 +310,55 @@ fun ModelAndModeSheetScreen(
                         )
                     }
                 }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(bodyScrollState)
+                        .padding(bottom = 22.dp),
+                ) {
+                if (showUsagePage) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                            .testTag("model-usage-page"),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        UsagePoolCard(
+                            title = tr("Gemini Models", "Gemini 模型"),
+                            weeklyPercent = quota.geminiWeeklyPercent,
+                            weeklyFraction = quota.geminiWeeklyRemaining.toFloat(),
+                            weeklyResetText = quota.resolvedGeminiWeeklyResetText(lang),
+                            fiveHourPercent = quota.geminiFiveHourPercent,
+                            fiveHourFraction = quota.geminiFiveHourRemaining.toFloat(),
+                            fiveHourResetText = quota.resolvedGeminiFiveHourResetText(lang),
+                            tagPrefix = "usage-gemini",
+                        )
+                        UsagePoolCard(
+                            title = tr("Claude and GPT models", "Claude 与 GPT 模型"),
+                            weeklyPercent = quota.partnerWeeklyPercent,
+                            weeklyFraction = quota.partnerWeeklyRemaining.toFloat(),
+                            weeklyResetText = quota.resolvedPartnerWeeklyResetText(lang),
+                            fiveHourPercent = quota.partnerFiveHourPercent,
+                            fiveHourFraction = quota.partnerFiveHourRemaining.toFloat(),
+                            fiveHourResetText = quota.resolvedPartnerFiveHourResetText(lang),
+                            tagPrefix = "usage-partner",
+                        )
+                        Text(
+                            text = tr(
+                                "Plan: $resolvedPlanName",
+                                "套餐：$resolvedPlanName",
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                } else {
 
                 // Live sync status banner when paired but account model list has not synced yet
                 if (isLivePairedMode && !settingsState.hasLiveModelCatalog) {
@@ -549,50 +649,45 @@ fun ModelAndModeSheetScreen(
                         fraction = quota.geminiWeeklyRemaining.toFloat(),
                     )
 
-                    Text(
-                        text = if (showUsageDetails) {
-                            tr("Hide Usage", "收起用量")
-                        } else {
-                            tr("View Usage", "查看用量")
-                        },
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.accentPeriwinkle,
+                    Row(
                         modifier = Modifier
-                            .clickable { showUsageDetails = !showUsageDetails }
-                            .padding(top = 4.dp)
-                            .testTag("btn-view-usage"),
-                    )
-
-                    if (showUsageDetails) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("model-usage-expanded-card"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.cardBorder),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                ModelUsageBreakdownContent(quota = quota)
-                                Text(
-                                    text = tr(
-                                        "Plan: $resolvedPlanName",
-                                        "套餐：$resolvedPlanName",
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                    color = colors.inkMuted,
-                                )
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                showUsagePage = true
+                                if (isLivePairedMode) {
+                                    coroutineScope.launch {
+                                        try {
+                                            coordinator.refreshModelCatalog()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Throwable) {
+                                            // Best-effort quota refresh.
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    } else if (isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
+                            .padding(top = 4.dp, bottom = 2.dp)
+                            .testTag("btn-view-usage"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = tr("View Usage", "查看用量"),
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.accentPeriwinkle,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.accentPeriwinkle,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    if (isLivePairedMode && !settingsState.accountPlanDisplayName.isNullOrBlank()) {
                         Text(
                             text = tr(
                                 "${settingsState.accountPlanDisplayName} Quota",
@@ -602,6 +697,8 @@ fun ModelAndModeSheetScreen(
                             color = colors.inkMuted,
                         )
                     }
+                }
+                }
                 }
             }
         }
@@ -887,6 +984,150 @@ private fun QuotaProgressBarRow(
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(100.dp))
                     .background(colors.accentPeriwinkle),
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsagePoolCard(
+    title: String,
+    weeklyPercent: Int,
+    weeklyFraction: Float,
+    weeklyResetText: String?,
+    fiveHourPercent: Int,
+    fiveHourFraction: Float,
+    fiveHourResetText: String?,
+    tagPrefix: String,
+) {
+    val colors = LocalAntigravityColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(1.dp, colors.cardBorder),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = colors.inkReading,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 12.dp),
+            )
+            HorizontalDivider(color = colors.subtleDivider)
+            UsageLimitMetricRow(
+                label = tr("Weekly limit", "每周额度"),
+                resetText = weeklyResetText,
+                percent = weeklyPercent,
+                fraction = weeklyFraction,
+                testTag = "$tagPrefix-weekly",
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 18.dp),
+                color = colors.subtleDivider,
+            )
+            UsageLimitMetricRow(
+                label = tr("5h limit", "5 小时额度"),
+                resetText = fiveHourResetText,
+                percent = fiveHourPercent,
+                fraction = fiveHourFraction,
+                testTag = "$tagPrefix-5h",
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageLimitMetricRow(
+    label: String,
+    resetText: String?,
+    percent: Int,
+    fraction: Float,
+    testTag: String,
+) {
+    val colors = LocalAntigravityColors.current
+    val clampedPct = percent.coerceIn(0, 100)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.inkReading,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!resetText.isNullOrBlank()) {
+                Text(
+                    text = resetText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = tr("$clampedPct% left", "剩余 $clampedPct%"),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.inkSecondary,
+                maxLines = 1,
+                softWrap = false,
+            )
+            QuotaCircularProgressRing(fraction = fraction, size = 24.dp, strokeWidth = 2.8.dp)
+        }
+    }
+}
+
+@Composable
+fun QuotaCircularProgressRing(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+    strokeWidth: Dp = 2.8.dp,
+) {
+    val colors = LocalAntigravityColors.current
+    val clamped = fraction.coerceIn(0f, 1f)
+    val arcColor = when {
+        clamped < 0.15f -> colors.statusError
+        clamped < 0.30f -> colors.statusWaiting
+        else -> colors.statusDone
+    }
+    val trackColor = colors.ringTrack
+    Canvas(modifier = modifier.size(size)) {
+        val strokePx = strokeWidth.toPx()
+        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+        drawCircle(color = trackColor, style = stroke)
+        if (clamped > 0f) {
+            drawArc(
+                color = arcColor,
+                startAngle = -90f,
+                sweepAngle = 360f * clamped,
+                useCenter = false,
+                style = stroke,
             )
         }
     }
