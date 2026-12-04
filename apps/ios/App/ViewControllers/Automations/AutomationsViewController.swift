@@ -1630,8 +1630,9 @@ private struct AutomationEditorSheetView: View {
                         Text(lang.t("\(store.selectedModelConfig.displayName) (Default)", "\(store.selectedModelConfig.displayName)（默认）"))
                     }
                     Divider()
-                    if !store.availableModels.isEmpty {
-                        ForEach(store.availableModels) { model in
+                    let enabledModels = store.availableModels.filter { !$0.isDisabled }
+                    if !enabledModels.isEmpty {
+                        ForEach(enabledModels) { model in
                             Button {
                                 selectedModelArg = model.modelId
                                 selectedModelLabel = model.displayName

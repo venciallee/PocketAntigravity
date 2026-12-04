@@ -391,6 +391,85 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc10c_modelPickerDisplaysDisabledPaidModelsAndThirdPartyPurchaseGuidance() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val hydrogen = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_HYDROGEN_HIGH",
+            displayName = "Gemini 4 Hydrogen",
+            subtitle = "Fast execution",
+            thinkingEffort = ThinkingEffortLevel.HIGH,
+            supportedEfforts = listOf(ThinkingEffortLevel.MEDIUM, ThinkingEffortLevel.HIGH),
+            isNewBadge = true,
+            effortVariantModelIds = mapOf(
+                "medium" to "MODEL_HYDROGEN_MED",
+                "high" to "MODEL_HYDROGEN_HIGH",
+            ),
+        )
+        val carbonDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_CARBON_PRO",
+            displayName = "Gemini 4 Carbon",
+            subtitle = "Balanced SWE reasoning",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+        val neonDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_NEON_PRO",
+            displayName = "Gemini 4 Neon",
+            subtitle = "Frontier reasoning",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+        val opusDisabled = dev.antigravity.shared.model.CascadeModelConfig(
+            modelId = "MODEL_OPUS_PRO",
+            displayName = "Claude Opus 5.5",
+            subtitle = "Deep coding",
+            supportedEfforts = emptyList(),
+            badgeTag = "Paid Pro",
+            isDisabled = true,
+            disabledReason = "Paid Pro",
+            requiresPaidPlan = true,
+        )
+        coordinator.settingsStore.applyModelCatalog(
+            dev.antigravity.shared.model.LiveModelCatalogResult(
+                models = listOf(hydrogen, carbonDisabled, neonDisabled, opusDisabled),
+                quota = dev.antigravity.shared.model.ModelUsageQuota(
+                    planTierLabel = "Antigravity Starter",
+                    geminiFiveHourRemaining = 0.85,
+                ),
+                defaultModelId = "MODEL_HYDROGEN_HIGH",
+                isFromLiveServer = true,
+                accountPlanDisplayName = "Antigravity Starter",
+                isStarterOrFreeTier = true,
+            ),
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.MODEL_AND_MODE,
+            )
+        }
+
+        // Enabled Hydrogen is selected; disabled Paid Pro models render in locked section with third-party guidance
+        composeRule.onNodeWithTag("model-row-MODEL_HYDROGEN_HIGH").assertIsDisplayed()
+        composeRule.onNodeWithTag("disabled-models-section").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("third-party-upgrade-notice-card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-open-google-one").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-open-google-app").performScrollTo().assertIsDisplayed()
+
+        // Tapping a disabled Paid Pro model does NOT switch selectedModelId and opens third-party guidance dialog
+        composeRule.onNodeWithTag("model-row-disabled-MODEL_CARBON_PRO").performScrollTo().performClick()
+        assertEquals("MODEL_HYDROGEN_HIGH", coordinator.settingsStore.state.value.selectedModelId)
+        composeRule.onNodeWithTag("third-party-subscription-dialog").assertIsDisplayed()
+    }
+
+    @Test
     fun atc11_structuredQuestionTogglesMultiSelectAndAdvancesStep() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
@@ -3725,6 +3804,174 @@ class AndroidInteractiveE2eTest {
         assertEquals(1, reconnectClicks)
         composeRule.onNodeWithTag("btn-chat-header-reconnect").assertIsDisplayed().performClick()
         assertEquals(2, reconnectClicks)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc60_homeProjectPickerAndSidebarGroupIdenticallyNamedProjectsByLocalAndCloud() {
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val localHostId = "local-dev-host-002"
+        val localHost = RemoteHostInstance(
+            instanceId = localHostId,
+            hostname = "devstation-mac-mini",
+            version = "2.36.0",
+            channel = RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$localHostId",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = localHost,
+            knownHosts = listOf(localHost),
+            statusText = "Connected · devstation-mac-mini",
+            isCloudOnline = true,
+        )
+        val localProject = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "demo-service",
+            name = "demo-service",
+            pathDisplay = "~/workspace/demo-service",
+            workspaceUri = "file:///Users/dev/workspace/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = localHost.hostname,
+            activeBranch = "main",
+            originInstanceUuid = localHostId,
+        )
+        val cloudProjectSameName = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:demo-service",
+            name = "demo-service",
+            pathDisplay = "cloud://demo-org/demo-service",
+            workspaceUri = "cloud://demo-org/demo-service",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            activeBranch = "main",
+            cloudProjectId = "cp-demo-service",
+        )
+        val cloudEmptySameName = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "cloud:ledger-svc",
+            name = "ledger-svc",
+            pathDisplay = "cloud://demo-org/ledger-svc",
+            workspaceUri = "cloud://demo-org/ledger-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD,
+            hostName = "Antigravity Cloud",
+            activeBranch = "main",
+            cloudProjectId = "cp-ledger-svc",
+        )
+        val localLedger = dev.antigravity.shared.model.ProjectWorkspace(
+            id = "ledger-svc",
+            name = "ledger-svc",
+            pathDisplay = "~/workspace/ledger-svc",
+            workspaceUri = "file:///Users/dev/workspace/ledger-svc",
+            runtime = dev.antigravity.shared.model.ProjectRuntimeTarget.MAC_BOOK_PRO,
+            hostName = localHost.hostname,
+            activeBranch = "main",
+            originInstanceUuid = localHostId,
+        )
+        coordinator.conversationSyncStore.seedFixtureData(
+            workspaces = emptyList(),
+            projects = listOf(localProject, cloudProjectSameName, localLedger, cloudEmptySameName),
+            summaries = listOf(
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = "cid-local-demo",
+                    title = "Local demo-service session",
+                    projectSlug = "demo-service",
+                    workspaceUri = localProject.workspaceUri,
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_000_000L,
+                    isCloud = false,
+                    originInstanceUuid = localHostId,
+                    originHostName = localHost.hostname,
+                    hasResolvedTitle = true,
+                ),
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = "cid-cloud-demo-bare-slug",
+                    title = "Cloud demo-service session",
+                    projectSlug = "demo-service",
+                    workspaceUri = cloudProjectSameName.workspaceUri,
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_100_000L,
+                    isCloud = true,
+                    cloudProjectId = "cp-demo-service",
+                    originHostName = "Antigravity",
+                    hasResolvedTitle = true,
+                ),
+                dev.antigravity.shared.model.CascadeSummary(
+                    cascadeId = "cid-local-ledger",
+                    title = "Local ledger-svc session",
+                    projectSlug = "ledger-svc",
+                    workspaceUri = localLedger.workspaceUri,
+                    branchName = "main",
+                    status = CortexStepStatus.DONE,
+                    stepCount = 2,
+                    updatedAtEpochMs = 1_750_000_200_000L,
+                    isCloud = false,
+                    originInstanceUuid = localHostId,
+                    originHostName = localHost.hostname,
+                    hasResolvedTitle = true,
+                ),
+            ),
+        )
+        coordinator.isVerificationMode = false
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Home project picker groups projects cleanly into Local and Cloud sections
+        composeRule.onNodeWithTag("home-project-picker").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home-project-section-local").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-project-section-cloud").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-project-option-demo-service").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-project-option-cloud:demo-service").assertIsDisplayed()
+
+        val pickerLocalHeaderBounds = composeRule.onNodeWithTag("home-project-section-local").getUnclippedBoundsInRoot()
+        val pickerLocalItemBounds = composeRule.onNodeWithTag("home-project-option-demo-service").getUnclippedBoundsInRoot()
+        val pickerCloudHeaderBounds = composeRule.onNodeWithTag("home-project-section-cloud").getUnclippedBoundsInRoot()
+        val pickerCloudItemBounds = composeRule.onNodeWithTag("home-project-option-cloud:demo-service").getUnclippedBoundsInRoot()
+        assertTrue(pickerLocalHeaderBounds.top < pickerLocalItemBounds.top)
+        assertTrue(pickerLocalItemBounds.top < pickerCloudHeaderBounds.top)
+        assertTrue(pickerCloudHeaderBounds.top < pickerCloudItemBounds.top)
+
+        // Select the Cloud project and close menu
+        composeRule.onNodeWithTag("home-project-option-cloud:demo-service").performClick()
+        composeRule.waitForIdle()
+        assertEquals("cloud:demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
+
+        // 2. Sidebar drawer groups projects under Local & Cloud headers and keeps empty cross-runtime same-name project visible
+        composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sidebar-projects-section-local").assertIsDisplayed()
+        composeRule.onNodeWithTag("sidebar-projects-section-cloud").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-header-demo-service").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-header-cloud:demo-service").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-header-cloud:ledger-svc").assertIsDisplayed()
+
+        val sidebarLocalHeader = composeRule.onNodeWithTag("sidebar-projects-section-local").getUnclippedBoundsInRoot()
+        val sidebarLocalDemo = composeRule.onNodeWithTag("project-header-demo-service").getUnclippedBoundsInRoot()
+        val sidebarCloudHeader = composeRule.onNodeWithTag("sidebar-projects-section-cloud").getUnclippedBoundsInRoot()
+        val sidebarCloudDemo = composeRule.onNodeWithTag("project-header-cloud:demo-service").getUnclippedBoundsInRoot()
+        assertTrue(sidebarLocalHeader.top < sidebarLocalDemo.top)
+        assertTrue(sidebarLocalDemo.top < sidebarCloudHeader.top)
+        assertTrue(sidebarCloudHeader.top < sidebarCloudDemo.top)
+
+        // Verify bare-slug Cloud session lands under Cloud section, NOT swallowed by Local demo-service
+        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
+        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        assertTrue(localSessionBounds.top > sidebarLocalDemo.top && localSessionBounds.top < sidebarCloudHeader.top)
+        assertTrue(cloudSessionBounds.top > sidebarCloudDemo.top)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

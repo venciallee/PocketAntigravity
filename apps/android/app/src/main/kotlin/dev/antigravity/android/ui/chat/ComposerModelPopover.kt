@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -731,9 +732,11 @@ private fun StandardModelPopoverRow(
 ) {
     val colors = LocalAntigravityColors.current
     val lang = LocalAppLanguage.current
+    val isDisabled = model.isDisabled
+    val effectiveSelected = !isDisabled && isSelected
     val cleanName = model.canonicalDisplayName
-    val supportsEfforts = model.supportsEffortAdjustment
-    val activeEffortText = if (isSelected && supportsEfforts) {
+    val supportsEfforts = !isDisabled && model.supportsEffortAdjustment
+    val activeEffortText = if (effectiveSelected && supportsEfforts) {
         popoverFullEffortLabel(selectedEffort, lang)
     } else {
         null
@@ -744,15 +747,15 @@ private fun StandardModelPopoverRow(
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (isSelected) colors.surfaceSelectionTint.copy(alpha = 0.65f) else Color.Transparent)
-            .clickable {
-                if (isSelected) {
+            .background(if (effectiveSelected) colors.surfaceSelectionTint.copy(alpha = 0.65f) else Color.Transparent)
+            .clickable(enabled = !isDisabled) {
+                if (effectiveSelected) {
                     onDismiss()
                 } else {
                     onSelectModel(!supportsEfforts)
                 }
             }
-            .padding(horizontal = 10.dp, vertical = if (isSelected && supportsEfforts) 9.dp else 8.dp)
+            .padding(horizontal = 10.dp, vertical = if (effectiveSelected && supportsEfforts) 9.dp else 8.dp)
             .testTag(popoverRowTestTag(model)),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -770,9 +773,13 @@ private fun StandardModelPopoverRow(
                     text = cleanName,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.5.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (effectiveSelected) FontWeight.SemiBold else FontWeight.Normal,
                     ),
-                    color = if (isSelected) colors.inkReading else colors.inkLabel,
+                    color = when {
+                        isDisabled -> colors.inkMuted
+                        effectiveSelected -> colors.inkReading
+                        else -> colors.inkLabel
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -787,7 +794,25 @@ private fun StandardModelPopoverRow(
                     )
                 }
             }
-            if (isSelected) {
+            if (isDisabled) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surfaceObsidian,
+                    border = BorderStroke(0.75.dp, colors.cardBorder),
+                ) {
+                    Text(
+                        text = model.resolvedDisabledBadge(lang),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            } else if (effectiveSelected) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = tr("Selected", "已选"),
@@ -797,7 +822,7 @@ private fun StandardModelPopoverRow(
             }
         }
 
-        if (isSelected && supportsEfforts) {
+        if (effectiveSelected && supportsEfforts) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -891,10 +916,14 @@ private fun partitionBrowserOrderedPopoverModels(
         }
     }
 
+    val sortedPrimary = primary.sortedBy { entry ->
+        if (entry is PopoverModelEntry.Standard && entry.model.isDisabled) 1 else 0
+    }
     val extra = nonOrch
         .filterNot { it.modelId in usedIds }
+        .sortedBy { if (it.isDisabled) 1 else 0 }
         .map { PopoverModelEntry.Standard(it) }
-    return primary to extra
+    return sortedPrimary to extra
 }
 
 private fun popoverRowTestTag(model: CascadeModelConfig): String {

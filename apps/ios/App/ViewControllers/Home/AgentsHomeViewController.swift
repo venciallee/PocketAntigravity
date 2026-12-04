@@ -825,16 +825,39 @@ public struct AgentsHomeViewController: View {
                             Label(lang.t("Sync Repositories", "同步仓库"), systemImage: "arrow.clockwise")
                         }
                     } else {
-                        ForEach(selectableProjects) { proj in
-                            Button {
-                                selectedProjectSlug = proj.id
-                                store.selectedProjectId = proj.id
-                                store.selectedWorkspaceUri = proj.workspaceUri
-                            } label: {
-                                if proj.id == resolvedSelectedProject?.id {
-                                    Label(proj.name, systemImage: "checkmark")
-                                } else {
-                                    Text(proj.name)
+                        let localProjects = selectableProjects.filter { $0.runtime != .cloud }
+                        let cloudProjects = selectableProjects.filter { $0.runtime == .cloud }
+                        if !localProjects.isEmpty {
+                            Section(lang.t("Local", "本地")) {
+                                ForEach(localProjects) { proj in
+                                    Button {
+                                        selectedProjectSlug = proj.id
+                                        store.selectedProjectId = proj.id
+                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                    } label: {
+                                        if proj.id == resolvedSelectedProject?.id {
+                                            Label(proj.name, systemImage: "checkmark")
+                                        } else {
+                                            Label(proj.name, systemImage: "folder")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !cloudProjects.isEmpty {
+                            Section(lang.t("Cloud", "云端")) {
+                                ForEach(cloudProjects) { proj in
+                                    Button {
+                                        selectedProjectSlug = proj.id
+                                        store.selectedProjectId = proj.id
+                                        store.selectedWorkspaceUri = proj.workspaceUri
+                                    } label: {
+                                        if proj.id == resolvedSelectedProject?.id {
+                                            Label(proj.name, systemImage: "checkmark")
+                                        } else {
+                                            Label(proj.name, systemImage: "cloud")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -851,9 +874,9 @@ public struct AgentsHomeViewController: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: isSelectedProjectCloud ? "cloud" : "folder")
+                        Image(systemName: isSelectedProjectCloud ? "cloud.fill" : "folder")
                             .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            .foregroundStyle(isSelectedProjectCloud ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.textSecondary)
                             .fixedSize()
                         Text(resolvedSelectedProjectTitle)
                             .font(.system(size: 14, weight: .medium))
@@ -1360,10 +1383,12 @@ public struct AgentsSidebarDrawerPanelView: View {
             let projIsCloud = (proj.runtime == .cloud)
             let matching = visibleSummaries.filter { summary in
                 guard !consumedIds.contains(summary.cascadeId) else { return false }
+                let summaryIsCloud = store.isSummaryCloudRuntime(summary)
+                guard summaryIsCloud == projIsCloud else { return false }
                 if summary.projectSlug == proj.id {
                     return true
                 }
-                return summary.projectSlug == proj.name && summary.isCloud == projIsCloud
+                return summary.projectSlug == proj.name
             }
             for item in matching { consumedIds.insert(item.cascadeId) }
             let rows = matching.map(rowModel(from:)).filter(matchesSearch)
@@ -1378,9 +1403,10 @@ public struct AgentsSidebarDrawerPanelView: View {
                 )
             }
         }
-        // Suppress empty duplicate project rows when another runtime group with the same display name already has active sessions
-        let populatedNames = Set(groups.filter { !$0.conversations.isEmpty }.map(\.displayName))
-        groups.removeAll { $0.conversations.isEmpty && populatedNames.contains($0.displayName) }
+        // Only suppress empty duplicate project rows within the SAME runtime (Local vs Cloud),
+        // so identically named projects opened in both Local and Cloud stay visible in their respective sections.
+        let populatedRuntimeNames = Set(groups.filter { !$0.conversations.isEmpty }.map { "\($0.isCloud)|\($0.displayName)" })
+        groups.removeAll { $0.conversations.isEmpty && populatedRuntimeNames.contains("\($0.isCloud)|\($0.displayName)") }
 
         var seenRecentIds: Set<String> = []
         let recentsRows = visibleSummaries
@@ -1613,133 +1639,22 @@ public struct AgentsSidebarDrawerPanelView: View {
                     .padding(.trailing, 10)
                     .padding(.top, 14)
 
-                    // Project Groups & Conversations (with direct tap collapse/expand & long-press project actions)
+                    // Project Groups & Conversations grouped by Local / Cloud
                     let sections = sidebarSections
-                    ForEach(sections.projects) { group in
-                        let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 2) {
-                                Button {
-                                    if !group.conversations.isEmpty {
-                                        withAnimation(.snappy(duration: 0.2)) {
-                                            store.toggleProjectCollapsedPersisted(group.id)
-                                        }
-                                    } else if let onSelectProject {
-                                        onSelectProject(group.id)
-                                    } else {
-                                        store.isSidebarPresented = false
-                                        store.selectProject(group.id)
-                                    }
-                                } label: {
-                                    HStack(spacing: 9) {
-                                        Image(systemName: group.isCloud ? "cloud" : "folder")
-                                            .font(.system(size: 14, weight: .regular))
-                                            .foregroundStyle(AntigravityTheme.textSecondary)
-                                            .frame(width: 20)
-                                        Text(group.displayName)
-                                            .font(.system(size: 15.5, weight: .regular))
-                                            .foregroundStyle(AntigravityTheme.textSecondary)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                        if isCollapsed && !group.conversations.isEmpty {
-                                            Text("\(group.conversations.count)")
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundStyle(AntigravityTheme.textMuted)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(
-                                                    Capsule()
-                                                        .fill(AntigravityTheme.surfaceElevated)
-                                                )
-                                                .accessibilityIdentifier("project-collapsed-count-\(group.id)")
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("project-header-\(group.id)")
-                                .contextMenu {
-                                    Button {
-                                        if let onOpenConversation {
-                                            onOpenConversation("new-\(group.id)")
-                                        } else {
-                                            store.isSidebarPresented = false
-                                            _ = store.createConversationInProject(group.id)
-                                        }
-                                    } label: {
-                                        Label(lang.t("New Conversation in Project", "在项目中新建会话"), systemImage: "plus.bubble")
-                                    }
+                    let localGroups = sections.projects.filter { !$0.isCloud }
+                    let cloudGroups = sections.projects.filter { $0.isCloud }
 
-                                    Button {
-                                        if let onOpenProjectCustomizations {
-                                            onOpenProjectCustomizations(group.id)
-                                        } else {
-                                            store.isSidebarPresented = false
-                                            store.selectProject(group.id)
-                                            store.activeRoute = .rulesAndSkills
-                                        }
-                                    } label: {
-                                        Label(lang.t("Project Rules & Skills", "项目规则与技能"), systemImage: "doc.text")
-                                    }
+                    if !localGroups.isEmpty {
+                        drawerRuntimeSectionHeader(isCloud: false, topPadding: 4)
+                        ForEach(localGroups) { group in
+                            drawerProjectGroupSection(group)
+                        }
+                    }
 
-                                    if !group.isCloud {
-                                        Button {
-                                            store.revealProjectInFinder(group.id)
-                                        } label: {
-                                            Label(lang.t("Reveal in Finder on Mac", "在 Mac 访达中显示"), systemImage: "laptopcomputer")
-                                        }
-                                    }
-                                }
-
-                                if !group.conversations.isEmpty {
-                                    Button {
-                                        withAnimation(.snappy(duration: 0.2)) {
-                                            store.toggleProjectCollapsedPersisted(group.id)
-                                        }
-                                    } label: {
-                                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundStyle(AntigravityTheme.textMuted)
-                                            .frame(width: 32, height: 36)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(isCollapsed ? lang.t("Expand \(group.displayName)", "展开 \(group.displayName)") : lang.t("Collapse \(group.displayName)", "收起 \(group.displayName)"))
-                                    .accessibilityIdentifier("btn-toggle-project-\(group.id)")
-                                }
-
-                                Button {
-                                    if let onOpenConversation {
-                                        onOpenConversation("new-\(group.id)")
-                                    } else {
-                                        store.isSidebarPresented = false
-                                        _ = store.createConversationInProject(group.id)
-                                    }
-                                } label: {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 15, weight: .regular))
-                                        .foregroundStyle(AntigravityTheme.textSecondary)
-                                        .frame(width: 36, height: 36)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("btn-add-conv-\(group.id)")
-                            }
-                            .padding(.leading, 18)
-                            .padding(.trailing, 10)
-                            .padding(.top, 4)
-
-                            if !isCollapsed {
-                                LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(group.conversations) { row in
-                                        drawerConversationItem(row, indented: true)
-                                            .onAppear {
-                                                store.requestPreloadForVisibleConversation(row.id)
-                                            }
-                                    }
-                                }
-                            }
+                    if !cloudGroups.isEmpty {
+                        drawerRuntimeSectionHeader(isCloud: true, topPadding: localGroups.isEmpty ? 4 : 10)
+                        ForEach(cloudGroups) { group in
+                            drawerProjectGroupSection(group)
                         }
                     }
 
@@ -1888,6 +1803,153 @@ public struct AgentsSidebarDrawerPanelView: View {
                 store.scheduleConversationPreload()
                 Task {
                     await store.refreshAvailableRelayHostsIfStale(minIntervalSeconds: 5.0, verifyEndToEnd: false)
+                }
+            }
+        }
+    }
+
+    private func drawerRuntimeSectionHeader(isCloud: Bool, topPadding: CGFloat) -> some View {
+        let iconTint = isCloud ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.statusDone
+        let textTint = isCloud ? AntigravityTheme.accentPeriwinkle.opacity(0.88) : AntigravityTheme.textMuted
+        return HStack(spacing: 6) {
+            Image(systemName: isCloud ? "cloud.fill" : "laptopcomputer")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(iconTint)
+            Text(isCloud ? lang.t("Cloud", "云端") : lang.t("Local", "本地"))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(textTint)
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, topPadding)
+        .padding(.bottom, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(isCloud ? "sidebar-projects-section-cloud" : "sidebar-projects-section-local")
+    }
+
+    private func drawerProjectGroupSection(_ group: DrawerProjectGroup) -> some View {
+        let isCollapsed = searchQuery.isEmpty && store.isProjectCollapsed(group.id)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 2) {
+                Button {
+                    if !group.conversations.isEmpty {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.toggleProjectCollapsedPersisted(group.id)
+                        }
+                    } else if let onSelectProject {
+                        onSelectProject(group.id)
+                    } else {
+                        store.isSidebarPresented = false
+                        store.selectProject(group.id)
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: group.isCloud ? "cloud" : "folder")
+                            .font(.system(size: 14, weight: .regular))
+                            .foregroundStyle(group.isCloud ? AntigravityTheme.accentPeriwinkle.opacity(0.88) : AntigravityTheme.textSecondary)
+                            .frame(width: 20)
+                        Text(group.displayName)
+                            .font(.system(size: 15.5, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if isCollapsed && !group.conversations.isEmpty {
+                            Text("\(group.conversations.count)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.textMuted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule()
+                                        .fill(AntigravityTheme.surfaceElevated)
+                                )
+                                .accessibilityIdentifier("project-collapsed-count-\(group.id)")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("project-header-\(group.id)")
+                .contextMenu {
+                    Button {
+                        if let onOpenConversation {
+                            onOpenConversation("new-\(group.id)")
+                        } else {
+                            store.isSidebarPresented = false
+                            _ = store.createConversationInProject(group.id)
+                        }
+                    } label: {
+                        Label(lang.t("New Conversation in Project", "在项目中新建会话"), systemImage: "plus.bubble")
+                    }
+
+                    Button {
+                        if let onOpenProjectCustomizations {
+                            onOpenProjectCustomizations(group.id)
+                        } else {
+                            store.isSidebarPresented = false
+                            store.selectProject(group.id)
+                            store.activeRoute = .rulesAndSkills
+                        }
+                    } label: {
+                        Label(lang.t("Project Rules & Skills", "项目规则与技能"), systemImage: "doc.text")
+                    }
+
+                    if !group.isCloud {
+                        Button {
+                            store.revealProjectInFinder(group.id)
+                        } label: {
+                            Label(lang.t("Reveal in Finder on Mac", "在 Mac 访达中显示"), systemImage: "laptopcomputer")
+                        }
+                    }
+                }
+
+                if !group.conversations.isEmpty {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            store.toggleProjectCollapsedPersisted(group.id)
+                        }
+                    } label: {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.textMuted)
+                            .frame(width: 32, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isCollapsed ? lang.t("Expand \(group.displayName)", "展开 \(group.displayName)") : lang.t("Collapse \(group.displayName)", "收起 \(group.displayName)"))
+                    .accessibilityIdentifier("btn-toggle-project-\(group.id)")
+                }
+
+                Button {
+                    if let onOpenConversation {
+                        onOpenConversation("new-\(group.id)")
+                    } else {
+                        store.isSidebarPresented = false
+                        _ = store.createConversationInProject(group.id)
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-add-conv-\(group.id)")
+            }
+            .padding(.leading, 18)
+            .padding(.trailing, 10)
+            .padding(.top, 4)
+
+            if !isCollapsed {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(group.conversations) { row in
+                        drawerConversationItem(row, indented: true)
+                            .onAppear {
+                                store.requestPreloadForVisibleConversation(row.id)
+                            }
+                    }
                 }
             }
         }

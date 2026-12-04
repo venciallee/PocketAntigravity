@@ -1488,6 +1488,9 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
     public var isNewBadge: Bool
     public var effortVariantModelIds: [String: String]
     public var effortVariantAliases: [String: Bool]
+    public var isDisabled: Bool
+    public var disabledReason: String?
+    public var requiresPaidPlan: Bool
 
     public struct ParsedEffortLabel: Sendable, Equatable {
         public let baseName: String
@@ -1538,7 +1541,10 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         supportedEfforts: [ThinkingEffortLevel] = [.low, .medium, .high],
         isNewBadge: Bool = false,
         effortVariantModelIds: [String: String] = [:],
-        effortVariantAliases: [String: Bool] = [:]
+        effortVariantAliases: [String: Bool] = [:],
+        isDisabled: Bool = false,
+        disabledReason: String? = nil,
+        requiresPaidPlan: Bool = false
     ) {
         self.modelId = modelId
         self.displayName = displayName
@@ -1549,14 +1555,17 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         self.agentPersona = agentPersona
         self.effort = effort
         self.isModelAlias = isModelAlias
-        self.badgeTitle = badgeTitle ?? (isNewBadge ? "New" : nil)
+        self.badgeTitle = badgeTitle ?? (isNewBadge && !isDisabled ? "New" : nil)
         self.isOrchestrator = isOrchestrator
         self.plannerModelName = plannerModelName
         self.executorModelName = executorModelName
-        self.supportedEfforts = isOrchestrator ? [] : supportedEfforts
-        self.isNewBadge = isNewBadge || (badgeTitle?.caseInsensitiveCompare("New") == .orderedSame)
+        self.supportedEfforts = (isOrchestrator || isDisabled) ? [] : supportedEfforts
+        self.isNewBadge = !isDisabled && (isNewBadge || (badgeTitle?.caseInsensitiveCompare("New") == .orderedSame))
         self.effortVariantModelIds = effortVariantModelIds
         self.effortVariantAliases = effortVariantAliases
+        self.isDisabled = isDisabled
+        self.disabledReason = disabledReason
+        self.requiresPaidPlan = requiresPaidPlan
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1577,6 +1586,9 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         case isNewBadge
         case effortVariantModelIds
         case effortVariantAliases
+        case isDisabled
+        case disabledReason
+        case requiresPaidPlan
     }
 
     public init(from decoder: Decoder) throws {
@@ -1596,17 +1608,46 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         self.isOrchestrator = orchestrator
         self.plannerModelName = try container.decodeIfPresent(String.self, forKey: .plannerModelName)
         self.executorModelName = try container.decodeIfPresent(String.self, forKey: .executorModelName)
+        let disabled = try container.decodeIfPresent(Bool.self, forKey: .isDisabled) ?? false
+        self.isDisabled = disabled
+        self.disabledReason = try container.decodeIfPresent(String.self, forKey: .disabledReason)
+        self.requiresPaidPlan = try container.decodeIfPresent(Bool.self, forKey: .requiresPaidPlan) ?? false
         self.supportedEfforts = try container.decodeIfPresent([ThinkingEffortLevel].self, forKey: .supportedEfforts)
-            ?? (orchestrator ? [] : [.low, .medium, .high])
-        self.isNewBadge = try container.decodeIfPresent(Bool.self, forKey: .isNewBadge) ?? false
+            ?? ((orchestrator || disabled) ? [] : [.low, .medium, .high])
+        let decodedNewBadge = try container.decodeIfPresent(Bool.self, forKey: .isNewBadge) ?? false
+        self.isNewBadge = !disabled && decodedNewBadge
         self.effortVariantModelIds = try container.decodeIfPresent([String: String].self, forKey: .effortVariantModelIds) ?? [:]
         self.effortVariantAliases = try container.decodeIfPresent([String: Bool].self, forKey: .effortVariantAliases) ?? [:]
     }
 
+    public var isSelectable: Bool { !isDisabled }
     public var supportsThinkingBadge: Bool { hasThinkingBadge }
-    public var requiresProBadge: Bool { requiresUpgradeNote != nil }
-    public var supportsEffortAdjustment: Bool { !isOrchestrator && supportedEfforts.count > 1 }
+    public var requiresProBadge: Bool { requiresPaidPlan || requiresUpgradeNote != nil }
+    public var supportsEffortAdjustment: Bool { !isDisabled && !isOrchestrator && supportedEfforts.count > 1 }
     public var canonicalDisplayName: String { Self.canonicalDisplayName(for: displayName) }
+
+    public func resolvedDisabledBadge(language: AppLanguage = .english) -> String {
+        if let explicit = badgeTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty,
+           explicit.caseInsensitiveCompare("New") != .orderedSame {
+            switch explicit.lowercased() {
+            case "paid pro": return language.t("Paid Pro", "付费 Pro")
+            case "paid ultra": return language.t("Paid Ultra", "付费 Ultra")
+            case "paid", "pro / ultra", "pro/ultra": return language.t("Paid Pro", "需付费订阅")
+            case "upgrade", "upgrade required": return language.t("Upgrade", "需升级")
+            case "unavailable", "disabled", "locked": return language.t("Unavailable", "已禁用")
+            default: return explicit
+            }
+        }
+        if requiresPaidPlan || requiresUpgradeNote != nil {
+            let note = requiresUpgradeNote?.lowercased() ?? ""
+            if note.contains("ultra") && !note.contains("pro") {
+                return language.t("Paid Ultra", "付费 Ultra")
+            }
+            return language.t("Paid Pro", "付费 Pro")
+        }
+        return language.t("Unavailable", "已禁用")
+    }
 
     public var shortOrchestratorRoleLabel: String {
         if let planner = plannerModelName?.trimmingCharacters(in: .whitespacesAndNewlines), !planner.isEmpty {
@@ -1694,7 +1735,13 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         (" (Medium)", .medium),
         (" (Med)", .medium),
         (" (Low)", .low),
-        (" (Minimal)", .low)
+        (" (Minimal)", .low),
+        (" Extra High", .extra),
+        (" XHigh", .extra),
+        (" X-High", .extra),
+        (" High", .high),
+        (" Medium", .medium),
+        (" Low", .low)
     ]
 
     private static func stripGeminiFamilyPrefix(_ name: String) -> String {
@@ -1713,11 +1760,30 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
     public static func isGenericBadgeLabel(_ text: String) -> Bool {
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {
-        case "new", "beta", "preview", "alpha", "experimental", "recommended", "legacy", "leaving soon", "notice":
+        case "new", "beta", "preview", "alpha", "experimental", "recommended",
+             "legacy", "leaving soon", "notice", "paid pro", "paid ultra",
+             "paid", "unavailable", "disabled", "locked", "upgrade":
             return true
         default:
             return false
         }
+    }
+
+    public static func isPaidOrLockedBadgeLabel(_ text: String?) -> Bool {
+        let norm = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !norm.isEmpty else { return false }
+        return norm == "paid pro"
+            || norm == "paid ultra"
+            || norm == "paid"
+            || norm == "upgrade"
+            || norm == "upgrade required"
+            || norm == "unavailable"
+            || norm == "disabled"
+            || norm == "locked"
+            || norm == "not included"
+            || norm.hasPrefix("paid ")
+            || norm.contains("pro only")
+            || norm.contains("ultra only")
     }
 
     public static func canonicalDisplayName(for label: String) -> String {
@@ -1761,6 +1827,9 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
     /// `Gemini 4 Neon (XHigh)`, `Gemini 4 Neon (Medium)`, `Gemini 4 Neon (Low)`) into a single
     /// selectable model family (`Gemini 4 Neon`) whose `supportedEfforts` and `effortVariantModelIds`
     /// reflect the exact effort tiers advertised by the server.
+    ///
+    /// Disabled/plan-locked families collapse cleanly into a single non-selectable row with
+    /// `isDisabled = true` and `supportedEfforts = []`.
     public static func groupEffortVariants(
         _ entries: [RawModelVariantEntry],
         defaultModelId: String? = nil
@@ -1793,7 +1862,10 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         for (idx, entry) in entries.enumerated() {
             guard let key = entryGroupKey[idx] else {
                 var cfg = entry.config
-                if cfg.isOrchestrator {
+                if cfg.isDisabled {
+                    cfg.supportedEfforts = []
+                    cfg.isNewBadge = false
+                } else if cfg.isOrchestrator {
                     cfg.supportedEfforts = []
                 }
                 result.append(cfg)
@@ -1804,7 +1876,11 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             let members = groupedByKey[key] ?? []
             if members.count == 1, let only = members.first?.entry {
                 var cfg = only.config
-                if let explicit = only.explicitSupportedEfforts, explicit.count > 1 {
+                if cfg.isDisabled {
+                    cfg.displayName = members[0].baseName
+                    cfg.supportedEfforts = []
+                    cfg.isNewBadge = false
+                } else if let explicit = only.explicitSupportedEfforts, explicit.count > 1 {
                     cfg.supportedEfforts = explicit
                 } else {
                     cfg.supportedEfforts = []
@@ -1813,22 +1889,28 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
                 continue
             }
 
+            let enabledMembers = members.filter { !$0.entry.config.isDisabled }
+            let allDisabled = enabledMembers.isEmpty
+            let activeMembers = allDisabled ? members : enabledMembers
+
             var variantIds: [String: String] = [:]
             var variantAliases: [String: Bool] = [:]
-            for member in members {
-                let effortKey = member.effort.cliValue
-                if variantIds[effortKey] == nil {
-                    variantIds[effortKey] = member.entry.config.modelId
-                    variantAliases[effortKey] = member.entry.config.isModelAlias
+            if !allDisabled {
+                for member in activeMembers {
+                    let effortKey = member.effort.cliValue
+                    if variantIds[effortKey] == nil {
+                        variantIds[effortKey] = member.entry.config.modelId
+                        variantAliases[effortKey] = member.entry.config.isModelAlias
+                    }
                 }
             }
-            let sortedEfforts = canonicalEffortOrder.filter { variantIds[$0.cliValue] != nil }
-            let representative = members.first(where: { defaultModelId != nil && $0.entry.config.modelId == defaultModelId })
-                ?? members.first(where: { $0.entry.isRecommended })
-                ?? members[0]
+            let sortedEfforts = allDisabled ? [] : canonicalEffortOrder.filter { variantIds[$0.cliValue] != nil }
+            let representative = activeMembers.first(where: { defaultModelId != nil && $0.entry.config.modelId == defaultModelId })
+                ?? activeMembers.first(where: { $0.entry.isRecommended })
+                ?? activeMembers[0]
 
             let cleanName = members[0].baseName
-            let nonNewTag = members.compactMap { member -> String? in
+            let nonNewTag = activeMembers.compactMap { member -> String? in
                 guard let tag = member.entry.config.badgeTitle,
                       !tag.isEmpty,
                       tag.caseInsensitiveCompare("New") != .orderedSame else {
@@ -1836,12 +1918,12 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
                 }
                 return tag
             }.first
-            let isNew = (nonNewTag == nil) && members.contains(where: { $0.entry.config.isNewBadge })
+            let isNew = !allDisabled && (nonNewTag == nil) && activeMembers.contains(where: { $0.entry.config.isNewBadge })
             let resolvedBadgeTitle = nonNewTag
-                ?? members.compactMap { $0.entry.config.badgeTitle }.first(where: { !$0.isEmpty })
+                ?? activeMembers.compactMap { $0.entry.config.badgeTitle }.first(where: { !$0.isEmpty })
                 ?? (isNew ? "New" : nil)
             let rawDesc = representative.entry.rawDescription
-                ?? members.compactMap(\.entry.rawDescription).first
+                ?? activeMembers.compactMap(\.entry.rawDescription).first
             let baseSubtitle = rawDesc ?? descriptiveSubtitle(forModelLabel: cleanName)
             let finalSubtitle = representative.entry.quotaSuffix.map { "\(baseSubtitle) · \($0)" } ?? baseSubtitle
 
@@ -1850,9 +1932,9 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
                     modelId: representative.entry.config.modelId,
                     displayName: cleanName,
                     subtitle: finalSubtitle,
-                    hasThinkingBadge: members.contains(where: { $0.entry.config.hasThinkingBadge }),
+                    hasThinkingBadge: activeMembers.contains(where: { $0.entry.config.hasThinkingBadge }),
                     requiresUpgradeNote: representative.entry.config.requiresUpgradeNote
-                        ?? members.compactMap(\.entry.config.requiresUpgradeNote).first,
+                        ?? activeMembers.compactMap(\.entry.config.requiresUpgradeNote).first,
                     mode: representative.entry.config.mode,
                     agentPersona: representative.entry.config.agentPersona,
                     effort: representative.effort,
@@ -1864,7 +1946,12 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
                     supportedEfforts: sortedEfforts,
                     isNewBadge: isNew,
                     effortVariantModelIds: variantIds,
-                    effortVariantAliases: variantAliases
+                    effortVariantAliases: variantAliases,
+                    isDisabled: allDisabled,
+                    disabledReason: allDisabled
+                        ? (representative.entry.config.disabledReason ?? members.compactMap(\.entry.config.disabledReason).first)
+                        : nil,
+                    requiresPaidPlan: allDisabled && members.contains(where: { $0.entry.config.requiresPaidPlan })
                 )
             )
         }
@@ -1872,13 +1959,14 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         return result
     }
 
-    /// Partitions non-orchestrator models into primary picker rows (up to 6, ordered by official
+    /// Partitions selectable (`!isDisabled`) non-orchestrator models into primary picker rows (up to 6, ordered by official
     /// Antigravity flagship priority using ID OR clean name matching so live `MODEL_PLACEHOLDER_Mxx`
     /// IDs never fall back to duplicate flat entries) and remaining `More models` rows.
+    /// Disabled / plan-locked models are returned separately by `disabledModels(_:)`.
     public static func partitionPrimaryAndExtraModels(
         _ catalog: [CascadeModelConfig]
     ) -> (primary: [CascadeModelConfig], extra: [CascadeModelConfig]) {
-        let nonOrch = catalog.filter { !$0.isOrchestrator }
+        let nonOrch = catalog.filter { !$0.isOrchestrator && !$0.isDisabled }
         guard !nonOrch.isEmpty else { return ([], []) }
 
         let matchers: [(CascadeModelConfig) -> Bool] = [
@@ -1913,6 +2001,15 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
         }
         let extra = nonOrch.filter { !usedIds.contains($0.modelId) }
         return (primary, extra)
+    }
+
+    /// Returns server-reported disabled / plan-locked models (e.g. `Paid Pro` models on Starter accounts)
+    /// deduplicated by canonical display name while preserving server order.
+    public static func disabledModels(_ catalog: [CascadeModelConfig]) -> [CascadeModelConfig] {
+        var seen = Set<String>()
+        return catalog.filter { model in
+            model.isDisabled && seen.insert(model.canonicalDisplayName.lowercased()).inserted
+        }
     }
 
     /// Generates a concise, tier-aware subtitle when the backend omits a human description.
@@ -1976,7 +2073,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             plannerModelName: "Gemini 4 Neon",
             executorModelName: "Gemini 4 Hydrogen",
             supportedEfforts: [],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_ORCHESTRATOR_CARBON",
@@ -1991,7 +2088,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             plannerModelName: "Gemini 4 Carbon",
             executorModelName: "Gemini 4 Hydrogen",
             supportedEfforts: [],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_ORCHESTRATOR_ARGON",
@@ -2005,7 +2102,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             plannerModelName: "Gemini 4 Argon",
             executorModelName: "Gemini 4 Hydrogen",
             supportedEfforts: [],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_GOOGLE_GEMINI_4_CARBON",
@@ -2016,7 +2113,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             mode: .planning,
             effort: .high,
             supportedEfforts: [.low, .medium, .high],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_GOOGLE_GEMINI_4_ARGON",
@@ -2026,7 +2123,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             mode: .planning,
             effort: .high,
             supportedEfforts: [.low, .medium, .high],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_GOOGLE_GEMINI_4_HYDROGEN",
@@ -2036,7 +2133,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             mode: .fast,
             effort: .high,
             supportedEfforts: [.low, .medium, .high, .extra],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_GOOGLE_GEMINI_3_8_FLASH",
@@ -2056,7 +2153,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             mode: .planning,
             effort: .high,
             supportedEfforts: [.low, .medium, .high],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_CLAUDE_5_5_SONNET_THINKING",
@@ -2067,7 +2164,7 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             mode: .planning,
             effort: .high,
             supportedEfforts: [.low, .medium, .high],
-            isNewBadge: true
+            isNewBadge: false
         ),
         CascadeModelConfig(
             modelId: "MODEL_PLACEHOLDER_M18",
@@ -2127,6 +2224,37 @@ public struct CascadeModelConfig: Codable, Sendable, Equatable, Identifiable {
             supportedEfforts: [.low, .medium, .high]
         )
     ]
+}
+
+/// Official store links & third-party client disclosure copy for paid Google AI Pro / Ultra models.
+/// PocketAntigravity is an independent third-party client and does NOT process in-app purchases;
+/// users subscribe via the official Google or Google One app and refresh their catalog.
+public enum OfficialGoogleSubscriptionLinks {
+    public static let iosGoogleOneAppStoreURLString = "https://apps.apple.com/app/google-one/id1451784328"
+    public static let iosGoogleAppStoreURLString = "https://apps.apple.com/app/google/id284815942"
+
+    public static var iosGoogleOneAppStoreURL: URL? { URL(string: iosGoogleOneAppStoreURLString) }
+    public static var iosGoogleAppStoreURL: URL? { URL(string: iosGoogleAppStoreURLString) }
+
+    public static func paidModelsSectionHeader(language: AppLanguage, hasPaidPlanRestriction: Bool) -> String {
+        if hasPaidPlanRestriction {
+            return language.t(
+                "Available on paid Google AI Pro and Ultra plans. Not included with your current plan.",
+                "需订阅 Google AI Pro 或 Ultra 付费套餐，当前账号套餐暂不包含。"
+            )
+        }
+        return language.t(
+            "Currently unavailable on your account or remote host.",
+            "当前账号或远程主机暂不可用以下模型。"
+        )
+    }
+
+    public static func thirdPartyPurchaseNotice(language: AppLanguage) -> String {
+        language.t(
+            "This is a third-party app and does not support purchasing subscriptions. Download the official Google or Google One app to subscribe to Google AI Pro or Ultra, then tap Refresh.",
+            "本应用为第三方客户端，不支持应用内购买。请下载官方 Google 或 Google One 应用购买 Google AI Pro / Ultra 订阅，开通后点击刷新即可同步。"
+        )
+    }
 }
 
 // MARK: - Composer Slash Commands & Attachment Chips (UE07, UE08, v2.33)

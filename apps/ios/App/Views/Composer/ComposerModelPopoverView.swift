@@ -252,11 +252,24 @@ public struct ComposerModelPickerPopoverOverlay: View {
             }
         }
 
+        let sortedPrimary: [PopoverModelEntry] = primary.sorted { lhs, rhs in
+            let lDisabled: Bool = {
+                if case .model(let cfg) = lhs { return cfg.isDisabled }
+                return false
+            }()
+            let rDisabled: Bool = {
+                if case .model(let cfg) = rhs { return cfg.isDisabled }
+                return false
+            }()
+            return !lDisabled && rDisabled
+        }
+
         let extra: [PopoverModelEntry] = nonOrch
             .filter { !usedIds.contains($0.modelId) }
+            .sorted { !$0.isDisabled && $1.isDisabled }
             .map { .model($0) }
 
-        return (primary, extra)
+        return (sortedPrimary, extra)
     }
 
     private enum PopoverModelEntry: Identifiable {
@@ -555,9 +568,10 @@ public struct ComposerModelPickerPopoverOverlay: View {
     }
 
     private func standardModelPopoverRow(_ model: CascadeModelConfig) -> some View {
-        let isSelected = model.containsModelId(store.selectedModelConfig.modelId)
+        let isDisabled = model.isDisabled
+        let isSelected = !isDisabled && model.containsModelId(store.selectedModelConfig.modelId)
         let cleanName = model.canonicalDisplayName
-        let supportsEfforts = model.supportsEffortAdjustment
+        let supportsEfforts = !isDisabled && model.supportsEffortAdjustment
         let activeEffortText: String? = {
             guard isSelected && supportsEfforts else { return nil }
             return effortDisplayLabel(store.selectedModelConfig.effort)
@@ -565,6 +579,7 @@ public struct ComposerModelPickerPopoverOverlay: View {
 
         return VStack(alignment: .leading, spacing: 7) {
             Button {
+                guard !isDisabled else { return }
                 if isSelected {
                     dismissAll()
                 } else {
@@ -579,7 +594,7 @@ public struct ComposerModelPickerPopoverOverlay: View {
                 HStack(spacing: 6) {
                     Text(cleanName)
                         .font(.system(size: 14.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkLabel)
+                        .foregroundStyle(isDisabled ? AntigravityTheme.inkMuted : (isSelected ? AntigravityTheme.inkReading : AntigravityTheme.inkLabel))
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -593,7 +608,22 @@ public struct ComposerModelPickerPopoverOverlay: View {
 
                     Spacer(minLength: 4)
 
-                    if isSelected {
+                    if isDisabled {
+                        Text(model.resolvedDisabledBadge(language: lang))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.inkMuted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(AntigravityTheme.surfaceObsidian)
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 0.75)
+                                    )
+                            )
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else if isSelected {
                         Image(systemName: "checkmark")
                             .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(AntigravityTheme.accentPeriwinkle)
@@ -602,6 +632,7 @@ public struct ComposerModelPickerPopoverOverlay: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isDisabled)
             .accessibilityIdentifier(Self.accessibilityId(for: model))
 
             // Compact inline Thinking Effort selector for the selected model

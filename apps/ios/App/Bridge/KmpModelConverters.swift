@@ -652,5 +652,84 @@ enum KmpModelConverters {
             deletions: Int(kmp.deletions)
         )
     }
+
+    // MARK: - Model Catalog & Usage Quota (KMP -> Swift)
+
+    static func toSwiftThinkingEffort(
+        _ kmp: AntigravityShared.ThinkingEffortLevel
+    ) -> AntigravityData.ThinkingEffortLevel {
+        AntigravityData.CascadeModelConfig.parseEffortToken(kmp.cliValue) ?? .high
+    }
+
+    static func toSwiftModelConfig(
+        _ kmp: AntigravityShared.CascadeModelConfig
+    ) -> AntigravityData.CascadeModelConfig {
+        let mode: AntigravityData.CascadeExecutionMode = KmpBridgeHelpers.shared.isPlanningMode(mode: kmp.mode)
+            ? .planning
+            : .fast
+        let efforts = kmp.supportedEfforts.map(toSwiftThinkingEffort)
+        var variantAliases: [String: Bool] = [:]
+        for (k, v) in kmp.effortVariantAliases {
+            variantAliases[k] = v.boolValue
+        }
+        return AntigravityData.CascadeModelConfig(
+            modelId: kmp.modelId,
+            displayName: kmp.displayName,
+            subtitle: kmp.subtitle,
+            hasThinkingBadge: kmp.supportsThinking,
+            requiresUpgradeNote: kmp.requiresUpgradeNote,
+            mode: mode,
+            agentPersona: kmp.agentPersona,
+            effort: toSwiftThinkingEffort(kmp.thinkingEffort),
+            isModelAlias: kmp.isModelAlias,
+            badgeTitle: kmp.badgeTag,
+            isOrchestrator: kmp.isOrchestrator,
+            plannerModelName: kmp.plannerModelName,
+            executorModelName: kmp.executorModelName,
+            supportedEfforts: efforts,
+            isNewBadge: kmp.isNewBadge,
+            effortVariantModelIds: kmp.effortVariantModelIds,
+            effortVariantAliases: variantAliases,
+            isDisabled: kmp.isDisabled,
+            disabledReason: kmp.disabledReason,
+            requiresPaidPlan: kmp.requiresPaidPlan
+        )
+    }
+
+    static func toSwiftUsageQuota(
+        _ kmp: AntigravityShared.ModelUsageQuota
+    ) -> AntigravityData.ModelUsageQuota {
+        let updatedDate = kmp.updatedAtEpochMs > 0
+            ? Date(timeIntervalSince1970: Double(kmp.updatedAtEpochMs) / 1000.0)
+            : Date()
+        return AntigravityData.ModelUsageQuota(
+            geminiWeeklyRemaining: kmp.geminiWeeklyRemaining,
+            geminiFiveHourRemaining: kmp.geminiFiveHourRemaining,
+            partnerWeeklyRemaining: kmp.partnerWeeklyRemaining,
+            partnerFiveHourRemaining: kmp.partnerFiveHourRemaining,
+            aiCreditOveragesEnabled: kmp.aiCreditOveragesEnabled,
+            planDisplayName: kmp.planTierLabel,
+            updatedAt: updatedDate,
+            geminiWeeklyResetLabel: kmp.geminiWeeklyResetLabel,
+            geminiFiveHourResetLabel: kmp.geminiFiveHourResetLabel.isEmpty ? kmp.refreshCountdownLabel : kmp.geminiFiveHourResetLabel,
+            partnerWeeklyResetLabel: kmp.partnerWeeklyResetLabel,
+            partnerFiveHourResetLabel: kmp.partnerFiveHourResetLabel
+        )
+    }
+
+    static func toSwiftModelCatalog(
+        _ kmp: AntigravityShared.LiveModelCatalogResult
+    ) -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult {
+        AntigravityData.AntigravityRPCClient.LiveModelCatalogResult(
+            models: kmp.models.map(toSwiftModelConfig),
+            defaultModelId: kmp.defaultModelId,
+            agents: kmp.customAgents.isEmpty ? ["Default"] : kmp.customAgents,
+            usageQuota: kmp.quota.map(toSwiftUsageQuota),
+            isFromLiveServer: kmp.isFromLiveServer,
+            accountPlanDisplayName: kmp.accountPlanDisplayName,
+            isStarterOrFreeTier: kmp.isStarterOrFreeTier,
+            upgradeSubscriptionUri: kmp.upgradeSubscriptionUri
+        )
+    }
 }
 #endif
