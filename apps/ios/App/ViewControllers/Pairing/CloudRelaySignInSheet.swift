@@ -257,63 +257,98 @@ public struct CloudRelaySignInSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Top Chrome Bar
-            HStack(spacing: 12) {
+            // Minimal Browser-Sheet Top Bar: Circular Close · Title + Verified Host · Overflow Menu / Continue
+            HStack(spacing: 10) {
                 Button {
                     onDismiss()
                 } label: {
-                    Text(lang.t("Cancel", "取消"))
-                        .font(.system(size: 15.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(AntigravityTheme.surfaceElevated))
+                        .overlay(Circle().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(lang.t("Cancel", "取消"))
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 VStack(spacing: 2) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.statusDone)
-                        Text(lang.t("Google Remote Control Sign-In", "Google 远程控制登录"))
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                    }
-                    Text(currentURLDisplay)
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
+                    Text(lang.t("Sign in with Google", "登录 Google"))
+                        .font(.system(size: 15, weight: .bold))
+                        .tracking(-0.2)
+                        .foregroundStyle(AntigravityTheme.inkReading)
                         .lineLimit(1)
-                }
 
-                Spacer()
-
-                Button {
-                    Task {
-                        let liveHost = latestFullURLString.flatMap { URL(string: $0)?.host }
-                        let targetHost = liveHost ?? initialURL.host ?? "antigravity.google.com"
-                        if let cookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: targetHost) {
-                            let parsed = latestFullURLString.flatMap {
-                                RemoteHostInstance.parseRemoteControlTarget($0)
-                            }
-                            onAuthenticated(cookie, latestFullURLString, parsed?.authUser, detectedRelayApiKey)
-                        }
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.statusDone)
+                        Text(currentURLDisplay)
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(AntigravityTheme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                } label: {
-                    Text(lang.t("Connect", "连接"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(
-                            detectedCookiesReady
-                                ? AntigravityTheme.accentPeriwinkle
-                                : AntigravityTheme.textMuted
-                        )
-                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
                 }
-                .buttonStyle(.plain)
-                .disabled(!detectedCookiesReady)
+
+                Spacer(minLength: 4)
+
+                if detectedCookiesReady {
+                    Button {
+                        Task {
+                            let liveHost = latestFullURLString.flatMap { URL(string: $0)?.host }
+                            let targetHost = liveHost ?? initialURL.host ?? "antigravity.google.com"
+                            if let cookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: targetHost) {
+                                let parsed = latestFullURLString.flatMap {
+                                    RemoteHostInstance.parseRemoteControlTarget($0)
+                                }
+                                onAuthenticated(cookie, latestFullURLString, parsed?.authUser, detectedRelayApiKey)
+                            }
+                        }
+                    } label: {
+                        Text(lang.t("Continue", "继续"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 34)
+                            .background(Capsule().fill(AntigravityTheme.accentPeriwinkle))
+                            .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Menu {
+                        Button {
+                            self.loadErrorText = nil
+                            self.isLoadingPage = true
+                            self.reloadTrigger &+= 1
+                        } label: {
+                            Label(lang.t("Reload Page", "刷新页面"), systemImage: "arrow.clockwise")
+                        }
+
+                        Button(role: .destructive) {
+                            self.loadErrorText = nil
+                            self.isLoadingPage = true
+                            self.resetCookiesTrigger &+= 1
+                        } label: {
+                            Label(lang.t("Reset Cookies", "重置 Cookie"), systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AntigravityTheme.inkReading)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(AntigravityTheme.surfaceElevated))
+                            .overlay(Circle().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                            .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
+                    }
+                    .accessibilityLabel(lang.t("More options", "更多选项"))
+                }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .background(AntigravityTheme.surfaceCard)
             .overlay(alignment: .bottom) {
                 Rectangle()
@@ -344,15 +379,6 @@ public struct CloudRelaySignInSheet: View {
                     }
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .buttonStyle(.plain)
-
-                    Button(lang.t("Reset Cookies", "重置 Cookie")) {
-                        self.loadErrorText = nil
-                        self.isLoadingPage = true
-                        self.resetCookiesTrigger &+= 1
-                    }
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.statusWaiting)
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14)
@@ -402,37 +428,31 @@ public struct CloudRelaySignInSheet: View {
             }
             #endif
 
-            // Bottom subtle status hint bar (matches Android parity)
-            HStack(spacing: 8) {
-                Text(statusHintText ?? lang.t(
-                    "Sign in with your Google account to pair Remote Control.",
-                    "请登录您的 Google 账号以配对远程控制。"
-                ))
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                    .lineLimit(2)
-                Spacer(minLength: 4)
-                Button {
-                    self.loadErrorText = nil
-                    self.isLoadingPage = true
-                    self.resetCookiesTrigger &+= 1
-                } label: {
-                    Text(lang.t("Reset Cookies", "重置 Cookie"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.textMuted)
+            // Transient status pill only when actively reporting capture/cookie progress
+            if let statusHintText, !statusHintText.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(AntigravityTheme.accentPeriwinkle)
+                    Text(statusHintText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
                 }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(AntigravityTheme.surfaceCard)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(AntigravityTheme.subtleDivider)
-                    .frame(height: 1)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(AntigravityTheme.surfaceCard)
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(AntigravityTheme.subtleDivider)
+                        .frame(height: 1)
+                }
             }
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(30)
         .onAppear {
             CloudRelayCookieExtractor.markWebKitSessionActive()
         }
