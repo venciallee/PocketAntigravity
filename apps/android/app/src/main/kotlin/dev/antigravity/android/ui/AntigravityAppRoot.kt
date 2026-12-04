@@ -787,6 +787,13 @@ fun AntigravityAppRoot(
                                     ?: SapisidHashGenerator.DEFAULT_ORIGIN
                                 navigateTo(AppRoute.CloudRelaySignIn(relayUrl))
                             },
+                            onExitDemoMode = {
+                                scope.launch {
+                                    runCatching { coordinator.exitInteractiveDemoMode() }
+                                    userExplicitlyOpenedPairing = true
+                                    currentRoute = AppRoute.Pairing
+                                }
+                            },
                             showNeedsApprovalBanner = !startsWithSidebarOpen,
                         )
                     }
@@ -1061,8 +1068,18 @@ fun AntigravityAppRoot(
                     AppRoute.Settings -> {
                         SettingsAndCustomizationsScreen(
                             coordinator = coordinator,
-                            onOpenPairing = { navigateTo(AppRoute.Pairing) },
+                            onOpenPairing = {
+                                userExplicitlyOpenedPairing = true
+                                navigateTo(AppRoute.Pairing)
+                            },
                             onScanNewQr = { showRemoteLinkDialog = true },
+                            onExitDemoMode = {
+                                scope.launch {
+                                    runCatching { coordinator.exitInteractiveDemoMode() }
+                                    userExplicitlyOpenedPairing = true
+                                    currentRoute = AppRoute.Pairing
+                                }
+                            },
                             onBack = { returnToSidebarDrawer() },
                         )
                     }
@@ -1080,12 +1097,14 @@ fun AntigravityAppRoot(
                                             endpointUrlString = endpointUrl,
                                             csrfToken = csrf,
                                         )
+                                        userExplicitlyOpenedPairing = false
                                         navigateTo(AppRoute.NewConversationHome)
                                     }
                                 }
                             },
                             onContinueDemo = {
-                                EsddVerificationFixtures.seedCoordinator(coordinator)
+                                coordinator.enterInteractiveDemoMode()
+                                userExplicitlyOpenedPairing = false
                                 navigateTo(AppRoute.NewConversationHome)
                             },
                             isConnecting = connectionState.isConnecting,

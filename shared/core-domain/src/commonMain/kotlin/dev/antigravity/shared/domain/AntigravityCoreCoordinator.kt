@@ -233,6 +233,39 @@ public class AntigravityCoreCoordinator(
             settingsStore.persistPreferences = !value
         }
 
+    public val isInteractiveDemoMode: Boolean
+        get() = connectionStore.state.value.isDemoMode
+
+    /**
+     * Enters Offline Interactive Demo Mode seeded with rich sample projects, conversations,
+     * structured questions, implementation plan, and turn diffs — zero network activity required.
+     * Ideal for first-time exploration and App Store / Google Play review without a paired PC.
+     */
+    public fun enterInteractiveDemoMode() {
+        EsddVerificationFixtures.seedCoordinator(this, isDemoMode = true)
+        chatStore.setDraftInputText("")
+        workspaceStore.clearComposerChips()
+    }
+
+    /**
+     * Cleanly exits Offline Interactive Demo Mode, clearing sample fixtures and restoring
+     * live networking readiness so the user can pair a real Desktop or Cloud Relay host.
+     */
+    @Throws(Throwable::class)
+    public suspend fun exitInteractiveDemoMode() {
+        isVerificationMode = false
+        disconnectAndClearCredentials()
+    }
+
+    private fun clearInteractiveDemoStateBeforeLiveConnect() {
+        if (!isVerificationMode && !connectionStore.state.value.isDemoMode) return
+        isVerificationMode = false
+        conversationSyncStore.clear()
+        chatStore.clear()
+        settingsStore.resetLiveCustomizationsCatalog()
+        connectionStore.clearDemoState()
+    }
+
     public val connectionState: StateFlow<ConnectionState>
         get() = connectionStore.state
 
@@ -348,6 +381,7 @@ public class AntigravityCoreCoordinator(
         isRestoringSavedSession: Boolean = false,
         startSummaryStream: Boolean = true,
     ): BackendHandshakeResult {
+        clearInteractiveDemoStateBeforeLiveConnect()
         val handshake = connectionStore.connectDirectLan(
             endpointUrlString = endpointUrlString,
             csrfToken = csrfToken,
@@ -371,6 +405,7 @@ public class AntigravityCoreCoordinator(
         strictTargetMatch: Boolean = false,
         startSummaryStream: Boolean = true,
     ): BackendHandshakeResult {
+        clearInteractiveDemoStateBeforeLiveConnect()
         val handshake = connectionStore.connectCloudRelay(
             relayUrlString = relayUrlString,
             sessionCookie = sessionCookie,
@@ -391,6 +426,7 @@ public class AntigravityCoreCoordinator(
         fallbackCookie: String = "",
         startSummaryStream: Boolean = true,
     ): BackendHandshakeResult {
+        clearInteractiveDemoStateBeforeLiveConnect()
         val handshake = connectionStore.connectWithPairingUri(rawUri, fallbackCookie)
         onHandshakeSucceeded(handshake, startSummaryStream)
         return handshake
@@ -4152,6 +4188,7 @@ public class AntigravityCoreCoordinator(
 
     @Throws(Throwable::class)
     public suspend fun disconnectAndClearCredentials() {
+        isVerificationMode = false
         hostSwitchGeneration += 1L
         lastRelayTopologyProbeAtMs = 0L
         relayTopologyEpoch.update { it + 1L }

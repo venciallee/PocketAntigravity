@@ -685,6 +685,10 @@ extension AntigravitySessionStore {
         isRestoringSavedSession: Bool = false
     ) async -> Bool {
         let wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
+        if isInteractiveDemoMode {
+            isInteractiveDemoMode = false
+            isVerificationMode = false
+        }
         guard let url = URL(string: endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
               url.scheme != nil else {
             if wasOptimisticInitial {
@@ -843,6 +847,10 @@ extension AntigravitySessionStore {
         ignoreCachedRelayApiKey: Bool = false
     ) async -> Bool {
         let wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
+        if isInteractiveDemoMode {
+            isInteractiveDemoMode = false
+            isVerificationMode = false
+        }
         let trimmedInput = relayURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         var parsedTarget = RemoteHostInstance.parseRemoteControlTarget(
             trimmedInput.isEmpty ? SAPISIDHashGenerator.defaultOrigin : trimmedInput
@@ -1303,7 +1311,65 @@ extension AntigravitySessionStore {
         }
     }
 
+    /// Enters Offline Interactive Demo Mode populated with rich sample projects, conversations,
+    /// structured questions, implementation plan, and turn diffs — zero network activity required.
+    public func enterInteractiveDemoMode() {
+        let demo = Self.makeESDDVerificationStore()
+        hosts = demo.hosts
+        activeHost = demo.activeHost
+        projects = demo.projects
+        workspaces = demo.workspaces
+        selectedWorkspaceUri = demo.selectedWorkspaceUri
+        selectedProjectId = demo.projects.first?.id ?? ""
+        summaries = demo.summaries
+        automations = demo.automations
+        contextCandidates = demo.contextCandidates
+        questionSteps = demo.questionSteps
+        activeQuestionStepIndex = demo.activeQuestionStepIndex
+        planChanges = demo.planChanges
+        planComments = demo.planComments
+        activeCascadeId = demo.activeCascadeId
+        stepsByCascadeId = demo.stepsByCascadeId
+        activeArtifacts = demo.activeArtifacts
+        activeTurnDiffs = demo.activeTurnDiffs
+        selectedDiffTurn = demo.selectedDiffTurn
+        selectedDiffFileIndex = demo.selectedDiffFileIndex
+        activeLineCommentDraft = demo.activeLineCommentDraft
+        selectedModelConfig = demo.selectedModelConfig
+        availableModels = demo.availableModels
+        usageQuota = demo.usageQuota
+        userDisplayName = demo.userDisplayName
+        composerAttachments = []
+        composerDraftText = ""
+
+        isVerificationMode = true
+        isInteractiveDemoMode = true
+        isInitialSessionCheckComplete = true
+        hasPairedBackend = true
+        isLiveBackendConnected = true
+        isCloudOnline = true
+        isConnectingToBackend = false
+        connectionErrorText = nil
+        connectionLifecyclePhase = .onlineIdle
+        connectionStatusText = "Offline Demo · Sample Workspace"
+        lastPingLatencyMs = demo.activeHost.latencyMs
+        selectedHostScope = .allHosts
+        selectedTab = .agents
+        activeRoute = .tabRoot
+    }
+
+    /// Cleanly exits Offline Interactive Demo Mode, clearing sample fixtures and restoring
+    /// live networking readiness so the user can pair a real Desktop or Cloud Relay host.
+    public func exitInteractiveDemoMode() async {
+        await disconnectBackendAndClearKeychain()
+    }
+
     public func disconnectBackendAndClearKeychain() async {
+        let wasInteractiveDemo = isInteractiveDemoMode
+        isInteractiveDemoMode = false
+        if wasInteractiveDemo {
+            isVerificationMode = false
+        }
         hostSwitchGeneration &+= 1
         hostSwitchTask?.cancel()
         hostSwitchTask = nil

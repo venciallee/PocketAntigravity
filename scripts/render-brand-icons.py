@@ -283,11 +283,45 @@ def main() -> None:
         preview_dir / "AntigravityAppIconPreview@3x.png", format="PNG", optimize=True
     )
 
+    # Render Android legacy mipmap PNG fallbacks, in-app brand badge, and Google Play 512x512 icon
+    android_res_dir = repo_root / "apps" / "android" / "app" / "src" / "main" / "res"
+    android_densities = {
+        "mipmap-mdpi": 48,
+        "mipmap-hdpi": 72,
+        "mipmap-xhdpi": 96,
+        "mipmap-xxhdpi": 144,
+        "mipmap-xxxhdpi": 192,
+    }
+    for folder, size in android_densities.items():
+        target_dir = android_res_dir / folder
+        target_dir.mkdir(parents=True, exist_ok=True)
+        resized = dark_img.resize((size, size), Image.Resampling.LANCZOS)
+        resized.save(target_dir / "ic_launcher.png", format="PNG", optimize=True)
+        resized.save(target_dir / "ic_launcher_round.png", format="PNG", optimize=True)
+
+    badge_dir = android_res_dir / "drawable-nodpi"
+    badge_dir.mkdir(parents=True, exist_ok=True)
+    dark_img.resize((192, 192), Image.Resampling.LANCZOS).save(
+        badge_dir / "ic_brand_badge.png", format="PNG", optimize=True
+    )
+
+    play_store_dir = repo_root / "docs" / "store" / "google-play"
+    play_store_dir.mkdir(parents=True, exist_ok=True)
+    play_icon_path = play_store_dir / "ic_play_store_512.png"
+    dark_img.resize((512, 512), Image.Resampling.LANCZOS).save(
+        play_icon_path, format="PNG", optimize=True
+    )
+
     for p in (light_path, dark_path, tinted_path):
         with Image.open(p) as verify_im:
             assert verify_im.size == (1024, 1024), f"Unexpected size {verify_im.size} for {p}"
             assert verify_im.mode == "RGB", f"Expected alpha-free RGB mode for {p}, got {verify_im.mode}"
         print(f"[OK] Rendered original icon {p.relative_to(repo_root)} (1024x1024 opaque RGB)")
+
+    with Image.open(play_icon_path) as play_im:
+        assert play_im.size == (512, 512), f"Unexpected Play icon size {play_im.size}"
+        assert play_im.mode == "RGB", f"Expected opaque RGB Play icon, got {play_im.mode}"
+    print(f"[OK] Rendered Android mipmaps + Play Store icon {play_icon_path.relative_to(repo_root)} (512x512 RGB)")
 
 
 if __name__ == "__main__":

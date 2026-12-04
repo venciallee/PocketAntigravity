@@ -60,9 +60,10 @@ public struct RemotePairingViewController: View {
     }
 
     public var body: some View {
-        let isNoInternet = store.hasPairedBackend && !store.isDeviceNetworkReachable
-        let isOnlineConnected = store.isVerificationMode
-            || (store.isDeviceNetworkReachable && store.isLiveBackendConnected && store.activeHost.isOnline)
+        let isDemoMode = store.isInteractiveDemoMode
+        let isNoInternet = !isDemoMode && store.hasPairedBackend && !store.isDeviceNetworkReachable
+        let isOnlineConnected = (!isDemoMode && store.isVerificationMode)
+            || (!isDemoMode && store.isDeviceNetworkReachable && store.isLiveBackendConnected && store.activeHost.isOnline)
         let isCloudOnlyOnline = !store.isVerificationMode && !isOnlineConnected && store.isCloudOnlyConnected
         let isOfflinePaired = !store.isVerificationMode && store.hasPairedBackend && !isOnlineConnected && !isCloudOnlyOnline
         let isGoogleAuthExpired = store.activeHost.channel == .cloudRelay
@@ -156,37 +157,43 @@ public struct RemotePairingViewController: View {
                                 .accessibilityIdentifier("btn-cancel-connecting")
                             } else {
                                 Image(
-                                    systemName: isOnlineConnected
-                                        ? "checkmark.shield"
-                                        : (isCloudOnlyOnline
-                                            ? "checkmark.icloud"
-                                            : (isOfflinePaired
-                                                ? (isGoogleAuthExpired ? "person.crop.circle.badge.exclamationmark" : "wifi.slash")
-                                                : "qrcode.viewfinder"))
+                                    systemName: isDemoMode
+                                        ? "play.circle.fill"
+                                        : (isOnlineConnected
+                                            ? "checkmark.shield"
+                                            : (isCloudOnlyOnline
+                                                ? "checkmark.icloud"
+                                                : (isOfflinePaired
+                                                    ? (isGoogleAuthExpired ? "person.crop.circle.badge.exclamationmark" : "wifi.slash")
+                                                    : "qrcode.viewfinder")))
                                 )
                                 .font(.system(size: 32, weight: .medium))
                                 .foregroundStyle(
-                                    isOnlineConnected
-                                        ? AntigravityTheme.statusDone
-                                        : (isCloudOnlyOnline
-                                            ? AntigravityTheme.accentPeriwinkle
-                                            : (isOfflinePaired
-                                                ? (isGoogleAuthExpired ? AntigravityTheme.statusWaiting : AntigravityTheme.statusError)
-                                                : AntigravityTheme.accentPeriwinkle))
+                                    isDemoMode
+                                        ? AntigravityTheme.accentPeriwinkle
+                                        : (isOnlineConnected
+                                            ? AntigravityTheme.statusDone
+                                            : (isCloudOnlyOnline
+                                                ? AntigravityTheme.accentPeriwinkle
+                                                : (isOfflinePaired
+                                                    ? (isGoogleAuthExpired ? AntigravityTheme.statusWaiting : AntigravityTheme.statusError)
+                                                    : AntigravityTheme.accentPeriwinkle)))
                                 )
 
                                 Text(
-                                    isOnlineConnected
-                                        ? lang.t("Connected: \(store.activeHost.hostname)", "已连接：\(store.activeHost.hostname)")
-                                        : (isCloudOnlyOnline
-                                            ? lang.t("Connected: Antigravity Cloud", "已连接：Antigravity Cloud")
-                                            : (isNoInternet
-                                                ? lang.t("No Internet Connection", "无网络连接")
-                                                : (isOfflinePaired
-                                                    ? (isGoogleAuthExpired
-                                                        ? lang.t("Google Sign-In Expired", "Google 登录已过期")
-                                                        : lang.t("Host Offline: \(store.activeHost.hostname)", "主机离线：\(store.activeHost.hostname)"))
-                                                    : lang.t("Tap to Scan Remote Control QR", "轻点扫描远程控制二维码"))))
+                                    isDemoMode
+                                        ? lang.t("Offline Demo Mode", "离线演示模式")
+                                        : (isOnlineConnected
+                                            ? lang.t("Connected: \(store.activeHost.hostname)", "已连接：\(store.activeHost.hostname)")
+                                            : (isCloudOnlyOnline
+                                                ? lang.t("Connected: Antigravity Cloud", "已连接：Antigravity Cloud")
+                                                : (isNoInternet
+                                                    ? lang.t("No Internet Connection", "无网络连接")
+                                                    : (isOfflinePaired
+                                                        ? (isGoogleAuthExpired
+                                                            ? lang.t("Google Sign-In Expired", "Google 登录已过期")
+                                                            : lang.t("Host Offline: \(store.activeHost.hostname)", "主机离线：\(store.activeHost.hostname)"))
+                                                        : lang.t("Tap to Scan Remote Control QR", "轻点扫描远程控制二维码")))))
                                 )
                                 .font(.system(size: 17.5, weight: .bold))
                                 .foregroundStyle(AntigravityTheme.textPrimary)
@@ -238,35 +245,37 @@ public struct RemotePairingViewController: View {
                                     }
                                 } else {
                                     Text(
-                                        isOnlineConnected
-                                            ? lang.t(
-                                                "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
-                                                "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
-                                            )
-                                            : (isCloudOnlyOnline
+                                        isDemoMode
+                                            ? lang.t("Sample workspace · Zero network activity", "本地示例工作区 · 零网络请求")
+                                            : (isOnlineConnected
                                                 ? lang.t(
-                                                    "Antigravity Cloud · Local hosts offline · \(visibleSessionCount) sessions",
-                                                    "Antigravity Cloud · 本地主机离线 · \(visibleSessionCount) 个会话"
+                                                    "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) sessions",
+                                                    "\(channelLabel) · \(latencyMs)ms · \(visibleSessionCount) 个会话"
                                                 )
-                                                : (isNoInternet
+                                                : (isCloudOnlyOnline
                                                     ? lang.t(
-                                                        "Paused while iPhone is offline · Auto-resumes when network returns",
-                                                        "iPhone 离线时已暂停 · 网络恢复后自动继续"
+                                                        "Antigravity Cloud · Local hosts offline · \(visibleSessionCount) sessions",
+                                                        "Antigravity Cloud · 本地主机离线 · \(visibleSessionCount) 个会话"
                                                     )
-                                                    : (isOfflinePaired
-                                                        ? (isGoogleAuthExpired
-                                                            ? lang.t(
-                                                                "Sign in with Google again to restore Cloud Relay sync",
-                                                                "请重新登录 Google 以恢复云端中继同步"
-                                                            )
+                                                    : (isNoInternet
+                                                        ? lang.t(
+                                                            "Paused while iPhone is offline · Auto-resumes when network returns",
+                                                            "iPhone 离线时已暂停 · 网络恢复后自动继续"
+                                                        )
+                                                        : (isOfflinePaired
+                                                            ? (isGoogleAuthExpired
+                                                                ? lang.t(
+                                                                    "Sign in with Google again to restore Cloud Relay sync",
+                                                                    "请重新登录 Google 以恢复云端中继同步"
+                                                                )
+                                                                : lang.t(
+                                                                    "Power-saving backoff reconnect · Tap below to retry or scan QR",
+                                                                    "节能退避重连中 · 点击下方重试或重新扫码"
+                                                                ))
                                                             : lang.t(
-                                                                "Power-saving backoff reconnect · Tap below to retry or scan QR",
-                                                                "节能退避重连中 · 点击下方重试或重新扫码"
-                                                            ))
-                                                        : lang.t(
-                                                            "Open Antigravity on Mac/PC → Remote Control",
-                                                            "在 Mac/PC 上打开 Antigravity → 远程控制"
-                                                        ))))
+                                                                "Open Antigravity on Mac/PC → Remote Control",
+                                                                "在 Mac/PC 上打开 Antigravity → 远程控制"
+                                                            )))))
                                     )
                                     .font(.system(size: 13.5, weight: .regular))
                                     .foregroundStyle(AntigravityTheme.textSecondary)
@@ -274,7 +283,43 @@ public struct RemotePairingViewController: View {
                                     .lineLimit(2)
                                 }
 
-                                if isOfflinePaired || isCloudOnlyOnline {
+                                if isDemoMode {
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            Task {
+                                                await store.exitInteractiveDemoMode()
+                                            }
+                                        } label: {
+                                            Text(lang.t("Exit Demo & Pair", "退出演示并配对"))
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                                .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
+                                                .padding(.horizontal, 16)
+                                                .frame(minHeight: 38)
+                                                .background(Capsule().fill(AntigravityTheme.accentPeriwinkle))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("btn-settings-exit-demo")
+
+                                        Button {
+                                            isShowingQRScanner = true
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "qrcode.viewfinder")
+                                                    .font(.system(size: 13, weight: .semibold))
+                                                Text(lang.t("Scan QR", "扫描二维码"))
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                            }
+                                            .foregroundStyle(AntigravityTheme.textPrimary)
+                                            .padding(.horizontal, 16)
+                                            .frame(minHeight: 38)
+                                            .background(Capsule().fill(AntigravityTheme.surfaceElevated))
+                                            .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("btn-scan-new-qr")
+                                    }
+                                    .padding(.top, 4)
+                                } else if isOfflinePaired || isCloudOnlyOnline {
                                     HStack(spacing: 10) {
                                         if isOfflinePaired && isGoogleAuthExpired {
                                             Button {
@@ -365,7 +410,7 @@ public struct RemotePairingViewController: View {
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .onTapGesture {
-                        if !store.isConnectingToBackend && !store.isSwitchingHost && !isOnlineConnected && !isCloudOnlyOnline && !isOfflinePaired {
+                        if !store.isConnectingToBackend && !store.isSwitchingHost && !isDemoMode && !isOnlineConnected && !isCloudOnlyOnline && !isOfflinePaired {
                             isShowingQRScanner = true
                         }
                     }
@@ -521,11 +566,17 @@ public struct RemotePairingViewController: View {
                 if store.hasPairedBackend || store.isLiveBackendConnected || store.isVerificationMode {
                     Button {
                         Task {
-                            await CloudRelayCookieExtractor.clearGoogleCookies()
-                            await store.disconnectBackendAndClearKeychain()
+                            if store.isInteractiveDemoMode {
+                                await store.exitInteractiveDemoMode()
+                            } else {
+                                await CloudRelayCookieExtractor.clearGoogleCookies()
+                                await store.disconnectBackendAndClearKeychain()
+                            }
                         }
                     } label: {
-                        Text(lang.t("Sign Out & Disconnect Host", "退出登录并断开主机"))
+                        Text(store.isInteractiveDemoMode
+                            ? lang.t("Exit Offline Demo Mode", "退出离线演示模式")
+                            : lang.t("Sign Out & Disconnect Host", "退出登录并断开主机"))
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(AntigravityTheme.statusError)
                             .frame(maxWidth: .infinity, minHeight: 48)
@@ -1173,6 +1224,23 @@ public struct RemotePairingViewController: View {
                             .font(.system(size: 12.5, weight: .regular))
                             .foregroundStyle(AntigravityTheme.textSecondary)
                     }
+                }
+
+                if let privacyURL = URL(string: "https://github.com/venciallee/PocketAntigravity/blob/main/PRIVACY.md") {
+                    Link(destination: privacyURL) {
+                        HStack(spacing: 8) {
+                            Text(lang.t("Privacy Policy", "隐私政策"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                            Spacer()
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("btn-privacy-policy")
                 }
 
                 Rectangle()
