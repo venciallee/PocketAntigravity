@@ -1,5 +1,6 @@
 package dev.antigravity.android.ui.pairing
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -19,14 +20,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -44,16 +43,20 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -78,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.android.BuildConfig
 import dev.antigravity.android.R
+import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravitySurfaceCard
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -108,6 +113,7 @@ private const val PRIVACY_POLICY_URL: String =
  * Flattened Material 3 Mobile Settings screen (`UE15_SETTINGS`) aligned with
  * `docs/ue/android/and-settings.png` and `docs/ue/android/and-settings-more.png`.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsAndCustomizationsScreen(
     coordinator: AntigravityCoreCoordinator,
@@ -215,6 +221,10 @@ fun SettingsAndCustomizationsScreen(
         }
     }
 
+    BackHandler(enabled = showMoreSubpage) {
+        showMoreSubpage = false
+    }
+
     if (showMoreSubpage) {
         SettingsMoreSubpage(
             coordinator = coordinator,
@@ -238,46 +248,47 @@ fun SettingsAndCustomizationsScreen(
         return
     }
 
-    Column(
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
+    Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvasObsidian)
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(top = 8.dp, bottom = 32.dp)
+            .nestedScroll(scrollBehavior.nestedScrollConnection)
             .testTag("settings-customizations-screen"),
-    ) {
-        // Top back button
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .size(44.dp)
-                .testTag("btn-settings-back"),
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = tr("Back", "返回"),
-                tint = colors.inkReading,
-                modifier = Modifier.size(22.dp),
+        containerColor = colors.canvasObsidian,
+        topBar = {
+            MediumTopAppBar(
+                title = {
+                    Text(
+                        text = tr("Settings", "设置"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    AntigravityBackButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("btn-settings-back"),
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.canvasObsidian,
+                    scrolledContainerColor = colors.surfaceObsidian,
+                    navigationIconContentColor = colors.inkReading,
+                    titleContentColor = colors.inkReading,
+                ),
+                scrollBehavior = scrollBehavior,
             )
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Large Settings Title
-        Text(
-            text = tr("Settings", "设置"),
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontSize = 30.sp,
-                lineHeight = 36.sp,
-                fontWeight = FontWeight.Normal,
-                letterSpacing = (-0.2).sp,
-            ),
-            color = colors.inkReading,
-        )
-
-        Spacer(modifier = Modifier.height(18.dp))
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 6.dp, bottom = 32.dp),
+        ) {
 
         if (!capabilityBanner.isNullOrBlank()) {
             AntigravitySurfaceCard(
@@ -1036,16 +1047,18 @@ fun SettingsAndCustomizationsScreen(
                 color = colors.inkReading,
                 modifier = Modifier.weight(1f),
             )
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = colors.inkSecondary,
-                modifier = Modifier.size(20.dp),
-            )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsMoreSubpage(
     coordinator: AntigravityCoreCoordinator,
@@ -1060,45 +1073,47 @@ private fun SettingsMoreSubpage(
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
     val uriHandler = LocalUriHandler.current
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
-    Column(
+    Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.canvasObsidian)
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(top = 8.dp, bottom = 32.dp)
+            .nestedScroll(scrollBehavior.nestedScrollConnection)
             .testTag("settings-more-subpage"),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("btn-settings-more-back"),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = tr("Back", "返回"),
-                    tint = colors.inkReading,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Text(
-                text = tr("Settings", "设置"),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Normal,
+        containerColor = colors.canvasObsidian,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = tr("Settings", "设置"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    AntigravityBackButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("btn-settings-more-back"),
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.canvasObsidian,
+                    scrolledContainerColor = colors.surfaceObsidian,
+                    navigationIconContentColor = colors.inkReading,
+                    titleContentColor = colors.inkReading,
                 ),
-                color = colors.inkReading,
+                scrollBehavior = scrollBehavior,
             )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 8.dp, bottom = 32.dp),
+        ) {
 
         // Permissions
         Text(
@@ -1374,6 +1389,7 @@ private fun SettingsMoreSubpage(
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                 color = colors.inkMuted,
             )
+        }
         }
     }
 }

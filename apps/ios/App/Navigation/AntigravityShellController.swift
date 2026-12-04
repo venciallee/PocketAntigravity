@@ -221,6 +221,7 @@ public struct AntigravityRootContainerView: View {
         case cascadeChat
         case automationDetail(String)
         case rulesAndSkills
+        case settings
         case planReview
         case turnDiffReview
     }
@@ -244,9 +245,6 @@ public struct AntigravityRootContainerView: View {
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .onChange(of: store.activeRoute) { _, newRoute in
-            if newRoute == .pairingSettings {
-                selectedTab = .settings
-            }
             if activeVerifyCase == nil {
                 syncNavigationPath(from: newRoute)
             }
@@ -351,8 +349,6 @@ public struct AntigravityRootContainerView: View {
                     },
                     onOpenSettings: {
                         closeSidebarDrawer(immediate: true)
-                        navigationPath.removeAll()
-                        selectedTab = .settings
                         store.activeRoute = .pairingSettings
                     },
                     onOpenDisplayOptions: {
@@ -739,7 +735,7 @@ public struct AntigravityRootContainerView: View {
     @ViewBuilder
     private var tabRootContentView: some View {
         switch selectedTab {
-        case .agents:
+        case .agents, .settings:
             AgentsHomeViewController(
                 store: store,
                 onSelectTab: { tab in selectedTab = tab },
@@ -753,7 +749,6 @@ public struct AntigravityRootContainerView: View {
                     openOrCreateConversation(convId, defaultProjectSlug: store.selectedProjectId)
                 },
                 onOpenSettings: {
-                    selectedTab = .settings
                     store.activeRoute = .pairingSettings
                 }
             )
@@ -769,8 +764,6 @@ public struct AntigravityRootContainerView: View {
                     store.openAutomationDetail(autoId)
                 }
             )
-        case .settings:
-            settingsTabContainerView
         }
     }
 
@@ -800,6 +793,8 @@ public struct AntigravityRootContainerView: View {
                     popTopDestination()
                 }
             )
+        case .settings:
+            settingsDestinationView
         case .planReview:
             ImplementationPlanReviewViewController(store: store)
         case .turnDiffReview:
@@ -843,9 +838,15 @@ public struct AntigravityRootContainerView: View {
                 navigationPath.removeAll()
             }
         case .pairingSettings:
-            selectedTab = .settings
-            if !navigationPath.isEmpty {
-                navigationPath.removeAll()
+            if navigationPath.last == .settings {
+                return
+            }
+            if let existingIndex = navigationPath.lastIndex(of: .settings) {
+                navigationPath.removeSubrange((existingIndex + 1)...)
+            } else if navigationPath.contains(.cascadeChat) {
+                navigationPath.append(.settings)
+            } else {
+                navigationPath = [.settings]
             }
         case .cascadeChat:
             if navigationPath.last == .cascadeChat {
@@ -900,7 +901,7 @@ public struct AntigravityRootContainerView: View {
         }
         switch path.last {
         case .none:
-            if store.activeRoute != .tabRoot && store.activeRoute != .pairingSettings {
+            if store.activeRoute != .tabRoot {
                 store.activeRoute = .tabRoot
             }
         case .cascadeChat:
@@ -917,6 +918,10 @@ public struct AntigravityRootContainerView: View {
             if store.activeRoute != .rulesAndSkills {
                 store.activeRoute = .rulesAndSkills
             }
+        case .settings:
+            if store.activeRoute != .pairingSettings {
+                store.activeRoute = .pairingSettings
+            }
         case .planReview:
             if store.activeRoute != .planReview {
                 store.activeRoute = .planReview
@@ -928,7 +933,7 @@ public struct AntigravityRootContainerView: View {
         }
     }
 
-    private var settingsTabContainerView: some View {
+    private var settingsDestinationView: some View {
         RemotePairingViewController(
             store: store,
             externalScannerTrigger: $settingsScannerTriggered,
@@ -936,13 +941,13 @@ public struct AntigravityRootContainerView: View {
                 if case .cascadeChat(let cid) = store.activeRoute, !cid.isEmpty {
                     selectedTab = .agents
                 } else {
-                    store.activeRoute = .tabRoot
+                    navigationPath.removeAll()
                     selectedTab = .agents
+                    store.activeRoute = .tabRoot
                 }
             },
-            onDismiss: {
-                selectedTab = .agents
-                store.activeRoute = .tabRoot
+            onBack: {
+                popTopDestination()
             }
         )
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())

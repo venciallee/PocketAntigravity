@@ -169,12 +169,13 @@ public final class LiveActivityCoordinator {
             workspaceName: AntigravityCloudDetector.displayProjectLabel(summary.projectSlug),
             branchName: summary.branchName.isEmpty ? "main" : summary.branchName
         )
+        let staleInterval: TimeInterval = (isRunning || isWaiting) ? 300 : 1200
         do {
             _ = try Activity.request(
                 attributes: attributes,
                 content: ActivityContent(
                     state: contentState,
-                    staleDate: Date().addingTimeInterval(isRunning || isWaiting ? 600 : 1800)
+                    staleDate: Date().addingTimeInterval(staleInterval)
                 ),
                 pushType: nil
             )
@@ -262,7 +263,7 @@ public final class LiveActivityCoordinator {
         }
         let content = ActivityContent(
             state: contentState,
-            staleDate: Date().addingTimeInterval(contentState.phase == .completed ? 1800 : 600)
+            staleDate: Date().addingTimeInterval(contentState.phase == .completed ? 1200 : 300)
         )
         if let alertTitle, let alertBody {
             let alert = AlertConfiguration(

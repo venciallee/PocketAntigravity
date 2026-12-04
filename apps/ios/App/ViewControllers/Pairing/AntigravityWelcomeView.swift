@@ -62,7 +62,7 @@ public struct AntigravityWelcomeView: View {
                             isShowingSettingsSheet = false
                             onConnected?()
                         },
-                        onDismiss: {
+                        onBack: {
                             isShowingSettingsSheet = false
                         }
                     )

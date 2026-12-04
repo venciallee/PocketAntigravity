@@ -11,6 +11,7 @@ public struct RemotePairingViewController: View {
     @Bindable public var store: AntigravitySessionStore
     public var externalScannerTrigger: Binding<Bool>?
     public var onConnected: (() -> Void)?
+    public var onBack: (() -> Void)?
     public var onDismiss: (() -> Void)?
 
     @State private var pendingRelayURL: String = ""
@@ -22,11 +23,13 @@ public struct RemotePairingViewController: View {
         store: AntigravitySessionStore,
         externalScannerTrigger: Binding<Bool>? = nil,
         onConnected: (() -> Void)? = nil,
+        onBack: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
         self.externalScannerTrigger = externalScannerTrigger
         self.onConnected = onConnected
+        self.onBack = onBack
         self.onDismiss = onDismiss
     }
 
@@ -91,34 +94,10 @@ public struct RemotePairingViewController: View {
 
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                // Top-left circular Back button + clean Settings title (no redundant subtitle)
-                VStack(alignment: .leading, spacing: 8) {
-                    Button {
-                        if let onDismiss {
-                            onDismiss()
-                        } else {
-                            store.activeRoute = .tabRoot
-                        }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
-                            .flipsForRightToLeftLayoutDirection(true)
-                            .offset(x: -0.5)
-                            .foregroundStyle(AntigravityTheme.inkReading)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(AntigravityTheme.surfaceCard))
-                            .overlay(Circle().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
-                            .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(lang.t("Back", "返回"))
-                    .accessibilityIdentifier("btn-settings-close")
-
-                    Text(lang.t("Settings", "设置"))
-                        .font(.system(size: 32, weight: .bold))
-                        .tracking(-0.5)
-                        .foregroundStyle(AntigravityTheme.textPrimary)
-                }
+                Text(lang.t("Settings", "设置"))
+                    .font(.system(size: 32, weight: .bold))
+                    .tracking(-0.5)
+                    .foregroundStyle(AntigravityTheme.textPrimary)
 
                 // 1. Unified Compact Horizontal Connection Hero Card (iOS & Android parity)
                 VStack(alignment: .leading, spacing: 14) {
@@ -606,8 +585,24 @@ public struct RemotePairingViewController: View {
                 aboutAndCopyrightCard
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 4)
             .padding(.bottom, 28)
+        }
+        .antigravitySoftTopScrollEdge()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            AntigravityFloatingBackBar(
+                backAccessibilityLabel: lang.t("Back", "返回"),
+                backAccessibilityIdentifier: "btn-settings-back",
+                onBack: {
+                    if let onBack {
+                        onBack()
+                    } else if let onDismiss {
+                        onDismiss()
+                    } else {
+                        store.activeRoute = .tabRoot
+                    }
+                }
+            )
         }
         .refreshable {
             if store.hasPairedBackend && !store.isVerificationMode {

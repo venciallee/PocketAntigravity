@@ -111,7 +111,6 @@ public struct CustomizationsSettingsView: View {
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 10) {
-                topBackBar
                 titleHeader
 
                 if isGlobalMode {
@@ -123,8 +122,12 @@ public struct CustomizationsSettingsView: View {
                 desktopOnlyFootnote
             }
             .padding(.horizontal, 16)
-            .padding(.top, 2)
+            .padding(.top, 4)
             .padding(.bottom, 20)
+        }
+        .antigravitySoftTopScrollEdge()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            topBackBar
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .accessibilityElement(children: .contain)
@@ -138,8 +141,10 @@ public struct CustomizationsSettingsView: View {
     // MARK: - Top Navigation
 
     private var topBackBar: some View {
-        HStack(spacing: 8) {
-            Button {
+        AntigravityFloatingBackBar(
+            backAccessibilityLabel: lang.t("Back", "返回"),
+            backAccessibilityIdentifier: "btn-back",
+            onBack: {
                 if let onBack {
                     onBack()
                 } else {
@@ -149,27 +154,8 @@ public struct CustomizationsSettingsView: View {
                     }
                     dismiss()
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                    Text(
-                        isGlobalMode
-                            ? lang.t("Back", "返回")
-                            : (scope.displayProjectName ?? "ledger-svc")
-                    )
-                    .font(.system(size: 17, weight: .regular))
-                    .lineLimit(1)
-                }
-                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                .frame(minWidth: 76, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-back")
-
-            Spacer()
-
+        ) {
             if !store.isVerificationMode {
                 Button {
                     Task {
@@ -180,14 +166,20 @@ public struct CustomizationsSettingsView: View {
                         if store.isRefreshingCustomizations {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(AntigravityTheme.accentPeriwinkle)
+                                .tint(AntigravityTheme.inkReading)
                         } else {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkReading)
                         }
                     }
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                    .frame(width: 40, height: 40)
+                    .antigravityLiquidGlass(in: Circle(), isInteractive: true)
+                    .frame(
+                        minWidth: AntigravityTheme.minTouchTargetPt,
+                        minHeight: AntigravityTheme.minTouchTargetPt,
+                        alignment: .trailing
+                    )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

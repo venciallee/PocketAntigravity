@@ -142,16 +142,14 @@ public struct ImplementationPlanReviewViewController: View {
         let subtitle = livePlanArtifact.map { "\($0.title) · v\($0.version)" }
             ?? "Fix flaky TestSettlementBatch · v2"
         return HStack(spacing: 8) {
-            Button {
+            AntigravityBackButton(
+                diameter: 38,
+                iconSize: 15.5,
+                accessibilityLabel: lang.t("Back", "返回"),
+                accessibilityIdentifier: "btn-back-from-plan"
+            ) {
                 store.currentRoute = .chatAndComposer
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-back-from-plan")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(lang.t("Implementation Plan", "实施计划"))
@@ -195,8 +193,9 @@ public struct ImplementationPlanReviewViewController: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
     }
 
     // MARK: - 2. Amber Paused Banner

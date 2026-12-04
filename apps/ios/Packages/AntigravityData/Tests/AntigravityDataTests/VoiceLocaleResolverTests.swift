@@ -405,4 +405,71 @@ final class VoiceLocaleResolverTests: XCTestCase {
         let s2 = session.beginSession(existingDraft: "Fix bug")
         XCTAssertEqual(session.applyTranscript(sessionId: s2, transcript: "in login"), "Fix bug in login")
     }
+
+    func testDraftSessionCancelAndRestoreRevertsOnlyCurrentUtteranceAndBlocksStaleCallbacks() {
+        var session = VoiceDictationDraftSession()
+
+        // 1. No active session -> returns nil
+        XCTAssertNil(session.cancelAndRestoreDraft())
+
+        // 2. Empty prefix -> cancel restores empty string and blocks stale callbacks
+        let s1 = session.beginSession(existingDraft: "")
+        XCTAssertEqual(session.applyTranscript(sessionId: s1, transcript: "帮我排查超时"), "帮我排查超时")
+        XCTAssertEqual(session.cancelAndRestoreDraft(), "")
+        XCTAssertFalse(session.isActive)
+        XCTAssertNil(session.applyTranscript(sessionId: s1, transcript: "帮我排查超时 还有日志"))
+        XCTAssertNil(session.cancelAndRestoreDraft())
+
+        // 3. Existing typed prefix -> cancel discards spoken suffix and preserves typed prefix verbatim
+        let s2 = session.beginSession(existingDraft: "Check auth.swift")
+        XCTAssertEqual(
+            session.applyTranscript(sessionId: s2, transcript: "and shorten timeout"),
+            "Check auth.swift and shorten timeout"
+        )
+        XCTAssertEqual(session.cancelAndRestoreDraft(), "Check auth.swift")
+        XCTAssertFalse(session.isActive)
+        XCTAssertNil(session.applyTranscript(sessionId: s2, transcript: "late trailing words"))
+    }
+
+    func testVoiceWaveformNormalizerMapsRmsAndDbSmoothlyAndMaintainsRollingHistory() {
+        // Silence & non-finite inputs snap cleanly to quiet baseline dots (0)
+        XCTAssertEqual(VoiceWaveformNormalizer.normalizeLinearRms(0.0), 0)
+        XCTAssertEqual(VoiceWaveformNormalizer.normalizeLinearRms(0.002), 0)
+        XCTAssertEqual(VoiceWaveformNormalizer.normalizeLinearRms(.nan), 0)
+        XCTAssertEqual(VoiceWaveformNormalizer.normalizeAndroidRmsDb(-2.0), 0)
+        XCTAssertEqual(VoiceWaveformNormalizer.normalizeAndroidRmsDb(.nan), 0)
+
+        // Speech levels scale monotonically within (0, 1]
+        let softLinear = VoiceWaveformNormalizer.normalizeLinearRms(0.025)
+        let loudLinear = VoiceWaveformNormalizer.normalizeLinearRms(0.25)
+        XCTAssertGreaterThan(softLinear, 0.15)
+        XCTAssertLessThan(softLinear, 0.75)
+        XCTAssertGreaterThan(loudLinear, softLinear)
+        XCTAssertLessThanOrEqual(loudLinear, 1.0)
+
+        let softDb = VoiceWaveformNormalizer.normalizeAndroidRmsDb(3.5)
+        let loudDb = VoiceWaveformNormalizer.normalizeAndroidRmsDb(10.5)
+        XCTAssertGreaterThan(softDb, 0.2)
+        XCTAssertLessThan(softDb, 0.7)
+        XCTAssertEqual(loudDb, 1.0)
+
+        // Fast attack / smooth release + zero snap
+        let attacked = VoiceWaveformNormalizer.smoothLevel(previous: 0, incoming: 0.8)
+        XCTAssertGreaterThanOrEqual(attacked, 0.5)
+        let released = VoiceWaveformNormalizer.smoothLevel(previous: 0.8, incoming: 0)
+        XCTAssertGreaterThan(released, 0.4)
+        XCTAssertLessThan(released, 0.6)
+        XCTAssertEqual(VoiceWaveformNormalizer.smoothLevel(previous: 0.02, incoming: 0), 0)
+
+        // Rolling history stays pinned to defaultBarCount and shifts left-to-right
+        let initial = VoiceWaveformNormalizer.initialSamples()
+        XCTAssertEqual(initial.count, VoiceWaveformNormalizer.defaultBarCount)
+        XCTAssertTrue(initial.allSatisfy { $0 == 0 })
+        let step1 = VoiceWaveformNormalizer.appendSample(to: initial, sample: 0.72)
+        XCTAssertEqual(step1.count, VoiceWaveformNormalizer.defaultBarCount)
+        XCTAssertEqual(step1.last, 0.72)
+        let step2 = VoiceWaveformNormalizer.appendSample(to: step1, sample: 0.25)
+        XCTAssertEqual(step2[step2.count - 2], 0.72)
+        XCTAssertEqual(step2.last, 0.25)
+    }
 }

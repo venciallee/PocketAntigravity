@@ -526,6 +526,28 @@ public class ConnectionDomainStore(
         hostName: String = "Antigravity Desktop",
         isRestoringSavedSession: Boolean = false,
         strictTargetMatch: Boolean = false,
+    ): BackendHandshakeResult = connectCloudRelayInternal(
+        relayUrlString = relayUrlString,
+        sessionCookie = sessionCookie,
+        authUser = authUser,
+        resolvedInstanceUuid = resolvedInstanceUuid,
+        relayApiKey = relayApiKey,
+        hostName = hostName,
+        isRestoringSavedSession = isRestoringSavedSession,
+        strictTargetMatch = strictTargetMatch,
+        skipLiveCookieRead = false,
+    )
+
+    internal suspend fun connectCloudRelayInternal(
+        relayUrlString: String,
+        sessionCookie: String,
+        authUser: String? = null,
+        resolvedInstanceUuid: String? = null,
+        relayApiKey: String? = null,
+        hostName: String = "Antigravity Desktop",
+        isRestoringSavedSession: Boolean = false,
+        strictTargetMatch: Boolean = false,
+        skipLiveCookieRead: Boolean = false,
     ): BackendHandshakeResult {
         val trimmedInput = relayUrlString.trim()
         val parsed = RemoteHostInstance.parseRemoteControlTarget(
@@ -537,7 +559,11 @@ public class ConnectionDomainStore(
             throw AntigravityRpcError.InvalidEndpoint(relayUrlString)
         }
         val originPrefix = parsed?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
-        val liveCookie = liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
+        val liveCookie = if (skipLiveCookieRead) {
+            ""
+        } else {
+            liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
+        }
         val trimmedCookie = if (isRestoringSavedSession) {
             SapisidHashGenerator.mergeRelayCookieHeaders(
                 fallbackCookieHeader = sessionCookie,
@@ -603,6 +629,13 @@ public class ConnectionDomainStore(
                 null
             }
         val candidate = clientFactory(hostInstance, null, trimmedCookie, effectiveAuth, resolvedInstanceUuid, effectiveApiKey, tlsConfig)
+        if (isRestoringSavedSession) {
+            if (isDirectCloudAccountNegativeCached(originPrefix, effectiveAuth)) {
+                candidate.seedDirectCloudAccountUnavailable(true)
+            }
+        } else {
+            clearDirectCloudAccountNegativeCache(originPrefix, effectiveAuth)
+        }
 
         return try {
             val handshake = awaitHandshakeWithHardTimeout(candidate, allowCrossHostFallback = !strictTargetMatch)
@@ -613,6 +646,14 @@ public class ConnectionDomainStore(
             val finalHostName = handshake.resolvedHostname?.takeIf { it.isNotBlank() } ?: hostName
             val finalUuid = handshake.resolvedInstanceUuid?.takeIf { it.isNotBlank() } ?: hostInstance.instanceId
             val finalAuthUser = handshake.resolvedAuthUser ?: effectiveAuth ?: "0"
+            if (candidate.hasObservedDirectCloudAccountUnavailable()) {
+                recordDirectCloudAccountUnavailable(originPrefix, finalAuthUser)
+                if (effectiveAuth != null && effectiveAuth != finalAuthUser) {
+                    recordDirectCloudAccountUnavailable(originPrefix, effectiveAuth)
+                }
+            } else if (handshake.isCloudReachable) {
+                clearDirectCloudAccountNegativeCache(originPrefix, finalAuthUser)
+            }
             val finalApiKey = candidate.currentRelayApiKey() ?: handshake.resolvedRelayApiKey ?: effectiveApiKey
             val finalRelayUrl = "${originPrefix.trimEnd('/')}/r/$finalUuid"
 
@@ -824,7 +865,7 @@ public class ConnectionDomainStore(
                     fallbackCookieHeader = sanitizedSaved.sessionCookie.orEmpty(),
                     liveCookieHeader = liveCookie,
                 )
-                connectCloudRelay(
+                connectCloudRelayInternal(
                     relayUrlString = sanitizedSaved.endpointUrlString,
                     sessionCookie = effectiveCookie,
                     authUser = sanitizedSaved.authUser,
@@ -833,6 +874,7 @@ public class ConnectionDomainStore(
                     hostName = sanitizedSaved.hostname,
                     isRestoringSavedSession = true,
                     strictTargetMatch = strictTargetMatchOverride ?: false,
+                    skipLiveCookieRead = true,
                 )
             }
         }
@@ -1598,12 +1640,18 @@ public class ConnectionDomainStore(
 
     @Throws(Throwable::class)
     public suspend fun disconnectAndClearCredentials() {
+        val activeOrigin = _state.value.activeHost?.endpointUrl?.let {
+            RemoteHostInstance.parseRemoteControlTarget(it)?.relayOrigin
+        } ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        val prevAuthUser = _state.value.activeAuthUser
         connectGeneration += 1
         stopNetworkMonitoring()
         replaceClient(null)
         reconnectAttempt = 0
         preferencesStore.putString(KEY_SELECTED_HOST_SCOPE, null)
         preferencesStore.putString(KEY_USER_DISPLAY_NAME, null)
+        clearDirectCloudAccountNegativeCache(activeOrigin, prevAuthUser)
+        clearDirectCloudAccountNegativeCache(activeOrigin, "0")
         secretStore.clearCredentials()
         try {
             liveCookieProvider?.clearCookies()
@@ -1773,9 +1821,65 @@ public class ConnectionDomainStore(
         return out
     }
 
+    private fun directCloudUnavailablePrefKey(originUrl: String, authUser: String?): String {
+        val normalizedOrigin = SapisidHashGenerator.normalizeOrigin(originUrl)
+        val normalizedAuth = authUser?.trim().orEmpty().ifEmpty { "0" }
+        return "$KEY_DIRECT_CLOUD_UNAVAILABLE_PREFIX$normalizedOrigin::$normalizedAuth"
+    }
+
+    internal fun isDirectCloudAccountNegativeCached(
+        originUrl: String,
+        authUser: String?,
+        nowMs: Long = currentTimeMillis(),
+    ): Boolean {
+        val key = directCloudUnavailablePrefKey(originUrl, authUser)
+        val expiryMs = preferencesStore.getString(key)?.trim()?.toLongOrNull() ?: return false
+        if (expiryMs > nowMs) {
+            return true
+        }
+        preferencesStore.putString(key, null)
+        return false
+    }
+
+    internal fun recordDirectCloudAccountUnavailable(
+        originUrl: String,
+        authUser: String?,
+        nowMs: Long = currentTimeMillis(),
+    ) {
+        val key = directCloudUnavailablePrefKey(originUrl, authUser)
+        preferencesStore.putString(key, (nowMs + DIRECT_CLOUD_UNAVAILABLE_TTL_MS).toString())
+    }
+
+    internal fun clearDirectCloudAccountNegativeCache(
+        originUrl: String,
+        authUser: String?,
+    ) {
+        preferencesStore.putString(directCloudUnavailablePrefKey(originUrl, authUser), null)
+    }
+
+    internal suspend fun clearDirectCloudNegativeCacheAndResetClient() {
+        val stateSnapshot = _state.value
+        val activeOrigin = stateSnapshot.activeHost?.endpointUrl?.let {
+            RemoteHostInstance.parseRemoteControlTarget(it)?.relayOrigin
+        } ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        clearDirectCloudAccountNegativeCache(activeOrigin, stateSnapshot.activeAuthUser)
+        activeClient()?.clearDirectCloudAccountUnavailable()
+    }
+
+    internal fun recordDirectCloudNegativeCacheIfObserved(client: AntigravityKmpRpcClient) {
+        if (!client.hasObservedDirectCloudAccountUnavailable()) return
+        val stateSnapshot = _state.value
+        val activeOrigin = stateSnapshot.activeHost?.endpointUrl?.let {
+            RemoteHostInstance.parseRemoteControlTarget(it)?.relayOrigin
+        } ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        recordDirectCloudAccountUnavailable(activeOrigin, stateSnapshot.activeAuthUser)
+    }
+
     internal companion object {
         private const val KEY_SELECTED_HOST_SCOPE = "antigravity.kmp.selectedHostScope.v1"
         private const val KEY_USER_DISPLAY_NAME = "antigravity.userDisplayName.v1"
+        internal const val KEY_DIRECT_CLOUD_UNAVAILABLE_PREFIX = "antigravity.cloud.remoteAgentUnavailableUntilMs.v1::"
+        internal const val DIRECT_CLOUD_UNAVAILABLE_TTL_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 22_000L
 
         internal fun isBackendOfflineError(error: Throwable): Boolean {

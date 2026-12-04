@@ -21,7 +21,7 @@ public struct AntigravityApp: App {
             initialStore.configureForVerifyScene(launchCase)
         } else if isSettingsVerify {
             initialStore = AntigravitySessionStore.makeESDDVerificationStore()
-            initialStore.selectedTab = .settings
+            initialStore.selectedTab = .agents
             initialStore.activeRoute = .pairingSettings
             initialStore.isInitialSessionCheckComplete = true
         } else {
@@ -41,11 +41,15 @@ public struct AntigravityApp: App {
     private static func attachLiveWebKitCookieBridge(to targetStore: AntigravitySessionStore) {
         targetStore.liveCookieReader = { targetOrigin in
             let host = URL(string: targetOrigin)?.host ?? "antigravity.google.com"
-            return await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: host)
+            return await CloudRelayCookieExtractor.readGoogleCookieHeader(
+                forHost: host,
+                allowColdWebKitWakeup: false
+            )
         }
         targetStore.liveCookieSetter = { originURLString, setCookieHeaders in
             CloudRelayLiveCookieCache.shared.applySetCookies(setCookieHeaders)
-            Task { @MainActor in
+            Task(priority: .utility) { @MainActor in
+                guard CloudRelayCookieExtractor.hasActiveWebKitSession else { return }
                 await CloudRelayCookieExtractor.applySetCookieHeaders(
                     originURLString: originURLString,
                     setCookieHeaders: setCookieHeaders
@@ -53,10 +57,14 @@ public struct AntigravityApp: App {
             }
         }
         targetStore.liveCookieSeeder = { originURLString, cookieHeader in
-            await CloudRelayCookieExtractor.seedCookieHeader(
-                originURLString: originURLString,
-                cookieHeader: cookieHeader
-            )
+            CloudRelayLiveCookieCache.shared.update(cookieHeader)
+            Task(priority: .utility) { @MainActor in
+                guard CloudRelayCookieExtractor.hasActiveWebKitSession else { return }
+                await CloudRelayCookieExtractor.seedCookieHeader(
+                    originURLString: originURLString,
+                    cookieHeader: cookieHeader
+                )
+            }
         }
         targetStore.liveCookieCleaner = {
             await CloudRelayCookieExtractor.clearGoogleCookies()
@@ -112,16 +120,21 @@ public struct AntigravityApp: App {
             }
             : nil
 
-        // Load non-critical preferences & pending Live Activity actions concurrently so they
-        // never delay entering Conversations or restoring cached sessions.
+        // Load non-critical preferences concurrently; defer App Group & Companion XPC
+        // services slightly past Frame 0 so they never contend with initial launch or handshake start.
         let activeStore = store
         let appearanceOverride = launchAppearanceOverride
-        Task {
+        let isForegroundAtLaunch = (scenePhase == .active)
+        Task(priority: .utility) {
             await activeStore.loadPersistedV233Preferences()
             if let appearanceOverride {
                 activeStore.appearancePreferences.appearanceMode = appearanceOverride
             }
+            try? await Task.sleep(for: .milliseconds(400))
             await activeStore.consumePendingLiveActivityActions()
+            LiveActivityCoordinator.shared.setAppForeground(isForegroundAtLaunch, store: activeStore)
+            NotificationCoordinator.shared.attach(store: activeStore)
+            WatchConnectivityBridge.shared.attach(store: activeStore)
         }
         let env = ProcessInfo.processInfo.environment
         if let relayURL = env["ANTIGRAVITY_RELAY_URL"], !relayURL.isEmpty {
@@ -150,21 +163,41 @@ public struct AntigravityApp: App {
                 certSHA256: sha256,
                 hostName: env["ANTIGRAVITY_HOST_NAME"] ?? "MacBook Pro"
             )
-        } else if let saved = await store.hydrateSavedSessionFromDisk() {
+        } else if let saved = await store.hydrateSavedSessionFromDisk(deferStepWarmup: true) {
+            if saved.channel == .cloudRelay,
+               let savedCookie = saved.sessionCookie,
+               SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(savedCookie) {
+                CloudRelayLiveCookieCache.shared.update(savedCookie)
+            }
             if store.kmpEngine == nil, let kmpInitTask {
                 store.kmpEngine = await kmpInitTask.value
             }
-            _ = await store.connectSavedCredentials(saved)
+            let connected = await store.connectSavedCredentials(saved)
+            // Safety fallback: if Keychain cookie hit 401 before WebKit was woken, check WKWebsiteDataStore once.
+            if !connected,
+               saved.channel == .cloudRelay,
+               store.isCloudReauthRequired,
+               !CloudRelayCookieExtractor.hasActiveWebKitSession {
+                let targetHost = RemoteHostInstance.parseRemoteControlTarget(saved.endpointURLString)
+                    .flatMap { URL(string: $0.relayOrigin)?.host } ?? "antigravity.google.com"
+                if let webKitCookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(
+                    forHost: targetHost,
+                    allowColdWebKitWakeup: true
+                ),
+                   SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(webKitCookie),
+                   webKitCookie != saved.sessionCookie {
+                    var refreshed = saved
+                    refreshed.sessionCookie = webKitCookie
+                    _ = await store.connectSavedCredentials(refreshed)
+                }
+            }
         } else if store.kmpEngine == nil, let kmpInitTask {
-            Task {
+            Task(priority: .utility) {
                 if activeStore.kmpEngine == nil {
                     activeStore.kmpEngine = await kmpInitTask.value
                 }
             }
         }
-        LiveActivityCoordinator.shared.setAppForeground(scenePhase == .active, store: store)
-        NotificationCoordinator.shared.attach(store: store)
-        WatchConnectivityBridge.shared.attach(store: store)
     }
 
     @MainActor
@@ -261,6 +294,7 @@ public struct AntigravityApp: App {
             case "cascade", "c":
                 LiveActivityCoordinator.shared.setAppForeground(true, store: store)
                 if !pathId.isEmpty {
+                    NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: pathId)
                     store.selectCascade(pathId)
                 }
                 return
@@ -398,6 +432,12 @@ private struct WatchCompanionSyncModifier: ViewModifier {
             .onChange(of: store.activeTurnDiffs.count) { _, _ in
                 guard !isVerifyMode else { return }
                 WatchConnectivityBridge.shared.sync(with: store)
+            }
+            .onChange(of: store.activeRoute) { _, newRoute in
+                guard !isVerifyMode else { return }
+                if case .cascadeChat(let cid) = newRoute, !cid.isEmpty {
+                    NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: cid)
+                }
             }
             .onChange(of: store.lastNotificationEvent?.id) { _, _ in
                 guard !isVerifyMode else { return }

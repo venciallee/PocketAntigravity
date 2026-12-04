@@ -64,6 +64,8 @@ public actor SharedAppGroupBridge {
 
     private let storageDirectory: URL
     private let suiteName: String
+    private let shouldReadAppGroupDefaults: Bool
+    private var didEnsureStorageDirectory: Bool = false
 
     public init(
         suiteName: String = SharedAppGroupBridge.appGroupSuiteName,
@@ -72,14 +74,22 @@ public actor SharedAppGroupBridge {
         self.suiteName = suiteName
         if let storageDirectory {
             self.storageDirectory = storageDirectory
+            self.shouldReadAppGroupDefaults = (suiteName != Self.appGroupSuiteName)
         } else if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) {
             self.storageDirectory = groupURL.appendingPathComponent("SharedBridge", isDirectory: true)
+            self.shouldReadAppGroupDefaults = true
         } else {
             let fallback = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSTemporaryDirectory())
             self.storageDirectory = fallback.appendingPathComponent("AntigravitySharedBridge", isDirectory: true)
+            self.shouldReadAppGroupDefaults = false
         }
-        try? FileManager.default.createDirectory(at: self.storageDirectory, withIntermediateDirectories: true)
+    }
+
+    private func ensureStorageDirectory() {
+        guard !didEnsureStorageDirectory else { return }
+        didEnsureStorageDirectory = true
+        try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
     }
 
     private func fileURL(for key: String) -> URL {
@@ -92,7 +102,8 @@ public actor SharedAppGroupBridge {
            let decoded = try? JSONDecoder().decode(type, from: data) {
             return decoded
         }
-        if let defaults = UserDefaults(suiteName: suiteName),
+        if shouldReadAppGroupDefaults,
+           let defaults = UserDefaults(suiteName: suiteName),
            let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode(type, from: data) {
             return decoded
@@ -102,9 +113,10 @@ public actor SharedAppGroupBridge {
 
     private func saveArray<T: Encodable>(_ items: [T], key: String) {
         guard let data = try? JSONEncoder().encode(items) else { return }
+        ensureStorageDirectory()
         let url = fileURL(for: key)
         try? data.write(to: url, options: .atomic)
-        if let defaults = UserDefaults(suiteName: suiteName) {
+        if shouldReadAppGroupDefaults, let defaults = UserDefaults(suiteName: suiteName) {
             defaults.set(data, forKey: key)
         }
     }
