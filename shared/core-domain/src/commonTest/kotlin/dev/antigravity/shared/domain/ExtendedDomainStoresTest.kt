@@ -1081,14 +1081,14 @@ class ExtendedDomainStoresTest {
             when {
                 path.endsWith("/JetboxReadUserConfig") -> {
                     val json = """{"userConfig":{"userSettings":{"enableTerminalSandbox":${serverUserSettings["enableTerminalSandbox"]},"autoExecutionPolicy":${serverUserSettings["autoExecutionPolicy"]},"nonWorkspaceFileAccessPolicy":${serverUserSettings["nonWorkspaceFileAccessPolicy"]},"permissionPreset":${serverUserSettings["permissionPreset"]}}}}"""
-                    io.ktor.client.engine.mock.respond(
+                    respond(
                         content = json,
                         status = io.ktor.http.HttpStatusCode.OK,
                         headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
                     )
                 }
                 path.endsWith("/GetPermissionSettings") -> {
-                    io.ktor.client.engine.mock.respond(
+                    respond(
                         content = """{"globalPreset":$serverRemotePreset}""",
                         status = io.ktor.http.HttpStatusCode.OK,
                         headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
@@ -1096,7 +1096,7 @@ class ExtendedDomainStoresTest {
                 }
                 path.endsWith("/JetboxWriteState") -> {
                     if (failNextWrite) {
-                        io.ktor.client.engine.mock.respond(
+                        respond(
                             content = """{"code":"internal","message":"desktop config locked"}""",
                             status = io.ktor.http.HttpStatusCode.InternalServerError,
                             headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
@@ -1116,7 +1116,7 @@ class ExtendedDomainStoresTest {
                                 }
                             }
                         }
-                        io.ktor.client.engine.mock.respond(
+                        respond(
                             content = """{}""",
                             status = io.ktor.http.HttpStatusCode.OK,
                             headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
@@ -1125,7 +1125,7 @@ class ExtendedDomainStoresTest {
                 }
                 path.endsWith("/UpdatePermissionSettings") -> {
                     if (failNextWrite) {
-                        io.ktor.client.engine.mock.respond(
+                        respond(
                             content = """{"code":"internal","message":"remote settings unavailable"}""",
                             status = io.ktor.http.HttpStatusCode.InternalServerError,
                             headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
@@ -1135,7 +1135,7 @@ class ExtendedDomainStoresTest {
                         val obj = kotlinx.serialization.json.Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonObject
                         val presetVal = (obj["preset"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
                         if (presetVal != null) serverRemotePreset = presetVal
-                        io.ktor.client.engine.mock.respond(
+                        respond(
                             content = """{}""",
                             status = io.ktor.http.HttpStatusCode.OK,
                             headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
@@ -1144,21 +1144,21 @@ class ExtendedDomainStoresTest {
                 }
                 path.endsWith("/UpdateConversationAnnotations") -> {
                     if (failNextWrite) {
-                        io.ktor.client.engine.mock.respond(
+                        respond(
                             content = """{"code":"internal","message":"annotation write rejected"}""",
                             status = io.ktor.http.HttpStatusCode.InternalServerError,
                             headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
                         )
                     } else {
                         annotationBodies.add(bodyText)
-                        io.ktor.client.engine.mock.respond(
+                        respond(
                             content = """{}""",
                             status = io.ktor.http.HttpStatusCode.OK,
                             headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
                         )
                     }
                 }
-                else -> io.ktor.client.engine.mock.respond(
+                else -> respond(
                     content = """{}""",
                     status = io.ktor.http.HttpStatusCode.OK,
                     headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
