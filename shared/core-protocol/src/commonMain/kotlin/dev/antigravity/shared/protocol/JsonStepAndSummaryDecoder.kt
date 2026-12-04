@@ -147,6 +147,13 @@ public object JsonStepAndSummaryDecoder {
         }
         if (hideFromList) return true
 
+        val isSoftDeleted = containers.any { container ->
+            container.bool("deleted") == true ||
+                container.bool("isDeleted") == true ||
+                container.bool("is_deleted") == true
+        }
+        if (isSoftDeleted) return true
+
         val sourceTokens = containers.flatMap { container ->
             listOfNotNull(
                 container.str("source"),
@@ -304,33 +311,50 @@ public object JsonStepAndSummaryDecoder {
             AntigravityCloudDetector.isCloudWorkspaceUri(rawUri, cascadeId = cascadeId, sourceHint = sourceHint)
 
         val isScratch = AntigravityCloudDetector.isPlaygroundScratchUri(rawUri)
-        val hasConcreteLocalUri = !isCloud && rawUri.isNotEmpty() && !isScratch
-        val cloudProjectId = if (isCloud || (!hasConcreteLocalUri && rawUri.isEmpty())) rawProjectId else null
-        val localProjectId = if (hasConcreteLocalUri) rawProjectId else null
+        val isCloudProjectContext = isCloud || (forceCloud && (rawUri.isEmpty() || isScratch))
+        val cloudProjectId = if (isCloudProjectContext) rawProjectId else null
+        val localProjectId = if (!isCloudProjectContext && !isCloud) rawProjectId else null
         val isUnassigned = cloudProjectId.isNullOrEmpty() && localProjectId.isNullOrEmpty() && (rawUri.isEmpty() || isScratch)
 
         val uri = when {
             isUnassigned -> if (isScratch) rawUri else ""
-            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() -> "cloud://$cloudProjectId"
-            else -> AntigravityCloudDetector.normalizeWorkspaceUri(rawUri, isCloud = isCloud)
+            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() ->
+                if (AntigravityCloudDetector.isStandardHyphenatedUuid(cloudProjectId)) "" else "cloud://$cloudProjectId"
+            rawUri.isEmpty() -> ""
+            else -> {
+                val normalized = AntigravityCloudDetector.normalizeWorkspaceUri(rawUri, isCloud = isCloud)
+                if (isCloud && AntigravityCloudDetector.isSyntheticUuidCloudUri(normalized)) "" else normalized
+            }
         }
 
         val explicitSlug = (obj.str("projectSlug") ?: obj.str("project"))?.trim()
         val slug = when {
-            !explicitSlug.isNullOrEmpty() && !AntigravityCloudDetector.isNoProjectSlug(explicitSlug) -> explicitSlug
+            !explicitSlug.isNullOrEmpty() &&
+                !AntigravityCloudDetector.isNoProjectSlug(explicitSlug) &&
+                !AntigravityCloudDetector.isStandardHyphenatedUuid(explicitSlug) -> explicitSlug
             isUnassigned -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
-            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() -> cloudProjectId
+            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() ->
+                if (AntigravityCloudDetector.isStandardHyphenatedUuid(cloudProjectId)) {
+                    AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                } else {
+                    cloudProjectId
+                }
+            rawUri.isEmpty() -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
             else -> {
                 val derived = extractWorkspaceDisplayName(uri.ifEmpty { rawUri })
-                if (derived.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(derived)) {
+                if (derived.isNotEmpty() &&
+                    !AntigravityCloudDetector.isNoProjectSlug(derived) &&
+                    !(isCloud && AntigravityCloudDetector.isStandardHyphenatedUuid(derived))
+                ) {
                     derived
                 } else {
-                    cloudProjectId ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                    cloudProjectId?.takeUnless { AntigravityCloudDetector.isStandardHyphenatedUuid(it) }
+                        ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
                 }
             }
         }
 
-        val branch = if (isUnassigned) {
+        val branch = if (isUnassigned || (rawUri.isEmpty() && cloudProjectId.isNullOrEmpty())) {
             ""
         } else {
             selectedWorkspace?.str("gitBranch")

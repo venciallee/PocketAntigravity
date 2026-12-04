@@ -689,6 +689,8 @@ public enum ProtocolCompatibilityEngine: Sendable {
         return trimmed.hasPrefix("Antigravity Desktop is offline")
             || trimmed.hasPrefix("Conversation history could not be found on this host")
             || trimmed.hasPrefix("This conversation was not found on this host")
+            || trimmed.hasPrefix("This Cloud conversation is no longer accessible")
+            || trimmed.hasPrefix("Antigravity Cloud denied access (403)")
     }
 
     /// Formats an RPC/transport failure cleanly for UI presentation (never doubling `HTTP 404: HTTP 404:`

@@ -379,7 +379,10 @@ public enum DirectOnePlatformCodec: Sendable {
             if !primaryWorkspaceUri.isEmpty
                 && !AntigravityCloudDetector.isGenericContainerURI(primaryWorkspaceUri)
                 && !AntigravityCloudDetector.isPlaygroundScratchURI(primaryWorkspaceUri) {
-                return AntigravityCloudDetector.normalizeWorkspaceURI(primaryWorkspaceUri, isCloud: true)
+                let normalized = AntigravityCloudDetector.normalizeWorkspaceURI(primaryWorkspaceUri, isCloud: true)
+                if !AntigravityCloudDetector.isSyntheticUuidCloudUri(normalized) {
+                    return normalized
+                }
             }
             return ""
         }()
@@ -387,11 +390,17 @@ public enum DirectOnePlatformCodec: Sendable {
         let effectiveProjectSlug: String = {
             if let matchedProject { return matchedProject.name }
             if !effectiveWorkspaceUri.isEmpty {
-                if let label = AntigravityCloudDetector.extractCloudLocationLabel(effectiveWorkspaceUri), !label.isEmpty {
+                if let label = AntigravityCloudDetector.extractCloudLocationLabel(effectiveWorkspaceUri),
+                   !label.isEmpty,
+                   !AntigravityCloudDetector.isStandardHyphenatedUuid(label) {
                     return label
                 }
                 let last = (effectiveWorkspaceUri as NSString).lastPathComponent
-                if !last.isEmpty && !AntigravityCloudDetector.isNoProjectSlug(last) { return last }
+                if !last.isEmpty
+                    && !AntigravityCloudDetector.isNoProjectSlug(last)
+                    && !AntigravityCloudDetector.isStandardHyphenatedUuid(last) {
+                    return last
+                }
             }
             return AntigravityCloudDetector.noProjectDisplayName
         }()

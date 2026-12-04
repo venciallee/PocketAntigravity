@@ -27,7 +27,7 @@ public extension DisplayGroupBy {
     func localizedTitle(for language: AppLanguage) -> String {
         switch self {
         case .project: return language.t("Project", "项目")
-        case .host: return language.t("Host", "主机")
+        case .host: return language.t("Local / Cloud", "本地 / 云端")
         case .none: return language.t("None", "不分组")
         }
     }

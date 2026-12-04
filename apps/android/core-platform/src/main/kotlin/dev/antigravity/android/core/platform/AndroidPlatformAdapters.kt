@@ -685,7 +685,6 @@ object CloudRelayCookieBridge {
 
     fun extractAuthCookies(urls: List<String> = DEFAULT_RELAY_URLS): Map<String, String> {
         val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return emptyMap()
-        runCatching { cookieManager.flush() }
         val merged = linkedMapOf<String, String>()
         for (url in urls) {
             val rawHeader = runCatching { cookieManager.getCookie(url) }.getOrNull() ?: continue
@@ -790,19 +789,41 @@ object CloudRelayCookieBridge {
  * cookies remain owned by the native browser Cookie Jar with rolling `SIDCC`/`PSIDTS` writeback.
  */
 class AndroidLiveCookieProvider : LiveCookieProvider {
-    override suspend fun readCookieHeader(targetOrigin: String): String? {
+    @Volatile
+    private var cachedHeader: String? = null
+
+    override suspend fun readCookieHeader(targetOrigin: String): String? = withContext(Dispatchers.IO) {
         val host = runCatching { Uri.parse(targetOrigin).host }
             .getOrNull()
             ?.takeIf { it.isNotBlank() }
             ?: "antigravity.google.com"
-        return CloudRelayCookieBridge.extractSessionCookieHeaderForHost(host)
+        val extracted = CloudRelayCookieBridge.extractSessionCookieHeaderForHost(host)
+        if (!extracted.isNullOrEmpty()) {
+            cachedHeader = extracted
+            extracted
+        } else {
+            cachedHeader
+        }
     }
 
     override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {
-        CloudRelayCookieBridge.applySetCookieHeaders(originUrl, setCookieHeaders)
+        if (setCookieHeaders.isEmpty()) return
+        val updated = SapisidHashGenerator.applySetCookieHeaders(
+            currentCookieHeader = cachedHeader.orEmpty(),
+            setCookieHeaders = setCookieHeaders,
+        )
+        if (updated.isNotEmpty()) {
+            cachedHeader = updated
+        }
+        withContext(Dispatchers.IO) {
+            CloudRelayCookieBridge.applySetCookieHeaders(originUrl, setCookieHeaders)
+        }
     }
 
     override suspend fun clearCookies() {
-        CloudRelayCookieBridge.clearGoogleCookies()
+        cachedHeader = null
+        withContext(Dispatchers.IO) {
+            CloudRelayCookieBridge.clearGoogleCookies()
+        }
     }
 }

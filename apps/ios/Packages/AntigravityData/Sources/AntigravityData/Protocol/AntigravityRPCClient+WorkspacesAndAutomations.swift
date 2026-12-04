@@ -105,11 +105,11 @@ extension AntigravityRPCClient {
                     return created
                 case .notFound(let detail):
                     if !allowDesktopFallback {
-                        throw Self.toDirectCloudRPCError(operation: "create project", reason: detail)
+                        throw makeDirectCloudRPCError(operation: "create project", reason: detail)
                     }
                 case .unavailable(let reason):
                     if !allowDesktopFallback {
-                        throw Self.toDirectCloudRPCError(
+                        throw makeDirectCloudRPCError(
                             operation: "create project",
                             reason: reason,
                             timedOut: reason == "timeout"
@@ -117,7 +117,7 @@ extension AntigravityRPCClient {
                     }
                 }
             } else if !allowDesktopFallback {
-                throw Self.toDirectCloudRPCError(operation: "create project", reason: "disabled")
+                throw makeDirectCloudRPCError(operation: "create project", reason: "disabled")
             }
 
             var projectObj: [String: JSONValue] = [

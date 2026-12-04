@@ -1,11 +1,16 @@
 package dev.antigravity.android.ui.chat
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -42,7 +47,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.ThumbDown
@@ -76,7 +80,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -120,6 +123,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -136,6 +140,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Merge
 import androidx.compose.ui.platform.LocalUriHandler
+import dev.antigravity.android.core.ui.components.AntigravityBackButton
 import dev.antigravity.android.core.ui.components.AntigravityFloatingLoadingPill
 import dev.antigravity.android.core.ui.components.AntigravityScrollOcclusionMetrics
 import dev.antigravity.android.core.ui.components.AntigravityScrollToBottomOverlay
@@ -484,21 +489,10 @@ fun CascadeChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                IconButton(
+                AntigravityBackButton(
                     onClick = onBack,
-                    modifier = Modifier
-                        .defaultMinSize(
-                            minWidth = AntigravityDesignTokens.MinTouchTarget,
-                            minHeight = AntigravityDesignTokens.MinTouchTarget,
-                        )
-                        .testTag("btn-chat-back"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = tr("Back", "返回"),
-                        tint = colors.inkReading,
-                    )
-                }
+                    modifier = Modifier.testTag("btn-chat-back"),
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -4279,8 +4273,11 @@ private fun ChatComposerCard(
     val appLanguage = LocalAppLanguage.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val view = LocalView.current
     val isVoiceRecording = voiceController.isRecording
     val isVoiceStarting = voiceController.isStarting
+    val isVoiceFinishing = voiceController.isFinishingForSend
+    val isVoiceToolbarActive = voiceController.isVoiceSessionUiActive
     val voiceErrorMessage = voiceController.errorMessage
 
     Surface(
@@ -4333,6 +4330,10 @@ private fun ChatComposerCard(
                     if (draftText.isEmpty()) {
                         Text(
                             text = when {
+                                isVoiceStarting ->
+                                    tr("Starting microphone…", "正在启动麦克风…")
+                                isVoiceRecording || isVoiceFinishing ->
+                                    tr("Listening…", "正在聆听…")
                                 isMidTurnStreaming && defaultMidTurnIsSteer ->
                                     tr("Steer the agent or add a follow-up...", "输入引导指令或追问...")
                                 isMidTurnStreaming ->
@@ -4360,12 +4361,47 @@ private fun ChatComposerCard(
                     )
                 }
 
-                // Single-line Bottom Composer Toolbar: +, Gemini 4 Neon Extra High ⌄, 🛡, 🎤, → / ■
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+                val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
+                val showStopAction = !hasContent && isCascadeStreaming
+                val showSteerPrimaryIcon = hasContent && isMidTurnStreaming && defaultMidTurnIsSteer
+
+                // Single-line Bottom Composer Toolbar: morphs in-place into Claude-style recording controls during dictation
+                AnimatedContent(
+                    targetState = isVoiceToolbarActive,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.97f))
+                            .togetherWith(fadeOut(tween(140)) + scaleOut(tween(180), targetScale = 0.97f))
+                    },
+                    label = "chat-composer-voice-toolbar",
+                ) { showVoiceBar ->
+                    if (showVoiceBar) {
+                        VoiceRecordingToolbar(
+                            samples = voiceController.waveformSamples,
+                            isStarting = isVoiceStarting,
+                            isFinishingForSend = isVoiceFinishing,
+                            canSend = hasContent,
+                            isMidTurnSteer = isMidTurnStreaming && defaultMidTurnIsSteer,
+                            onCancel = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                voiceController.cancelRecordingAndRestoreDraft()
+                            },
+                            onStopToEdit = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                voiceController.stopRecordingAndKeepDraft()
+                            },
+                            onDirectSend = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                voiceController.finishRecordingAndSend {
+                                    onSendWithStrategy(null)
+                                }
+                            },
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                     IconButton(
                         onClick = onAddContext,
                         modifier = Modifier
@@ -4450,21 +4486,20 @@ private fun ChatComposerCard(
                                 .size(34.dp)
                                 .clip(CircleShape)
                                 .combinedClickable(
-                                    onClick = onOpenVoice,
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onOpenVoice()
+                                    },
                                     onLongClick = { chatVoiceMenuExpanded = true },
                                 )
                                 .testTag("composer-btn-voice"),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = if (isVoiceRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                contentDescription = if (isVoiceRecording) tr("Stop dictation", "停止听写") else tr("Dictate message", "语音听写"),
-                                tint = when {
-                                    isVoiceRecording -> colors.statusError
-                                    isVoiceStarting -> colors.accentPeriwinkle
-                                    else -> colors.inkSecondary
-                                },
-                                modifier = Modifier.size(if (isVoiceRecording) 16.dp else 19.dp),
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = tr("Dictate message", "语音听写"),
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                         VoiceLanguageDropdownMenu(
@@ -4484,9 +4519,6 @@ private fun ChatComposerCard(
                         )
                     }
 
-                    val hasContent = draftText.isNotBlank() || chips.isNotEmpty()
-                    val showStopAction = !hasContent && isCascadeStreaming
-                    val showSteerPrimaryIcon = hasContent && isMidTurnStreaming && defaultMidTurnIsSteer
                     var sendStrategyMenuExpanded by remember { mutableStateOf(false) }
 
                     Box {
@@ -4600,6 +4632,8 @@ private fun ChatComposerCard(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

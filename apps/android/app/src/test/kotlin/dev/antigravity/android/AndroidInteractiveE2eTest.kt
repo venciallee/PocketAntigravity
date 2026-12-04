@@ -8,11 +8,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
@@ -1329,6 +1333,57 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc30b_voiceRecordingToolbarRendersControlsAndHandlesCancelStopDirectSend() {
+        var cancelClicks = 0
+        var stopClicks = 0
+        var sendClicks = 0
+        var canSend by mutableStateOf(false)
+        var isFinishing by mutableStateOf(false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.VoiceRecordingToolbar(
+                    samples = listOf(0f, 0.2f, 0.7f, 0.4f),
+                    isStarting = false,
+                    isFinishingForSend = isFinishing,
+                    canSend = canSend,
+                    isMidTurnSteer = false,
+                    onCancel = { cancelClicks += 1 },
+                    onStopToEdit = { stopClicks += 1 },
+                    onDirectSend = { sendClicks += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("composer-voice-recording-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-voice-waveform").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsDisplayed()
+
+        // Empty draft -> direct send disabled; cancel and stop active
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").performClick()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").performClick()
+        assertEquals(1, cancelClicks)
+        assertEquals(1, stopClicks)
+
+        // Once speech text is present -> direct send activates
+        composeRule.runOnIdle { canSend = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-send").performClick()
+        assertEquals(1, sendClicks)
+
+        // While finishing for direct send -> stop & send disable to prevent duplicate submits; cancel remains active
+        composeRule.runOnIdle { isFinishing = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsEnabled()
+    }
+
+    @Test
     fun atc31_realtimeBilingualLanguageSwitchingUpdatesUiImmediatelyAndPersists() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
@@ -1356,7 +1411,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithText("权限").assertIsDisplayed()
         composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-settings-more-back").performScrollTo().performClick()
+        // Material 3 TopAppBar stays pinned while scrolled down to the bottom
+        composeRule.onNodeWithTag("btn-settings-more-back").assertIsDisplayed().performClick()
 
         // 4. Switch back to English -> UI immediately restores English labels
         composeRule.onNodeWithTag("row-settings-language").performClick()
@@ -4145,9 +4201,34 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals("cloud:demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
 
-        // 2. Sidebar drawer groups projects under Local & Cloud headers and keeps empty cross-runtime same-name project visible
+        // 2. Default Sidebar drawer (`Group by = Project`) omits Local/Cloud headers and shows per-project Local/Cloud icons
         composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("project-header-demo-service").assertIsDisplayed().assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-header-cloud:demo-service").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-header-cloud:ledger-svc").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-runtime-icon-demo-service", useUnmergedTree = true).assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-runtime-icon-cloud:demo-service", useUnmergedTree = true).assert(hasStateDescription("cloud"))
+
+        val defaultLocalDemoBounds = composeRule.onNodeWithTag("project-header-demo-service").getUnclippedBoundsInRoot()
+        val defaultCloudDemoBounds = composeRule.onNodeWithTag("project-header-cloud:demo-service").getUnclippedBoundsInRoot()
+        val defaultLocalSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
+        val defaultCloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        assertTrue(defaultLocalSessionBounds.top > defaultLocalDemoBounds.top && defaultLocalSessionBounds.top < defaultCloudDemoBounds.top)
+        assertTrue(defaultCloudSessionBounds.top > defaultCloudDemoBounds.top)
+
+        // 3. Switch `Group by` to `Local / Cloud` (DisplayGroupBy.HOST) -> Local & Cloud headers render with nested project indentation
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.HOST, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
 
         composeRule.onNodeWithTag("sidebar-projects-section-local").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-projects-section-cloud").assertIsDisplayed()
@@ -4162,12 +4243,33 @@ class AndroidInteractiveE2eTest {
         assertTrue(sidebarLocalHeader.top < sidebarLocalDemo.top)
         assertTrue(sidebarLocalDemo.top < sidebarCloudHeader.top)
         assertTrue(sidebarCloudHeader.top < sidebarCloudDemo.top)
+        // Nested visual hierarchy: projects are indented inside Local / Cloud parent headers, and conversations indent further
+        assertTrue(sidebarLocalDemo.left > sidebarLocalHeader.left)
+        assertTrue(sidebarCloudDemo.left > sidebarCloudHeader.left)
 
         // Verify bare-slug Cloud session lands under Cloud section, NOT swallowed by Local demo-service
-        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
-        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue(localSessionBounds.top > sidebarLocalDemo.top && localSessionBounds.top < sidebarCloudHeader.top)
         assertTrue(cloudSessionBounds.top > sidebarCloudDemo.top)
+        assertTrue(localSessionBounds.left > sidebarLocalDemo.left)
+        assertTrue(cloudSessionBounds.left > sidebarCloudDemo.left)
+
+        // 4. Switch `Group by` to `None` -> flat conversation list with no runtime or project headers
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.NONE, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-header-demo-service").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Local demo-service session").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud demo-service session").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -4254,6 +4356,120 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithText("Recents · online-mac", useUnmergedTree = true).assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc63_homeDisplaysSingleConnectingIndicatorInHostPillWithoutDuplicateBanner() {
+        val releaseServer = java.util.concurrent.CountDownLatch(1)
+        val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            try {
+                val client = serverSocket.accept()
+                client.use {
+                    releaseServer.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            } catch (_: Exception) {
+                // Socket closed during cleanup.
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost.copy(
+            endpointUrl = "http://127.0.0.1:${serverSocket.localPort}",
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Offline · MacBook Pro",
+            isCloudOnline = false,
+        )
+        coordinator.connectionStore.markAllChannelHostsOffline(
+            errorMessage = "offline",
+            preserveCloudOnline = false,
+        )
+        coordinator.isVerificationMode = false
+
+        val connectThread = Thread {
+            kotlinx.coroutines.runBlocking {
+                runCatching {
+                    coordinator.connectionStore.connectDirectLan(
+                        endpointUrlString = "http://127.0.0.1:${serverSocket.localPort}",
+                        csrfToken = "test-csrf",
+                        hostName = "MacBook Pro",
+                        isRestoringSavedSession = true,
+                    )
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!coordinator.connectionState.value.isConnecting && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertTrue(
+                "Expected connectionState.isConnecting to become true while handshake is paused",
+                coordinator.connectionState.value.isConnecting,
+            )
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Single inline spinner inside the top host switcher pill, zero duplicate 'Connecting to ...' banner
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Connecting"))
+            assertEquals(
+                1,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithText("Connecting to", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+
+            // Once connected, spinner disappears and pill transitions to Online
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = macHost,
+                knownHosts = listOf(macHost),
+                statusText = "Connected · MacBook Pro · 24ms",
+                isCloudOnline = false,
+            )
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Online"))
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+        } finally {
+            releaseServer.countDown()
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            runCatching { serverSocket.close() }
+            connectThread.join(1_000L)
+            acceptThread.join(1_000L)
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
     }
 
     @Test
