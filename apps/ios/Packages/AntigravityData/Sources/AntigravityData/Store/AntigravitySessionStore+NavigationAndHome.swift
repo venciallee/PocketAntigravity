@@ -102,6 +102,9 @@ extension AntigravitySessionStore {
     /// without falsely falling back to a different device's status.
     public func isLocalHostOnline(instanceId: String?, hostname: String?) -> Bool {
         guard isDeviceNetworkReachable else { return false }
+        if activeHost.channel == .cloudRelay && isCloudReauthRequired {
+            return false
+        }
         let trimmedId = instanceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedName = hostname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 

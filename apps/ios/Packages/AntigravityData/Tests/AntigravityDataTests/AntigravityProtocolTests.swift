@@ -5604,6 +5604,228 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testFoldedDarwinSetCookieSplittingSilentHeadlessRenewalAndReauthStateConsistency() async throws {
+        // 1. Comma-folded Set-Cookie header splitting matches KMP SapisidHashGenerator
+        let foldedHeader =
+            "SIDCC=sidcc_v2; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/; domain=.google.com; priority=high, " +
+            "__Secure-1PSIDCC=psidcc1_v2; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/; domain=.google.com; Secure; HttpOnly, " +
+            "__Secure-3PSIDCC=psidcc3_v2; path=/; SameSite=none, " +
+            "__Secure-1PSIDTS=; Max-Age=0; path=/"
+        let split = SAPISIDHashGenerator.splitFoldedSetCookieHeader(foldedHeader)
+        XCTAssertEqual(split.count, 4, "Folded Darwin Set-Cookie must split into 4 directives")
+
+        let rotated = SAPISIDHashGenerator.applySetCookieHeaders(
+            currentCookieHeader: "SAPISID=sap_1; SID=sid_1; SIDCC=sidcc_v1; __Secure-1PSIDCC=psidcc1_v1; __Secure-1PSIDTS=old_ts",
+            setCookieHeaders: [foldedHeader]
+        )
+        XCTAssertEqual(
+            rotated,
+            "SAPISID=sap_1; SID=sid_1; SIDCC=sidcc_v2; __Secure-1PSIDCC=psidcc1_v2; __Secure-3PSIDCC=psidcc3_v2"
+        )
+
+        // 2. AntigravityRPCClient reactive 401 -> headless silent renewal -> automatic retry succeeds
+        let renewHostUuid = "a1b2c3d4-0001-4000-8000-000000000011-v2"
+        let initialKey = "AI" + "zaSySWIFTRENEW0000000000000000000000"
+        let refreshedKey = "AI" + "zaSySWIFTRENEWNEW0000000000000000000"
+        let renewCalls = AtomicTestInt(0)
+
+        HostIsolationMockRelayURLProtocol.storage.setHandler { req in
+            let url = req.url ?? URL(string: "https://antigravity.google.com")!
+            let cookie = req.value(forHTTPHeaderField: "Cookie") ?? ""
+            if cookie.contains("psidts_fresh") {
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (
+                    resp,
+                    Data(#"[[["\#(renewHostUuid)",["Mac Studio","2.36.0",true],1,[1740000000,0]]],5]"#.utf8)
+                )
+            }
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: 401,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (
+                resp,
+                Data(#"{"error":{"code":401,"message":"UNAUTHENTICATED"}}"#.utf8)
+            )
+        }
+        defer { HostIsolationMockRelayURLProtocol.storage.setHandler(nil) }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [HostIsolationMockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: cfg)
+        let host = RemoteHostInstance(
+            instanceId: renewHostUuid,
+            hostname: "Mac Studio",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(renewHostUuid)")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=psidts_stale",
+            relayApiKey: initialKey,
+            urlSession: mockSession,
+            onSilentSessionRenew: { _, _ in
+                renewCalls.increment()
+                return CloudRelaySilentRenewalOutcome(
+                    cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=psidts_fresh; SIDCC=sidcc_fresh",
+                    relayApiKey: refreshedKey,
+                    requiresInteractiveSignIn: false
+                )
+            }
+        )
+        let instances = try await client.listRelayInstances()
+        XCTAssertEqual(instances.count, 1)
+        XCTAssertEqual(renewCalls.get(), 1)
+        let activeKeyAfterRenew = await client.currentRelayApiKey()
+        XCTAssertEqual(activeKeyAfterRenew, refreshedKey)
+
+        // 3. Reauth state consistency: isCloudReauthRequired=true must NEVER show local host green dot,
+        //    and KMP snapshot / probe recovery must clear isCloudReauthRequired cleanly.
+        let store = AntigravitySessionStore.makeLiveStore(secretStore: InMemorySecretStore())
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isLiveBackendConnected = true
+        store.isCloudOnline = true
+        store.activeHost = host
+        store.hosts = [host]
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: renewHostUuid, name: "Mac Studio", version: "2.36.0", status: .connected)
+        ]
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"))
+        XCTAssertTrue(store.hasAnyOnlineLocalHost)
+
+        store.isCloudReauthRequired = true
+        XCTAssertFalse(
+            store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"),
+            "Expired Google session must never display green dot for Cloud Relay host"
+        )
+        XCTAssertFalse(store.hasAnyOnlineLocalHost)
+
+        // Bridging KMP recovery snapshot (`requiresCloudSignIn == false` + `isConnected == true`) clears reauth banner
+        store.applyKmpConnectionStateSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: true,
+                isCloudOnline: true,
+                isConnecting: false,
+                requiresCloudSignIn: false,
+                statusText: "Connected · Mac Studio",
+                activeHostInstanceId: renewHostUuid,
+                activeHostName: "Mac Studio",
+                activeHostIsOnline: true,
+                isCloudRelay: true,
+                availableRelayInstances: store.availableRelayInstances
+            )
+        )
+        XCTAssertFalse(store.isCloudReauthRequired)
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"))
+
+        // Bridging KMP expiry snapshot (`requiresCloudSignIn == true`) turns both banner ON and host dot OFF
+        store.applyKmpConnectionStateSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: false,
+                isCloudOnline: false,
+                isConnecting: false,
+                requiresCloudSignIn: true,
+                statusText: "Google Sign-In Expired",
+                errorText: "HTTP 401",
+                activeHostInstanceId: renewHostUuid,
+                activeHostName: "Mac Studio",
+                activeHostIsOnline: false,
+                isCloudRelay: true,
+                availableRelayInstances: []
+            )
+        )
+        XCTAssertTrue(store.isCloudReauthRequired)
+        XCTAssertFalse(store.shouldClearCookiesOnNextCloudReauth, "Must preserve accounts.google.com SSO cookies on reauth")
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"))
+        XCTAssertEqual(store.connectionStatusText, "Google Sign-In Expired")
+
+        // 4. Proactive 1-hour pre-expiry cookie tracking & renewal (Swift parity with KMP)
+        let nowMs: Int64 = 1_764_800_000_000 // 2025-12-03T22:13:20Z
+        let parsedSat = SAPISIDHashGenerator.parseHttpCookieDateEpochMs("Sat, 04-Dec-2027 08:00:00 GMT")
+        XCTAssertNotNil(parsedSat)
+        XCTAssertEqual(parsedSat, 1_827_907_200_000)
+
+        let earliestFromHeaders = SAPISIDHashGenerator.earliestAuthCookieExpiryEpochMs(
+            from: [
+                "SIDCC=a; Max-Age=7200; path=/, __Secure-1PSIDTS=b; Max-Age=1800; path=/, __Secure-3PSIDTS=; Max-Age=0; path=/"
+            ],
+            nowEpochMs: nowMs
+        )
+        XCTAssertEqual(earliestFromHeaders, nowMs + 1_800_000, "Must pick shortest positive auth cookie expiry and ignore deletion Max-Age=0")
+
+        let nowDate = Date()
+        let descriptors = [
+            SAPISIDHashGenerator.RelayCookieDescriptor(
+                name: "SAPISID",
+                value: "sap_1",
+                domain: ".google.com",
+                path: "/",
+                expiresDate: nowDate.addingTimeInterval(3 * 3600)
+            ),
+            SAPISIDHashGenerator.RelayCookieDescriptor(
+                name: "__Secure-1PSIDTS",
+                value: "ts_1",
+                domain: ".google.com",
+                path: "/",
+                expiresDate: nowDate.addingTimeInterval(25 * 60)
+            )
+        ]
+        let earliestDate = SAPISIDHashGenerator.earliestAuthCookieExpiryDate(from: descriptors, now: nowDate)
+        XCTAssertNotNil(earliestDate)
+        XCTAssertLessThan(abs((earliestDate?.timeIntervalSince(nowDate) ?? 0) - 25 * 60), 1.0)
+
+        let expiryStore = AntigravitySessionStore.makeLiveStore(secretStore: InMemorySecretStore())
+        expiryStore.hasPairedBackend = true
+        expiryStore.isDeviceNetworkReachable = true
+        expiryStore.isLiveBackendConnected = true
+        expiryStore.activeHost = host
+        let proactiveReasons = AtomicTestString("")
+        let expiryClient = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_near",
+            relayApiKey: initialKey,
+            urlSession: mockSession
+        )
+        // Far expiry (3h) + fresh cookie (< 12 min) -> must NOT renew yet
+        _ = await expiryClient.applyRenewedSession(
+            cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_far",
+            earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(3 * 3600).timeIntervalSince1970 * 1000)
+        )
+        expiryStore.rpcClient = expiryClient
+        expiryStore.liveSessionRenewer = { _, reason in
+            proactiveReasons.set(reason)
+            return CloudRelaySilentRenewalOutcome(
+                cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_renewed_1h",
+                requiresInteractiveSignIn: false,
+                earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(24 * 3600).timeIntervalSince1970 * 1000)
+            )
+        }
+        await expiryStore.triggerProactiveCloudSessionRenewalIfStale(force: false)
+        XCTAssertEqual(proactiveReasons.get(), "", "Cookie expiring in 3h must not trigger early 1h renewal")
+
+        // Near expiry (30 min <= 1h) -> MUST trigger headless renewal immediately with reason expiring-within-1h!
+        _ = await expiryClient.applyRenewedSession(
+            cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_near_30m",
+            earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(30 * 60).timeIntervalSince1970 * 1000)
+        )
+        await expiryStore.triggerProactiveCloudSessionRenewalIfStale(force: false)
+        XCTAssertEqual(proactiveReasons.get(), "expiring-within-1h")
+        let updatedHeader = await expiryClient.currentSessionCookieHeader()
+        XCTAssertTrue(updatedHeader?.contains("__Secure-1PSIDTS=ts_renewed_1h") == true)
+    }
+
+    @MainActor
     func testNewConversationClearsPreviousLoadingAndNeverShowsLoadingOnForceRefreshOrForeground() async {
         let store = AntigravitySessionStore.makeLiveStore()
         store.hasPairedBackend = true

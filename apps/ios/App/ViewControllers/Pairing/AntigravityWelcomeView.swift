@@ -219,7 +219,7 @@ public struct AntigravityWelcomeView: View {
                !isShowingGoogleSignIn {
                 dismissConnectSheet()
                 pendingRelayURL = store.lastScannedRelayURL
-                shouldClearGoogleCookiesOnSignIn = true
+                shouldClearGoogleCookiesOnSignIn = false
                 isShowingGoogleSignIn = true
             }
         }
@@ -434,7 +434,7 @@ public struct AntigravityWelcomeView: View {
                     Button {
                         dismissConnectSheet()
                         pendingRelayURL = store.lastScannedRelayURL
-                        shouldClearGoogleCookiesOnSignIn = isSessionExpired
+                        shouldClearGoogleCookiesOnSignIn = false
                         isShowingGoogleSignIn = true
                     } label: {
                         HStack(spacing: 8) {
@@ -617,7 +617,7 @@ public struct AntigravityWelcomeView: View {
             }
             if store.connectionStatusText.contains("Expired")
                 || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false) {
-                shouldClearGoogleCookiesOnSignIn = true
+                shouldClearGoogleCookiesOnSignIn = false
                 isShowingGoogleSignIn = true
             }
             return

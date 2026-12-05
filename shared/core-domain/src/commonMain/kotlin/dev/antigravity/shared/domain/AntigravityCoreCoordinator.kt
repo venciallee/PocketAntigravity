@@ -42,6 +42,7 @@ import dev.antigravity.shared.platform.NetworkReachabilityMonitoring
 import dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor
 import dev.antigravity.shared.platform.PowerStateProviding
 import dev.antigravity.shared.platform.SecretStore
+import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import dev.antigravity.shared.platform.StaticPowerStateProvider
 import dev.antigravity.shared.protocol.AgentStateLiveUpdate
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
@@ -56,6 +57,7 @@ import dev.antigravity.shared.protocol.HostReachabilityProbeResult
 import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.RelayInstanceInfo
 import dev.antigravity.shared.protocol.RelayInstanceStatus
+import dev.antigravity.shared.protocol.SapisidHashGenerator
 import dev.antigravity.shared.protocol.TlsEngineConfig
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
@@ -101,7 +103,7 @@ import kotlin.Throws
  * - [SettingsAndCustomizationStore]: Model/Mode/Effort/Agent catalog, Quota, Permissions, Customizations, Appearance
  */
 public class AntigravityCoreCoordinator(
-    secretStore: SecretStore = InMemorySecretStore(),
+    private val secretStore: SecretStore = InMemorySecretStore(),
     networkMonitor: NetworkReachabilityMonitoring = NoopNetworkReachabilityMonitor(),
     private val powerStateProvider: PowerStateProviding = StaticPowerStateProvider(),
     preferencesStore: KeyValuePreferencesStore = InMemoryPreferencesStore(),
@@ -134,6 +136,9 @@ public class AntigravityCoreCoordinator(
             onSetCookieReceived = { originUrl, setCookies ->
                 liveCookieProvider?.applySetCookieHeaders(originUrl, setCookies)
             },
+            onSilentSessionRenew = { originUrl, reason ->
+                liveCookieProvider?.renewSessionSilently(originUrl, reason)
+            },
         )
     },
 ) {
@@ -144,6 +149,12 @@ public class AntigravityCoreCoordinator(
     private var postConnectSyncJob: Job? = null
     private var cloudBackfillJob: Job? = null
     private var connectivityHeartbeatJob: Job? = null
+    private var proactiveCookieRenewalJob: Job? = null
+    private val proactiveCookieRenewalMutex = Mutex()
+    private var lastProactiveCookieRenewalAttemptAtMs: Long = 0L
+    internal var proactiveCookieRenewalIntervalMs: Long = DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS
+    internal var cookieExpiryLeadTimeMs: Long = DEFAULT_COOKIE_EXPIRY_LEAD_TIME_MS
+    internal var proactiveExpiryRetryCooldownMs: Long = DEFAULT_EXPIRY_RETRY_COOLDOWN_MS
     private var streamErrorProbeJob: Job? = null
     private var outboxAutoReplayJob: Job? = null
     private var summaryStreamEnabled: Boolean = true
@@ -4319,6 +4330,7 @@ public class AntigravityCoreCoordinator(
 
         if (client != null && conn.hasPairedBackend && conn.isDeviceNetworkReachable) {
             client.resetTransportConnectionPool(reason = "foreground", force = false)
+            scheduleProactiveCloudRenewalIfStale()
         }
 
         if (!enableForegroundHeartbeatLoop) {
@@ -5040,8 +5052,133 @@ public class AntigravityCoreCoordinator(
     private fun stopForegroundConnectivityLoop() {
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = null
+        proactiveCookieRenewalJob?.cancel()
+        proactiveCookieRenewalJob = null
         connectivityHeartbeatJob?.cancel()
         connectivityHeartbeatJob = null
+    }
+
+    /**
+     * Proactively refreshes Google Cloud Relay session cookies via the platform headless browser when
+     * foregrounded & network-reachable under either condition:
+     * 1. Any auth cookie is within [cookieExpiryLeadTimeMs] (**1 hour**) of its known `Expires`/`Max-Age`
+     *    timestamp (bounded by [proactiveExpiryRetryCooldownMs] to avoid spin on short-TTL cookies).
+     * 2. The in-memory rotating cookie (`__Secure-1PSIDTS` / `SIDCC`) is older than
+     *    [proactiveCookieRenewalIntervalMs] (**12 minutes**) to preempt Google's server-side rotation window.
+     * Zero background activity; non-fatal on failure (401/403 reactive renewal remains the fallback).
+     */
+    @Throws(Throwable::class)
+    public suspend fun renewCloudSessionIfStale(force: Boolean = false): SilentCookieRenewalResult? {
+        if (isVerificationMode) return null
+        val renewer = liveCookieProvider ?: return null
+        val conn = connectionStore.state.value
+        if (!conn.hasPairedBackend ||
+            conn.isNetworkingSuspended ||
+            !conn.isDeviceNetworkReachable ||
+            conn.requiresCloudSignIn ||
+            conn.activeHost?.channel != RemoteConnectionChannel.CLOUD_RELAY
+        ) {
+            return null
+        }
+        val client = connectionStore.activeClient() ?: return null
+        val intervalMs = proactiveCookieRenewalIntervalMs.coerceAtLeast(1_000L)
+        val leadTimeMs = cookieExpiryLeadTimeMs.coerceAtLeast(1_000L)
+        val expiryRetryCooldownMs = proactiveExpiryRetryCooldownMs.coerceAtLeast(1_000L)
+        val originPrefix = RemoteHostInstance.parseRemoteControlTarget(
+            conn.activeHost.endpointUrl,
+        )?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        return proactiveCookieRenewalMutex.withLock {
+            val nowMs = currentTimeMillis()
+            val freshAtMs = client.lastCookieFreshEpochMs()
+            val elapsedSinceFresh = nowMs - freshAtMs
+            val elapsedSinceAttempt = if (lastProactiveCookieRenewalAttemptAtMs > 0L) {
+                nowMs - lastProactiveCookieRenewalAttemptAtMs
+            } else {
+                Long.MAX_VALUE
+            }
+            val clientExpiryMs = client.earliestCookieExpiryEpochMs()
+            val jarExpiryMs = try {
+                renewer.earliestAuthCookieExpiryEpochMs(originPrefix)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            val earliestExpiryMs = listOfNotNull(clientExpiryMs, jarExpiryMs).minOrNull()
+            val isExpiringWithinLeadTime = earliestExpiryMs != null && (earliestExpiryMs - nowMs) <= leadTimeMs
+            val dueByExpiryLead = isExpiringWithinLeadTime && elapsedSinceAttempt >= expiryRetryCooldownMs
+            val dueByRotationKeepAlive = elapsedSinceFresh >= intervalMs && elapsedSinceAttempt >= intervalMs
+            if (!force && !dueByExpiryLead && !dueByRotationKeepAlive) {
+                return@withLock null
+            }
+            val renewalReason = when {
+                force -> "forced-keepalive"
+                dueByExpiryLead -> "expiring-within-1h"
+                else -> "proactive-keepalive"
+            }
+            lastProactiveCookieRenewalAttemptAtMs = nowMs
+            val outcome = try {
+                renewer.renewSessionSilently(
+                    originUrl = originPrefix,
+                    reason = renewalReason,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return@withLock null
+            val renewedCookie = outcome.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+            if (outcome.requiresInteractiveSignIn || renewedCookie == null) {
+                return@withLock null
+            }
+            val applied = client.applyRenewedSession(
+                cookieHeader = renewedCookie,
+                relayApiKey = outcome.relayApiKey,
+                authUser = outcome.authUser,
+                earliestCookieExpiresAtEpochMs = outcome.earliestCookieExpiresAtEpochMs,
+            )
+            val newApiKey = outcome.relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (applied && newApiKey != null) {
+                try {
+                    val saved = secretStore.loadCredentials()
+                    if (saved != null && saved.channel == RemoteConnectionChannel.CLOUD_RELAY && saved.relayApiKey != newApiKey) {
+                        secretStore.saveCredentials(
+                            saved.copy(relayApiKey = newApiKey).sanitizedForCloudRelayStorage(stripSessionCookie = true),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort API key persistence; cookies stay exclusively in browser Cookie Jar & memory.
+                }
+            }
+            if (applied) outcome else null
+        }
+    }
+
+    private fun scheduleProactiveCloudRenewalIfStale() {
+        if (isVerificationMode || liveCookieProvider == null) return
+        if (proactiveCookieRenewalJob?.isActive == true) return
+        val conn = connectionStore.state.value
+        if (!conn.hasPairedBackend ||
+            conn.isNetworkingSuspended ||
+            !conn.isDeviceNetworkReachable ||
+            conn.requiresCloudSignIn ||
+            conn.activeHost?.channel != RemoteConnectionChannel.CLOUD_RELAY
+        ) {
+            return
+        }
+        proactiveCookieRenewalJob = scope.launch {
+            try {
+                renewCloudSessionIfStale(force = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal proactive keep-alive; never disrupt active foreground connectivity.
+            } finally {
+                proactiveCookieRenewalJob = null
+            }
+        }
     }
 
     private fun startForegroundConnectivityLoopIfNeeded() {
@@ -5131,6 +5268,9 @@ public class AntigravityCoreCoordinator(
                                 if (probe.relayTopologyChanged || needsFullSync) {
                                     refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
                                 }
+                            }
+                            if (activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                                scheduleProactiveCloudRenewalIfStale()
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -5233,6 +5373,9 @@ public class AntigravityCoreCoordinator(
                                         } catch (_: Throwable) {
                                             // Best-effort Cloud outbox replay.
                                         }
+                                    }
+                                    if (activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                                        scheduleProactiveCloudRenewalIfStale()
                                     }
                                 }
                                 false
@@ -5452,6 +5595,9 @@ public class AntigravityCoreCoordinator(
                 }
             }
         }
+        if (host.channel == RemoteConnectionChannel.CLOUD_RELAY && hasAnyReachableBackend) {
+            scheduleProactiveCloudRenewalIfStale()
+        }
         if (startSummaryStream) {
             startForegroundConnectivityLoopIfNeeded()
         }
@@ -5477,6 +5623,9 @@ public class AntigravityCoreCoordinator(
         internal const val MAX_CLOUD_RELAY_PRELOAD_STEP_COUNT: Int = 120
         private const val PRELOAD_RETRY_COOLDOWN_MS: Long = 30_000L
         private const val OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS: Long = 5_000L
+        public const val DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS: Long = 12L * 60L * 1_000L
+        public const val DEFAULT_COOKIE_EXPIRY_LEAD_TIME_MS: Long = 60L * 60L * 1_000L
+        public const val DEFAULT_EXPIRY_RETRY_COOLDOWN_MS: Long = 5L * 60L * 1_000L
 
         public fun createEsddVerificationCoordinator(): AntigravityCoreCoordinator =
             EsddVerificationFixtures.createVerificationCoordinator()

@@ -532,6 +532,8 @@ extension AntigravitySessionStore {
             } catch let authErr as AntigravityRPCError {
                 guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
                 if case .unauthorized = authErr {
+                    isCloudReauthRequired = true
+                    shouldClearCookiesOnNextCloudReauth = false
                     markBackendOffline(error: authErr)
                     connectionStatusText = "Google Sign-In Expired"
                     return
@@ -1132,6 +1134,11 @@ extension AntigravitySessionStore {
         let isRelay = (activeHost.channel == .cloudRelay)
         if case AntigravityRPCError.unauthorized = error {
             isAutomationsAuthExpired = true
+            if isRelay {
+                isCloudReauthRequired = true
+                shouldClearCookiesOnNextCloudReauth = false
+                markBackendOffline(error: error)
+            }
             connectionStatusText = isRelay ? "Google Sign-In Expired" : "Offline · \(activeHost.hostname) (Auth Expired)"
             automationsErrorText = Self.formatAutomationError(error, isCloudRelay: isRelay)
             return
