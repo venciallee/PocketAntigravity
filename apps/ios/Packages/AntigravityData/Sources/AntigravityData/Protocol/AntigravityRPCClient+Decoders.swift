@@ -1382,15 +1382,20 @@ extension AntigravityRPCClient {
         let relativeLabel = Self.formatRelativeTimeLabel(from: updatedDate, now: now)
 
         let unreadCandidates: [Bool?] = [
+            obj["markedAsUnread"]?.boolValue,
+            obj["marked_as_unread"]?.boolValue,
             obj["isUnread"]?.boolValue,
             obj["unread"]?.boolValue,
             obj["hasUnread"]?.boolValue,
             obj["hasUnreadMessages"]?.boolValue,
             obj["hasUnseenUpdates"]?.boolValue,
             obj["unseen"]?.boolValue,
+            annotations?["markedAsUnread"]?.boolValue,
+            annotations?["marked_as_unread"]?.boolValue,
             annotations?["isUnread"]?.boolValue,
             annotations?["unread"]?.boolValue,
             annotations?["hasUnread"]?.boolValue,
+            trajMeta?["markedAsUnread"]?.boolValue,
             trajMeta?["unread"]?.boolValue,
             trajMeta?["isUnread"]?.boolValue
         ]

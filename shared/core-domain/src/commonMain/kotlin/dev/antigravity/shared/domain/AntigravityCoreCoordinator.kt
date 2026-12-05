@@ -3821,19 +3821,234 @@ public class AntigravityCoreCoordinator(
         }
     }
 
-    public fun toggleConversationUnread(cascadeId: String) {
-        conversationSyncStore.toggleUnread(cascadeId)
+    public fun isProjectPinned(projectId: String): Boolean =
+        workspaceStore.isProjectPinned(projectId)
+
+    public fun toggleProjectPinned(projectId: String) {
+        workspaceStore.toggleProjectPinned(projectId = projectId, persist = !isVerificationMode)
     }
 
-    public fun archiveConversation(cascadeId: String) {
-        val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
-        conversationSyncStore.archiveConversation(cascadeId)
+    @Throws(Throwable::class)
+    public suspend fun renameConversationRemote(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String? = null,
+    ) {
+        val trimmed = newTitle.trim()
+        if (cascadeId.isBlank() || trimmed.isEmpty()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.renameConversation(cascadeId, trimmed)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.renameCascade(
+                cascadeId = cascadeId,
+                newTitle = trimmed,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            }
+            throw e
+        }
+    }
+
+    public fun renameConversation(cascadeId: String, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (cascadeId.isBlank() || trimmed.isEmpty()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        conversationSyncStore.renameConversation(cascadeId, trimmed)
         val conn = connectionStore.state.value
-        val canDispatch = conn.isConnected || (existing?.isCloud == true && conn.isCloudOnline)
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
         if (!isVerificationMode && existing != null && canDispatch) {
             scope.launch {
                 try {
-                    val client = connectionStore.activeClient() ?: return@launch
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
+                    performLiveCapabilityWrite(
+                        client = client,
+                        capability = HostCapability.CONVERSATION_ANNOTATIONS,
+                        onUnsupported = ::reportCapabilityError,
+                        rollback = { conversationSyncStore.upsertSummary(existing) },
+                    ) { rpc ->
+                        rpc.renameCascade(
+                            cascadeId = cascadeId,
+                            newTitle = trimmed,
+                            instanceUuidOverride = existing.originInstanceUuid,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    reportCapabilityError(e.message ?: "Failed to rename conversation")
+                }
+            }
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun setConversationUnread(
+        cascadeId: String,
+        isUnread: Boolean,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val previousUnread = existing?.isUnread ?: !isUnread
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.setUnread(cascadeId = cascadeId, isUnread = isUnread, recordOverride = true)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.setCascadeUnread(
+                cascadeId = cascadeId,
+                isUnread = isUnread,
+                updatedAtEpochMs = existing?.updatedAtEpochMs,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            conversationSyncStore.clearPendingUnreadOverride(cascadeId)
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            } else {
+                conversationSyncStore.setUnread(cascadeId = cascadeId, isUnread = previousUnread, recordOverride = false)
+            }
+            throw e
+        }
+    }
+
+    public fun toggleConversationUnread(cascadeId: String) {
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val nextUnread = !(existing?.isUnread ?: false)
+        conversationSyncStore.setUnread(cascadeId = cascadeId, isUnread = nextUnread, recordOverride = true)
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
+        if (!isVerificationMode && existing != null && canDispatch) {
+            scope.launch {
+                try {
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
+                    performLiveCapabilityWrite(
+                        client = client,
+                        capability = HostCapability.CONVERSATION_ANNOTATIONS,
+                        onUnsupported = ::reportCapabilityError,
+                        rollback = {
+                            conversationSyncStore.clearPendingUnreadOverride(cascadeId)
+                            conversationSyncStore.upsertSummary(existing)
+                        },
+                    ) { rpc ->
+                        rpc.setCascadeUnread(
+                            cascadeId = cascadeId,
+                            isUnread = nextUnread,
+                            updatedAtEpochMs = existing.updatedAtEpochMs,
+                            instanceUuidOverride = existing.originInstanceUuid,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    reportCapabilityError(e.message ?: "Failed to update unread state")
+                }
+            }
+        }
+    }
+
+    public fun stopConversation(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        conversationSyncStore.markConversationCancelled(cascadeId)
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
+        scope.launch {
+            try {
+                if (isVerificationMode || !canDispatch) {
+                    chatStore.cancelActiveTurn(client = null, cascadeId = cascadeId)
+                    return@launch
+                }
+                val client = awaitActiveClientIfConnecting()
+                if (client == null) {
+                    chatStore.cancelActiveTurn(client = null, cascadeId = cascadeId)
+                    return@launch
+                }
+                performLiveCapabilityWrite(
+                    client = client,
+                    capability = HostCapability.BACKGROUND_TASK_CONTROL,
+                    onUnsupported = ::reportCapabilityError,
+                    rollback = {
+                        if (existing != null) {
+                            conversationSyncStore.upsertSummary(existing)
+                        }
+                    },
+                ) { rpc ->
+                    chatStore.cancelActiveTurn(
+                        client = rpc,
+                        cascadeId = cascadeId,
+                        instanceUuidOverride = existing?.originInstanceUuid,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportCapabilityError(e.message ?: "Failed to stop conversation")
+            }
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun setConversationArchivedRemote(
+        cascadeId: String,
+        isArchived: Boolean,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.setArchived(cascadeId = cascadeId, isArchived = isArchived)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.archiveCascade(
+                cascadeId = cascadeId,
+                isArchived = isArchived,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            }
+            throw e
+        }
+    }
+
+    public fun setConversationArchived(cascadeId: String, isArchived: Boolean) {
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        conversationSyncStore.setArchived(cascadeId = cascadeId, isArchived = isArchived)
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
+        if (!isVerificationMode && existing != null && canDispatch) {
+            scope.launch {
+                try {
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
                     performLiveCapabilityWrite(
                         client = client,
                         capability = HostCapability.CONVERSATION_ANNOTATIONS,
@@ -3842,28 +4057,62 @@ public class AntigravityCoreCoordinator(
                     ) { rpc ->
                         rpc.archiveCascade(
                             cascadeId = cascadeId,
-                            isArchived = true,
+                            isArchived = isArchived,
                             instanceUuidOverride = existing.originInstanceUuid,
                         )
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    reportCapabilityError(e.message ?: "Failed to archive conversation")
+                    reportCapabilityError(e.message ?: if (isArchived) "Failed to archive conversation" else "Failed to unarchive conversation")
                 }
             }
         }
     }
 
+    public fun archiveConversation(cascadeId: String) {
+        setConversationArchived(cascadeId = cascadeId, isArchived = true)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun deleteConversationRemote(
+        cascadeId: String,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.deleteConversation(cascadeId)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.deleteCascade(
+                cascadeId = cascadeId,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            }
+            throw e
+        }
+    }
+
     public fun deleteConversation(cascadeId: String) {
-        val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
         conversationSyncStore.deleteConversation(cascadeId)
         val conn = connectionStore.state.value
-        val canDispatch = conn.isConnected || (existing?.isCloud == true && conn.isCloudOnline)
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
         if (!isVerificationMode && existing != null && canDispatch) {
             scope.launch {
                 try {
-                    val client = connectionStore.activeClient() ?: return@launch
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
                     performLiveCapabilityWrite(
                         client = client,
                         capability = HostCapability.CONVERSATION_ANNOTATIONS,

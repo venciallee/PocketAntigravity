@@ -326,6 +326,33 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Renames a conversation via the shared KMP coordinator.
+    func renameConversation(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String?
+    ) async throws
+
+    /// Synchronizes conversation read/unread state via the shared KMP coordinator.
+    func setConversationUnread(
+        cascadeId: String,
+        isUnread: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
+    /// Archives or unarchives a conversation via the shared KMP coordinator.
+    func setConversationArchived(
+        cascadeId: String,
+        isArchived: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
+    /// Permanently deletes a conversation via the shared KMP coordinator.
+    func deleteConversation(
+        cascadeId: String,
+        instanceUuidOverride: String?
+    ) async throws
+
     /// Indicates whether the KMP engine natively fetches and toggles remote Customizations/Plugins.
     var supportsNativeCustomizations: Bool { get }
 
@@ -419,6 +446,25 @@ public extension AntigravityKmpEnginePort {
     func pinConversation(
         cascadeId: String,
         isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func renameConversation(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func setConversationUnread(
+        cascadeId: String,
+        isUnread: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func setConversationArchived(
+        cascadeId: String,
+        isArchived: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func deleteConversation(
+        cascadeId: String,
         instanceUuidOverride: String?
     ) async throws {}
     func submitStepFeedback(

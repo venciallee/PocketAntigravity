@@ -9741,6 +9741,7 @@ public class AntigravityKmpRpcClient(
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun cancelCascadeInvocation(
         cascadeId: String,
         instanceUuidOverride: String? = null,
@@ -9821,9 +9822,15 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    @Throws(Throwable::class)
     public suspend fun pinCascade(cascadeId: String, isPinned: Boolean, instanceUuidOverride: String? = null) {
         if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, pinned = isPinned)) {
             return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
         }
         val annotationsBody = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -9831,7 +9838,7 @@ public class AntigravityKmpRpcClient(
             put("mergeAnnotations", true)
         }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
@@ -9841,20 +9848,26 @@ public class AntigravityKmpRpcClient(
                     put("cascadeId", cascadeId)
                     put("isPinned", isPinned)
                 },
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = effectiveInstanceUuid,
             )
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun renameCascade(cascadeId: String, newTitle: String, instanceUuidOverride: String? = null) {
         if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, title = newTitle)) {
             return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
         }
         val annotationsBody = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -9862,7 +9875,7 @@ public class AntigravityKmpRpcClient(
             put("mergeAnnotations", true)
         }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
@@ -9872,35 +9885,47 @@ public class AntigravityKmpRpcClient(
                     put("cascadeId", cascadeId)
                     put("title", newTitle)
                 },
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = effectiveInstanceUuid,
             )
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun moveCascadeToWorkspace(
         cascadeId: String,
         workspaceUri: String,
         instanceUuidOverride: String? = null,
     ) {
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
         callUnaryJson(
             method = "MoveCascadeToWorkspace",
             body = buildJsonObject {
                 put("cascadeId", cascadeId)
                 put("workspaceUri", workspaceUri)
             },
-            instanceUuidOverride = instanceUuidOverride,
+            instanceUuidOverride = effectiveInstanceUuid,
         )
     }
 
+    @Throws(Throwable::class)
     public suspend fun archiveCascade(cascadeId: String, isArchived: Boolean = true, instanceUuidOverride: String? = null) {
         if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, archived = isArchived)) {
             return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
         }
         val annotationsBody = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -9908,7 +9933,7 @@ public class AntigravityKmpRpcClient(
             put("mergeAnnotations", true)
         }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
@@ -9918,35 +9943,138 @@ public class AntigravityKmpRpcClient(
                     put("cascadeId", cascadeId)
                     put("isArchived", isArchived)
                 },
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = effectiveInstanceUuid,
             )
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun deleteCascade(cascadeId: String, instanceUuidOverride: String? = null) {
         if (tryDeleteConversationDirectCloud(cascadeId = cascadeId)) {
             return
         }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
         val body = buildJsonObject { put("cascadeId", cascadeId) }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
-            callUnaryJson("DeleteCascade", body, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("DeleteCascade", body, instanceUuidOverride = effectiveInstanceUuid)
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
+    }
+
+    /**
+     * Synchronizes conversation read/unread state to Direct OnePlatform Cloud
+     * (`UpsertConversationConfig.last_user_view_time`) or Desktop / Cloud Relay
+     * (`UpdateConversationAnnotations` with `markedAsUnread` + `lastUserViewTime` fallback).
+     */
+    @Throws(Throwable::class)
+    public suspend fun setCascadeUnread(
+        cascadeId: String,
+        isUnread: Boolean,
+        updatedAtEpochMs: Long? = null,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val nowMs = currentTimeMillis()
+        val targetViewEpochMs = if (isUnread) {
+            // Strictly older than `updatedAtEpochMs` by 60s (and > Jan 1 2000 so Timestamp decodes)
+            val baseMs = updatedAtEpochMs?.takeIf { it > 946_745_000_000L } ?: nowMs
+            maxOf(946_685_000_000L, baseMs - 60_000L)
+        } else {
+            maxOf(nowMs, (updatedAtEpochMs ?: 0L) + 1_000L)
+        }
+        if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, lastUserViewTimeEpochMs = targetViewEpochMs)) {
+            return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val timestampIso = JsonStepAndSummaryDecoder.formatIso8601Utc(targetViewEpochMs)
+        val primaryAnnotations = buildJsonObject {
+            if (isUnread) {
+                put("markedAsUnread", true)
+            } else {
+                put("lastUserViewTime", timestampIso)
+                put("markedAsUnread", false)
+            }
+        }
+        val primaryBody = buildJsonObject {
+            put("cascadeId", cascadeId)
+            put("annotations", primaryAnnotations)
+            put("mergeAnnotations", true)
+        }
+        try {
+            callUnaryJson(
+                method = "UpdateConversationAnnotations",
+                body = primaryBody,
+                instanceUuidOverride = effectiveInstanceUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+        } catch (e: AntigravityRpcError.HttpError) {
+            if (e.statusCode == 400) {
+                val fallbackBody = buildJsonObject {
+                    put("cascadeId", cascadeId)
+                    put("annotations", buildJsonObject { put("lastUserViewTime", timestampIso) })
+                    put("mergeAnnotations", true)
+                }
+                callUnaryJson(
+                    method = "UpdateConversationAnnotations",
+                    body = fallbackBody,
+                    instanceUuidOverride = effectiveInstanceUuid,
+                    perCallTimeoutMs = 8_000L,
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun markCascadeViewed(
+        cascadeId: String,
+        viewedAtEpochMs: Long = currentTimeMillis(),
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, lastUserViewTimeEpochMs = viewedAtEpochMs)) {
+            return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val timestampIso = JsonStepAndSummaryDecoder.formatIso8601Utc(viewedAtEpochMs)
+        callUnaryJson(
+            method = "UpdateConversationAnnotations",
+            body = buildJsonObject {
+                put("cascadeId", cascadeId)
+                put("annotations", buildJsonObject { put("lastUserViewTime", timestampIso) })
+                put("mergeAnnotations", true)
+            },
+            instanceUuidOverride = effectiveInstanceUuid,
+            perCallTimeoutMs = 6_000L,
+        )
     }
 
     // MARK: - Signed-In User Profile (`GetUserStatus`)
