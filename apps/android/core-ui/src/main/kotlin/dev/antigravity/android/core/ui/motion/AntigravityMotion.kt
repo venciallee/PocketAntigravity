@@ -57,7 +57,7 @@ object AntigravityMotion {
         if (profile.usesExpressiveMotion) {
             spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMedium)
         } else {
-            spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumHigh)
+            spring(dampingRatio = 0.88f, stiffness = 2200f)
         }
 
     fun routeTransition(profile: AntigravityDesignProfile): ContentTransform {

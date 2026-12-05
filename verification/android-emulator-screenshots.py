@@ -100,6 +100,9 @@ def configure_clean_emulator_chrome() -> None:
         ["shell", "settings", "put", "global", "window_animation_scale", "0"],
         ["shell", "settings", "put", "global", "transition_animation_scale", "0"],
         ["shell", "settings", "put", "global", "animator_duration_scale", "0"],
+        ["shell", "settings", "put", "global", "hide_error_dialogs", "1"],
+        ["shell", "settings", "put", "secure", "anr_show_background", "0"],
+        ["shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS"],
         ["shell", "cmd", "overlay", "enable", "com.android.internal.systemui.navbar.gestural"],
         ["shell", "settings", "put", "global", "sysui_demo_allowed", "1"],
         ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "enter"],
@@ -141,6 +144,17 @@ def exit_demo_mode() -> None:
     _adb(["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "exit"], check=False)
 
 
+def _dismiss_any_system_anr_dialog() -> None:
+    """Clears transient Android emulator ANR dialogs (e.g. Pixel Launcher) before screencap."""
+    _adb(["shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS"], check=False)
+    res = _adb(["shell", "dumpsys", "window", "windows"], check=False, timeout=15)
+    out = res.stdout or ""
+    if "Application Not Responding" in out or "AppNotRespondingDialog" in out:
+        _adb(["shell", "am", "force-stop", "com.google.android.apps.nexuslauncher"], check=False)
+        _adb(["shell", "input", "keyevent", "KEYCODE_BACK"], check=False)
+        time.sleep(0.5)
+
+
 def launch_scene(scene_id: str, appearance: str, settle_sec: float, *, route_host: str = "verify") -> None:
     uri = build_verify_uri(scene_id, appearance, route_host=route_host)
     _adb(["shell", "am", "force-stop", APP_PACKAGE], check=False)
@@ -160,6 +174,7 @@ def launch_scene(scene_id: str, appearance: str, settle_sec: float, *, route_hos
         ],
         check=True,
     )
+    _dismiss_any_system_anr_dialog()
     time.sleep(settle_sec)
 
 

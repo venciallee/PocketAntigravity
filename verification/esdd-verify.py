@@ -125,10 +125,9 @@ PRIMARY_TOUCH_TARGETS_BY_STATE = {
         "[data-testid='btn-plan-send-comments']",
     ],
     "UE12_TURN_DIFF_REVIEW": [
-        "[data-testid='file-pager-card']",
-        "[data-testid='checkbox-viewed']",
-        "[data-testid='btn-revert-file']",
-        "[data-testid='btn-accept-file']",
+        "[data-testid='btn-back-from-diff']",
+        "[data-testid='diff-file-chip-0']",
+        "[data-testid='diff-file-chip-1']",
     ],
     "UE13_LIVE_ACTIVITY_SPEC": [],
 }
@@ -873,16 +872,18 @@ def run_interactive_e2e_suite(
         assert page.evaluate("document.body.dataset.planCommentsSent") == "true"
         cases.append({"id": "TC-12", "screen": "UE11_PLAN_REVIEW", "passed": True, "detail": "Inline selection Comment incremented badge [2->3] and dispatched plan review feedback"})
 
-    # TC-13: UE12_TURN_DIFF_REVIEW line 29 comment, Send to agent, Viewed & Accept file
+    # TC-13: UE12_TURN_DIFF_REVIEW minimalist Changed Files, tap-a-line comment & file switcher
     if should_run("TC-13"):
         assert page is not None
         page.goto(scene_url("UE12_TURN_DIFF_REVIEW"))
+        # Line comment composer starts collapsed by default
+        assert page.evaluate("getComputedStyle(document.querySelector(\"[data-testid='line-comment-composer']\")).display === 'none'")
         page.click("[data-testid='diff-line-29']")
+        assert page.evaluate("getComputedStyle(document.querySelector(\"[data-testid='line-comment-composer']\")).display === 'block'")
         page.click("[data-testid='btn-send-to-agent']")
-        page.click("[data-testid='checkbox-viewed']")
-        page.click("[data-testid='btn-accept-file']")
-        assert page.evaluate("document.body.dataset.lineCommentSent === 'true' && document.body.dataset.fileAccepted === 'true'")
-        cases.append({"id": "TC-13", "screen": "UE12_TURN_DIFF_REVIEW", "passed": True, "detail": "+96 -4 word-level diff, Line 29 review comment sent, Viewed checked & file accepted"})
+        page.click("[data-testid='diff-file-chip-1']")
+        assert page.evaluate("document.body.dataset.lineCommentSent === 'true' && document.body.dataset.activeDiffFile === 'router/transfers.go'")
+        cases.append({"id": "TC-13", "screen": "UE12_TURN_DIFF_REVIEW", "passed": True, "detail": "Minimalist Changed files view: line comment collapsed by default, Line 29 comment sent to agent & file chip switching verified"})
 
     # TC-14: UE13_LIVE_ACTIVITY_SPEC all 7 Dynamic Island & Lock Screen variants
     if should_run("TC-14"):

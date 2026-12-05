@@ -66,8 +66,9 @@ class AndroidEmulatorE2eTest {
             composeRule.onNodeWithTag("btn-plan-proceed").assertIsDisplayed()
         }
         launchVerifyScene("UE12_TURN_DIFF_REVIEW").use {
-            composeRule.onNodeWithTag("file-pager-card").assertIsDisplayed()
-            composeRule.onNodeWithTag("btn-accept-file").assertIsDisplayed()
+            composeRule.onNodeWithTag("diff-summary-pill").assertIsDisplayed()
+            composeRule.onNodeWithTag("diff-file-switcher").assertIsDisplayed()
+            composeRule.onNodeWithTag("diff-line-29").assertIsDisplayed()
         }
     }
 

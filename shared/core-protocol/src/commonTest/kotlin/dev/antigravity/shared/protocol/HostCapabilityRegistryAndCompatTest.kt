@@ -44,7 +44,8 @@ class HostCapabilityRegistryAndCompatTest {
 
     @Test
     fun hostCapabilityRegistryCoversCoreAndOptionalMethods() {
-        assertEquals(18, HostCapability.entries.size)
+        assertEquals(19, HostCapability.entries.size)
+        assertEquals(HostCapability.WORKSPACE_FILE_SEARCH, HostCapability.capabilityForMethod("SearchWorkspaceFiles"))
         assertEquals(HostCapability.TURN_DIFF, HostCapability.capabilityForMethod("GetTurnDiff"))
         assertEquals(HostCapability.GIT_VCS, HostCapability.capabilityForMethod("GitCommit"))
         assertEquals(HostCapability.SIDE_QUESTION, HostCapability.capabilityForMethod("SendSideQuestion"))

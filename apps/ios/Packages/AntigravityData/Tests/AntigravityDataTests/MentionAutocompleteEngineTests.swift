@@ -41,8 +41,10 @@ final class MentionAutocompleteEngineTests: XCTestCase {
             CascadeSummary(
                 cascadeId: "cas-1",
                 title: "Auth refactor",
+                projectSlug: "app",
                 workspaceUri: "file:///Users/dev/app",
-                projectSlug: "app"
+                status: .done,
+                stepCount: 3
             )
         ]
         let plugins = [
@@ -77,7 +79,9 @@ final class MentionAutocompleteEngineTests: XCTestCase {
             conversations: conversations,
             plugins: plugins
         )
-        XCTAssertFalse(cloud.contains(where: { $0.category == .files || $0.category == .folder || $0.category == .plugins }))
+        XCTAssertFalse(cloud.contains(where: { $0.category == .files }))
+        XCTAssertFalse(cloud.contains(where: { $0.category == .folder }))
+        XCTAssertFalse(cloud.contains(where: { $0.category == .plugins }))
         XCTAssertTrue(cloud.contains(where: { $0.category == .rules }))
         XCTAssertTrue(cloud.contains(where: { $0.category == .mentions }))
     }

@@ -330,7 +330,8 @@ fun AddContextSheetScreen(
             // Material 3 Modal Bottom Sheet multi-select drilldown picker
             val syncState by coordinator.syncState.collectAsState()
             val settingsState by coordinator.settingsStore.state.collectAsState()
-            val activeCascadeId = coordinator.chatState.value.activeCascadeId
+            val chatState by coordinator.chatState.collectAsState()
+            val activeCascadeId = chatState.activeCascadeId
             val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
             val activeWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
                 ?: workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.workspaceUri
