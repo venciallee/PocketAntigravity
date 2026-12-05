@@ -9,16 +9,24 @@ public struct AntigravityApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var store: AntigravitySessionStore
     @State private var activeVerifyCase: ESDDVerifySceneCase?
+    @State private var activeShowcaseCase: ShowcaseSceneCase?
     @State private var launchAppearanceOverride: AppAppearanceMode?
 
     public init() {
         let launchCase = DebugSceneFactory.launchVerifyCase()
+        let showcaseCase = DebugSceneFactory.launchShowcaseCase()
         let isSettingsVerify = DebugSceneFactory.isVerifySettingsLaunch()
         let appearanceOverride = DebugSceneFactory.launchAppearanceOverride()
         let initialStore: AntigravitySessionStore
         if let launchCase {
             initialStore = AntigravitySessionStore.makeESDDVerificationStore()
             initialStore.configureForVerifyScene(launchCase)
+        } else if let showcaseCase {
+            initialStore = AntigravitySessionStore.makeESDDVerificationStore()
+            initialStore.isInitialSessionCheckComplete = true
+            if showcaseCase == .conversationOverview || showcaseCase == .liveActivityLive {
+                initialStore.configureForVerifyScene(.chatAndComposer)
+            }
         } else if isSettingsVerify {
             initialStore = AntigravitySessionStore.makeESDDVerificationStore()
             initialStore.selectedTab = .agents
@@ -34,6 +42,7 @@ public struct AntigravityApp: App {
         }
         self._store = State(initialValue: initialStore)
         self._activeVerifyCase = State(initialValue: launchCase)
+        self._activeShowcaseCase = State(initialValue: showcaseCase)
         self._launchAppearanceOverride = State(initialValue: appearanceOverride)
     }
 
@@ -79,7 +88,11 @@ public struct AntigravityApp: App {
 
     public var body: some Scene {
         WindowGroup {
-            AntigravityRootContainerView(store: store, activeVerifyCase: $activeVerifyCase)
+            AntigravityRootContainerView(
+                store: store,
+                activeVerifyCase: $activeVerifyCase,
+                activeShowcaseCase: activeShowcaseCase
+            )
                 .environment(\.appLanguage, store.appearancePreferences.language)
                 .environment(\.locale, Locale(identifier: store.appearancePreferences.language.localeIdentifier))
                 .preferredColorScheme(resolvedColorScheme)
@@ -92,14 +105,14 @@ public struct AntigravityApp: App {
                 .task {
                     await performInitialLaunchTask()
                 }
-                .modifier(WatchCompanionSyncModifier(store: store, isVerifyMode: activeVerifyCase != nil))
-                .modifier(WatchHostConnectivitySyncModifier(store: store, isVerifyMode: activeVerifyCase != nil))
+                .modifier(WatchCompanionSyncModifier(store: store, isVerifyMode: activeVerifyCase != nil || activeShowcaseCase != nil))
+                .modifier(WatchHostConnectivitySyncModifier(store: store, isVerifyMode: activeVerifyCase != nil || activeShowcaseCase != nil))
                 .onChange(of: scenePhase) { oldPhase, newPhase in
                     handleScenePhaseChange(from: oldPhase, to: newPhase)
                 }
                 #if canImport(UIKit)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
-                    guard activeVerifyCase == nil else { return }
+                    guard activeVerifyCase == nil && activeShowcaseCase == nil else { return }
                     store.suspendNetworkingForBackground()
                 }
                 #endif
@@ -111,7 +124,7 @@ public struct AntigravityApp: App {
 
     @MainActor
     private func performInitialLaunchTask() async {
-        guard activeVerifyCase == nil && !store.isVerificationMode else {
+        guard activeVerifyCase == nil && activeShowcaseCase == nil && !store.isVerificationMode else {
             store.isInitialSessionCheckComplete = true
             return
         }
@@ -208,7 +221,7 @@ public struct AntigravityApp: App {
 
     @MainActor
     private func handleScenePhaseChange(from oldPhase: ScenePhase, to newPhase: ScenePhase) {
-        guard activeVerifyCase == nil else { return }
+        guard activeVerifyCase == nil && activeShowcaseCase == nil else { return }
         switch newPhase {
         case .inactive:
             // Transitioning out of active foreground (Home swipe / app switch / screen lock):

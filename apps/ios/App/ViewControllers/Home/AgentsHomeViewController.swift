@@ -25,9 +25,11 @@ public struct AgentsHomeViewController: View {
 
     public typealias HostFilterTarget = AgentsHostFilterScope
 
+    private let initialShowGlobalSearch: Bool
     @State private var selectedProjectSlug: String = "ledger-svc"
     @State private var selectedBranchOption: String = "Repo default"
     @State private var activeHomeSheet: HomeModalSheet?
+    @State private var hasTriggeredInitialGlobalSearch: Bool = false
     @State private var homeDraftText: String = ""
     @State private var homeComposerHeight: CGFloat = 152
 
@@ -43,6 +45,7 @@ public struct AgentsHomeViewController: View {
 
     public init(
         store: AntigravitySessionStore,
+        initialShowGlobalSearch: Bool = false,
         onSelectTab: ((ShellTab) -> Void)? = nil,
         onOpenSidebar: (() -> Void)? = nil,
         onOpenDisplayOptions: (() -> Void)? = nil,
@@ -52,6 +55,7 @@ public struct AgentsHomeViewController: View {
         onOpenSettings: (() -> Void)? = nil
     ) {
         self.store = store
+        self.initialShowGlobalSearch = initialShowGlobalSearch
         self.onSelectTab = onSelectTab
         self.onOpenSidebar = onOpenSidebar
         self.onOpenDisplayOptions = onOpenDisplayOptions
@@ -543,6 +547,12 @@ public struct AgentsHomeViewController: View {
         .accessibilityIdentifier("agents-home-screen")
         .onAppear {
             syncSelectedProjectWithLiveStore()
+            if initialShowGlobalSearch && !hasTriggeredInitialGlobalSearch {
+                hasTriggeredInitialGlobalSearch = true
+                DispatchQueue.main.async {
+                    activeHomeSheet = .globalSearch
+                }
+            }
         }
         .onChange(of: store.selectedHostScope) { _, _ in
             syncSelectedProjectWithLiveStore()

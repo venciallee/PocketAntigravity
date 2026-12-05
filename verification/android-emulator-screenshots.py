@@ -29,7 +29,17 @@ MAIN_ACTIVITY = f"{APP_PACKAGE}/dev.antigravity.android.MainActivity"
 LIGHT_VARIANT_SCENES: list[tuple[str, str, str]] = [
     ("UE01_AGENTS_HOME_LIGHT", "UE01_AGENTS_HOME", "light"),
     ("UE07_CHAT_AND_COMPOSER_LIGHT", "UE07_CHAT_AND_COMPOSER", "light"),
+    ("UE12_TURN_DIFF_REVIEW_LIGHT", "UE12_TURN_DIFF_REVIEW", "light"),
     ("UE15_SETTINGS_LIGHT", "UE15_SETTINGS", "light"),
+]
+
+# Extra non-ESDD feature showcase routes (`pocketagy://showcase/<slug>?appearance=<mode>`)
+SHOWCASE_EXTRA_SCENES: list[tuple[str, str, str]] = [
+    ("UE00_WELCOME", "UE00_WELCOME", "dark"),
+    ("UE00B_CONNECT_HOST", "UE00B_CONNECT_HOST", "dark"),
+    ("UE01C_GLOBAL_SEARCH", "UE01C_GLOBAL_SEARCH", "dark"),
+    ("UE07C_CONVERSATION_OVERVIEW", "UE07C_CONVERSATION_OVERVIEW", "dark"),
+    ("UE09B_MODEL_USAGE", "UE09B_MODEL_USAGE", "dark"),
 ]
 
 WALKTHROUGH_SCENES: list[tuple[str, str]] = [
@@ -54,8 +64,8 @@ def load_capture_plan(spec_path: Path = ANDROID_SPEC_PATH) -> list[tuple[str, st
     return plan
 
 
-def build_verify_uri(scene_id: str, appearance: str) -> str:
-    return f"pocketagy://verify/{scene_id}?appearance={appearance}"
+def build_verify_uri(scene_id: str, appearance: str, *, route_host: str = "verify") -> str:
+    return f"pocketagy://{route_host}/{scene_id}?appearance={appearance}"
 
 
 def validate_png_bytes(data: bytes) -> tuple[bool, int, int, str]:
@@ -131,8 +141,8 @@ def exit_demo_mode() -> None:
     _adb(["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "exit"], check=False)
 
 
-def launch_scene(scene_id: str, appearance: str, settle_sec: float) -> None:
-    uri = build_verify_uri(scene_id, appearance)
+def launch_scene(scene_id: str, appearance: str, settle_sec: float, *, route_host: str = "verify") -> None:
+    uri = build_verify_uri(scene_id, appearance, route_host=route_host)
     _adb(["shell", "am", "force-stop", APP_PACKAGE], check=False)
     time.sleep(0.25)
     _adb(
@@ -151,6 +161,42 @@ def launch_scene(scene_id: str, appearance: str, settle_sec: float) -> None:
         check=True,
     )
     time.sleep(settle_sec)
+
+
+def capture_live_notification_shade(out_path: Path) -> tuple[int, int] | None:
+    """Posts the real Android Live Update notification and captures the expanded system notification shade."""
+    try:
+        _adb(["shell", "pm", "grant", APP_PACKAGE, "android.permission.POST_NOTIFICATIONS"], check=False)
+        _adb(["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "notifications", "-e", "visible", "true"], check=False)
+        launch_scene("UE13B_LIVE_UPDATE_NOTIFICATION", "dark", settle_sec=1.6, route_host="showcase")
+        _adb(["shell", "input", "keyevent", "KEYCODE_HOME"], check=False)
+        time.sleep(0.9)
+        _adb(["shell", "cmd", "statusbar", "expand-notifications"], check=False)
+        time.sleep(1.6)
+        dims = capture_screencap(out_path)
+        return dims
+    except Exception as exc:
+        print(f"  [WARN] Live notification shade capture skipped: {exc}", flush=True)
+        return None
+    finally:
+        _adb(["shell", "cmd", "statusbar", "collapse"], check=False)
+        _adb(
+            [
+                "shell",
+                "am",
+                "start",
+                "-a",
+                "android.intent.action.VIEW",
+                "-d",
+                "pocketagy://showcase/STOP_LIVE_NOTIFICATION",
+                "-n",
+                MAIN_ACTIVITY,
+            ],
+            check=False,
+        )
+        time.sleep(0.4)
+        _adb(["shell", "am", "force-stop", APP_PACKAGE], check=False)
+        _adb(["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "notifications", "-e", "visible", "false"], check=False)
 
 
 def capture_screencap(out_path: Path, retries: int = 2) -> tuple[int, int]:
@@ -197,12 +243,14 @@ def record_walkthrough_video(out_video: Path) -> bool:
 def run_self_test() -> int:
     plan = load_capture_plan()
     stems = [stem for stem, _, _ in plan]
-    assert len(plan) >= 22, f"Expected >=22 Android emulator capture scenes, got {len(plan)}"
+    assert len(plan) >= 23, f"Expected >=23 Android emulator capture scenes, got {len(plan)}"
     assert "UE01_AGENTS_HOME" in stems
     assert "UE01_AGENTS_HOME_LIGHT" in stems
     assert "UE07_CHAT_AND_COMPOSER_LIGHT" in stems
+    assert "UE12_TURN_DIFF_REVIEW_LIGHT" in stems
     assert "UE15_SETTINGS_LIGHT" in stems
     assert build_verify_uri("UE01_AGENTS_HOME", "light") == "pocketagy://verify/UE01_AGENTS_HOME?appearance=light"
+    assert build_verify_uri("UE00_WELCOME", "dark", route_host="showcase") == "pocketagy://showcase/UE00_WELCOME?appearance=dark"
     ok, _, _, _ = validate_png_bytes(b"not-a-png")
     assert not ok
     fake_png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 1080, 2400) + (b"\x00" * 16_000)
@@ -259,6 +307,38 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
             print(f"  [CAPTURED] {stem} ({w}x{h}, {out_png.stat().st_size:,} B)", flush=True)
+
+        for stem, scene_id, appearance in SHOWCASE_EXTRA_SCENES:
+            launch_scene(scene_id, appearance, settle_sec=args.settle_sec, route_host="showcase")
+            out_png = args.out_dir / f"{stem}.png"
+            w, h = capture_screencap(out_png)
+            captured.append(
+                {
+                    "stem": stem,
+                    "sceneId": scene_id,
+                    "appearance": appearance,
+                    "width": w,
+                    "height": h,
+                    "bytes": out_png.stat().st_size,
+                }
+            )
+            print(f"  [SHOWCASE] {stem} ({w}x{h}, {out_png.stat().st_size:,} B)", flush=True)
+
+        live_notif_png = args.out_dir / "UE13B_LIVE_UPDATE_NOTIFICATION.png"
+        live_dims = capture_live_notification_shade(live_notif_png)
+        if live_dims is not None:
+            w, h = live_dims
+            captured.append(
+                {
+                    "stem": "UE13B_LIVE_UPDATE_NOTIFICATION",
+                    "sceneId": "UE13B_LIVE_UPDATE_NOTIFICATION",
+                    "appearance": "dark",
+                    "width": w,
+                    "height": h,
+                    "bytes": live_notif_png.stat().st_size,
+                }
+            )
+            print(f"  [LIVE SHADE] UE13B_LIVE_UPDATE_NOTIFICATION ({w}x{h}, {live_notif_png.stat().st_size:,} B)", flush=True)
 
         if args.record_video:
             print(f"=== Recording Real Android Emulator Walkthrough Video -> {args.record_video} ===", flush=True)

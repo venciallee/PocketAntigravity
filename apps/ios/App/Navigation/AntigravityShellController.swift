@@ -193,6 +193,7 @@ public struct AntigravityInteractiveRowButtonStyle: ButtonStyle {
 public struct AntigravityRootContainerView: View {
     @Bindable public var store: AntigravitySessionStore
     @Binding public var activeVerifyCase: ESDDVerifySceneCase?
+    public var activeShowcaseCase: ShowcaseSceneCase?
 
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var selectedTab: ShellTab
@@ -228,10 +229,12 @@ public struct AntigravityRootContainerView: View {
 
     public init(
         store: AntigravitySessionStore,
-        activeVerifyCase: Binding<ESDDVerifySceneCase?>
+        activeVerifyCase: Binding<ESDDVerifySceneCase?>,
+        activeShowcaseCase: ShowcaseSceneCase? = nil
     ) {
         self.store = store
         self._activeVerifyCase = activeVerifyCase
+        self.activeShowcaseCase = activeShowcaseCase
         self._selectedTab = State(initialValue: ShellTab(primaryTab: store.selectedTab))
     }
 
@@ -239,6 +242,8 @@ public struct AntigravityRootContainerView: View {
         Group {
             if let verifyCase = activeVerifyCase {
                 isolatedESDDSceneView(for: verifyCase)
+            } else if let showcaseCase = activeShowcaseCase {
+                isolatedShowcaseSceneView(for: showcaseCase)
             } else {
                 interactiveNavigationView
             }
@@ -1041,6 +1046,27 @@ public struct AntigravityRootContainerView: View {
             CustomizationsSettingsView(store: store, projectName: "ledger-svc")
         case .settings:
             RemotePairingViewController(store: store)
+        }
+    }
+
+    @ViewBuilder
+    private func isolatedShowcaseSceneView(for showcaseCase: ShowcaseSceneCase) -> some View {
+        switch showcaseCase {
+        case .welcome:
+            AntigravityWelcomeView(store: store)
+        case .connectHost:
+            AntigravityWelcomeView(store: store, initialShowConnectSheet: true)
+        case .globalSearch:
+            AgentsHomeViewController(store: store, initialShowGlobalSearch: true)
+        case .conversationOverview:
+            ConversationOverviewSheetView(store: store)
+        case .modelUsage:
+            ModelAndModeSheetView(store: store, initialShowUsagePage: true)
+        case .liveActivityLive:
+            CascadeChatViewController(store: store)
+                .onAppear {
+                    LiveActivityCoordinator.shared.startShowcaseDemoActivity()
+                }
         }
     }
 }
