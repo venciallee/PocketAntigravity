@@ -23,11 +23,13 @@ public struct ModelAndModeSheetView: View {
     public init(
         store: AntigravitySessionStore,
         isPresentedAsNativeSheet: Bool = false,
+        initialShowUsagePage: Bool = false,
         onSelectConfiguration: ((String, String, String) -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
         self.isPresentedAsNativeSheet = isPresentedAsNativeSheet
+        self._showUsagePage = State(initialValue: initialShowUsagePage)
         self.onSelectConfiguration = onSelectConfiguration
         self.onDismiss = onDismiss
     }

@@ -24,9 +24,11 @@ public struct AntigravityWelcomeView: View {
 
     public init(
         store: AntigravitySessionStore,
+        initialShowConnectSheet: Bool = false,
         onConnected: (() -> Void)? = nil
     ) {
         self.store = store
+        self._isShowingConnectSheet = State(initialValue: initialShowConnectSheet)
         self.onConnected = onConnected
     }
 

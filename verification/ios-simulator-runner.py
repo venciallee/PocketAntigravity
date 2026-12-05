@@ -59,6 +59,47 @@ APPEARANCE_VARIANT_CAPTURES: list[tuple[str, str, str]] = [
     ("SETTINGS_LIGHT", "settings", "light"),
 ]
 
+# Extra non-ESDD feature showcase captures run in full/release mode
+# Tuple format: (output_stem, --ui-showcase argument, --ui-appearance argument)
+SHOWCASE_EXTRA_CAPTURES: list[tuple[str, str, str]] = [
+    ("UE00_WELCOME", "UE00_WELCOME", "dark"),
+    ("UE00B_CONNECT_HOST", "UE00B_CONNECT_HOST", "dark"),
+    ("UE01C_GLOBAL_SEARCH", "UE01C_GLOBAL_SEARCH", "dark"),
+    ("UE07C_CONVERSATION_OVERVIEW", "UE07C_CONVERSATION_OVERVIEW", "dark"),
+    ("UE09B_MODEL_USAGE", "UE09B_MODEL_USAGE", "dark"),
+]
+
+
+def _is_blank_screenshot(shot_path: Path) -> bool:
+    """Detects monochrome or mid-launch white splash frames so the runner can retry."""
+    if not shot_path.is_file():
+        return True
+    try:
+        from PIL import Image, ImageStat  # type: ignore
+
+        with Image.open(shot_path) as im:
+            rgb = im.convert("RGB")
+            w, h = rgb.size
+            body = rgb.crop((0, int(h * 0.08), w, int(h * 0.96)))
+            return max(ImageStat.Stat(body).stddev) < 3.0
+    except Exception:
+        return shot_path.stat().st_size < 85_000
+
+
+def _capture_non_blank_screenshot(udid: str, shot_path: Path, settle_sec: float = 2.0, retries: int = 3) -> None:
+    """Waits for SwiftUI to finish rendering past UILaunchScreen before committing the screenshot."""
+    time.sleep(settle_sec)
+    for attempt in range(retries + 1):
+        subprocess.run(
+            ["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)],
+            check=True,
+        )
+        if not _is_blank_screenshot(shot_path):
+            return
+        if attempt < retries:
+            print(f"  [RETRY] {shot_path.name} looked blank (attempt {attempt + 1}/{retries}); waiting 1.2s...", flush=True)
+            time.sleep(1.2)
+
 # Side-by-side Dark vs Light comparison pairs: (pair_title, dark_stem, light_stem)
 LIGHT_DARK_COMPARISON_PAIRS: list[tuple[str, str, str]] = [
     ("Agents Home (UE01)", "UE01_AGENTS_HOME", "UE01_AGENTS_HOME_LIGHT"),
@@ -879,12 +920,8 @@ def main() -> None:
                 env=clean_env,
                 check=True,
             )
-            time.sleep(1.8)
             shot_path = out_dir / f"{state_id}.png"
-            subprocess.run(
-                ["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)],
-                check=True,
-            )
+            _capture_non_blank_screenshot(udid, shot_path, settle_sec=2.0)
             print(f"  [CAPTURED] {state_id} -> {shot_path}", flush=True)
 
         build_overview_sheet(
@@ -930,18 +967,116 @@ def main() -> None:
                     env=clean_env,
                     check=True,
                 )
-                time.sleep(1.8)
                 shot_path = out_dir / f"{variant_id}.png"
-                subprocess.run(
-                    ["xcrun", "simctl", "io", udid, "screenshot", str(shot_path)],
-                    check=True,
-                )
+                _capture_non_blank_screenshot(udid, shot_path, settle_sec=2.2)
                 print(
                     f"  [APPEARANCE] {variant_id} (--ui-verify {verify_target} --ui-appearance {appearance_mode}) -> {shot_path}",
                     flush=True,
                 )
 
             build_light_dark_comparison_sheet(out_dir, f"{sim_name} · {sim_runtime}")
+
+            # Extra feature showcase screens (Welcome, Connect Host, Global Search, Overview, Usage)
+            print(
+                f"=== [5b-extra/5] Capturing {len(SHOWCASE_EXTRA_CAPTURES)} Extra Feature Showcase Screen(s) ===",
+                flush=True,
+            )
+            for showcase_stem, showcase_target, appearance_mode in SHOWCASE_EXTRA_CAPTURES:
+                subprocess.run(
+                    ["xcrun", "simctl", "terminate", udid, APP_BUNDLE_ID],
+                    check=False,
+                )
+                clean_env = {k: v for k, v in os.environ.items() if not k.startswith("SIMCTL_CHILD_ANTIGRAVITY_")}
+                subprocess.run(
+                    [
+                        "xcrun",
+                        "simctl",
+                        "launch",
+                        udid,
+                        APP_BUNDLE_ID,
+                        "--ui-showcase",
+                        showcase_target,
+                        "--ui-appearance",
+                        appearance_mode,
+                    ],
+                    env=clean_env,
+                    check=True,
+                )
+                shot_path = out_dir / f"{showcase_stem}.png"
+                _capture_non_blank_screenshot(udid, shot_path, settle_sec=2.2)
+                print(f"  [SHOWCASE] {showcase_stem} -> {shot_path}", flush=True)
+
+            # Real System Dynamic Island (Compact + Expanded on SpringBoard Home Screen) via opt-in XCUITest
+            print("=== [5b-di/5] Capturing Real System Dynamic Island (Compact & Expanded) on SpringBoard ===", flush=True)
+            subprocess.run(["xcrun", "simctl", "ui", udid, "appearance", "dark"], check=False)
+            di_xcresult = out_dir / "DynamicIslandShowcase.xcresult"
+            shutil.rmtree(di_xcresult, ignore_errors=True)
+            di_env = dict(os.environ)
+            di_env["TEST_RUNNER_ANTIGRAVITY_CAPTURE_LIVE_DI"] = "1"
+            di_env["TEST_RUNNER_ANTIGRAVITY_DI_OUT_DIR"] = str(out_dir.resolve())
+            di_cmd = [
+                "xcodebuild",
+                "test-without-building",
+                "-project",
+                "PocketAntigravity.xcodeproj",
+                "-scheme",
+                APP_SCHEME,
+                "-destination",
+                f"id={udid}",
+                "-derivedDataPath",
+                str(derived),
+                f"-only-testing:{UITEST_TARGET}/AntigravityShowcaseUITests/testShowcaseSystemDynamicIsland",
+                "-resultBundlePath",
+                str(di_xcresult),
+                "CODE_SIGN_IDENTITY=-",
+                "CODE_SIGNING_REQUIRED=NO",
+                "AD_HOC_CODE_SIGNING_ALLOWED=YES",
+            ]
+            di_proc = subprocess.run(di_cmd, cwd=repo_root, env=di_env, capture_output=True, text=True, check=False)
+            if not (out_dir / "UE13B_DYNAMIC_ISLAND_COMPACT.png").is_file() and di_xcresult.exists():
+                export_dir = out_dir / "_di_attachments"
+                shutil.rmtree(export_dir, ignore_errors=True)
+                export_dir.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    [
+                        "xcrun",
+                        "xcresulttool",
+                        "export",
+                        "attachments",
+                        "--path",
+                        str(di_xcresult),
+                        "--output-path",
+                        str(export_dir),
+                    ],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                manifest_json = export_dir / "manifest.json"
+                if manifest_json.is_file():
+                    try:
+                        entries = json.loads(manifest_json.read_text(encoding="utf-8"))
+                        for entry in entries:
+                            for att in entry.get("attachments", []):
+                                suggested = str(att.get("suggestedHumanReadableName", ""))
+                                exported = att.get("exportedFileName", "")
+                                src = export_dir / exported if exported else None
+                                if not src or not src.is_file():
+                                    continue
+                                if "UE13B_DYNAMIC_ISLAND_COMPACT" in suggested:
+                                    shutil.copy2(src, out_dir / "UE13B_DYNAMIC_ISLAND_COMPACT.png")
+                                elif "UE13C_DYNAMIC_ISLAND_EXPANDED" in suggested:
+                                    shutil.copy2(src, out_dir / "UE13C_DYNAMIC_ISLAND_EXPANDED.png")
+                    except Exception:
+                        pass
+                shutil.rmtree(export_dir, ignore_errors=True)
+            compact_ok = (out_dir / "UE13B_DYNAMIC_ISLAND_COMPACT.png").is_file()
+            expanded_ok = (out_dir / "UE13C_DYNAMIC_ISLAND_EXPANDED.png").is_file()
+            print(
+                f"  [DYNAMIC ISLAND] rc={di_proc.returncode}, compact={compact_ok}, expanded={expanded_ok}",
+                flush=True,
+            )
+
             timings["appearanceScreenshots"] = round(time.monotonic() - t_appearance, 2)
 
         timings["screenshots"] = round(time.monotonic() - t_shots, 2)

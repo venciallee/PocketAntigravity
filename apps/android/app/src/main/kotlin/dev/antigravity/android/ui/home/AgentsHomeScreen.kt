@@ -179,6 +179,7 @@ fun AgentsHomeScreen(
     showNeedsApprovalBanner: Boolean = true,
     showSearchAction: Boolean = true,
     showHostChevron: Boolean = true,
+    initialSearchOpen: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
@@ -192,7 +193,7 @@ fun AgentsHomeScreen(
     var hostMenuExpanded by remember { mutableStateOf(false) }
     var projectMenuExpanded by remember { mutableStateOf(false) }
     var branchMenuExpanded by remember { mutableStateOf(false) }
-    var isSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var isSearchOpen by rememberSaveable(initialSearchOpen) { mutableStateOf(initialSearchOpen) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var draftText by rememberSaveable(composerDraftOverride) {
         mutableStateOf(composerDraftOverride ?: "")

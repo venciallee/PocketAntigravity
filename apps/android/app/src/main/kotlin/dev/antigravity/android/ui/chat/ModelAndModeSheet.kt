@@ -96,6 +96,7 @@ fun ModelAndModeSheetScreen(
     coordinator: AntigravityCoreCoordinator,
     onDismiss: () -> Unit,
     showHomeBackdrop: Boolean = true,
+    initialShowUsagePage: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
@@ -106,7 +107,7 @@ fun ModelAndModeSheetScreen(
     val settingsState by coordinator.settingsStore.state.collectAsState()
     val connectionState by coordinator.connectionState.collectAsState()
     var showMoreModels by remember { mutableStateOf(false) }
-    var showUsagePage by remember { mutableStateOf(false) }
+    var showUsagePage by remember(initialShowUsagePage) { mutableStateOf(initialShowUsagePage) }
     var selectedLockedModelForNotice by remember { mutableStateOf<CascadeModelConfig?>(null) }
 
     BackHandler(enabled = showUsagePage) {
