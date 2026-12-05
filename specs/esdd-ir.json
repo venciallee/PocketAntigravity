@@ -208,22 +208,17 @@
     },
     {
       "id": "UE12_TURN_DIFF_REVIEW",
-      "title": "Turn Diff Line-Level Review (Single-Column Gutter) & Comment Composer",
+      "title": "Changed Files & Unified Diff with On-Demand Line Comments",
       "referenceUEImage": "docs/ue/ios/ios-diff.png",
       "swiftController": "TurnDiffReviewViewController",
       "claimId": "CLAIM-12",
       "requiredSelectors": [
-        "[data-testid='btn-accept-all-diffs']",
-        "[data-testid='turn-pill-3-latest']",
-        "[data-testid='file-pager-card']",
-        "[data-testid='btn-revert-hunk']",
+        "[data-testid='diff-summary-pill']",
+        "[data-testid='diff-file-switcher']",
+        "[data-testid='diff-file-chip-0']",
+        "[data-testid='diff-active-file-bar']",
         "[data-testid='diff-line-29']",
-        "[data-testid='line-comment-composer']",
-        "[data-testid='btn-add-to-review']",
-        "[data-testid='btn-send-to-agent']",
-        "[data-testid='checkbox-viewed']",
-        "[data-testid='btn-revert-file']",
-        "[data-testid='btn-accept-file']"
+        "[data-testid='diff-tap-line-hint']"
       ]
     },
     {
@@ -312,7 +307,7 @@
     { "id": "CLAIM-09", "state": "UE09_MODEL_AND_MODE", "description": "Model sheet (no Planning/Fast) renders Orchestrator, Gemini 4 Neon [New] with 4-level Thinking selector (Low/Medium/High/Extra High), Gemini 4 Carbon/Argon/Hydrogen, Claude Opus 5.5, Gemini 3.8 Flash, More models, and 5h/Weekly usage quota bars" },
     { "id": "CLAIM-10", "state": "UE10_STRUCTURED_QUESTION", "description": "Structured /plan interview Question card renders 3-step stepper pills, multi-select checkboxes, Something else write-in, Back/Next buttons, and freeform composer" },
     { "id": "CLAIM-11", "state": "UE11_PLAN_REVIEW", "description": "Implementation Plan review renders paused amber banner, MODIFY/NEW badges, pending comment card, text selection Comment/Copy callout, and Proceed / Send 2 comments bar" },
-    { "id": "CLAIM-12", "state": "UE12_TURN_DIFF_REVIEW", "description": "Turn Diff review renders Turn 1..3/All pills, File 1 of 4 pager, Revert hunk, single-column line gutter with syntax diff lines, Line 29 comment composer, and Viewed / Revert file / Accept file bar" },
+    { "id": "CLAIM-12", "state": "UE12_TURN_DIFF_REVIEW", "description": "Changed files view renders minimalist top bar (+128 -14 pill), horizontal changed-file chips, active path strip, full-viewport syntax-highlighted unified diff, and on-demand tap-a-line comment composer (Send to agent)" },
     { "id": "CLAIM-13", "state": "UE13_LIVE_ACTIVITY_SPEC", "description": "Live Activity & Dynamic Island renders all 7 variants: Compact Running/Waiting/Done, Minimal Ring, Expanded Running/Waiting (Face ID), and Lock Screen Multi-Agent card" }
   ]
 }
