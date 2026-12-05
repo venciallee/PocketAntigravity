@@ -23,7 +23,7 @@ packages:
     path: apps/ios/Packages/AntigravityData
 
 targets:
-  AGPocket:
+  PocketAGY:
     type: application
     platform: iOS
     sources:
@@ -40,22 +40,24 @@ targets:
       - package: AntigravityData
       - framework: shared/umbrella/build/XCFrameworks/debug/AntigravityShared.xcframework
         embed: false
-      - target: AGPocketLiveActivity
+      - target: PocketAGYLiveActivity
         embed: true
-      - target: AGPocketShare
+      - target: PocketAGYShare
         embed: true
-      - target: AGPocketWatch
+      - target: PocketAGYWatch
         embed: true
     info:
       path: apps/ios/App/Support/Info.plist
       properties:
-        CFBundleName: "AGPocket"
+        CFBundleName: "PocketAGY"
         CFBundleDisplayName: "Pocket AGY"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSHumanReadableCopyright: "© 2026 PocketAntigravity Contributors. Original app icon & client code. Independent third-party companion for Antigravity; Google and Antigravity are trademarks of Google LLC."
         UILaunchScreen:
           UIColorName: LaunchBackground
+          UIImageName: LaunchLogo
+          UIImageRespectsSafeAreaInsets: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -83,7 +85,7 @@ targets:
           bash "${SRCROOT}/scripts/sync-xcode.sh" --verify-kmp-for-xcode "${PROJECT_FILE_PATH}"
     settings:
       base:
-        PRODUCT_NAME: AGPocket
+        PRODUCT_NAME: PocketAGY
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX)
         INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -94,7 +96,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  AGPocketWatch:
+  PocketAGYWatch:
     type: application
     platform: watchOS
     deploymentTarget: "11.0"
@@ -104,12 +106,12 @@ targets:
           - "**/Info.plist"
     dependencies:
       - package: AntigravityData
-      - target: AGPocketWatchWidgets
+      - target: PocketAGYWatchWidgets
         embed: true
     info:
       path: apps/ios/Watch/Support/Info.plist
       properties:
-        CFBundleName: "AGPocketWatch"
+        CFBundleName: "PocketAGYWatch"
         CFBundleDisplayName: "Pocket AGY"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -126,7 +128,7 @@ targets:
         WKRunsIndependentlyOfCompanionApp: true
     settings:
       base:
-        PRODUCT_NAME: AGPocketWatch
+        PRODUCT_NAME: PocketAGYWatch
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp
         INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -136,7 +138,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  AGPocketWatchWidgets:
+  PocketAGYWatchWidgets:
     type: app-extension
     platform: watchOS
     deploymentTarget: "11.0"
@@ -149,7 +151,7 @@ targets:
     info:
       path: apps/ios/WatchWidgets/Info.plist
       properties:
-        CFBundleName: "AGPocketWatchWidgets"
+        CFBundleName: "PocketAGYWatchWidgets"
         CFBundleDisplayName: "Pocket AGY Complications"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -158,7 +160,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_NAME: AGPocketWatchWidgets
+        PRODUCT_NAME: PocketAGYWatchWidgets
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp.widgets
         INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY Complications"
         TARGETED_DEVICE_FAMILY: "4"
@@ -166,7 +168,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  AGPocketLiveActivity:
+  PocketAGYLiveActivity:
     type: app-extension
     platform: iOS
     sources:
@@ -180,7 +182,7 @@ targets:
     info:
       path: apps/ios/Extensions/LiveActivity/Info.plist
       properties:
-        CFBundleName: "AGPocketLiveActivity"
+        CFBundleName: "PocketAGYLiveActivity"
         CFBundleDisplayName: "Pocket AGY Live Activity"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -189,7 +191,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_NAME: AGPocketLiveActivity
+        PRODUCT_NAME: PocketAGYLiveActivity
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).LiveActivity
         INFOPLIST_KEY_CFBundleDisplayName: "Pocket AGY Live Activity"
         MARKETING_VERSION: "2.0.0"
@@ -197,7 +199,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  AGPocketShare:
+  PocketAGYShare:
     type: app-extension
     platform: iOS
     sources:
@@ -210,7 +212,7 @@ targets:
     info:
       path: apps/ios/Extensions/Share/Info.plist
       properties:
-        CFBundleName: "AGPocketShare"
+        CFBundleName: "PocketAGYShare"
         CFBundleDisplayName: "Send to Pocket AGY"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -226,7 +228,7 @@ targets:
               NSExtensionActivationSupportsImageWithMaxCount: 5
     settings:
       base:
-        PRODUCT_NAME: AGPocketShare
+        PRODUCT_NAME: PocketAGYShare
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).Share
         INFOPLIST_KEY_CFBundleDisplayName: "Send to Pocket AGY"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ANTIGRAVITY_SHARE_EXTENSION"
@@ -235,59 +237,59 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  AGPocketUITests:
+  PocketAGYUITests:
     type: bundle.ui-testing
     platform: iOS
     sources:
       - path: tests/ios-ui
     dependencies:
-      - target: AGPocket
+      - target: PocketAGY
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).uitests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: AGPocket
+        TEST_TARGET_NAME: PocketAGY
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
-  AGPocketWatchUITests:
+  PocketAGYWatchUITests:
     type: bundle.ui-testing
     platform: watchOS
     deploymentTarget: "11.0"
     sources:
       - path: tests/watchos-ui
     dependencies:
-      - target: AGPocketWatch
+      - target: PocketAGYWatch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(ANTIGRAVITY_BUNDLE_PREFIX).watchkitapp.uitests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: AGPocketWatch
+        TEST_TARGET_NAME: PocketAGYWatch
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
 
 schemes:
-  AGPocket:
+  PocketAGY:
     build:
       targets:
-        AGPocket: all
-        AGPocketUITests: [test]
+        PocketAGY: all
+        PocketAGYUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - name: AGPocketUITests
+        - name: PocketAGYUITests
 
-  AGPocketWatch:
+  PocketAGYWatch:
     build:
       targets:
-        AGPocketWatch: all
-        AGPocketWatchUITests: [test]
+        PocketAGYWatch: all
+        PocketAGYWatchUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - name: AGPocketWatchUITests
+        - name: PocketAGYWatchUITests

@@ -8,6 +8,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,6 +17,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
@@ -54,6 +57,7 @@ import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -205,22 +209,83 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // First exercise & close the initial overflow menu via Run Now
-        composeRule.onNodeWithTag("automation-overflow-menu").assertIsDisplayed()
-        composeRule.onNodeWithTag("menu-run-now").performClick()
+        // 1. Trigger Run Now directly via the card's trailing ▷ button
+        composeRule.onNodeWithTag("btn-run-auto-nightly-audit").performClick()
         assertTrue(coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.isRunningNow)
 
-        // Create automation from natural-language prompt
+        // 2. Open vertical kebab (⋮) menu on Scheduled card: only Delete is present (zero duplicate items)
+        composeRule.onNodeWithTag("btn-overflow-auto-nightly-audit").performClick()
+        composeRule.onNodeWithTag("automation-overflow-menu").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-run-now").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-edit-automation").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-pause-automation").assertDoesNotExist()
+        composeRule.onNodeWithTag("menu-restart-automation").assertDoesNotExist()
+
+        // 3. Delete requires confirmation dialog; cancelling keeps the automation intact
+        composeRule.onNodeWithTag("menu-delete-automation").performClick()
+        composeRule.onNodeWithTag("dialog-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-delete-automation").performClick()
+        assertTrue(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        // 4. Toggle switch pauses Scheduled item (and disables its Run Now button)
+        composeRule.onNodeWithTag("toggle-automation-auto-nightly-audit").performClick()
+        assertEquals(
+            AutomationSectionKind.PAUSED,
+            coordinator.workspaceStore.state.value.automations.first { it.id == "auto-nightly-audit" }.section,
+        )
+        composeRule.onNodeWithTag("btn-run-auto-nightly-audit").assertIsNotEnabled()
+
+        // 5. Create automation from natural-language prompt
         composeRule.onNodeWithTag("input-automation-prompt").performTextInput("Daily lint check")
         composeRule.onNodeWithTag("btn-create-automation").performClick()
         assertTrue(coordinator.workspaceStore.state.value.automations.any { it.title.contains("Daily lint check") })
 
-        // Resume paused automation
-        composeRule.onNodeWithTag("btn-resume-auto-bundle-size").performClick()
+        // 6. Resume paused automation directly via its trailing Switch toggle
+        composeRule.onNodeWithTag("toggle-automation-auto-bundle-size").performClick()
         assertEquals(
             AutomationSectionKind.SCHEDULED,
             coordinator.workspaceStore.state.value.automations.first { it.id == "auto-bundle-size" }.section,
         )
+
+        // 7. Confirming Delete inside the dialog removes the paused automation
+        composeRule.onNodeWithTag("btn-overflow-auto-nightly-audit").performClick()
+        composeRule.onNodeWithTag("menu-delete-automation").performClick()
+        composeRule.onNodeWithTag("btn-confirm-delete-automation").performClick()
+        assertFalse(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        // 8. Always On card menu offers Restart + Delete (and toggle pauses it)
+        composeRule.onNodeWithTag("btn-overflow-auto-pr-triage").performScrollTo().performClick()
+        composeRule.onNodeWithTag("menu-restart-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-restart-automation").performClick()
+        assertEquals(
+            "Restarting...",
+            coordinator.workspaceStore.state.value.automations.first { it.id == "auto-pr-triage" }.lastRunText,
+        )
+    }
+
+    @Test
+    fun atc06b_automationDetailOverflowDeleteRequiresConfirmation() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AUTOMATION_DETAIL,
+            )
+        }
+
+        composeRule.onNodeWithTag("btn-detail-overflow-automation").performClick()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").performClick()
+        composeRule.onNodeWithTag("dialog-delete-automation").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-cancel-delete-automation").performClick()
+        assertTrue(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
+
+        composeRule.onNodeWithTag("btn-detail-overflow-automation").performClick()
+        composeRule.onNodeWithTag("menu-detail-delete-automation").performClick()
+        composeRule.onNodeWithTag("btn-confirm-delete-automation").performClick()
+        assertFalse(coordinator.workspaceStore.state.value.automations.any { it.id == "auto-nightly-audit" })
     }
 
     @Test
@@ -693,7 +758,13 @@ class AndroidInteractiveE2eTest {
 
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-turbo").performClick()
-        assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.activePermissionPreset)
+        composeRule.waitForIdle()
+        assertEquals(
+            AgentPermissionPreset.TURBO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+        // Composer popover updates the draft/conversation override without mutating global Settings
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, coordinator.settingsStore.state.value.localPermissionPreset)
 
         // Open Slash Menu from composer
         val coordinator2 = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
@@ -900,8 +971,17 @@ class AndroidInteractiveE2eTest {
         }
 
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
-        composeRule.onNodeWithText("Pocket AGY").assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-welcome-scan-qr").performClick()
+        composeRule.onNodeWithText("Your Personal Dev Agent with Antigravity.").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect to Antigravity on your Mac or PC to continue your sessions.").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-direct-lan").assertDoesNotExist()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
+        composeRule.onNodeWithText("Connect to Remote Host").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-scan-qr").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("input-remote-control-link").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-submit-remote-link").assertIsDisplayed()
     }
@@ -1325,6 +1405,162 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc30b_voiceRecordingToolbarRendersControlsAndHandlesCancelStopDirectSend() {
+        var cancelClicks = 0
+        var stopClicks = 0
+        var sendClicks = 0
+        var canSend by mutableStateOf(false)
+        var isFinishing by mutableStateOf(false)
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.chat.VoiceRecordingToolbar(
+                    samples = listOf(0f, 0.2f, 0.7f, 0.4f),
+                    isStarting = false,
+                    isFinishingForSend = isFinishing,
+                    canSend = canSend,
+                    isMidTurnSteer = false,
+                    onCancel = { cancelClicks += 1 },
+                    onStopToEdit = { stopClicks += 1 },
+                    onDirectSend = { sendClicks += 1 },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("composer-voice-recording-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-voice-waveform").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsDisplayed()
+
+        // Empty draft -> direct send disabled; cancel and stop active
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").performClick()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").performClick()
+        assertEquals(1, cancelClicks)
+        assertEquals(1, stopClicks)
+
+        // Once speech text is present -> direct send activates
+        composeRule.runOnIdle { canSend = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-send").performClick()
+        assertEquals(1, sendClicks)
+
+        // While finishing for direct send -> stop & send disable to prevent duplicate submits; cancel remains active
+        composeRule.runOnIdle { isFinishing = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsNotEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsEnabled()
+    }
+
+    @Test
+    fun atc30c_composerMorphingToolbarTransitionsSmoothlyBetweenTextAndVoiceModes() {
+        var isVoiceActive by mutableStateOf(false)
+        var canSend by mutableStateOf(false)
+        var addContextClicks = 0
+        var cancelClicks = 0
+        var stopToEditClicks = 0
+        var directSendClicks = 0
+        var idleSendClicks = 0
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                val colors = dev.antigravity.android.core.ui.theme.LocalAntigravityColors.current
+                dev.antigravity.android.ui.chat.ComposerMorphingToolbar(
+                    isVoiceActive = isVoiceActive,
+                    isVoiceStarting = false,
+                    isFinishingForSend = false,
+                    waveformSamples = listOf(0f, 0.25f, 0.8f, 0.5f),
+                    canSend = canSend,
+                    showStreamingStop = false,
+                    showSteerIcon = false,
+                    addContextTestTag = "composer-btn-add-context",
+                    addIconTint = colors.inkLabel,
+                    highlightAddContext = false,
+                    micTestTag = "composer-btn-voice",
+                    micIconTint = colors.inkSecondary,
+                    micIconSizeDp = 19f,
+                    primarySendTestTag = "composer-btn-send",
+                    idleSendBackground = if (canSend) colors.accentPeriwinkle else colors.surfacePopover,
+                    idleSendForeground = if (canSend) colors.inkOnPrimaryCta else colors.inkSecondary,
+                    sendContentDescription = "Send message",
+                    onAddContext = { addContextClicks += 1 },
+                    onCancelVoice = {
+                        cancelClicks += 1
+                        isVoiceActive = false
+                    },
+                    onStartVoice = { isVoiceActive = true },
+                    onLongClickMic = {},
+                    onStopVoiceToEdit = {
+                        stopToEditClicks += 1
+                        isVoiceActive = false
+                    },
+                    onPrimaryAction = { idleSendClicks += 1 },
+                    onDirectSendVoice = {
+                        directSendClicks += 1
+                        isVoiceActive = false
+                    },
+                    idleCenterContent = {
+                        androidx.compose.material3.Text(
+                            text = "Gemini 4 Neon",
+                            modifier = androidx.compose.ui.Modifier
+                                .weight(1f)
+                                .testTag("composer-pill-model"),
+                        )
+                    },
+                    voiceLanguageMenuContent = {},
+                )
+            }
+        }
+
+        // 1. Idle Text Mode: `+`, Model pill, `mic`, disabled `→`
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+        assertEquals(1, addContextClicks)
+        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed().assertIsNotEnabled()
+
+        // 2. Text -> Voice morph via tapping `mic`
+        composeRule.onNodeWithTag("composer-btn-voice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-voice-recording-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-voice-waveform").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsDisplayed().assertIsNotEnabled()
+
+        // 3. Speech arrives -> pinned send activates; tap `■` to morph Voice -> Text Edit
+        composeRule.runOnIdle { canSend = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, stopToEditClicks)
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed().assertIsEnabled()
+
+        // 4. Re-enter Voice -> Cancel (`×`) morphs cleanly back to Text Mode
+        composeRule.onNodeWithTag("composer-btn-voice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, cancelClicks)
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
+
+        // 5. Re-enter Voice -> Direct Send (`→`) completes and returns to Text Mode
+        composeRule.onNodeWithTag("composer-btn-voice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-send").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, directSendClicks)
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        assertEquals(1, idleSendClicks)
+    }
+
+    @Test
     fun atc31_realtimeBilingualLanguageSwitchingUpdatesUiImmediatelyAndPersists() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {
@@ -1352,7 +1588,8 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("settings-more-subpage").assertIsDisplayed()
         composeRule.onNodeWithText("权限").assertIsDisplayed()
         composeRule.onNodeWithTag("card-about-copyright").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("btn-settings-more-back").performScrollTo().performClick()
+        // Material 3 TopAppBar stays pinned while scrolled down to the bottom
+        composeRule.onNodeWithTag("btn-settings-more-back").assertIsDisplayed().performClick()
 
         // 4. Switch back to English -> UI immediately restores English labels
         composeRule.onNodeWithTag("row-settings-language").performClick()
@@ -1740,28 +1977,75 @@ class AndroidInteractiveE2eTest {
             )
         }
 
-        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover and updates composer pill
+        // 1. Local project (`ledger-svc`) exposes Auto mode in Permissions popover, shows `From settings`, and updates draft without mutating global Settings
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("default"))
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Permissions for this conversation", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("From settings", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").assertIsDisplayed()
         composeRule.onNodeWithTag("preset-option-auto").performClick()
+        composeRule.waitForIdle()
 
-        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
-        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.activePermissionPreset)
+        assertEquals(
+            AgentPermissionPreset.AUTO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, coordinator.settingsStore.state.value.localPermissionPreset)
         assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
-        composeRule.onNodeWithText("Auto", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("auto"))
+        composeRule.onNodeWithContentDescription("Permissions Auto", useUnmergedTree = true).assertIsDisplayed()
 
-        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote preset
+        // 2. Switching Home project picker to a Cloud project opens Remote Permissions (no Auto) and isolates remote draft override
         composeRule.onNodeWithTag("home-project-picker").performClick()
         composeRule.onNodeWithTag("home-project-option-web-console").performClick()
-        composeRule.onNodeWithText("Turbo", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("turbo"))
+        composeRule.onNodeWithContentDescription("Permissions Turbo", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("btn-permissions-preset").performClick()
         composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
         composeRule.onNodeWithText("Remote Permissions", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("preset-option-auto").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("preset-option-request_review").performClick()
+        composeRule.waitForIdle()
 
+        assertEquals(
+            AgentPermissionPreset.REQUEST_REVIEW,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = true),
+        )
+        assertEquals(AgentPermissionPreset.TURBO, coordinator.settingsStore.state.value.remotePermissionPreset)
+        assertEquals(
+            AgentPermissionPreset.AUTO,
+            coordinator.settingsStore.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false),
+        )
+        composeRule.onNodeWithTag("btn-permissions-preset").assert(hasStateDescription("request_review"))
+    }
+
+    @Test
+    fun atc32b_settingsPermissionsProvidesThisComputerAndRemoteTabsWithOfflineSyncGuard() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SETTINGS,
+            )
+        }
+
+        composeRule.onNodeWithTag("row-settings-more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings-permissions-scope-local").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().assertIsDisplayed()
+
+        // Local tab updates global localPermissionPreset
+        composeRule.onNodeWithTag("permission-preset-auto").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
+
+        // Switching to Remote tab shows 3 Remote presets (no Auto) and updates remotePermissionPreset
+        composeRule.onNodeWithTag("settings-permissions-scope-remote").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("permission-preset-remote-auto").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("permission-preset-remote-request_review").performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals(AgentPermissionPreset.REQUEST_REVIEW, coordinator.settingsStore.state.value.remotePermissionPreset)
         assertEquals(AgentPermissionPreset.AUTO, coordinator.settingsStore.state.value.localPermissionPreset)
     }
@@ -3928,8 +4212,11 @@ class AndroidInteractiveE2eTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Fresh unpaired launch starts on Welcome & Pairing with prominent Demo button
+        // 1. Fresh unpaired launch starts on clean Welcome screen -> tap Get Started -> Try Offline Demo
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-get-started").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
         composeRule.onNodeWithTag("btn-welcome-demo").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -3947,6 +4234,54 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun welcomeBottomLeftSettingsOpensUnpairedSettingsAndReturnsToWelcome() {
+        val coordinator = AntigravityCoreCoordinator(autoPreloadConversations = false)
+        composeRule.setContent {
+            AntigravityAppRoot(coordinator = coordinator)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-settings").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("settings-customizations-screen").assertIsDisplayed()
+        composeRule.onNodeWithText("Not Connected").assertIsDisplayed()
+        composeRule.onNodeWithText("Pair via QR Code").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn-settings-back").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("welcome-pairing-screen").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun welcomeExpiredSessionShowsConciseSingleLineBadgeAndGoogleSignInSheet() {
+        var googleSignInTapped = false
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme(darkTheme = false) {
+                dev.antigravity.android.ui.pairing.WelcomeAndPairingScreen(
+                    isSessionExpired = true,
+                    onCloudRelaySignIn = { googleSignInTapped = true },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("badge-welcome-session-expired").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("sheet-connect-remote-host").assertIsDisplayed()
+        composeRule.onNodeWithText("Session expired").assertIsDisplayed()
+        composeRule.onNodeWithTag("btn-welcome-google-signin").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(googleSignInTapped)
     }
 
     @Test
@@ -4090,9 +4425,34 @@ class AndroidInteractiveE2eTest {
         composeRule.waitForIdle()
         assertEquals("cloud:demo-service", coordinator.workspaceStore.state.value.selectedProjectId)
 
-        // 2. Sidebar drawer groups projects under Local & Cloud headers and keeps empty cross-runtime same-name project visible
+        // 2. Default Sidebar drawer (`Group by = Project`) omits Local/Cloud headers and shows per-project Local/Cloud icons
         composeRule.onNodeWithTag("btn-sidebar").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("project-header-demo-service").assertIsDisplayed().assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-header-cloud:demo-service").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-header-cloud:ledger-svc").assertIsDisplayed().assert(hasStateDescription("cloud"))
+        composeRule.onNodeWithTag("project-runtime-icon-demo-service", useUnmergedTree = true).assert(hasStateDescription("local"))
+        composeRule.onNodeWithTag("project-runtime-icon-cloud:demo-service", useUnmergedTree = true).assert(hasStateDescription("cloud"))
+
+        val defaultLocalDemoBounds = composeRule.onNodeWithTag("project-header-demo-service").getUnclippedBoundsInRoot()
+        val defaultCloudDemoBounds = composeRule.onNodeWithTag("project-header-cloud:demo-service").getUnclippedBoundsInRoot()
+        val defaultLocalSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
+        val defaultCloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        assertTrue(defaultLocalSessionBounds.top > defaultLocalDemoBounds.top && defaultLocalSessionBounds.top < defaultCloudDemoBounds.top)
+        assertTrue(defaultCloudSessionBounds.top > defaultCloudDemoBounds.top)
+
+        // 3. Switch `Group by` to `Local / Cloud` (DisplayGroupBy.HOST) -> Local & Cloud headers render with nested project indentation
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.HOST, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
 
         composeRule.onNodeWithTag("sidebar-projects-section-local").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-projects-section-cloud").assertIsDisplayed()
@@ -4107,12 +4467,33 @@ class AndroidInteractiveE2eTest {
         assertTrue(sidebarLocalHeader.top < sidebarLocalDemo.top)
         assertTrue(sidebarLocalDemo.top < sidebarCloudHeader.top)
         assertTrue(sidebarCloudHeader.top < sidebarCloudDemo.top)
+        // Nested visual hierarchy: projects are indented inside Local / Cloud parent headers, and conversations indent further
+        assertTrue(sidebarLocalDemo.left > sidebarLocalHeader.left)
+        assertTrue(sidebarCloudDemo.left > sidebarCloudHeader.left)
 
         // Verify bare-slug Cloud session lands under Cloud section, NOT swallowed by Local demo-service
-        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session").getUnclippedBoundsInRoot()
-        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session").getUnclippedBoundsInRoot()
+        val localSessionBounds = composeRule.onNodeWithText("Local demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val cloudSessionBounds = composeRule.onNodeWithText("Cloud demo-service session", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue(localSessionBounds.top > sidebarLocalDemo.top && localSessionBounds.top < sidebarCloudHeader.top)
         assertTrue(cloudSessionBounds.top > sidebarCloudDemo.top)
+        assertTrue(localSessionBounds.left > sidebarLocalDemo.left)
+        assertTrue(cloudSessionBounds.left > sidebarCloudDemo.left)
+
+        // 4. Switch `Group by` to `None` -> flat conversation list with no runtime or project headers
+        composeRule.onNodeWithTag("btn-display-options").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("option-group-by").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DisplayGroupBy.NONE, coordinator.workspaceStore.state.value.displayOptions.groupBy)
+        composeRule.onNodeWithTag("display-options-scrim").performTouchInput { click(Offset(width / 2f, 24f)) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("sidebar-drawer").assertIsDisplayed()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("sidebar-projects-section-cloud").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("project-header-demo-service").fetchSemanticsNodes().size)
+        composeRule.onNodeWithText("Local demo-service session").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud demo-service session").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
@@ -4317,6 +4698,465 @@ class AndroidInteractiveE2eTest {
         assertEquals("inst-online-a", createdSummary.originInstanceUuid)
         assertEquals("online-mac", createdSummary.originHostName)
         composeRule.onNodeWithText("Recents · online-mac", useUnmergedTree = true).assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc65_createProjectHidesOfflineDevicesShowsRealHostnamesAndSimplifiesForm() {
+        // 1. All desktop devices offline + Cloud online -> never shows "MacBook Pro" or local segment
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val winHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "win-pc-1",
+            hostname = "Windows-Workstation",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+            isOnline = false,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = winHost,
+            knownHosts = listOf(winHost),
+            statusText = "Cloud Only",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "win-pc-1",
+                        name = "Windows-Workstation",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+                latencyMs = 28,
+                succeededInstanceUuids = emptyList(),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // No fake MacBook Pro, no local desktop toggle, no env-setup or branch/worktree clutter
+        assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("runtime-local").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("input-project-branch").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("switch-new-worktree").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("runtime-cloud").assertIsDisplayed()
+
+        // Submit disabled until a name is typed; Cloud project can be created with just a name (resources optional)
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsNotEnabled()
+        composeRule.onNodeWithTag("input-project-name").performTextInput("cloud-notes")
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled()
+
+        // Selecting Drive hides GitHub search & repo rows and shows only Drive URL input
+        composeRule.onNodeWithTag("source-drive").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("input-drive-url").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("input-repo-search").fetchSemanticsNodes().size)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc66_createProjectMultiOnlineHostsSwitchAndSubmitDesktopWorkspace() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        val winHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "win-pc-1",
+            hostname = "Windows-Workstation",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+            isOnline = true,
+        )
+        val linuxHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "linux-box-2",
+            hostname = "Linux-DevBox",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/linux-box-2",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = winHost,
+            knownHosts = listOf(winHost, linuxHost),
+            statusText = "Connected",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "win-pc-1",
+                        name = "Windows-Workstation",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "linux-box-2",
+                        name = "Linux-DevBox",
+                        version = "2.37.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = "offline-laptop",
+                        name = "Offline-Laptop",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                ),
+                latencyMs = 22,
+                succeededInstanceUuids = listOf("win-pc-1", "linux-box-2"),
+                allowCrossHostPromotion = true,
+                cloudSucceeded = true,
+            )
+        }
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                dev.antigravity.android.ui.projects.CreateProjectScreen(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Defaults to first online host ("Windows-Workstation") and hides all Cloud-only fields
+        composeRule.onNodeWithText("Windows-Workstation").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("MacBook Pro", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("source-github").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("source-drive").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("input-local-folder-path").assertIsDisplayed()
+
+        // Tap active local segment to open multi-device switcher -> Offline-Laptop is absent; switch to Linux-DevBox
+        composeRule.onNodeWithTag("runtime-local").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("host-option-linux-box-2").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("host-option-offline-laptop").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("host-option-linux-box-2").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Linux-DevBox").assertIsDisplayed()
+
+        // Typing only a folder path enables Create and derives the project name cleanly
+        composeRule.onNodeWithTag("input-local-folder-path").performScrollTo().performTextInput("/Users/dev/code/sample-svc")
+        composeRule.onNodeWithTag("btn-create-project-submit").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        val created = coordinator.workspaceStore.state.value.projects.firstOrNull { it.name == "sample-svc" }
+        assertNotNull(created)
+        assertEquals("Linux-DevBox", created?.hostName)
+        assertEquals("linux-box-2", created?.originInstanceUuid)
+        assertEquals("file:///Users/dev/code/sample-svc", created?.workspaceUri)
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc63_homeDisplaysSingleConnectingIndicatorInHostPillWithoutDuplicateBanner() {
+        val releaseServer = java.util.concurrent.CountDownLatch(1)
+        val serverSocket = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            try {
+                val client = serverSocket.accept()
+                client.use {
+                    releaseServer.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            } catch (_: Exception) {
+                // Socket closed during cleanup.
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val macHost = dev.antigravity.shared.domain.EsddVerificationFixtures.macHost.copy(
+            endpointUrl = "http://127.0.0.1:${serverSocket.localPort}",
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = macHost,
+            knownHosts = listOf(macHost),
+            statusText = "Offline · MacBook Pro",
+            isCloudOnline = false,
+        )
+        coordinator.connectionStore.markAllChannelHostsOffline(
+            errorMessage = "offline",
+            preserveCloudOnline = false,
+        )
+        coordinator.isVerificationMode = false
+
+        val connectThread = Thread {
+            kotlinx.coroutines.runBlocking {
+                runCatching {
+                    coordinator.connectionStore.connectDirectLan(
+                        endpointUrlString = "http://127.0.0.1:${serverSocket.localPort}",
+                        csrfToken = "test-csrf",
+                        hostName = "MacBook Pro",
+                        isRestoringSavedSession = true,
+                    )
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!coordinator.connectionState.value.isConnecting && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertTrue(
+                "Expected connectionState.isConnecting to become true while handshake is paused",
+                coordinator.connectionState.value.isConnecting,
+            )
+
+            composeRule.setContent {
+                AntigravityAppRoot(
+                    coordinator = coordinator,
+                    initialVerifyScene = null,
+                )
+            }
+            composeRule.waitForIdle()
+
+            // Single inline spinner inside the top host switcher pill, zero duplicate 'Connecting to ...' banner
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Connecting"))
+            assertEquals(
+                1,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithText("Connecting to", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+
+            // Once connected, spinner disappears and pill transitions to Online
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            coordinator.connectionStore.seedVerificationConnection(
+                activeHost = macHost,
+                knownHosts = listOf(macHost),
+                statusText = "Connected · MacBook Pro · 24ms",
+                isCloudOnline = false,
+            )
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithTag("host-switcher-pill")
+                .assertIsDisplayed()
+                .assert(hasStateDescription("Online"))
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithTag("host-switcher-loading-indicator", useUnmergedTree = true)
+                    .fetchSemanticsNodes().size,
+            )
+        } finally {
+            releaseServer.countDown()
+            coordinator.connectionStore.cancelPendingConnectionAttempt()
+            runCatching { serverSocket.close() }
+            connectThread.join(1_000L)
+            acceptThread.join(1_000L)
+            kotlinx.coroutines.runBlocking { coordinator.close() }
+        }
+    }
+
+    @Test
+    fun atc_chatComposerPermissionsIconReflectsActivePresetUpdates() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.CHAT_AND_COMPOSER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Starts in Default policy
+        composeRule.onNodeWithTag("composer-pill-permissions")
+            .assertIsDisplayed()
+            .assert(hasStateDescription("default"))
+        composeRule.onNodeWithContentDescription("Permissions Default").assertIsDisplayed()
+
+        // Switch to Auto -> composer permissions trigger updates live
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("permissions-preset-popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("preset-option-auto").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("auto"))
+        composeRule.onNodeWithContentDescription("Permissions Auto").assertIsDisplayed()
+
+        // Switch to Turbo -> composer permissions trigger updates live
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("preset-option-turbo").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("turbo"))
+        composeRule.onNodeWithContentDescription("Permissions Turbo").assertIsDisplayed()
+
+        // Switch to Request Review -> composer permissions trigger updates live
+        composeRule.onNodeWithTag("composer-pill-permissions").performClick()
+        composeRule.onNodeWithTag("preset-option-request_review").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-pill-permissions").assert(hasStateDescription("request_review"))
+        composeRule.onNodeWithContentDescription("Permissions Request Review").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc60_sidebarContextMenuParityPinProjectRenameCopyStopAndDeleteConfirm() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SIDEBAR_DRAWER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Long-press project header -> exposes Pin project & Copy project name
+        composeRule.onNodeWithTag("project-header-ledger-svc").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-menu-pin-ledger-svc").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-menu-copy-name-ledger-svc").assertIsDisplayed()
+
+        // Tap Pin project -> moves entire project into Pinned section with pin badge & zero duplication
+        composeRule.onNodeWithTag("project-menu-pin-ledger-svc").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.isProjectPinned("ledger-svc"))
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            "Pinned project must appear once (in Pinned) and never duplicate in Projects",
+            1,
+            composeRule.onAllNodesWithTag("project-header-ledger-svc").fetchSemanticsNodes().size,
+        )
+
+        // 2. Long-press a conversation inside the pinned project -> shows Unpin Project + Pin This Conversation + Copy >
+        composeRule.onNodeWithTag("conversation-row-cas-flaky-settlement").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("context-menu-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-rename").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-pin").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-pin-project").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-unread").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-archive").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-delete").performScrollTo().assertIsDisplayed()
+
+        // Expand Copy submenu -> verifies all 3 browser-aligned copy targets
+        composeRule.onNodeWithTag("action-copy").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-copy-name").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy-id").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy-project").performScrollTo().assertIsDisplayed()
+
+        // Unpin Entire Project from conversation context sheet -> project returns to Projects
+        composeRule.onNodeWithTag("action-pin-project").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.isProjectPinned("ledger-svc"))
+
+        // 3. Long-press running conversation -> exposes contextual Stop & Rename dialog
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-stop").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-rename").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rename-dialog-input").performTextReplacement("Renamed Rate Limiter Task")
+        composeRule.onNodeWithTag("rename-dialog-save").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Renamed Rate Limiter Task",
+            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-rate-limiter" }.title,
+        )
+
+        // Stop active conversation from context menu
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-stop").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            CortexStepStatus.CANCELLED,
+            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-rate-limiter" }.status,
+        )
+
+        // 4. Delete requires explicit confirmation (Safety by Default)
+        composeRule.onNodeWithTag("conversation-row-cas-upgrade-go").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-delete").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        // Not deleted yet until confirmed
+        assertTrue(coordinator.syncState.value.summaries.any { it.cascadeId == "cas-upgrade-go" })
+        composeRule.onNodeWithTag("delete-dialog-confirm").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.syncState.value.summaries.any { it.cascadeId == "cas-upgrade-go" })
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc63_material3GlobalSearchModalSheetFiltersAndDismissesCleanly() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open Material 3 Global Search modal sheet from Home top bar
+        composeRule.onNodeWithTag("btn-search").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("search-input").assertIsDisplayed()
+
+        // 2. Typing filters conversations and shows Clear button
+        composeRule.onNodeWithTag("search-input").performTextInput("Settlement")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-clear-search").assertIsDisplayed()
+        composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).assertIsDisplayed()
+
+        // 3. Clearing query restores recent conversations
+        composeRule.onNodeWithTag("btn-clear-search").performClick()
+        composeRule.waitForIdle()
+
+        // 4. Leading Back arrow dismisses the M3 search sheet cleanly
+        composeRule.onNodeWithTag("btn-close-search").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+
+        // 5. Re-open and select a conversation navigates into Chat
+        composeRule.onNodeWithTag("btn-search").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

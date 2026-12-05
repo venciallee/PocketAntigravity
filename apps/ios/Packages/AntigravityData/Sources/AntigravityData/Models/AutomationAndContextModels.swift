@@ -760,11 +760,13 @@ public enum AutomationScheduleCodec: Sendable {
 
 // MARK: - Add Context Sheet Models (UE08)
 
-/// Category tiles at the top of `AddContextSheetView` (`UE08`).
+/// Category tiles at the top of `AddContextSheetView` & `@` mention picker (`UE08`).
 public enum ContextCategory: String, ResilientStringEnum, CaseIterable, Identifiable {
     case files = "Files"
     case folder = "Folder"
     case mentions = "Mentions"
+    case rules = "Rules"
+    case plugins = "Plugins"
     case actions = "Actions"
     case skills = "Skills"
     case drive = "Drive"
@@ -773,7 +775,7 @@ public enum ContextCategory: String, ResilientStringEnum, CaseIterable, Identifi
     public static var unknownFallback: ContextCategory { .files }
 }
 
-/// Selectable file, folder, mention, action, or skill item in `AddContextSheetView` (`UE08`).
+/// Selectable file, folder, mention, rule, plugin, action, or skill item in `AddContextSheetView` & `@` mentions (`UE08`).
 public struct ContextCandidateItem: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var category: ContextCategory
@@ -782,6 +784,8 @@ public struct ContextCandidateItem: Codable, Sendable, Equatable, Identifiable {
     public var chipLabel: String
     public var isActionTrigger: Bool
     public var isSelected: Bool
+    public var targetUri: String?
+    public var isRecent: Bool
 
     public init(
         id: String,
@@ -790,7 +794,9 @@ public struct ContextCandidateItem: Codable, Sendable, Equatable, Identifiable {
         subtitle: String,
         chipLabel: String,
         isActionTrigger: Bool = false,
-        isSelected: Bool = false
+        isSelected: Bool = false,
+        targetUri: String? = nil,
+        isRecent: Bool = false
     ) {
         self.id = id
         self.category = category
@@ -799,6 +805,8 @@ public struct ContextCandidateItem: Codable, Sendable, Equatable, Identifiable {
         self.chipLabel = chipLabel
         self.isActionTrigger = isActionTrigger
         self.isSelected = isSelected
+        self.targetUri = targetUri
+        self.isRecent = isRecent
     }
 
     public var attachmentKind: ComposerAttachmentChip.Kind {
@@ -807,6 +815,8 @@ public struct ContextCandidateItem: Codable, Sendable, Equatable, Identifiable {
         case .folder: return .folder
         case .mentions:
             return title.lowercased().contains("terminal") ? .terminalLog : .conversationMention
+        case .rules: return .ruleMention
+        case .plugins: return .pluginMention
         case .actions: return .action
         case .skills: return .skill
         case .drive: return .folder

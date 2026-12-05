@@ -62,6 +62,12 @@ public struct ChatComposerView: View {
     @State private var isImportingMedia: Bool = false
     @State private var mediaErrorMessage: String? = nil
     @State private var voiceManager = VoiceInputManager()
+    @State private var isMentionPopupDismissed: Bool = false
+    @State private var mentionBrowseFilter: MentionBrowseCategory? = nil
+    @State private var mentionHostSearchResult: WorkspaceFileSearchResult = .empty
+    @State private var isSearchingMentionHostFiles: Bool = false
+    @State private var voiceEditHandoffHighlight: Bool = false
+    @State private var voiceEditHandoffTask: Task<Void, Never>? = nil
 
     public init(
         store: AntigravitySessionStore,
@@ -103,6 +109,7 @@ public struct ChatComposerView: View {
         if newValue != previous {
             voiceManager.handleDraftTextChanged(newValue)
             store.isSlashPopupDismissedManually = false
+            isMentionPopupDismissed = false
         }
     }
 
@@ -135,13 +142,21 @@ public struct ChatComposerView: View {
         return joined.isEmpty ? nil : joined
     }
 
-    private var activeMentionQuery: String? {
-        guard let lastToken = currentDraftText.split(whereSeparator: \.isWhitespace).last,
-              lastToken.hasPrefix("@"),
-              lastToken.count >= 2 else {
-            return nil
+    private var activeMentionContext: MentionMatchContext? {
+        guard !isMentionPopupDismissed, activeSlashCommands.isEmpty else { return nil }
+        return MentionAutocompleteEngine.activeMentionContext(in: currentDraftText)
+    }
+
+    private var activeMentionWorkspaceUri: String {
+        if !isHomeComposer, let ws = store.activeSummary?.workspaceUri, !ws.isEmpty {
+            return ws
         }
-        return String(lastToken.dropFirst())
+        return store.selectedWorkspaceUri
+    }
+
+    private var mentionSearchTaskKey: String {
+        guard let ctx = activeMentionContext else { return "inactive" }
+        return "\(resolvedIsRemoteSession ? "cloud" : "local")|\(activeMentionWorkspaceUri)|\(ctx.query)"
     }
 
     private var activeSlashCommands: [SlashCommandItem] {
@@ -238,7 +253,10 @@ public struct ChatComposerView: View {
 
     private var resolvedPermissionPreset: AgentPermissionPreset {
         if isHomeComposer {
-            return store.permissionPreset(isRemote: resolvedIsRemoteSession)
+            return store.effectivePermissionPreset(
+                for: "",
+                isRemoteOverride: resolvedIsRemoteSession
+            )
         }
         return store.effectivePermissionPreset(
             for: store.activeCascadeId,
@@ -317,6 +335,12 @@ public struct ChatComposerView: View {
     }
 
     private var resolvedPlaceholder: String {
+        if voiceManager.isStarting {
+            return lang.t("Starting microphone…", "正在启动麦克风…")
+        }
+        if voiceManager.isRecording || voiceManager.isFinishingForSend {
+            return lang.t("Listening…", "正在聆听…")
+        }
         if let placeholderOverride {
             return placeholderOverride
         }
@@ -346,46 +370,44 @@ public struct ChatComposerView: View {
                 .layoutPriority(2)
             }
 
-            // Typo-Tolerant @Mention Autocomplete Popup
-            if let mentionQuery = activeMentionQuery {
-                let matches = store.filteredMentionCandidates(for: mentionQuery)
-                if !matches.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(matches.prefix(5)) { candidate in
-                                Button {
-                                    let chipLabel = "@\(candidate.title)"
-                                    if !attachedChipLabels.contains(chipLabel) {
-                                        attachedChipLabels.append(chipLabel)
-                                    }
-                                    var updated = currentDraftText
-                                    if let range = updated.range(of: "@[^\\s]*$", options: .regularExpression) {
-                                        updated.removeSubrange(range)
-                                        setCurrentDraftText(updated)
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "doc.text")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                        Text("@\(candidate.title)")
-                                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.inkReading)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(AntigravityTheme.surfacePill, in: Capsule())
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
+            // Categorized @Mention Autocomplete Popup (bare `@` browse + live host file search)
+            if let mentionCtx = activeMentionContext {
+                let matches = store.filteredMentionCandidates(
+                    for: mentionCtx.query,
+                    isCloudSession: resolvedIsRemoteSession,
+                    workspaceUri: activeMentionWorkspaceUri,
+                    hostSearchFiles: mentionHostSearchResult.files,
+                    browseFilter: mentionCtx.isBareTrigger ? mentionBrowseFilter : nil
+                )
+                MentionAutocompletePopupView(
+                    query: mentionCtx.query,
+                    candidates: matches,
+                    isCloudSession: resolvedIsRemoteSession,
+                    isSearchingHostFiles: isSearchingMentionHostFiles,
+                    hostSearchUnsupportedMessage: mentionHostSearchResult.unsupportedMessage,
+                    activeBrowseFilter: mentionBrowseFilter,
+                    language: lang,
+                    maxHeight: 280,
+                    onSelectBrowseFilter: { mentionBrowseFilter = $0 },
+                    onSelectCandidate: { candidate in
+                        let chip = MentionAutocompleteEngine.toAttachmentChip(
+                            candidate: candidate,
+                            workspaceUri: activeMentionWorkspaceUri
+                        )
+                        if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
+                            store.composerAttachments.append(chip)
                         }
+                        if !attachedChipLabels.contains(chip.label) {
+                            attachedChipLabels.append(chip.label)
+                        }
+                        let updated = MentionAutocompleteEngine.applySelection(toDraft: currentDraftText)
+                        setCurrentDraftText(updated)
+                    },
+                    onDismiss: {
+                        isMentionPopupDismissed = true
                     }
-                    .accessibilityIdentifier("composer-mention-popup")
-                }
+                )
+                .layoutPriority(2)
             }
 
             // Queued Follow-Up Messages Strip (with 1-tap Steer / Send, tap-to-edit, and remove)
@@ -651,10 +673,16 @@ public struct ChatComposerView: View {
                     submitMessage()
                 }
                 .padding(.horizontal, 4)
-                .padding(.top, 2)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AntigravityTheme.accentPeriwinkle.opacity(voiceEditHandoffHighlight ? 0.15 : 0.0))
+                )
                 .accessibilityIdentifier("composer-text-input")
 
-                // Unified Single-Line Bottom Toolbar (`+`, `Gemini 4 Neon Extra High ⌄`, `🛡`, `mic`, `→` / `■`)
+                // Unified Persistent Shared-Anchor Bottom Toolbar:
+                // Morphs seamlessly between Text Mode (`+`, Model, `🛡`, `mic`, `→`) and
+                // Voice Mode (`×`, staggered waveform, `■`, `→`) using interruptible iOS springs.
                 unifiedComposerToolbar
             }
             .padding(.horizontal, 12)
@@ -663,7 +691,13 @@ public struct ChatComposerView: View {
             .background(isHomeComposer ? AntigravityTheme.surfaceElevated.opacity(0.65) : AntigravityTheme.surfaceCard)
             .overlay(
                 RoundedRectangle(cornerRadius: isHomeComposer ? 22 : 20, style: .continuous)
-                    .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
+                    .stroke(
+                        voiceManager.isVoiceSessionUIActive
+                            ? AntigravityTheme.accentPeriwinkle.opacity(0.28)
+                            : AntigravityTheme.cardBorder,
+                        lineWidth: 1
+                    )
+                    .animation(.spring(duration: 0.36, bounce: 0.06), value: voiceManager.isVoiceSessionUIActive)
             )
             .clipShape(RoundedRectangle(cornerRadius: isHomeComposer ? 22 : 20, style: .continuous))
             .padding(isHomeComposer ? 0 : 3)
@@ -673,6 +707,33 @@ public struct ChatComposerView: View {
                         .stroke(AntigravityTheme.composerOuterRim, lineWidth: 1)
                 }
             }
+        }
+        .task(id: mentionSearchTaskKey) {
+            guard let ctx = activeMentionContext else {
+                isSearchingMentionHostFiles = false
+                mentionBrowseFilter = nil
+                mentionHostSearchResult = .empty
+                return
+            }
+            if resolvedIsRemoteSession {
+                isSearchingMentionHostFiles = false
+                mentionHostSearchResult = .empty
+                return
+            }
+            isSearchingMentionHostFiles = true
+            if !ctx.query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+            }
+            let res = await store.searchWorkspaceFilesForMention(
+                query: ctx.query,
+                workspaceUri: activeMentionWorkspaceUri,
+                isCloudSession: resolvedIsRemoteSession,
+                instanceUuidOverride: isHomeComposer ? nil : store.activeSummary?.originInstanceUuid
+            )
+            guard !Task.isCancelled else { return }
+            mentionHostSearchResult = res
+            isSearchingMentionHostFiles = false
         }
         .onAppear {
             if !isHomeComposer && !store.composerDraftText.isEmpty && currentDraftText.isEmpty {
@@ -710,6 +771,8 @@ public struct ChatComposerView: View {
         }
         .onDisappear {
             voiceManager.stopRecording()
+            voiceEditHandoffTask?.cancel()
+            voiceEditHandoffTask = nil
             pendingDevicePickerTask?.cancel()
             pendingDevicePickerTask = nil
         }
@@ -765,10 +828,7 @@ public struct ChatComposerView: View {
                         activeModalSheet = nil
                     }
                 )
-                .presentationDetents([.fraction(0.86), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-                .presentationBackground(AntigravityTheme.surfaceSheet)
+                .antigravityLiquidGlassSheet(detents: [.fraction(0.86), .large], dragIndicator: .visible)
 
             case .modelAndMode:
                 ModelAndModeSheetView(
@@ -778,23 +838,21 @@ public struct ChatComposerView: View {
                         activeModalSheet = nil
                     }
                 )
-                .presentationDetents([.fraction(0.80), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-                .presentationBackground(ModelAndModeSheetView.sheetSurfaceColor)
+                .antigravityLiquidGlassSheet(detents: [.fraction(0.80), .large], dragIndicator: .visible)
 
             case .permissions:
                 PermissionsSheetView(
                     store: store,
                     isRemoteOverride: resolvedIsRemoteSession,
+                    conversationCascadeId: isHomeComposer ? "" : store.activeCascadeId,
                     onDismiss: {
                         activeModalSheet = nil
                     }
                 )
-                .presentationDetents([.height(resolvedIsRemoteSession ? 356 : 428), .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-                .presentationBackground(PermissionsSheetView.sheetSurfaceColor)
+                .antigravityLiquidGlassSheet(
+                    detents: [.height(resolvedIsRemoteSession ? 364 : 436), .large],
+                    dragIndicator: .visible
+                )
             }
         }
     }
@@ -809,6 +867,41 @@ public struct ChatComposerView: View {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
+    }
+
+    private enum VoiceHapticKind {
+        case light
+        case soft
+        case medium
+    }
+
+    private func triggerVoiceHaptic(_ kind: VoiceHapticKind) {
+        #if canImport(UIKit) && os(iOS)
+        let style: UIImpactFeedbackGenerator.FeedbackStyle = switch kind {
+        case .light: .light
+        case .soft: .soft
+        case .medium: .medium
+        }
+        let generator = UIImpactFeedbackGenerator(style: style)
+        generator.impactOccurred()
+        #endif
+    }
+
+    /// Brief tactile accent wash + keyboard focus handoff when stopping dictation into text editing.
+    private func triggerVoiceEditHandoffHighlight() {
+        voiceEditHandoffTask?.cancel()
+        guard !currentDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        isInputFocused = true
+        withAnimation(.easeOut(duration: 0.16)) {
+            voiceEditHandoffHighlight = true
+        }
+        voiceEditHandoffTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.34)) {
+                voiceEditHandoffHighlight = false
+            }
+        }
     }
 
     // MARK: - Attachment Chip / Image Thumbnail Preview
@@ -938,97 +1031,202 @@ public struct ChatComposerView: View {
         )
     }
 
-    // MARK: - Unified Single-Line Toolbar (Antigravity Remote Control Aligned)
+    // MARK: - Unified Persistent Shared-Anchor Toolbar (Text Mode ⇄ Voice Mode iOS Spring Morph)
 
     private var unifiedComposerToolbar: some View {
         let modelPill = modelPillComponents
-        return HStack(spacing: 4) {
-            // 1. `+` Add Context Button (Photos, Files, Workspace Mentions & Actions)
-            Button {
-                openComposerSheet(.addContext)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 17.5, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkLabel)
-                    .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(lang.t("Add context", "添加上下文"))
-            .accessibilityIdentifier("composer-btn-add-context")
+        let isVoiceActive = voiceManager.isVoiceSessionUIActive
+        let isFinishingVoice = voiceManager.isFinishingForSend
+        let isMidTurnSteer = isMidTurnStreaming && defaultMidTurnIsSteer
 
-            // 2. Single-line `[Gemini 4 Neon Extra High ⌄]` Model & Effort Picker (Claude-style native Bottom Sheet)
+        let morphSpring = Animation.spring(duration: 0.36, bounce: 0.08)
+        let waveSpring = Animation.spring(duration: 0.38, bounce: 0.08)
+
+        let canSendVoiceDraft = canSendDraft && !isSendBlocked
+        let pinnedSendBackground: Color = isVoiceActive
+            ? ((canSendVoiceDraft || isFinishingVoice) ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.surfacePopover)
+            : primaryActionBackground
+        let pinnedSendForeground: Color = isVoiceActive
+            ? ((canSendVoiceDraft || isFinishingVoice) ? AntigravityTheme.inkOnPrimaryCTA : AntigravityTheme.inkSecondary)
+            : primaryActionForeground
+        let isPinnedSendDisabled: Bool = isVoiceActive
+            ? (!canSendVoiceDraft || isFinishingVoice)
+            : (primaryActionMode == .disabledSend)
+        let showPinnedStreamingStop: Bool = !isVoiceActive && primaryActionMode == .stop
+        let pinnedSendIconName: String = isVoiceActive
+            ? (isMidTurnSteer ? "bolt.fill" : "arrow.right")
+            : primaryActionIconName
+        let pinnedSendIconSize: CGFloat = isVoiceActive
+            ? (isMidTurnSteer ? 14.5 : 15.5)
+            : primaryActionIconSize
+
+        return HStack(spacing: 6) {
+            // 1. Left Shared Anchor: `+` Add Context seamlessly rotates 45° into `×` Cancel & Restore
             Button {
-                openComposerSheet(.modelAndMode)
-            } label: {
-                HStack(spacing: 5) {
-                    Text(modelPill.name)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .truncationMode(.tail)
-                    if let effort = modelPill.effort, !effort.isEmpty {
-                        Text(effort)
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(AntigravityTheme.inkSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                if isVoiceActive {
+                    triggerVoiceHaptic(.soft)
+                    voiceManager.cancelRecordingAndRestoreDraft()
+                } else {
+                    openComposerSheet(.addContext)
                 }
-                .padding(.horizontal, 4)
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(AntigravityTheme.surfaceBadge)
+                        .frame(width: 36, height: 36)
+                        .scaleEffect(isVoiceActive ? 1.0 : 0.55)
+                        .opacity(isVoiceActive ? 1.0 : 0.0)
+
+                    Image(systemName: "plus")
+                        .font(.system(size: isVoiceActive ? 16.5 : 17.5, weight: isVoiceActive ? .medium : .regular))
+                        .foregroundStyle(isVoiceActive ? AntigravityTheme.inkReading : AntigravityTheme.inkLabel)
+                        .rotationEffect(.degrees(isVoiceActive ? 45 : 0))
+                }
+                .frame(width: isVoiceActive ? 36 : 30, height: AntigravityTheme.minTouchTargetPt)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .layoutPriority(1)
             .accessibilityLabel(
-                modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
+                isVoiceActive
+                    ? lang.t("Cancel dictation", "取消语音输入")
+                    : lang.t("Add context", "添加上下文")
             )
-            .accessibilityIdentifier("composer-pill-model")
+            .accessibilityIdentifier(isVoiceActive ? "composer-btn-voice-cancel" : "composer-btn-add-context")
 
-            Spacer(minLength: 2)
+            // 2. Center Morphing Track: Model + Shield (iOS blur-replace glide) ⇄ Staggered Dot-Bar Waveform
+            ZStack {
+                HStack(spacing: 4) {
+                    Button {
+                        openComposerSheet(.modelAndMode)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(modelPill.name)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(AntigravityTheme.inkReading)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .truncationMode(.tail)
+                            if let effort = modelPill.effort, !effort.isEmpty {
+                                Text(effort)
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.inkSecondary)
+                        }
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .layoutPriority(1)
+                    .accessibilityLabel(
+                        modelPill.effort.map { "\(modelPill.name), \($0) effort" } ?? modelPill.name
+                    )
+                    .accessibilityIdentifier("composer-pill-model")
 
-            // 3. Compact Permission Preset Icon (`🛡`)
-            Button {
-                openComposerSheet(.permissions)
-            } label: {
-                Image(systemName: "shield")
-                    .font(.system(size: 14.5, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.inkSecondary)
-                    .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 2)
+
+                    let activePermissionPreset = resolvedPermissionPreset
+                    Button {
+                        openComposerSheet(.permissions)
+                    } label: {
+                        Image(systemName: activePermissionPreset.semanticIcon.sfSymbolName)
+                            .font(.system(size: 14.5, weight: .regular))
+                            .foregroundStyle(
+                                activePermissionPreset == .turbo
+                                    ? AntigravityTheme.statusWaiting
+                                    : AntigravityTheme.inkSecondary
+                            )
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(lang.t("Permissions \(activePermissionPreset.localizedTitle(for: lang))", "权限 \(activePermissionPreset.localizedTitle(for: lang))"))
+                    .accessibilityValue(activePermissionPreset.rawValue)
+                    .accessibilityIdentifier("composer-pill-permissions")
+                }
+                .opacity(isVoiceActive ? 0.0 : 1.0)
+                .scaleEffect(isVoiceActive ? 0.94 : 1.0)
+                .offset(y: isVoiceActive ? 4.5 : 0.0)
+                .blur(radius: isVoiceActive ? 3.5 : 0.0)
+                .allowsHitTesting(!isVoiceActive)
+                .accessibilityHidden(isVoiceActive)
+
+                VoiceWaveformStripView(
+                    samples: voiceManager.waveformSamples,
+                    isStarting: voiceManager.isStarting,
+                    isFlushing: isFinishingVoice,
+                    revealProgress: isVoiceActive ? 1.0 : 0.0
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+                .blur(radius: isVoiceActive ? 0.0 : 1.6)
+                .animation(waveSpring, value: isVoiceActive)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(
+                    voiceManager.isStarting
+                        ? lang.t("Starting microphone", "正在启动麦克风")
+                        : (isFinishingVoice
+                            ? lang.t("Finalizing speech", "正在收尾语音")
+                            : lang.t("Listening to voice input", "正在聆听语音输入"))
+                )
+                .accessibilityHidden(!isVoiceActive)
+                .accessibilityIdentifier("composer-voice-waveform")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(lang.t("Permissions \(resolvedPermissionPreset.localizedTitle(for: lang))", "权限 \(resolvedPermissionPreset.localizedTitle(for: lang))"))
-            .accessibilityIdentifier("composer-pill-permissions")
+            .frame(maxWidth: .infinity)
 
-            // 4. Speech-to-Text Dictation Button (`mic`, long-press to override language)
+            // 3. Right-1 Shared Anchor: `mic` morphs in-slot into circular `■` Stop-to-Edit
             Button {
-                voiceManager.toggleRecording(
-                    existingDraft: currentDraftText,
-                    appLanguage: lang,
-                    contextTextHint: voiceContextHint
-                ) { updatedDraft in
-                    setCurrentDraftText(updatedDraft)
+                if isVoiceActive {
+                    triggerVoiceHaptic(.light)
+                    voiceManager.stopRecordingAndKeepDraft()
+                    triggerVoiceEditHandoffHighlight()
+                } else {
+                    triggerVoiceHaptic(.light)
+                    voiceManager.toggleRecording(
+                        existingDraft: currentDraftText,
+                        appLanguage: lang,
+                        contextTextHint: voiceContextHint
+                    ) { updatedDraft in
+                        setCurrentDraftText(updatedDraft)
+                    }
                 }
             } label: {
-                Image(systemName: voiceManager.isRecording ? "stop.fill" : "mic")
-                    .font(.system(size: voiceManager.isRecording ? 12.5 : 15.5, weight: .regular))
-                    .foregroundStyle(
-                        voiceManager.isRecording
-                            ? AntigravityTheme.statusError
-                            : ((voiceManager.isStarting || voiceManager.isRefining) ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary)
-                    )
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 30, height: AntigravityTheme.minTouchTargetPt)
-                    .contentShape(Rectangle())
+                ZStack {
+                    Circle()
+                        .fill(AntigravityTheme.surfaceBadge)
+                        .frame(width: 36, height: 36)
+                        .scaleEffect(isVoiceActive ? 1.0 : 0.58)
+                        .opacity(isVoiceActive ? (isFinishingVoice ? 0.45 : 1.0) : 0.0)
+
+                    Image(systemName: "mic")
+                        .font(.system(size: 15.5, weight: .regular))
+                        .foregroundStyle(
+                            voiceManager.isRefining ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.inkSecondary
+                        )
+                        .opacity(isVoiceActive ? 0.0 : 1.0)
+                        .scaleEffect(isVoiceActive ? 0.65 : 1.0)
+                        .blur(radius: isVoiceActive ? 3.0 : 0.0)
+
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(AntigravityTheme.inkReading)
+                        .frame(width: 10.5, height: 10.5)
+                        .opacity(isVoiceActive ? (isFinishingVoice ? 0.45 : 1.0) : 0.0)
+                        .scaleEffect(isVoiceActive ? 1.0 : 0.48)
+                        .blur(radius: isVoiceActive ? 0.0 : 3.0)
+                }
+                .frame(width: isVoiceActive ? 36 : 30, height: AntigravityTheme.minTouchTargetPt)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isVoiceActive && isFinishingVoice)
             .contextMenu {
                 Section(lang.t("Voice Dictation Language", "语音识别语言")) {
                     ForEach(VoiceDictationLanguage.allCases) { option in
@@ -1051,43 +1249,69 @@ public struct ChatComposerView: View {
                     }
                 }
             }
-            .accessibilityLabel(voiceManager.isRecording ? lang.t("Stop dictation", "停止语音输入") : lang.t("Dictate message", "语音输入"))
-            .accessibilityIdentifier("composer-btn-mic")
+            .accessibilityLabel(
+                isVoiceActive
+                    ? lang.t("Stop dictation and edit", "停止收音并编辑")
+                    : lang.t("Dictate message", "语音输入")
+            )
+            .accessibilityIdentifier(isVoiceActive ? "composer-btn-voice-stop" : "composer-btn-mic")
 
-            // 5. Adaptive Primary Action Circle (`→` Send / `⚡` Steer / Dark-circle Coral-Red `■` Stop / Dimmed `→` when empty)
+            // 4. Right-2 Shared Anchor: `→` Send / `⚡` Steer / Stop stays 100% physically pinned (zero flicker!)
             Button {
-                handlePrimaryAction()
+                if isVoiceActive {
+                    triggerVoiceHaptic(.medium)
+                    voiceManager.finishRecordingAndSend {
+                        submitMessage()
+                    }
+                } else {
+                    handlePrimaryAction()
+                }
             } label: {
                 ZStack {
                     Circle()
-                        .fill(primaryActionBackground)
+                        .fill(pinnedSendBackground)
                         .overlay {
-                            if primaryActionMode == .stop {
+                            if showPinnedStreamingStop {
                                 Circle()
                                     .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
                             }
                         }
                         .frame(width: 36, height: 36)
 
-                    if primaryActionMode == .stop {
+                    if isVoiceActive && isFinishingVoice {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(AntigravityTheme.inkOnPrimaryCTA)
+                    } else if showPinnedStreamingStop {
                         RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                            .fill(primaryActionForeground)
+                            .fill(pinnedSendForeground)
                             .frame(width: 11.5, height: 11.5)
                     } else {
-                        Image(systemName: primaryActionIconName)
-                            .font(.system(size: primaryActionIconSize, weight: .bold))
-                            .foregroundStyle(primaryActionForeground)
+                        Image(systemName: pinnedSendIconName)
+                            .font(.system(size: pinnedSendIconSize, weight: .bold))
+                            .foregroundStyle(pinnedSendForeground)
                     }
                 }
                 .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(primaryActionMode == .disabledSend)
+            .disabled(isPinnedSendDisabled)
             .animation(.snappy(duration: 0.2), value: primaryActionMode)
-            .accessibilityLabel(primaryActionAccessibilityLabel)
-            .accessibilityIdentifier(primaryActionAccessibilityId)
+            .animation(.snappy(duration: 0.2), value: canSendDraft)
+            .animation(.snappy(duration: 0.2), value: isFinishingVoice)
+            .accessibilityLabel(
+                isVoiceActive
+                    ? (isMidTurnSteer
+                        ? lang.t("Finish dictation and steer agent", "完成语音并立即引导代理")
+                        : lang.t("Finish dictation and send", "完成语音并发送"))
+                    : primaryActionAccessibilityLabel
+            )
+            .accessibilityIdentifier(isVoiceActive ? "composer-btn-voice-send" : primaryActionAccessibilityId)
         }
+        .animation(morphSpring, value: isVoiceActive)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(isVoiceActive ? "composer-voice-recording-bar" : "composer-idle-toolbar")
     }
 
     // MARK: - Media Import Helpers (PhotosPicker & Files)

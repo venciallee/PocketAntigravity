@@ -23,11 +23,13 @@ public data class SavedBackendCredentials(
     /**
      * Enforces Cloud Relay credential hygiene before writing to hardware-encrypted storage:
      * - Always strips `csrfToken` (`null` on Cloud Relay).
-     * - Filters `sessionCookie` strictly through `GOOGLE_AUTH_COOKIE_ALLOWLIST` (dropping analytics
-     *   cookies and rejecting OAuth `Bearer`/`ya29.`/`1//` tokens), or strips it completely when
-     *   `stripSessionCookie == true`.
+     * - Defaults to `stripSessionCookie = true` so the native browser Cookie Jar
+     *   (`WKWebsiteDataStore` / `CookieManager`) remains the single persisted source of truth
+     *   while runtime RPCs read purely from memory, preventing stale Keychain/Keystore cookie replay.
+     * - When `stripSessionCookie == false` (legacy migration / explicit tests), filters `sessionCookie`
+     *   strictly through `GOOGLE_AUTH_COOKIE_ALLOWLIST` and rejects OAuth `Bearer`/`ya29.`/`1//` tokens.
      */
-    public fun sanitizedForCloudRelayStorage(stripSessionCookie: Boolean = false): SavedBackendCredentials {
+    public fun sanitizedForCloudRelayStorage(stripSessionCookie: Boolean = true): SavedBackendCredentials {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return this
         if (stripSessionCookie) {
             return copy(sessionCookie = null, csrfToken = null)
@@ -40,13 +42,31 @@ public data class SavedBackendCredentials(
 }
 
 /**
+ * Outcome of an on-demand headless browser (`WKWebView` / Android `WebView`) silent session renewal
+ * against `antigravity.google.com` using the native browser Cookie Jar's existing Google SSO cookies.
+ */
+public data class SilentCookieRenewalResult(
+    public val cookieHeader: String? = null,
+    public val relayApiKey: String? = null,
+    public val authUser: String? = null,
+    public val requiresInteractiveSignIn: Boolean = false,
+    public val failureReason: String? = null,
+    public val earliestCookieExpiresAtEpochMs: Long? = null,
+)
+
+/**
  * Live browser cookie store port (`WKWebsiteDataStore.default().httpCookieStore` on iOS,
- * `android.webkit.CookieManager` on Android) serving as the single source of truth for
- * Google Cloud Relay cookies so raw Google auth tokens do not need to be frozen on disk.
+ * `android.webkit.CookieManager` on Android) serving as the single persisted source of truth for
+ * Google Cloud Relay cookies, plus headless browser silent renewal when rotating cookies expire.
  */
 public interface LiveCookieProvider {
     public suspend fun readCookieHeader(targetOrigin: String): String?
+    public suspend fun earliestAuthCookieExpiryEpochMs(targetOrigin: String): Long? = null
     public suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {}
+    public suspend fun renewSessionSilently(
+        originUrl: String,
+        reason: String,
+    ): SilentCookieRenewalResult? = null
     public suspend fun clearCookies() {}
 }
 

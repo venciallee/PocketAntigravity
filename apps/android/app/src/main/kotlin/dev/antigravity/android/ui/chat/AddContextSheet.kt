@@ -1,16 +1,15 @@
 package dev.antigravity.android.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlternateEmail
@@ -32,7 +30,6 @@ import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,8 +38,9 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -54,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -63,7 +60,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
+import dev.antigravity.android.core.ui.components.AntigravityMaterialElevatedPopupSurface
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
@@ -89,12 +88,13 @@ fun AddContextSheetScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
+    val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val workspaceState by coordinator.workspaceStore.state.collectAsState()
     val connectionState by coordinator.connectionState.collectAsState()
-    val hostName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: "MacBook Pro"
+    val hostName = connectionState.activeHost?.hostname?.takeIf { it.isNotBlank() } ?: lang.t("Desktop", "桌面设备")
 
     var drilldownCategory by remember { mutableStateOf<ContextCandidateCategory?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -195,27 +195,26 @@ fun AddContextSheetScreen(
             )
         }
 
-        // Scrim to dismiss
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (drilldownCategory != null) 0.56f else 0.14f))
-                .clickable(onClick = onDismiss),
-        )
-
         if (drilldownCategory == null) {
-            // Anchored Popover Menu matching `and-add-context.png`
-            Surface(
+            BackHandler(onBack = onDismiss)
+
+            // Scrim to dismiss anchored popover
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.18f))
+                    .clickable(onClick = onDismiss),
+            )
+
+            // Material 3 Elevated Popover Menu (`and-add-context.png`)
+            AntigravityMaterialElevatedPopupSurface(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .navigationBarsPadding()
-                    .padding(start = 18.dp, bottom = 140.dp)
-                    .width(256.dp)
+                    .padding(start = 16.dp, bottom = 140.dp)
+                    .width(264.dp)
                     .testTag("add-context-popover"),
-                shape = RoundedCornerShape(18.dp),
-                color = colors.surfacePopover,
-                border = BorderStroke(1.dp, colors.cardBorder),
-                shadowElevation = 12.dp,
+                cornerRadius = 24.dp,
             ) {
                 Column(
                     modifier = Modifier
@@ -328,132 +327,213 @@ fun AddContextSheetScreen(
                 }
             }
         } else {
-            // Interactive multi-select drilldown sheet when a category is chosen
-            val filtered = remember(workspaceState.contextCandidates, drilldownCategory, searchQuery) {
-                val q = searchQuery.trim().lowercase()
-                workspaceState.contextCandidates
-                    .distinctBy { it.id }
-                    .filter { item ->
-                        val catMatch = drilldownCategory == null || item.category == drilldownCategory
-                        val qMatch = q.isEmpty() || item.title.lowercase().contains(q) || item.subtitle.lowercase().contains(q)
-                        catMatch && qMatch
-                    }
+            // Material 3 Modal Bottom Sheet multi-select drilldown picker
+            val syncState by coordinator.syncState.collectAsState()
+            val settingsState by coordinator.settingsStore.state.collectAsState()
+            val activeCascadeId = coordinator.chatState.value.activeCascadeId
+            val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
+            val activeWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
+                ?: workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.workspaceUri
+                ?: ""
+            val isCloudSession = activeSummary?.isCloud
+                ?: (workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.runtime == dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD)
+            var liveSearchResult by remember(drilldownCategory, activeWorkspaceUri) {
+                mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty)
             }
-            val selectedCount = workspaceState.contextCandidates.count { it.isSelected }
+            var liveSelectedIds by remember(drilldownCategory) { mutableStateOf(emptySet<String>()) }
 
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .testTag("add-context-picker-sheet"),
-                shape = RoundedCornerShape(
-                    topStart = AntigravityDesignTokens.SheetCornerRadius,
-                    topEnd = AntigravityDesignTokens.SheetCornerRadius,
-                ),
-                color = colors.surfaceSheet,
-                border = BorderStroke(1.dp, colors.cardBorder),
+            androidx.compose.runtime.LaunchedEffect(drilldownCategory, searchQuery, activeWorkspaceUri, isCloudSession) {
+                if (coordinator.isVerificationMode || isCloudSession) return@LaunchedEffect
+                if (drilldownCategory != ContextCandidateCategory.FILES && drilldownCategory != ContextCandidateCategory.FOLDER) return@LaunchedEffect
+                if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180L)
+                liveSearchResult = try {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = searchQuery,
+                        workspaceUri = activeWorkspaceUri,
+                        isCloudSession = false,
+                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                }
+            }
+
+            val effectiveCandidates = remember(
+                coordinator.isVerificationMode,
+                workspaceState.contextCandidates,
+                drilldownCategory,
+                searchQuery,
+                liveSearchResult,
+                syncState.summaries,
+                syncState.workspaces,
+                settingsState.customizations,
+                isCloudSession,
+                activeWorkspaceUri,
+            ) {
+                if (coordinator.isVerificationMode) {
+                    val q = searchQuery.trim().lowercase()
+                    workspaceState.contextCandidates
+                        .distinctBy { it.id }
+                        .filter { item ->
+                            val catMatch = drilldownCategory == null || item.category == drilldownCategory
+                            val qMatch = q.isEmpty() || item.title.lowercase().contains(q) || item.subtitle.lowercase().contains(q)
+                            catMatch && qMatch
+                        }
+                } else {
+                    coordinator.filteredMentionCandidates(
+                        query = searchQuery,
+                        isCloudSession = isCloudSession,
+                        workspaceUri = activeWorkspaceUri,
+                        hostSearchFiles = liveSearchResult.files,
+                        activeCascadeId = activeCascadeId,
+                    ).filter { item ->
+                        when (drilldownCategory) {
+                            null -> true
+                            ContextCandidateCategory.MENTIONS ->
+                                item.category == ContextCandidateCategory.MENTIONS ||
+                                    item.category == ContextCandidateCategory.RULES ||
+                                    item.category == ContextCandidateCategory.PLUGINS
+                            else -> item.category == drilldownCategory
+                        }
+                    }
+                }
+            }
+            val selectedCount = if (coordinator.isVerificationMode) {
+                workspaceState.contextCandidates.count { it.isSelected }
+            } else {
+                liveSelectedIds.size
+            }
+
+            AntigravityMaterialSheetContainer(
+                onDismiss = onDismiss,
+                sheetModifier = Modifier.testTag("add-context-picker-sheet"),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(16.dp),
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = drilldownCategory?.localizedTitle(lang) ?: tr("Add Context", "添加上下文"),
                             style = MaterialTheme.typography.titleLarge,
-                            color = colors.inkReading,
+                            color = colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = { drilldownCategory = null }) {
                             Icon(
                                 Icons.Rounded.Close,
                                 contentDescription = tr("Back to categories", "返回分类"),
-                                tint = colors.inkSecondary,
+                                tint = colorScheme.onSurfaceVariant,
                             )
                         }
                     }
 
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(100.dp),
-                        color = colors.surfaceElevated,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
-                            val searchHint = tr("Search...", "搜索…")
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                modifier = Modifier.weight(1f).testTag("input-context-search"),
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.inkReading),
-                                cursorBrush = SolidColor(colors.accentPeriwinkle),
-                                decorationBox = { inner ->
-                                    if (searchQuery.isEmpty()) Text(searchHint, color = colors.inkMuted)
-                                    inner()
-                                },
-                            )
-                        }
+                    AntigravityMaterialSearchBarPill(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholder = tr("Search...", "搜索…"),
+                        inputTestTag = "input-context-search",
+                    )
+
+                    if (!liveSearchResult.unsupportedMessage.isNullOrBlank()) {
+                        Text(
+                            text = liveSearchResult.unsupportedMessage!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWaiting,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
                     }
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(240.dp)
+                            .height(260.dp)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        filtered.forEach { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { coordinator.workspaceStore.toggleContextCandidate(item.id) }
-                                    .padding(vertical = 6.dp)
-                                    .testTag("context-candidate-${item.id}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Checkbox(
-                                    checked = item.isSelected,
-                                    onCheckedChange = { coordinator.workspaceStore.toggleContextCandidate(item.id) },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = colors.accentPeriwinkle,
-                                        checkmarkColor = colors.inkOnPrimaryCta,
-                                    ),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
+                        effectiveCandidates.forEach { item ->
+                            val isChecked = if (coordinator.isVerificationMode) {
+                                item.isSelected
+                            } else {
+                                item.id in liveSelectedIds
+                            }
+                            val onToggle = {
+                                if (coordinator.isVerificationMode) {
+                                    coordinator.workspaceStore.toggleContextCandidate(item.id)
+                                } else {
+                                    liveSelectedIds = if (item.id in liveSelectedIds) {
+                                        liveSelectedIds - item.id
+                                    } else {
+                                        liveSelectedIds + item.id
+                                    }
+                                }
+                            }
+                            ListItem(
+                                headlineContent = {
                                     Text(
                                         text = item.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                                        color = colors.inkReading,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 14.sp,
+                                        ),
+                                        color = colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                },
+                                supportingContent = {
                                     Text(
                                         text = item.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = colors.inkSecondary,
+                                        color = colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-                            }
+                                },
+                                leadingContent = {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { onToggle() },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = colorScheme.primary,
+                                            checkmarkColor = colorScheme.onPrimary,
+                                        ),
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onToggle)
+                                    .testTag("context-candidate-${item.id}"),
+                            )
                         }
                     }
 
                     Button(
                         onClick = {
-                            coordinator.workspaceStore.applySelectedContextToComposer()
+                            if (coordinator.isVerificationMode) {
+                                coordinator.workspaceStore.applySelectedContextToComposer()
+                            } else {
+                                effectiveCandidates
+                                    .filter { it.id in liveSelectedIds }
+                                    .forEach { item ->
+                                        coordinator.workspaceStore.addComposerChip(
+                                            dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(
+                                                candidate = item,
+                                                workspaceUri = activeWorkspaceUri,
+                                            ),
+                                        )
+                                    }
+                            }
                             onDismiss()
                         },
                         modifier = Modifier
@@ -462,8 +542,8 @@ fun AddContextSheetScreen(
                             .testTag("btn-add-context-apply"),
                         shape = RoundedCornerShape(100.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accentPeriwinkle,
-                            contentColor = colors.inkOnPrimaryCta,
+                            containerColor = colorScheme.primary,
+                            contentColor = colorScheme.onPrimary,
                         ),
                     ) {
                         Text(

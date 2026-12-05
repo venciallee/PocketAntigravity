@@ -2,9 +2,9 @@ import XCTest
 
 /// Real watchOS Interactive XCUITest E2E Suite covering all 8 Apple Watch companion screens (`W01`..`W08`),
 /// interactive journeys (`WTC-01`..`WTC-09`), wrist-unlock approval gating (`WTC-13`),
-/// and top-right Voice New Task dispatch (`WTC-14`) on Apple Watch Simulator (`AGPocketWatch.app`).
+/// and top-right Voice New Task dispatch (`WTC-14`) on Apple Watch Simulator (`PocketAGYWatch.app`).
 @MainActor
-final class AGPocketWatchUITests: XCTestCase {
+final class PocketAGYWatchUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
@@ -20,22 +20,22 @@ final class AGPocketWatchUITests: XCTestCase {
         var args = ["--watch-verify", verifyScene]
         if wristLocked {
             args.append("--watch-wrist-locked")
-            app.launchEnvironment["AGPOCKET_WATCH_WRIST_LOCKED"] = "1"
+            app.launchEnvironment["POCKETAGY_WATCH_WRIST_LOCKED"] = "1"
         }
         if voiceInterrupted {
             args.append("--watch-voice-interrupted")
-            app.launchEnvironment["AGPOCKET_WATCH_VOICE_INTERRUPTED"] = "1"
+            app.launchEnvironment["POCKETAGY_WATCH_VOICE_INTERRUPTED"] = "1"
         }
         if let approvalRisk {
             args.append(contentsOf: ["--watch-approval-risk", approvalRisk])
-            app.launchEnvironment["AGPOCKET_WATCH_APPROVAL_RISK"] = approvalRisk
+            app.launchEnvironment["POCKETAGY_WATCH_APPROVAL_RISK"] = approvalRisk
         }
         if let deepLink {
             args.append(contentsOf: ["--watch-deeplink", deepLink])
-            app.launchEnvironment["AGPOCKET_WATCH_DEEPLINK"] = deepLink
+            app.launchEnvironment["POCKETAGY_WATCH_DEEPLINK"] = deepLink
         }
         app.launchArguments = args
-        app.launchEnvironment["AGPOCKET_WATCH_VERIFY"] = verifyScene
+        app.launchEnvironment["POCKETAGY_WATCH_VERIFY"] = verifyScene
         app.launch()
         return app
     }

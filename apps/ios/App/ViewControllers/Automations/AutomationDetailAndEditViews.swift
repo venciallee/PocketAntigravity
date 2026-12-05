@@ -11,6 +11,7 @@ public struct AutomationDetailView: View {
     public var onEdit: ((String) -> Void)?
 
     @State private var isPresentingEditSheet: Bool = false
+    @State private var isShowingDeleteConfirm: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -145,7 +146,6 @@ public struct AutomationDetailView: View {
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                topNavBar
                 headerSection
                 actionButtonsRow
                 promptCard
@@ -153,8 +153,12 @@ public struct AutomationDetailView: View {
                 recentRunsSection
             }
             .padding(.horizontal, 16)
-            .padding(.top, 6)
+            .padding(.top, 4)
             .padding(.bottom, 28)
+        }
+        .antigravitySoftTopScrollEdge()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            topNavBar
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .accessibilityElement(children: .contain)
@@ -178,48 +182,82 @@ public struct AutomationDetailView: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
-    }
-
-    private var topNavBar: some View {
-        HStack {
-            Button {
+        .alert(
+            lang.t("Delete Task", "删除任务"),
+            isPresented: $isShowingDeleteConfirm
+        ) {
+            Button(lang.t("Delete", "删除"), role: .destructive) {
+                store.deleteAutomation(item.id)
                 if let onBack {
                     onBack()
                 } else {
                     store.selectedTab = .automations
                     store.activeRoute = .tabRoot
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                    Text(lang.t("Automations", "自动化"))
-                        .font(.system(size: 17, weight: .regular))
-                }
-                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-back-automations")
+            Button(lang.t("Cancel", "取消"), role: .cancel) {}
+        } message: {
+            Text(
+                lang.t(
+                    "Are you sure you want to delete \"\(item.title)\"? Existing conversation history will remain intact.",
+                    "确定要删除“\(item.title)”吗？已有对话记录将保留。"
+                )
+            )
+        }
+    }
 
-            Spacer()
-
-            Button {
-                if let onEdit {
-                    onEdit(item.id)
+    private var topNavBar: some View {
+        AntigravityFloatingBackBar(
+            backAccessibilityLabel: lang.t("Back", "返回"),
+            backAccessibilityIdentifier: "btn-back-automations",
+            onBack: {
+                if let onBack {
+                    onBack()
                 } else {
-                    isPresentingEditSheet = true
+                    store.selectedTab = .automations
+                    store.activeRoute = .tabRoot
                 }
-            } label: {
-                Text(lang.t("Edit", "编辑"))
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(minWidth: 44, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("btn-edit-automation")
+        ) {
+            HStack(spacing: 8) {
+                Button {
+                    if let onEdit {
+                        onEdit(item.id)
+                    } else {
+                        isPresentingEditSheet = true
+                    }
+                } label: {
+                    Text(lang.t("Edit", "编辑"))
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 40)
+                        .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
+                        .frame(minWidth: AntigravityTheme.minTouchTargetPt, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("btn-edit-automation")
+
+                Menu {
+                    Button(role: .destructive) {
+                        isShowingDeleteConfirm = true
+                    } label: {
+                        Label(lang.t("Delete", "删除"), systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .rotationEffect(.degrees(90))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .frame(width: 40, height: 40)
+                        .antigravityLiquidGlass(in: Circle(), isInteractive: true)
+                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(lang.t("Actions", "更多操作"))
+                .accessibilityIdentifier("btn-detail-overflow-automation")
+            }
         }
     }
 

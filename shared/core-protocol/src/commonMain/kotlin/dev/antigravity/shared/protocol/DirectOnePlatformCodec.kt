@@ -389,12 +389,18 @@ public object DirectOnePlatformCodec {
             ?: primaryWorkspaceUri
                 .takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isGenericContainerUri(it) && !AntigravityCloudDetector.isPlaygroundScratchUri(it) }
                 ?.let { AntigravityCloudDetector.normalizeWorkspaceUri(it, isCloud = true) }
+                ?.takeUnless { AntigravityCloudDetector.isSyntheticUuidCloudUri(it) }
             ?: ""
 
         val effectiveProjectSlug = matchedProject?.name
             ?: effectiveWorkspaceUri.takeIf { it.isNotEmpty() }?.let { uri ->
                 AntigravityCloudDetector.extractCloudLocationLabel(uri)
-                    ?: uri.substringAfterLast('/').takeIf { it.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(it) }
+                    ?.takeUnless { AntigravityCloudDetector.isStandardHyphenatedUuid(it) }
+                    ?: uri.substringAfterLast('/').takeIf {
+                        it.isNotEmpty() &&
+                            !AntigravityCloudDetector.isNoProjectSlug(it) &&
+                            !AntigravityCloudDetector.isStandardHyphenatedUuid(it)
+                    }
             }
             ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
         val isUnassigned = matchedProject == null &&
@@ -1295,6 +1301,21 @@ public object DirectOnePlatformCodec {
                     }.toByteArray()
                     ProtoWriter().apply { writeMessageField(23, conv) }.toByteArray()
                 }
+                ComposerAttachmentChip.Kind.RULE_MENTION,
+                ComposerAttachmentChip.Kind.PLUGIN_MENTION,
+                ComposerAttachmentChip.Kind.SKILL,
+                ComposerAttachmentChip.Kind.WORKFLOW -> {
+                    // Direct Cloud OnePlatform proto has no dedicated rule/plugin scope message;
+                    // preserve the typed mention cleanly as an explicit text context item instead of misclassifying it as a file.
+                    val tag = when (chip.kind) {
+                        ComposerAttachmentChip.Kind.RULE_MENTION -> "rule"
+                        ComposerAttachmentChip.Kind.PLUGIN_MENTION -> "plugin"
+                        ComposerAttachmentChip.Kind.SKILL -> "skill"
+                        else -> "workflow"
+                    }
+                    out.add(ProtoWriter().apply { writeStringField(1, "[Attached $tag: ${chip.label}]") }.toByteArray())
+                    ByteArray(0)
+                }
                 else -> {
                     val fileMsg = ProtoWriter().apply { writeStringField(5, uri) }.toByteArray()
                     ProtoWriter().apply { writeMessageField(1, fileMsg) }.toByteArray()
@@ -1649,16 +1670,24 @@ public object DirectOnePlatformCodec {
         }
     }
 
-    private fun humanCronSummary(cron: String): String {
-        val parts = cron.trim().split(Regex("\\s+"))
+    internal fun humanCronSummary(cron: String): String {
+        val rawTokens = cron.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val parts = if (rawTokens.firstOrNull()?.let { it.startsWith("CRON_TZ=") || it.startsWith("TZ=") } == true) {
+            rawTokens.drop(1)
+        } else {
+            rawTokens
+        }
         if (parts.size < 5) return cron.ifEmpty { "Scheduled" }
         val min = parts[0]
         val hour = parts[1]
         val dow = parts[4]
+        if (hour == "*" && min.all { it.isDigit() }) {
+            return if (min == "0") "Hourly" else "Hourly :${min.padStart(2, '0')}"
+        }
         val timeStr = if (hour.all { it.isDigit() } && min.all { it.isDigit() }) {
             "${hour.padStart(2, '0')}:${min.padStart(2, '0')}"
         } else {
-            return cron
+            return parts.take(5).joinToString(" ")
         }
         return when (dow) {
             "*" -> "Daily $timeStr"

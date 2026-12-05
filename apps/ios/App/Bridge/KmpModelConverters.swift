@@ -133,6 +133,19 @@ enum KmpModelConverters {
         )
     }
 
+    static func toSwiftPermissionSettingsSnapshot(
+        _ kmp: AntigravityShared.SyncedPermissionSettingsSnapshot
+    ) -> AntigravityData.SyncedPermissionSettingsSnapshot {
+        AntigravityData.SyncedPermissionSettingsSnapshot(
+            localPreset: kmp.localPreset.flatMap { AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue) },
+            remotePreset: kmp.remotePreset.flatMap { AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue) },
+            localSyncedFromHost: kmp.localSyncedFromHost,
+            remoteSyncedFromHost: kmp.remoteSyncedFromHost,
+            hostInstanceId: kmp.hostInstanceId,
+            hostName: kmp.hostName
+        )
+    }
+
     static func toSwiftSummary(_ kmp: AntigravityShared.CascadeSummary) -> AntigravityData.CascadeSummary {
         let status = AntigravityData.CortexStepStatus(rawValue: Int(kmp.status.rawValue)) ?? .unspecified
         let updatedDate = kmp.updatedAtEpochMs > 0
@@ -168,6 +181,9 @@ enum KmpModelConverters {
             originInstanceUuid: kmp.originInstanceUuid,
             originHostName: kmp.originHostName,
             lastUserViewTime: lastViewed,
+            permissionPreset: kmp.permissionPreset.flatMap {
+                AntigravityData.AgentPermissionPreset(rawValue: $0.rawValue)
+            },
             hasResolvedTitle: kmp.hasResolvedTitle,
             hasAuthoritativeAnnotations: kmp.hasAuthoritativeAnnotations
         )
@@ -190,7 +206,8 @@ enum KmpModelConverters {
             isSelectedHostOnline: kmp.isSelectedHostOnline,
             isCloudReachable: kmp.isCloudReachable,
             succeededInstanceUuids: Array(kmp.succeededInstanceUuids).sorted(),
-            initialSyncCompleted: kmp.initialSyncCompleted
+            initialSyncCompleted: kmp.initialSyncCompleted,
+            hasMoreCloudPages: kmp.hasMoreCloudPages
         )
     }
 
@@ -219,7 +236,8 @@ enum KmpModelConverters {
             availableRelayInstances: kmp.availableRelayInstances.map(toSwiftRelayInstance),
             succeededInstanceUuids: kmp.succeededInstanceUuids,
             cloudSucceeded: kmp.cloudSucceeded,
-            latencyMs: Int(kmp.latencyMs)
+            latencyMs: Int(kmp.latencyMs),
+            hasMoreCloudPages: kmp.hasMoreCloudPages
         )
     }
 
@@ -535,9 +553,11 @@ enum KmpModelConverters {
         case .fileMention, .genericFile, .archiveZip: kindName = "FILE_MENTION"
         case .folder: kindName = "FOLDER"
         case .conversationMention: kindName = "CONVERSATION_MENTION"
+        case .ruleMention: kindName = "RULE_MENTION"
+        case .pluginMention: kindName = "PLUGIN_MENTION"
         case .imageScreenshot: kindName = "IMAGE_SCREENSHOT"
         case .terminalLog: kindName = "TERMINAL_LOG"
-        case .skill, .pluginMention: kindName = "SKILL"
+        case .skill: kindName = "SKILL"
         case .action: kindName = "WORKFLOW"
         case .audioRecording: kindName = "AUDIO_CLIP"
         case .pdfDocument: kindName = "PDF_DOCUMENT"

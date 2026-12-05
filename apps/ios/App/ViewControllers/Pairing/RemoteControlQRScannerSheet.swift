@@ -23,7 +23,6 @@ public struct RemoteControlQRScannerSheet: View {
     @State private var scannerErrorMessage: String? = nil
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
     @State private var isCameraAvailable: Bool = true
-    @State private var showManualEntry: Bool = false
     @State private var currentDisplayZoom: CGFloat = 1.0
     @State private var maxDisplayZoom: CGFloat = 2.0
     @State private var hasTorch: Bool = false
@@ -41,37 +40,47 @@ public struct RemoteControlQRScannerSheet: View {
     }
 
     public var body: some View {
-        VStack(spacing: 14) {
-            // Sheet Top Bar
+        VStack(spacing: 16) {
+            // Sheet Top Bar: Circular Close · Concise Title · Capsule Paste
             HStack {
                 Button {
                     onDismiss()
                 } label: {
-                    Text(lang.t("Cancel", "取消"))
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.textSecondary)
-                        .frame(minHeight: AntigravityTheme.minTouchTargetPt)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(AntigravityTheme.surfaceCard))
+                        .overlay(Circle().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+                        .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt, alignment: .leading)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(lang.t("Cancel", "取消"))
 
                 Spacer()
 
-                Text(lang.t("Scan Remote Control QR", "扫描远程控制二维码"))
-                    .font(.system(size: 16.5, weight: .semibold))
+                Text(lang.t("Scan QR Code", "扫描二维码"))
+                    .font(.system(size: 16.5, weight: .bold))
+                    .tracking(-0.2)
                     .foregroundStyle(AntigravityTheme.inkReading)
+                    .lineLimit(1)
 
                 Spacer()
 
                 Button {
                     pasteFromClipboard()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "doc.on.clipboard")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                         Text(lang.t("Paste", "粘贴"))
-                            .font(.system(size: 14.5, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                     }
                     .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                    .padding(.horizontal, 13)
+                    .frame(minHeight: 36)
+                    .background(Capsule().fill(AntigravityTheme.surfaceCard))
+                    .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
                     .frame(minHeight: AntigravityTheme.minTouchTargetPt)
                 }
                 .buttonStyle(.plain)
@@ -82,7 +91,7 @@ public struct RemoteControlQRScannerSheet: View {
 
             // Camera Viewfinder Card
             ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .fill(AntigravityTheme.surfaceCard)
 
                 #if canImport(UIKit) && canImport(AVFoundation)
@@ -110,7 +119,7 @@ public struct RemoteControlQRScannerSheet: View {
                             }
                         }
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                 } else {
                     cameraFallbackPlaceholder
                 }
@@ -118,14 +127,17 @@ public struct RemoteControlQRScannerSheet: View {
                 cameraFallbackPlaceholder
                 #endif
 
-                // Periwinkle Reticle Frame
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(
-                        AntigravityTheme.accentPeriwinkle.opacity(0.85),
-                        style: StrokeStyle(lineWidth: 2.5, dash: [26, 14])
-                    )
-                    .frame(width: 216, height: 216)
-                    .allowsHitTesting(false)
+                // Modern 4-Corner Periwinkle Viewfinder Brackets
+                if isCameraAvailable {
+                    QRViewfinderCornersShape(cornerLength: 30, cornerRadius: 18)
+                        .stroke(
+                            AntigravityTheme.accentPeriwinkle.opacity(0.92),
+                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round)
+                        )
+                        .shadow(color: AntigravityTheme.accentPeriwinkle.opacity(0.38), radius: 8, x: 0, y: 0)
+                        .frame(width: 216, height: 216)
+                        .allowsHitTesting(false)
+                }
 
                 // Viewfinder Controls Overlay (Zoom + Refocus + Torch)
                 if isCameraAvailable {
@@ -213,18 +225,18 @@ public struct RemoteControlQRScannerSheet: View {
                     }
                 }
             }
-            .frame(height: (isCameraAvailable && !showManualEntry) ? 360 : 260)
+            .frame(height: isCameraAvailable ? 390 : 250)
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
             )
             .padding(.horizontal, 16)
 
-            Text(LocalizedStringKey(lang.t(
-                "Open Antigravity on Mac/PC → **Remote Control**. Tap preview to focus or pinch to zoom.",
-                "在 Mac/PC 上打开 Antigravity → **远程控制**。轻点画面可对焦，双指可缩放。"
-            )))
-                .font(.system(size: 13.5, weight: .regular))
+            Text(lang.t(
+                "Antigravity → Remote Control",
+                "电脑端 Antigravity → 远程控制"
+            ))
+                .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(AntigravityTheme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
@@ -237,50 +249,19 @@ public struct RemoteControlQRScannerSheet: View {
                     .padding(.horizontal, 20)
             }
 
-            #if canImport(PhotosUI)
-            // Pick QR Screenshot from Photos
-            let pickPhotoTitle = lang.t("Choose QR from Photos", "从相册选择二维码")
-            PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                HStack(spacing: 8) {
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text(pickPhotoTitle)
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .foregroundStyle(AntigravityTheme.textPrimary)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(AntigravityTheme.surfaceElevated)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
-            .onChange(of: selectedPhotoItem) { _, newItem in
-                guard let newItem else { return }
-                Task {
-                    await decodeQRFromPhotoItem(newItem)
-                }
-            }
-            #endif
-
-            if !isCameraAvailable || showManualEntry {
+            if !isCameraAvailable {
                 HStack(spacing: 8) {
                     TextField(lang.t("https://antigravity.google.com/r/... or device ID", "https://antigravity.google.com/r/... 或设备 ID"), text: $manualLinkDraft)
                         .font(.system(size: 13, weight: .regular, design: .monospaced))
                         .foregroundStyle(AntigravityTheme.textPrimary)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .frame(minHeight: 46)
                         .background(AntigravityTheme.surfaceInput)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(Capsule())
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            Capsule()
                                 .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
                         )
 
@@ -290,10 +271,10 @@ public struct RemoteControlQRScannerSheet: View {
                         Text(lang.t("Connect", "连接"))
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, 18)
                             .frame(minHeight: 46)
                             .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                Capsule()
                                     .fill(AntigravityTheme.accentPeriwinkle)
                             )
                     }
@@ -301,23 +282,39 @@ public struct RemoteControlQRScannerSheet: View {
                     .disabled(manualLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, 16)
-            } else {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        showManualEntry = true
-                    }
-                } label: {
-                    Text(lang.t("Enter link or device ID manually", "手动输入链接或设备 ID"))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                        .frame(minHeight: 34)
-                }
-                .buttonStyle(.plain)
             }
 
             Spacer(minLength: 8)
+
+            #if canImport(PhotosUI)
+            // Pure Capsule Secondary CTA: Choose from Photos
+            let pickPhotoTitle = lang.t("Choose from Photos", "从相册选择")
+            PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                HStack(spacing: 8) {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.system(size: 15.5, weight: .semibold))
+                    Text(pickPhotoTitle)
+                        .font(.system(size: 15.5, weight: .semibold))
+                }
+                .foregroundStyle(AntigravityTheme.inkReading)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(Capsule().fill(AntigravityTheme.surfaceCard))
+                .overlay(Capsule().strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 16)
+            .onChange(of: selectedPhotoItem) { _, newItem in
+                guard let newItem else { return }
+                Task {
+                    await decodeQRFromPhotoItem(newItem)
+                }
+            }
+            #endif
         }
         .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(30)
     }
 
     private func toggleQuickZoom() {
@@ -444,6 +441,55 @@ public struct RemoteControlQRScannerSheet: View {
     }
     #endif
     #endif
+}
+
+private struct QRViewfinderCornersShape: Shape {
+    let cornerLength: CGFloat
+    let cornerRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let len = min(cornerLength, min(rect.width, rect.height) * 0.35)
+        let r = min(cornerRadius, len * 0.75)
+
+        // Top-left corner
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + len))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX + r, y: rect.minY),
+            control: CGPoint(x: rect.minX, y: rect.minY)
+        )
+        path.addLine(to: CGPoint(x: rect.minX + len, y: rect.minY))
+
+        // Top-right corner
+        path.move(to: CGPoint(x: rect.maxX - len, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX, y: rect.minY + r),
+            control: CGPoint(x: rect.maxX, y: rect.minY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + len))
+
+        // Bottom-right corner
+        path.move(to: CGPoint(x: rect.maxX, y: rect.maxY - len))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - r, y: rect.maxY),
+            control: CGPoint(x: rect.maxX, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.maxX - len, y: rect.maxY))
+
+        // Bottom-left corner
+        path.move(to: CGPoint(x: rect.minX + len, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX, y: rect.maxY - r),
+            control: CGPoint(x: rect.minX, y: rect.maxY)
+        )
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - len))
+
+        return path
+    }
 }
 
 #if canImport(UIKit) && canImport(AVFoundation)

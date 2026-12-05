@@ -2,6 +2,11 @@ package dev.antigravity.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidPreferencesStore
@@ -11,6 +16,7 @@ import dev.antigravity.android.core.platform.BiometricApprovalPolicy
 import dev.antigravity.android.core.platform.LiveUpdateDismissTracker
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressPhase
@@ -38,6 +44,21 @@ class DesignSystemAndPlatformUnitTest {
             val vector = icon.toMaterialIcon()
             assertNotNull("Missing Material icon mapping for $icon", vector)
         }
+    }
+
+    @Test
+    fun concretePermissionPresetsMapToDistinctMaterialIcons() {
+        assertEquals(Icons.Rounded.Visibility, AgentPermissionPreset.REQUEST_REVIEW.semanticIcon.toMaterialIcon())
+        assertEquals(Icons.Rounded.Lock, AgentPermissionPreset.DEFAULT_POLICY.semanticIcon.toMaterialIcon())
+        assertEquals(Icons.Rounded.VerifiedUser, AgentPermissionPreset.AUTO.semanticIcon.toMaterialIcon())
+        assertEquals(Icons.Rounded.GppMaybe, AgentPermissionPreset.TURBO.semanticIcon.toMaterialIcon())
+        val uniqueIcons = listOf(
+            AgentPermissionPreset.REQUEST_REVIEW,
+            AgentPermissionPreset.DEFAULT_POLICY,
+            AgentPermissionPreset.AUTO,
+            AgentPermissionPreset.TURBO,
+        ).map { it.semanticIcon.toMaterialIcon() }.toSet()
+        assertEquals(4, uniqueIcons.size)
     }
 
     @Test
@@ -151,6 +172,30 @@ class DesignSystemAndPlatformUnitTest {
         assertNotNull(notification)
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, openEnded))
         assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, mixedBatch))
+
+        // Stale snapshot pauses timer/actions and shows neutral sync-paused text (EN + ZH)
+        val staleRunning = running.copy(
+            startedAtEpochMs = 1_700_000_000_000L,
+            lastUpdatedAtEpochMs = 1_700_000_000_000L,
+        )
+        val staleSpecEn = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning,
+            isChinese = false,
+            nowEpochMs = 1_700_000_000_000L + LiveProgressSnapshot.DEFAULT_STALE_TIMEOUT_MS,
+        )
+        assertTrue(staleSpecEn.isStale)
+        assertEquals("Paused", staleSpecEn.shortCriticalText)
+        assertFalse(staleSpecEn.hasStopAction)
+        assertFalse(staleSpecEn.requestPromotedOngoing)
+
+        val staleSpecZh = AndroidLiveUpdateBuilder.buildRenderSpec(
+            staleRunning.copy(isStale = true),
+            isChinese = true,
+        )
+        assertTrue(staleSpecZh.isStale)
+        assertEquals("未同步", staleSpecZh.shortCriticalText)
+        assertTrue(staleSpecZh.subtitle.contains("后台同步已暂停"))
+        assertNotNull(AndroidLiveUpdateBuilder.buildNotification(context, staleRunning.copy(isStale = true)))
 
         // Dismiss tracker suppresses re-posting for the same turn until next turn starts
         val dismissTracker = LiveUpdateDismissTracker()
@@ -488,8 +533,8 @@ class DesignSystemAndPlatformUnitTest {
 
         val loaded = secretStore.loadCredentials()
         assertNotNull(loaded)
-        assertEquals(
-            "SAPISID=raw_secret_cookie; SID=raw_sid",
+        assertNull(
+            "AndroidSecretStore must keep Cloud Relay cookies exclusively in CookieManager (never duplicated in Encrypted Keystore)",
             loaded!!.sessionCookie,
         )
         assertNull("AndroidSecretStore must strip csrfToken on Cloud Relay credentials", loaded.csrfToken)
@@ -498,6 +543,33 @@ class DesignSystemAndPlatformUnitTest {
         // OAuth Bearer / ya29.* tokens are completely rejected and scrubbed to null
         secretStore.saveCredentials(loaded.copy(sessionCookie = "Bearer ya29.a0AfH6SM_oauth"))
         assertNull(secretStore.loadCredentials()?.sessionCookie)
+
+        // Verify headless renewer distinguishes interactive Google Sign-In pages from passive cookie bounces & relay pages
+        assertTrue(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertTrue(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/CheckCookie?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/RotateCookiesPage?origin=https://antigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://antigravity.google.com/",
+            ),
+        )
 
         // Verify SharedPreferences NEVER contains unencrypted `v1:b64:` or raw cookie values on disk
         for ((_, rawVal) in rawPrefs.all) {
@@ -596,5 +668,95 @@ class DesignSystemAndPlatformUnitTest {
         assertEquals("只跑一下单元测试", draft)
         controller.stopRecording()
         assertFalse(controller.hasActiveSession)
+    }
+
+    @Test
+    fun voiceDictationControllerCancelRestoresPrefixWaveformShiftsAndDirectSendWorks() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val controller = dev.antigravity.android.ui.chat.VoiceDictationController(context)
+        var draft = "Keep typed prefix"
+        val onDraftChange: (String) -> Unit = { updated ->
+            controller.handleUserDraftChanged(updated)
+            draft = updated
+        }
+
+        // 1. Start session with pre-existing draft, stream partial words + RMS waveform ticks
+        val (gen1, sid1) = controller.simulateActiveSessionForTest(
+            existingDraft = draft,
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(controller.isVoiceSessionUiActive)
+        controller.pushRmsDbForTest(6.0f)
+        assertEquals(
+            dev.antigravity.shared.model.VoiceWaveformNormalizer.DEFAULT_BAR_COUNT,
+            controller.waveformSamples.size,
+        )
+        assertTrue(controller.waveformSamples.last() > 0.2f)
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen1,
+                draftSessionId = sid1,
+                transcript = "and misspoken words",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("Keep typed prefix and misspoken words", draft)
+
+        // 2. Cancel (`×`) restores exact original prefix, resets waveform, and blocks stale updates
+        controller.cancelRecordingAndRestoreDraft()
+        assertEquals("Keep typed prefix", draft)
+        assertFalse(controller.isVoiceSessionUiActive)
+        assertFalse(controller.hasActiveSession)
+        assertTrue(controller.waveformSamples.all { it == 0f })
+        assertFalse(
+            controller.dispatchTranscriptUpdate(
+                generation = gen1,
+                draftSessionId = sid1,
+                transcript = "late words after cancel",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("Keep typed prefix", draft)
+
+        // 3. Stop-to-Edit (`■`) keeps dictated text intact and collapses recording UI
+        val (gen2, sid2) = controller.simulateActiveSessionForTest(
+            existingDraft = draft,
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen2,
+                draftSessionId = sid2,
+                transcript = "plus fix",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("Keep typed prefix plus fix", draft)
+        controller.stopRecordingAndKeepDraft()
+        assertFalse(controller.isRecording)
+        assertFalse(controller.isVoiceSessionUiActive)
+        assertEquals("Keep typed prefix plus fix", draft)
+
+        // 4. Direct-Send (`→`) completes cleanly with the latest draft
+        var sendInvokedCount = 0
+        val (gen3, sid3) = controller.simulateActiveSessionForTest(
+            existingDraft = "",
+            onDraftUpdated = onDraftChange,
+        )
+        assertTrue(
+            controller.dispatchTranscriptUpdate(
+                generation = gen3,
+                draftSessionId = sid3,
+                transcript = "run unit tests",
+                onUpdate = onDraftChange,
+            ),
+        )
+        assertEquals("run unit tests", draft)
+        controller.finishRecordingAndSend {
+            sendInvokedCount += 1
+        }
+        assertEquals(1, sendInvokedCount)
+        assertFalse(controller.isVoiceSessionUiActive)
+        assertFalse(controller.isFinishingForSend)
     }
 }

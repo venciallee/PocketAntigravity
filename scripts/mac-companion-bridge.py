@@ -23,6 +23,8 @@ What it does automatically on macOS:
 6. Supports `--standalone-sandbox` when testing without Antigravity Desktop open.
 """
 
+from __future__ import annotations
+
 import argparse
 import html
 import json
@@ -62,7 +64,139 @@ BRIDGE_CAPABILITY_METHODS = (
     "CreateAutomation",
     "TriggerAutomationNow",
     "SetAutomationPaused",
+    "SearchWorkspaceFiles",
 )
+
+_IGNORED_SCAN_DIRS = frozenset({
+    ".git",
+    "node_modules",
+    ".build",
+    ".gradle",
+    "build",
+    "DerivedData",
+    ".venv",
+    "__pycache__",
+    "Pods",
+    "dist",
+    "target",
+    ".idea",
+    ".swiftpm",
+})
+
+
+def _subsequence_match(needle: str, haystack: str) -> bool:
+    idx = 0
+    n_len = len(needle)
+    for ch in haystack:
+        if idx < n_len and ch == needle[idx]:
+            idx += 1
+    return idx == n_len
+
+
+def _scan_workspace_files(
+    workspace_uri: str,
+    query: str = "",
+    limit: int = 20,
+) -> tuple[list[dict], list[dict]]:
+    """Bounded local workspace file scanner for `SearchWorkspaceFiles` and `GetWorkspaceInfos`."""
+    raw_uri = (workspace_uri or "").strip()
+    if not raw_uri or raw_uri.startswith("cloud://"):
+        return [], []
+    if raw_uri.startswith("file://"):
+        root_path = Path(urllib.parse.unquote(raw_uri[len("file://") :]))
+    else:
+        root_path = Path(raw_uri)
+    if not root_path.exists() or not root_path.is_dir():
+        return [], []
+
+    q = (query or "").strip().lower()
+    cap = max(1, min(int(limit or 20), 50))
+    deadline = time.monotonic() + 0.25
+    scanned = 0
+    matched: list[tuple[int, float, str, bool]] = []
+
+    for dirpath, dirnames, filenames in os.walk(root_path):
+        if time.monotonic() > deadline or scanned >= 2500:
+            break
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in _IGNORED_SCAN_DIRS and not d.startswith(".")
+        ]
+        rel_dir = os.path.relpath(dirpath, root_path)
+        rel_dir_prefix = "" if rel_dir == "." else rel_dir.replace("\\", "/") + "/"
+        if rel_dir != ".":
+            scanned += 1
+            dir_rel = rel_dir_prefix
+            dir_name = Path(dirpath).name + "/"
+            rank = _score_file_match(q, dir_name.lower(), dir_rel.lower())
+            if rank is not None:
+                try:
+                    mtime = os.path.getmtime(dirpath)
+                except OSError:
+                    mtime = 0.0
+                matched.append((rank, mtime, dir_rel, True))
+
+        for fname in filenames:
+            if fname.startswith("."):
+                continue
+            scanned += 1
+            if scanned >= 2500:
+                break
+            rel_path = f"{rel_dir_prefix}{fname}"
+            rank = _score_file_match(q, fname.lower(), rel_path.lower())
+            if rank is not None:
+                full_p = os.path.join(dirpath, fname)
+                try:
+                    mtime = os.path.getmtime(full_p)
+                except OSError:
+                    mtime = 0.0
+                matched.append((rank, mtime, rel_path, False))
+
+    if not matched:
+        return [], []
+
+    # Top recently modified files go into `recentFiles`, remaining into `files`
+    matched.sort(key=lambda item: (item[0], -item[1], item[2]))
+    top_items = matched[:cap]
+    recent_cutoff = sorted((m[1] for m in top_items if not m[3]), reverse=True)
+    recent_threshold = recent_cutoff[min(4, len(recent_cutoff) - 1)] if recent_cutoff else float("inf")
+
+    recent_files: list[dict] = []
+    other_files: list[dict] = []
+    root_str = str(root_path).rstrip("/")
+    for _, mtime, rel_path, is_dir in top_items:
+        trimmed = rel_path.rstrip("/")
+        display_name = (trimmed.split("/")[-1] + "/") if is_dir else trimmed.split("/")[-1]
+        entry = {
+            "path": rel_path,
+            "displayName": display_name,
+            "uri": f"file://{root_str}/{rel_path}",
+            "isDirectory": is_dir,
+            "isRecent": (not is_dir) and (mtime >= recent_threshold) and len(recent_files) < 5,
+        }
+        if entry["isRecent"]:
+            recent_files.append(entry)
+        else:
+            other_files.append(entry)
+    return recent_files, other_files
+
+
+def _score_file_match(q: str, name_lower: str, path_lower: str) -> int | None:
+    if not q:
+        return 0
+    if name_lower == q:
+        return 0
+    if name_lower.startswith(q):
+        return 1
+    if q in name_lower:
+        return 2
+    if q in path_lower:
+        return 3
+    if _subsequence_match(q, name_lower):
+        return 4
+    if _subsequence_match(q, path_lower):
+        return 5
+    return None
 
 BRIDGE_ENUM_DOWNGRADES = {
     "XHIGH": "HIGH",
@@ -2111,9 +2245,18 @@ def create_bridge_server(
             if method == "CreateProjectWorkspace":
                 req_obj = self._parse_json(raw_body)
                 name = req_obj.get("name") or "new-project"
-                runtime = req_obj.get("runtime") or "Local"
+                runtime = str(req_obj.get("runtime") or "local").strip().lower()
                 repo = req_obj.get("repository") or name
-                ws_uri = f"cloud://{repo}" if runtime == "Cloud" else f"file://{Path(state.workspace_root).parent / name}"
+                folder_path = str(req_obj.get("folderPath") or "").strip()
+                if runtime == "cloud":
+                    ws_uri = f"cloud://{repo}"
+                elif folder_path:
+                    normalized = folder_path.replace("\\", "/")
+                    ws_uri = normalized if normalized.startswith("file://") else (
+                        f"file://{normalized}" if normalized.startswith("/") else f"file:///{normalized}"
+                    )
+                else:
+                    ws_uri = f"file://{Path(state.workspace_root).parent / name}"
                 with state.lock:
                     state.workspaces.append(
                         {
@@ -2355,6 +2498,31 @@ def create_bridge_server(
                     )
                     return
 
+            if method == "SearchWorkspaceFiles":
+                req_obj = parse_json_body(raw_body)
+                query = str(req_obj.get("query") or "").strip()
+                ws_uri = str(req_obj.get("workspaceUri") or "").strip()
+                limit = int(req_obj.get("limit") or 20)
+                if not ws_uri:
+                    with state.lock:
+                        ws_uri = next(
+                            (
+                                p.get("workspaceUri", "")
+                                for p in state.projects_by_id.values()
+                                if str(p.get("workspaceUri") or "").startswith("file://")
+                            ),
+                            "",
+                        )
+                recent_files, other_files = _scan_workspace_files(ws_uri, query=query, limit=limit)
+                self._write_json(
+                    200,
+                    {
+                        "recentFiles": recent_files,
+                        "files": other_files,
+                    },
+                )
+                return
+
             if method == "JetboxSubscribeToSummaries":
                 self._handle_jetbox_subscribe_stream(backends)
                 return
@@ -2471,6 +2639,9 @@ def create_bridge_server(
                         enriched["displayName"] = item.get("displayName") or default_name
                         enriched["activeBranch"] = item.get("gitBranch") or item.get("activeBranch") or "main"
                         enriched["isCloud"] = is_cloud
+                        if not is_cloud and not enriched.get("indexedFiles"):
+                            rec, oth = _scan_workspace_files(final_uri, query="", limit=24)
+                            enriched["indexedFiles"] = [e["path"] for e in (rec + oth)]
                         normalized.append(enriched)
                 return alive
 

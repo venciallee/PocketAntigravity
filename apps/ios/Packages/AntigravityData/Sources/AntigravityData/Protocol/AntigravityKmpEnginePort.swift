@@ -33,6 +33,7 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
     public let succeededInstanceUuids: [String]
     public let cloudSucceeded: Bool
     public let latencyMs: Int
+    public let hasMoreCloudPages: Bool
 
     public init(
         workspaces: [WorkspaceInfo],
@@ -42,7 +43,8 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         availableRelayInstances: [RelayInstanceInfo] = [],
         succeededInstanceUuids: [String] = [],
         cloudSucceeded: Bool = false,
-        latencyMs: Int = 0
+        latencyMs: Int = 0,
+        hasMoreCloudPages: Bool = false
     ) {
         self.workspaces = workspaces
         self.summaries = summaries
@@ -52,6 +54,7 @@ public struct KmpFederatedSyncResult: Sendable, Equatable {
         self.succeededInstanceUuids = succeededInstanceUuids
         self.cloudSucceeded = cloudSucceeded
         self.latencyMs = latencyMs
+        self.hasMoreCloudPages = hasMoreCloudPages
     }
 }
 
@@ -62,6 +65,9 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
     public let isConnected: Bool
     public let isCloudOnline: Bool
     public let isConnecting: Bool
+    public let requiresCloudSignIn: Bool
+    public let statusText: String?
+    public let errorText: String?
     public let activeHostInstanceId: String?
     public let activeHostName: String?
     public let activeHostIsOnline: Bool
@@ -74,6 +80,9 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
         isConnected: Bool,
         isCloudOnline: Bool = false,
         isConnecting: Bool,
+        requiresCloudSignIn: Bool = false,
+        statusText: String? = nil,
+        errorText: String? = nil,
         activeHostInstanceId: String? = nil,
         activeHostName: String? = nil,
         activeHostIsOnline: Bool = false,
@@ -85,6 +94,9 @@ public struct KmpConnectionStateSnapshot: Sendable, Equatable {
         self.isConnected = isConnected
         self.isCloudOnline = isCloudOnline
         self.isConnecting = isConnecting
+        self.requiresCloudSignIn = requiresCloudSignIn
+        self.statusText = statusText
+        self.errorText = errorText
         self.activeHostInstanceId = activeHostInstanceId
         self.activeHostName = activeHostName
         self.activeHostIsOnline = activeHostIsOnline
@@ -122,8 +134,8 @@ public struct KmpLiveChatUpdate: Sendable, Equatable {
 /// (`StartCascade`, `SendUserCascadeMessage`, `HandleCascadeUserInteraction`, `CancelCascadeInvocation`)
 /// to the Kotlin Multiplatform `AntigravityShared.xcframework` (`Ktor Darwin` + `SKIE` + `AntigravityCoreCoordinator`).
 ///
-/// Keeping this protocol in `AntigravityData` ensures `AGPocketLiveActivity` (WidgetKit 30MB limit)
-/// and `AGPocketShare` extensions never link the Kotlin/Native binary, while the main `AGPocket.app`
+/// Keeping this protocol in `AntigravityData` ensures `PocketAGYLiveActivity` (WidgetKit 30MB limit)
+/// and `PocketAGYShare` extensions never link the Kotlin/Native binary, while the main `PocketAGY.app`
 /// injects `KmpCoreEngineAdapter` at launch.
 public protocol AntigravityKmpEnginePort: Sendable {
     var engineName: String { get }
@@ -282,6 +294,7 @@ public protocol AntigravityKmpEnginePort: Sendable {
     func onBackground()
     func onForeground() async
     func resetTransportConnectionPool(reason: String, force: Bool) async
+    func renewCloudSessionIfStale(force: Bool) async -> Bool
     func disconnectAndClearCredentials() async
 
     /// Fetches the real signed-in user's greeting display name via KMP `GetUserStatus` (`refreshUserProfile`).
@@ -313,6 +326,33 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Renames a conversation via the shared KMP coordinator.
+    func renameConversation(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String?
+    ) async throws
+
+    /// Synchronizes conversation read/unread state via the shared KMP coordinator.
+    func setConversationUnread(
+        cascadeId: String,
+        isUnread: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
+    /// Archives or unarchives a conversation via the shared KMP coordinator.
+    func setConversationArchived(
+        cascadeId: String,
+        isArchived: Bool,
+        instanceUuidOverride: String?
+    ) async throws
+
+    /// Permanently deletes a conversation via the shared KMP coordinator.
+    func deleteConversation(
+        cascadeId: String,
+        instanceUuidOverride: String?
+    ) async throws
+
     /// Indicates whether the KMP engine natively fetches and toggles remote Customizations/Plugins.
     var supportsNativeCustomizations: Bool { get }
 
@@ -340,6 +380,39 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Searches workspace files on the paired Desktop host (`SearchWorkspaceFiles`).
+    func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String?,
+        limit: Int
+    ) async throws -> WorkspaceFileSearchResult
+
+    /// Indicates whether the KMP engine natively synchronizes global and per-conversation permission settings.
+    var supportsNativePermissionSync: Bool { get }
+
+    /// Fetches synced `This Computer` (`JetboxReadUserConfig`/`JetboxSubscribeToState`) and
+    /// `Remote` (`GetPermissionSettings`) permission presets from the paired Desktop host.
+    func fetchSyncedPermissionSettings(
+        instanceUuidOverride: String?
+    ) async throws -> SyncedPermissionSettingsSnapshot?
+
+    /// Writes the synced global permission preset (`JetboxWriteState` / `UpdatePermissionSettings`).
+    func updateGlobalPermissionPreset(
+        _ preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult
+
+    /// Updates a conversation's `annotations.permissionPreset` via `UpdateConversationAnnotations`.
+    func updateConversationPermissionPreset(
+        cascadeId: String?,
+        preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
@@ -348,6 +421,25 @@ public extension AntigravityKmpEnginePort {
     var lastHandshakeDiagnostic: String { "" }
     var supportsNativePinSync: Bool { false }
     var supportsNativeCustomizations: Bool { false }
+    var supportsNativePermissionSync: Bool { false }
+    func fetchSyncedPermissionSettings(
+        instanceUuidOverride: String?
+    ) async throws -> SyncedPermissionSettingsSnapshot? { nil }
+    func updateGlobalPermissionPreset(
+        _ preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult {
+        PermissionPresetWriteResult(succeeded: false)
+    }
+    func updateConversationPermissionPreset(
+        cascadeId: String?,
+        preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> PermissionPresetWriteResult {
+        PermissionPresetWriteResult(succeeded: false)
+    }
     func fetchCustomizationsCatalog(
         workspaceUris: [String],
         instanceUuidOverride: String?
@@ -359,10 +451,38 @@ public extension AntigravityKmpEnginePort {
         isEnabled: Bool,
         instanceUuidOverride: String?
     ) async throws {}
+    func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String?,
+        limit: Int
+    ) async throws -> WorkspaceFileSearchResult {
+        .empty
+    }
     func setAutoPinOnMessage(_ enabled: Bool) {}
     func pinConversation(
         cascadeId: String,
         isPinned: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func renameConversation(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func setConversationUnread(
+        cascadeId: String,
+        isUnread: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func setConversationArchived(
+        cascadeId: String,
+        isArchived: Bool,
+        instanceUuidOverride: String?
+    ) async throws {}
+    func deleteConversation(
+        cascadeId: String,
         instanceUuidOverride: String?
     ) async throws {}
     func submitStepFeedback(
@@ -558,6 +678,7 @@ public extension AntigravityKmpEnginePort {
     var isSummaryStreamHealthy: Bool { false }
     var hasActiveBackendClient: Bool { true }
     func resetTransportConnectionPool(reason: String, force: Bool) async {}
+    func renewCloudSessionIfStale(force: Bool) async -> Bool { false }
 
     func preloadSteps(
         cascadeId: String,

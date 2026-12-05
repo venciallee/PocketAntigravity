@@ -136,7 +136,12 @@ class AndroidUeScreenshotTest {
         capturePortraitScreen(
             scene = EsddVerifySceneCase.AUTOMATIONS,
             fileName = "UE06_AUTOMATIONS",
-            touchTargetTags = listOf("btn-create-automation", "automation-overflow-menu"),
+            touchTargetTags = listOf(
+                "btn-create-automation",
+                "btn-run-auto-nightly-audit",
+                "btn-overflow-auto-nightly-audit",
+                "toggle-automation-auto-nightly-audit",
+            ),
         )
     }
 
@@ -263,7 +268,7 @@ class AndroidUeScreenshotTest {
         capturePortraitScreen(
             scene = EsddVerifySceneCase.SETTINGS,
             fileName = "UE15_SETTINGS",
-            touchTargetTags = listOf("btn-scan-new-qr", "row-settings-language", "row-settings-more"),
+            touchTargetTags = listOf("btn-settings-back", "btn-scan-new-qr", "row-settings-language", "row-settings-more"),
         )
     }
 }

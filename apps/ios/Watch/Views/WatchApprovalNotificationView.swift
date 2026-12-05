@@ -375,6 +375,15 @@ public struct WatchApprovalDetailsSheetView: View {
 }
 
 #if os(watchOS)
+/// Outcome shown inside the Watch Long-Look notification scene right after the user acts,
+/// preventing duplicate submissions and mirroring Dynamic Island's instant confirmation feedback.
+public enum WatchApprovalResolutionOutcome: String, Sendable, Equatable {
+    case allowed
+    case alwaysAllowed
+    case denied
+    case replied
+}
+
 /// Observable UI state backing the interactive Long-Look notification scene (`W08`).
 @MainActor
 @Observable
@@ -384,6 +393,7 @@ public final class WatchApprovalNotificationState {
     public var replyText: String = ""
     public var statusMessage: String? = nil
     public var isAuthorizing: Bool = false
+    public var resolvedOutcome: WatchApprovalResolutionOutcome? = nil
 
     public init(approval: WatchPendingApproval = WatchVerificationFixtures.makePendingApproval()) {
         self.approval = approval
@@ -416,7 +426,9 @@ public struct WatchApprovalNotificationSceneView: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            if state.isReplyingByVoice {
+            if let outcome = state.resolvedOutcome {
+                resolvedFeedbackView(outcome)
+            } else if state.isReplyingByVoice {
                 notificationVoiceReplyView
             } else {
                 WatchApprovalNotificationView(
@@ -432,7 +444,7 @@ public struct WatchApprovalNotificationSceneView: View {
                 )
             }
 
-            if let status = state.statusMessage {
+            if state.resolvedOutcome == nil, let status = state.statusMessage {
                 Text(status)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(WatchTheme.inkPrimary)
@@ -450,6 +462,64 @@ public struct WatchApprovalNotificationSceneView: View {
             }
         }
         .background(WatchTheme.canvas.ignoresSafeArea())
+    }
+
+    private func resolvedFeedbackView(_ outcome: WatchApprovalResolutionOutcome) -> some View {
+        let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
+        let accent: Color
+        let symbol: String
+        let headline: String
+        switch outcome {
+        case .allowed:
+            accent = WatchTheme.emerald
+            symbol = "checkmark.circle.fill"
+            headline = isZh ? "已确认 · 继续执行" : "Allowed · Continuing"
+        case .alwaysAllowed:
+            accent = WatchTheme.emerald
+            symbol = "checkmark.shield.fill"
+            headline = isZh ? "已始终允许" : "Always allowed"
+        case .denied:
+            accent = WatchTheme.coralRed
+            symbol = "xmark.circle.fill"
+            headline = isZh ? "已拒绝此命令" : "Command denied"
+        case .replied:
+            accent = WatchTheme.accentPeriwinkle
+            symbol = "paperplane.circle.fill"
+            headline = isZh ? "语音回复已发送" : "Reply sent"
+        }
+
+        return VStack(spacing: 8) {
+            Spacer(minLength: 4)
+            Image(systemName: symbol)
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(accent)
+            Text(headline)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(accent)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+            Text(state.approval.cascadeTitle)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(WatchTheme.inkPrimary)
+                .lineLimit(1)
+            Text(state.approval.commandLine)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(WatchTheme.inkSecondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(WatchTheme.card)
+                )
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WatchTheme.canvas.ignoresSafeArea())
+        .accessibilityIdentifier("watch.approval.resolvedBanner")
     }
 
     private var notificationVoiceReplyView: some View {
@@ -559,7 +629,7 @@ private final class WatchNotificationSessionFallbackDelegate: NSObject, WCSessio
 }
 #endif
 
-/// watchOS custom Long-Look Notification controller for `AGPOCKET_APPROVAL_REQUEST`.
+/// watchOS custom Long-Look Notification controller for `POCKETAGY_APPROVAL_REQUEST`.
 public final class WatchApprovalNotificationController: WKUserNotificationHostingController<WatchApprovalNotificationSceneView> {
     public override class var isInteractive: Bool { true }
 
@@ -576,9 +646,11 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
                 Self.performWristVerifiedApproval(state: state, scope: .always)
             },
             onDeny: { [state] in
+                guard state.resolvedOutcome == nil else { return }
                 let approval = state.approval
                 WatchHaptics.click()
                 state.statusMessage = "Denied"
+                state.resolvedOutcome = .denied
                 Self.dispatchNotificationCommand(
                     WatchRemoteCommand(
                         kind: .denyCommand,
@@ -588,6 +660,7 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
                 )
             },
             onSendVoiceReply: { [state] text in
+                guard state.resolvedOutcome == nil else { return }
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { return }
                 let approval = state.approval
@@ -595,6 +668,7 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
                 state.replyText = ""
                 state.isReplyingByVoice = false
                 state.statusMessage = "Sent"
+                state.resolvedOutcome = .replied
                 Self.dispatchNotificationCommand(
                     WatchRemoteCommand(
                         kind: .sendVoiceReply,
@@ -610,7 +684,7 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
         state: WatchApprovalNotificationState,
         scope: WatchApprovalGrantScope
     ) {
-        guard !state.isAuthorizing else { return }
+        guard !state.isAuthorizing, state.resolvedOutcome == nil else { return }
         state.isAuthorizing = true
         let approval = state.approval
         Task { @MainActor in
@@ -625,6 +699,7 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
             }
             WatchHaptics.success()
             state.statusMessage = scope == .always ? "Always allowed" : "Allowed"
+            state.resolvedOutcome = scope == .always ? .alwaysAllowed : .allowed
             Self.dispatchNotificationCommand(
                 WatchRemoteCommand(
                     kind: .approveCommand,
@@ -644,6 +719,7 @@ public final class WatchApprovalNotificationController: WKUserNotificationHostin
             state.isReplyingByVoice = false
             state.replyText = ""
             state.statusMessage = nil
+            state.resolvedOutcome = nil
         }
     }
 

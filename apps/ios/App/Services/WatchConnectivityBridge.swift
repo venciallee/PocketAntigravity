@@ -4,7 +4,7 @@ import AntigravityData
 import WatchConnectivity
 #endif
 
-/// Synchronizes live `AntigravitySessionStore` state from iPhone (`AGPocket`) to Apple Watch (`AGPocketWatch`)
+/// Synchronizes live `AntigravitySessionStore` state from iPhone (`PocketAGY`) to Apple Watch (`PocketAGYWatch`)
 /// over `WatchConnectivity`, and executes Watch remote actions (device switching, approval allow/deny,
 /// voice reply, accept-all changes, and iPhone Handoff) directly on the live session store.
 @MainActor
@@ -14,6 +14,7 @@ public final class WatchConnectivityBridge: NSObject {
     private weak var attachedStore: AntigravitySessionStore?
     private var lastPushedSnapshot: WatchCompanionSnapshot?
     private var debounceTask: Task<Void, Never>?
+    private var isAttached: Bool = false
     private var isActivated: Bool = false
 
     private override init() {
@@ -22,6 +23,7 @@ public final class WatchConnectivityBridge: NSObject {
 
     public func attach(store: AntigravitySessionStore) {
         self.attachedStore = store
+        self.isAttached = true
         activateIfNeeded()
         sync(with: store, immediate: true)
     }
@@ -39,7 +41,7 @@ public final class WatchConnectivityBridge: NSObject {
 
     public func sync(with store: AntigravitySessionStore, immediate: Bool = false) {
         self.attachedStore = store
-        guard !store.isVerificationMode else { return }
+        guard !store.isVerificationMode, isAttached else { return }
         activateIfNeeded()
 
         debounceTask?.cancel()
@@ -100,8 +102,11 @@ public final class WatchConnectivityBridge: NSObject {
             applyDeviceSelection(command.deviceId, in: store)
 
         case .approveCommand:
-            if let cascadeId = command.cascadeId, !cascadeId.isEmpty, store.activeCascadeId != cascadeId {
-                store.selectCascade(cascadeId)
+            if let cascadeId = command.cascadeId, !cascadeId.isEmpty {
+                NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: cascadeId)
+                if store.activeCascadeId != cascadeId {
+                    store.selectCascade(cascadeId)
+                }
             }
             let targetStepIdx = command.stepIndex ?? store.pendingWaitingStep?.stepIndex
             let pendingCmdText = store.pendingWaitingStep?.runCommand?.proposedCommandLine
@@ -128,8 +133,11 @@ public final class WatchConnectivityBridge: NSObject {
             }
 
         case .denyCommand:
-            if let cascadeId = command.cascadeId, !cascadeId.isEmpty, store.activeCascadeId != cascadeId {
-                store.selectCascade(cascadeId)
+            if let cascadeId = command.cascadeId, !cascadeId.isEmpty {
+                NotificationCoordinator.shared.clearDeliveredNotifications(forCascadeId: cascadeId)
+                if store.activeCascadeId != cascadeId {
+                    store.selectCascade(cascadeId)
+                }
             }
             store.denyWaitingCommand(stepIndex: command.stepIndex)
 

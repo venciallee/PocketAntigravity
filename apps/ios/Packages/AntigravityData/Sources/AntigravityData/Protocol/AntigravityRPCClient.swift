@@ -33,6 +33,12 @@ public actor AntigravityRPCClient {
     internal let csrfToken: String?
     internal var sessionCookie: String?
     internal let onSetCookieReceived: (@Sendable (String, [String]) async -> Void)?
+    internal let onSilentSessionRenew: (@Sendable (String, String) async -> CloudRelaySilentRenewalOutcome?)?
+    internal var inFlightSilentRenewalTask: Task<Bool, Never>? = nil
+    internal var lastSilentRenewalAttemptAt: Date = .distantPast
+    internal var lastCookieFreshAt: Date = Date()
+    internal var earliestCookieExpiryAt: Date? = nil
+    internal var silentRenewalCooldownSeconds: TimeInterval = 60.0
     internal let explicitAuthUser: String?
     internal var authUser: String
     internal var targetInstanceIdentifier: String
@@ -84,6 +90,7 @@ public actor AntigravityRPCClient {
 
     internal func markDirectCloudVerified(now: Date = Date()) {
         lastDirectCloudVerifiedAt = now
+        observedDirectCloudAccountUnavailable = false
     }
 
     internal func invalidateDirectCloudVerification() {
@@ -100,17 +107,119 @@ public actor AntigravityRPCClient {
         sessionCookie
     }
 
+    public func lastCookieFreshDate() -> Date {
+        lastCookieFreshAt
+    }
+
+    public func earliestCookieExpiryDate() -> Date? {
+        earliestCookieExpiryAt
+    }
+
+    @discardableResult
+    public func applyRenewedSession(
+        cookieHeader: String,
+        relayApiKey: String? = nil,
+        authUser: String? = nil,
+        earliestCookieExpiresAtEpochMs: Int64? = nil
+    ) -> Bool {
+        guard channel == .cloudRelay else { return false }
+        let sanitized = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(cookieHeader)
+        guard SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(sanitized) else { return false }
+        let now = Date()
+        sessionCookie = sanitized
+        lastCookieFreshAt = now
+        if let expMs = earliestCookieExpiresAtEpochMs {
+            let expDate = Date(timeIntervalSince1970: Double(expMs) / 1000.0)
+            if expDate > now {
+                earliestCookieExpiryAt = expDate
+            }
+        } else if let existing = earliestCookieExpiryAt, existing <= now.addingTimeInterval(3600) {
+            earliestCookieExpiryAt = nil
+        }
+        handshakeDiagBox.updateCookieSummary(sanitized)
+        if let key = relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !key.isEmpty,
+           !rejectedRelayApiKeys.contains(key) {
+            self.relayApiKey = key
+            handshakeDiagBox.setKeySource("renewed(len=\(key.count))")
+        }
+        if explicitAuthUser == nil,
+           let user = authUser?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !user.isEmpty {
+            self.authUser = user
+        }
+        directOnePlatformCloudUnsupported = false
+        return true
+    }
+
+    internal func attemptSilentSessionRenewal(reason: String, force: Bool = false) async -> Bool {
+        guard channel == .cloudRelay, let renewer = onSilentSessionRenew else { return false }
+        if let existing = inFlightSilentRenewalTask {
+            return await existing.value
+        }
+        let now = Date()
+        if !force && now.timeIntervalSince(lastSilentRenewalAttemptAt) < silentRenewalCooldownSeconds {
+            return false
+        }
+        lastSilentRenewalAttemptAt = now
+        let originString = SAPISIDHashGenerator.normalizeOrigin(relayOriginURL.absoluteString)
+        handshakeDiagBox.record("silentRenew:\(reason)")
+        let task = Task<Bool, Never> {
+            guard let outcome = await renewer(originString, reason) else {
+                return false
+            }
+            guard !outcome.requiresInteractiveSignIn,
+                  let freshCookie = outcome.cookieHeader,
+                  !freshCookie.isEmpty else {
+                return false
+            }
+            return self.applyRenewedSession(
+                cookieHeader: freshCookie,
+                relayApiKey: outcome.relayApiKey,
+                authUser: outcome.authUser,
+                earliestCookieExpiresAtEpochMs: outcome.earliestCookieExpiresAtEpochMs
+            )
+        }
+        inFlightSilentRenewalTask = task
+        let ok = await task.value
+        if inFlightSilentRenewalTask == task {
+            inFlightSilentRenewalTask = nil
+        }
+        handshakeDiagBox.record("silentRenew:\(ok ? "ok" : "fail")")
+        return ok
+    }
+
     internal func recordResponseSetCookies(from http: HTTPURLResponse, originURL: URL) async {
         guard channel == .cloudRelay else { return }
         let setCookies = SAPISIDHashGenerator.extractSetCookieHeaders(from: http, for: originURL)
         guard !setCookies.isEmpty else { return }
+        let now = Date()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let observedExpiryMs = SAPISIDHashGenerator.earliestAuthCookieExpiryEpochMs(from: setCookies, nowEpochMs: nowMs)
+        let previous = sessionCookie ?? ""
         let updated = SAPISIDHashGenerator.applySetCookieHeaders(
-            currentCookieHeader: sessionCookie ?? "",
+            currentCookieHeader: previous,
             setCookieHeaders: setCookies
         )
         if !updated.isEmpty {
             sessionCookie = updated
             handshakeDiagBox.updateCookieSummary(updated)
+            let rotatedPsidts = setCookies.contains { raw in
+                let name = raw.split(separator: "=", maxSplits: 1).first
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                return name == "__Secure-1PSIDTS" || name == "__Secure-3PSIDTS"
+            }
+            if rotatedPsidts && updated != previous {
+                lastCookieFreshAt = now
+            }
+        }
+        if let observedExpiryMs {
+            let expDate = Date(timeIntervalSince1970: Double(observedExpiryMs) / 1000.0)
+            if let existing = earliestCookieExpiryAt, existing > now {
+                earliestCookieExpiryAt = min(existing, expDate)
+            } else {
+                earliestCookieExpiryAt = expDate
+            }
         }
         await onSetCookieReceived?(originURL.absoluteString, setCookies)
     }
@@ -306,10 +415,57 @@ public actor AntigravityRPCClient {
         try await Task.sleep(nanoseconds: (expMs + jitterMs) * 1_000_000)
     }
 
-    internal static func toDirectCloudRPCError(
+    internal static func isExplicitSessionAuthExpired403Reason(_ reason: String) -> Bool {
+        let lower = reason.lowercased()
+        return lower.contains("unauthenticated")
+            || lower.contains("not signed in")
+            || lower.contains("sign in")
+            || lower.contains("session expired")
+            || lower.contains("login required")
+            || lower.contains("invalid credentials")
+            || lower.contains("authuser")
+    }
+
+    internal static func formatDirectCloud403ConversationError(
+        operation: String,
+        reason: String
+    ) -> String {
+        let detail: String = {
+            if let colonIdx = reason.firstIndex(of: ":") {
+                return String(reason[reason.index(after: colonIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return ""
+        }()
+        let lower = detail.lowercased()
+        let isGenericPermissionDenied = detail.isEmpty
+            || lower == "permission_denied"
+            || lower == "permission denied"
+            || lower == "the caller does not have permission"
+            || lower == "the caller does not have permission."
+        if !isGenericPermissionDenied {
+            return "Antigravity Cloud denied access (403) while \(operation): \(detail)"
+        }
+        return "This Cloud conversation is no longer accessible or may have been deleted (403). Pull to refresh conversations."
+    }
+
+    internal func makeDirectCloudRPCError(
         operation: String,
         reason: String,
         timedOut: Bool = false
+    ) -> AntigravityRPCError {
+        Self.toDirectCloudRPCError(
+            operation: operation,
+            reason: reason,
+            timedOut: timedOut,
+            isSessionVerified: lastDirectCloudVerifiedAt != nil
+        )
+    }
+
+    internal static func toDirectCloudRPCError(
+        operation: String,
+        reason: String,
+        timedOut: Bool = false,
+        isSessionVerified: Bool = false
     ) -> AntigravityRPCError {
         if reason == "no-cookie" || reason.hasPrefix("auth-401") {
             return .unauthorized(
@@ -317,6 +473,15 @@ public actor AntigravityRPCClient {
             )
         }
         if reason.hasPrefix("auth-403") {
+            // Once the Google Cloud session has been verified (e.g. ListConversations/ListProjects succeeded),
+            // a 403 PERMISSION_DENIED on a single conversation/resource is resource-level (e.g. deleted trigger
+            // or inaccessible conversation) and must NEVER kick the user out globally.
+            if isSessionVerified && !isExplicitSessionAuthExpired403Reason(reason) {
+                return .httpError(
+                    statusCode: 403,
+                    body: formatDirectCloud403ConversationError(operation: operation, reason: reason)
+                )
+            }
             return .unauthorized(
                 "Google Cloud permission denied (403) while trying to \(operation) (\(reason)). Please sign in again."
             )
@@ -347,7 +512,29 @@ public actor AntigravityRPCClient {
 
     internal var preferredCloudBackendFieldByHostAndMethod: [String: CloudTrajectoryBackendField] = [:]
     internal var directOnePlatformCloudUnsupported: Bool = false
+    internal var observedDirectCloudAccountUnavailable: Bool = false
     internal var unsupportedDirectOnePlatformMethods: Set<String> = []
+
+    internal static func isExplicitRemoteAgentUnavailableError(statusCode: Int, statusMessage: String) -> Bool {
+        guard statusCode == 403 else { return false }
+        let lower = statusMessage.lowercased()
+        return lower.contains("remote_agent_not_available")
+            || lower.contains("remote agents are not available")
+    }
+
+    public func hasObservedDirectCloudAccountUnavailable() -> Bool {
+        observedDirectCloudAccountUnavailable
+    }
+
+    public func seedDirectCloudAccountUnavailable(_ unavailable: Bool) {
+        directOnePlatformCloudUnsupported = unavailable
+        observedDirectCloudAccountUnavailable = unavailable
+    }
+
+    public func clearDirectCloudAccountUnavailable() {
+        directOnePlatformCloudUnsupported = false
+        observedDirectCloudAccountUnavailable = false
+    }
     internal var preferredCloudConversationPrefix: String? = nil
     internal var qualifiedCloudIdByBareId: [String: String] = [:]
     internal var authoritativeCloudIds: Set<String> = []
@@ -536,7 +723,9 @@ public actor AntigravityRPCClient {
         "GetAvailableModels",
         "GetAllCustomAgentConfigs",
         "GetCommandModelConfigs",
-        "GetUnleashData"
+        "GetUnleashData",
+        "JetboxReadUserConfig",
+        "GetPermissionSettings"
     ]
 
     public init(
@@ -548,7 +737,8 @@ public actor AntigravityRPCClient {
         relayApiKey: String? = nil,
         pinnedFingerprintSHA256: String? = nil,
         urlSession: URLSession? = nil,
-        onSetCookieReceived: (@Sendable (String, [String]) async -> Void)? = nil
+        onSetCookieReceived: (@Sendable (String, [String]) async -> Void)? = nil,
+        onSilentSessionRenew: (@Sendable (String, String) async -> CloudRelaySilentRenewalOutcome?)? = nil
     ) {
         self.channel = host.channel
         self.initialHostName = host.hostname
@@ -575,6 +765,7 @@ public actor AntigravityRPCClient {
         }()
         self.sessionCookie = normalizedInitialCookie
         self.onSetCookieReceived = onSetCookieReceived
+        self.onSilentSessionRenew = onSilentSessionRenew
         self.pinnedFingerprintSHA256 = pinnedFingerprintSHA256
         self.allowLocalSelfSignedTOFU = (host.channel == .directHost)
         self.handshakeDiagBox = HandshakeDiagnosticBox(
@@ -623,7 +814,8 @@ public actor AntigravityRPCClient {
         relayApiKey: String? = nil,
         pinnedFingerprintSHA256: String? = nil,
         urlSession: URLSession? = nil,
-        onSetCookieReceived: (@Sendable (String, [String]) async -> Void)? = nil
+        onSetCookieReceived: (@Sendable (String, [String]) async -> Void)? = nil,
+        onSilentSessionRenew: (@Sendable (String, String) async -> CloudRelaySilentRenewalOutcome?)? = nil
     ) {
         let parsedTarget = RemoteHostInstance.parseRemoteControlTarget(baseURL.absoluteString)
         let isRelay = parsedTarget != nil && (csrfToken == nil || csrfToken?.isEmpty == true) && (sessionCookie?.isEmpty == false)
@@ -649,6 +841,7 @@ public actor AntigravityRPCClient {
         }()
         self.sessionCookie = normalizedInitialCookie
         self.onSetCookieReceived = onSetCookieReceived
+        self.onSilentSessionRenew = onSilentSessionRenew
         self.pinnedFingerprintSHA256 = pinnedFingerprintSHA256
         self.allowLocalSelfSignedTOFU = true
         self.handshakeDiagBox = HandshakeDiagnosticBox(
@@ -1648,7 +1841,8 @@ public actor AntigravityRPCClient {
         func sendOnce(
             to targetUuid: String,
             authUserOverride: String? = nil,
-            didRetryInvalidApiKey: Bool = false
+            didRetryInvalidApiKey: Bool = false,
+            didRetrySilentRenewal: Bool = false
         ) async throws -> (payload: Data, headers: [String: String], targetUuid: String) {
             let activeApiKey = await resolveRelayApiKey()
             var request = URLRequest(url: url)
@@ -1692,6 +1886,15 @@ public actor AntigravityRPCClient {
                         didRetryInvalidApiKey: true
                     )
                 }
+            }
+            if !didRetrySilentRenewal && (http.statusCode == 401 || http.statusCode == 403),
+               await self.attemptSilentSessionRenewal(reason: "http-\(http.statusCode)-ProxyCommand/\(method)") {
+                return try await sendOnce(
+                    to: targetUuid,
+                    authUserOverride: authUserOverride,
+                    didRetryInvalidApiKey: didRetryInvalidApiKey,
+                    didRetrySilentRenewal: true
+                )
             }
             if http.statusCode == 401 || http.statusCode == 403 {
                 let text = String(data: data, encoding: .utf8) ?? "Unauthorized"
@@ -1807,6 +2010,7 @@ public actor AntigravityRPCClient {
                         guard !trimmed.isEmpty,
                               trimmed.caseInsensitiveCompare("Antigravity Desktop") != .orderedSame,
                               trimmed.caseInsensitiveCompare("MacBook Pro") != .orderedSame,
+                              trimmed.caseInsensitiveCompare("Desktop") != .orderedSame,
                               !Self.isWildcardRelayIdentifier(trimmed) else {
                             return ""
                         }

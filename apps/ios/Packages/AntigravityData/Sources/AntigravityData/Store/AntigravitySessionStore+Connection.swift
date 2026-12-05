@@ -146,7 +146,8 @@ extension AntigravitySessionStore {
     /// Instantly hydrates cached per-host conversations, projects, and paired host roster from disk (`<10ms`)
     /// BEFORE waiting on the live network handshake so cold launches show all online/offline hosts immediately.
     public func hydratePersistedHostProjectionsIfNeeded(
-        savedCredentials: SavedBackendCredentials? = nil
+        savedCredentials: SavedBackendCredentials? = nil,
+        deferStepWarmup: Bool = false
     ) async {
         guard !isVerificationMode else { return }
 
@@ -345,24 +346,60 @@ extension AntigravitySessionStore {
                 if idsToWarm.count >= 8 { break }
             }
             if !idsToWarm.isEmpty {
-                let warmedBatch = await projectionStore.loadProjectedStepsBatch(cascadeIds: idsToWarm)
-                for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
-                    if (stepsByCascadeId[cid] ?? []).isEmpty {
-                        stepsByCascadeId[cid] = cachedSteps
-                        harvestEmbedResources(from: cachedSteps)
+                if deferStepWarmup {
+                    let warmIds = idsToWarm
+                    let storeRef = projectionStore
+                    Task(priority: .utility) { [weak self] in
+                        let warmedBatch = await storeRef.loadProjectedStepsBatch(cascadeIds: warmIds)
+                        guard !warmedBatch.isEmpty else { return }
+                        await MainActor.run { [weak self] in
+                            guard let self else { return }
+                            for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
+                                if (self.stepsByCascadeId[cid] ?? []).isEmpty {
+                                    self.stepsByCascadeId[cid] = cachedSteps
+                                    self.harvestEmbedResources(from: cachedSteps)
+                                }
+                                self.applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                            }
+                        }
                     }
-                    applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                } else {
+                    let warmedBatch = await projectionStore.loadProjectedStepsBatch(cascadeIds: idsToWarm)
+                    for (cid, cachedSteps) in warmedBatch where !cachedSteps.isEmpty {
+                        if (stepsByCascadeId[cid] ?? []).isEmpty {
+                            stepsByCascadeId[cid] = cachedSteps
+                            harvestEmbedResources(from: cachedSteps)
+                        }
+                        applyHydratedMetadataIfNeeded(cascadeId: cid, steps: cachedSteps, persist: false)
+                    }
                 }
             }
         }
 
-        let cachedAutomations = (await projectionStore.loadAutomations()).filter {
-            !Self.esddFixtureAutomationIds.contains($0.id)
+        if deferStepWarmup {
+            let storeRef = projectionStore
+            Task(priority: .utility) { [weak self] in
+                let cachedAutomations = (await storeRef.loadAutomations()).filter {
+                    !Self.esddFixtureAutomationIds.contains($0.id)
+                }
+                let outboxCount = await storeRef.loadPendingOutbox().count
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    if self.automations.isEmpty && !cachedAutomations.isEmpty {
+                        self.automations = cachedAutomations
+                    }
+                    self.pendingOutboxCount = outboxCount
+                }
+            }
+        } else {
+            let cachedAutomations = (await projectionStore.loadAutomations()).filter {
+                !Self.esddFixtureAutomationIds.contains($0.id)
+            }
+            if automations.isEmpty && !cachedAutomations.isEmpty {
+                automations = cachedAutomations
+            }
+            pendingOutboxCount = await projectionStore.loadPendingOutbox().count
         }
-        if automations.isEmpty && !cachedAutomations.isEmpty {
-            automations = cachedAutomations
-        }
-        pendingOutboxCount = await projectionStore.loadPendingOutbox().count
 
         if let saved = savedCredentials {
             persistPairedHostLaunchHint(from: saved)
@@ -400,6 +437,70 @@ extension AntigravitySessionStore {
         return decoded
     }
 
+    internal static let directCloudUnavailableDefaultsPrefix = "antigravity.cloud.remoteAgentUnavailableUntilMs.v1::"
+    internal static let directCloudUnavailableTTLMs: Int64 = 24 * 60 * 60 * 1_000
+
+    internal static func directCloudUnavailablePrefKey(originURLString: String, authUser: String?) -> String {
+        let normalizedOrigin = SAPISIDHashGenerator.normalizeOrigin(originURLString)
+        let normalizedAuth = (authUser?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? authUser!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "0"
+        return "\(directCloudUnavailableDefaultsPrefix)\(normalizedOrigin)::\(normalizedAuth)"
+    }
+
+    internal func isDirectCloudAccountNegativeCached(
+        originURLString: String,
+        authUser: String?,
+        now: Date = Date()
+    ) -> Bool {
+        guard !isVerificationMode else { return false }
+        let key = Self.directCloudUnavailablePrefKey(originURLString: originURLString, authUser: authUser)
+        guard let raw = preferencesStore.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let expiryMs = Int64(raw) else {
+            return false
+        }
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000.0)
+        if expiryMs > nowMs {
+            return true
+        }
+        preferencesStore.set(nil, forKey: key)
+        return false
+    }
+
+    internal func recordDirectCloudAccountUnavailable(
+        originURLString: String,
+        authUser: String?,
+        now: Date = Date()
+    ) {
+        guard !isVerificationMode else { return }
+        let key = Self.directCloudUnavailablePrefKey(originURLString: originURLString, authUser: authUser)
+        let expiryMs = Int64(now.timeIntervalSince1970 * 1_000.0) + Self.directCloudUnavailableTTLMs
+        preferencesStore.set(String(expiryMs), forKey: key)
+    }
+
+    internal func clearDirectCloudAccountNegativeCache(
+        originURLString: String,
+        authUser: String?
+    ) {
+        guard !isVerificationMode else { return }
+        let key = Self.directCloudUnavailablePrefKey(originURLString: originURLString, authUser: authUser)
+        preferencesStore.set(nil, forKey: key)
+    }
+
+    internal func clearDirectCloudNegativeCacheAndResetClient() async {
+        let originPrefix = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
+            ?? SAPISIDHashGenerator.defaultOrigin
+        clearDirectCloudAccountNegativeCache(originURLString: originPrefix, authUser: activeAuthUser)
+        await rpcClient?.clearDirectCloudAccountUnavailable()
+    }
+
+    internal func recordDirectCloudNegativeCacheIfObserved(from client: AntigravityRPCClient) async {
+        guard await client.hasObservedDirectCloudAccountUnavailable() else { return }
+        let originPrefix = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
+            ?? SAPISIDHashGenerator.defaultOrigin
+        recordDirectCloudAccountUnavailable(originURLString: originPrefix, authUser: activeAuthUser)
+    }
+
     internal func clearPairedHostLaunchHint() {
         guard !isVerificationMode else { return }
         preferencesStore.set(nil, forKey: Self.pairedHostLaunchHintDefaultsKey)
@@ -418,7 +519,7 @@ extension AntigravitySessionStore {
         guard !isVerificationMode else { return }
         let trimmedHost = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayHost = trimmedHost.isEmpty
-            ? (channel == .cloudRelay ? "Antigravity Desktop" : "MacBook Pro")
+            ? (channel == .cloudRelay ? "Antigravity Desktop" : "Desktop")
             : trimmedHost
         let fallbackURL = URL(string: SAPISIDHashGenerator.defaultOrigin)!
         let resolvedURL = URL(string: endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallbackURL
@@ -501,7 +602,7 @@ extension AntigravitySessionStore {
            !backendURL.isEmpty {
             let hostName = environment["ANTIGRAVITY_HOST_NAME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             beginOptimisticConnectingSession(
-                hostName: (hostName?.isEmpty == false ? hostName! : "MacBook Pro"),
+                hostName: (hostName?.isEmpty == false ? hostName! : "Desktop"),
                 channel: .directHost,
                 endpointURLString: backendURL,
                 isRestoringSaved: false
@@ -535,7 +636,9 @@ extension AntigravitySessionStore {
     /// so cached conversations appear right away before any KMP runtime or network handshake completes.
     /// If a stale launch hint existed without backing Keychain credentials (e.g. device restore), cleanly resets
     /// back to the unpaired Welcome screen.
-    public func hydrateSavedSessionFromDisk() async -> SavedBackendCredentials? {
+    public func hydrateSavedSessionFromDisk(
+        deferStepWarmup: Bool = false
+    ) async -> SavedBackendCredentials? {
         guard !isVerificationMode else { return nil }
         guard var saved = await secretStore.loadCredentials() else {
             clearPairedHostLaunchHint()
@@ -551,14 +654,16 @@ extension AntigravitySessionStore {
             return nil
         }
         if saved.channel == .cloudRelay {
+            // Preserve any legacy Keychain sessionCookie transiently in-memory so `connectSavedCredentials`
+            // can perform a one-time migration into `WKWebsiteDataStore` if needed, then strip it on disk.
             let sanitized = saved.sanitizedForCloudRelayStorage(stripSessionCookie: false)
-            if sanitized != saved {
-                await secretStore.saveCredentials(sanitized)
-                saved = sanitized
-            }
+            saved = sanitized
         }
         persistPairedHostLaunchHint(from: saved)
-        await hydratePersistedHostProjectionsIfNeeded(savedCredentials: saved)
+        await hydratePersistedHostProjectionsIfNeeded(
+            savedCredentials: saved,
+            deferStepWarmup: deferStepWarmup
+        )
         return saved
     }
 
@@ -584,22 +689,28 @@ extension AntigravitySessionStore {
             let originPrefix = RemoteHostInstance.parseRemoteControlTarget(saved.endpointURLString)?.relayOrigin
                 ?? SAPISIDHashGenerator.defaultOrigin
             let liveCookie = (await liveCookieReader?(originPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let effectiveCookie = SAPISIDHashGenerator.mergeRelayCookieHeaders(
-                fallbackCookieHeader: saved.sessionCookie ?? "",
-                liveCookieHeader: liveCookie
-            )
-            if liveCookie.isEmpty && !effectiveCookie.isEmpty {
-                await liveCookieSeeder?(originPrefix, effectiveCookie)
+            let legacyCookie = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(saved.sessionCookie ?? "")
+            if liveCookie.isEmpty && !legacyCookie.isEmpty {
+                // One-time upgrade migration into WebKit Cookie Jar so future launches read strictly from browser storage.
+                await liveCookieSeeder?(originPrefix, legacyCookie)
             }
-            return await connectCloudRelay(
+            let strippedForDisk = saved.sanitizedForCloudRelayStorage(stripSessionCookie: true)
+            if strippedForDisk != saved && (!liveCookie.isEmpty || liveCookieSeeder != nil) {
+                await secretStore.saveCredentials(strippedForDisk)
+            }
+            let effectiveCookie = !liveCookie.isEmpty ? liveCookie : legacyCookie
+            return await connectCloudRelayInternal(
                 relayURLString: saved.endpointURLString,
                 sessionCookie: effectiveCookie,
                 authUser: saved.authUser,
                 resolvedInstanceUuid: saved.resolvedInstanceUuid,
                 relayApiKey: saved.relayApiKey,
+                deepLinkedConversationId: nil,
                 hostName: saved.hostname,
                 isRestoringSavedSession: true,
-                strictTargetMatch: hasExplicitLocalScope
+                strictTargetMatch: hasExplicitLocalScope,
+                ignoreCachedRelayApiKey: false,
+                skipLiveCookieRead: true
             )
         }
     }
@@ -642,7 +753,7 @@ extension AntigravitySessionStore {
            let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value {
             let csrf = comps.queryItems?.first(where: { $0.name == "csrf" })?.value ?? ""
             let sha256 = comps.queryItems?.first(where: { $0.name == "sha256" })?.value
-            let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "MacBook Pro"
+            let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "Desktop"
             return await connectDirectLAN(
                 endpointURLString: targetURL,
                 csrfToken: csrf,
@@ -681,7 +792,7 @@ extension AntigravitySessionStore {
         endpointURLString: String,
         csrfToken: String,
         certSHA256: String? = nil,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         isRestoringSavedSession: Bool = false
     ) async -> Bool {
         let wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
@@ -852,6 +963,35 @@ extension AntigravitySessionStore {
         strictTargetMatch: Bool = false,
         ignoreCachedRelayApiKey: Bool = false
     ) async -> Bool {
+        await connectCloudRelayInternal(
+            relayURLString: relayURLString,
+            sessionCookie: sessionCookie,
+            authUser: authUser,
+            resolvedInstanceUuid: resolvedInstanceUuid,
+            relayApiKey: relayApiKey,
+            deepLinkedConversationId: deepLinkedConversationId,
+            hostName: hostName,
+            isRestoringSavedSession: isRestoringSavedSession,
+            strictTargetMatch: strictTargetMatch,
+            ignoreCachedRelayApiKey: ignoreCachedRelayApiKey,
+            skipLiveCookieRead: false
+        )
+    }
+
+    @discardableResult
+    internal func connectCloudRelayInternal(
+        relayURLString: String,
+        sessionCookie: String,
+        authUser: String? = nil,
+        resolvedInstanceUuid: String? = nil,
+        relayApiKey: String? = nil,
+        deepLinkedConversationId: String? = nil,
+        hostName: String = "Antigravity Desktop",
+        isRestoringSavedSession: Bool = false,
+        strictTargetMatch: Bool = false,
+        ignoreCachedRelayApiKey: Bool = false,
+        skipLiveCookieRead: Bool = false
+    ) async -> Bool {
         let wasOptimisticInitial = isOptimisticInitialPairing && !isRestoringSavedSession
         if isInteractiveDemoMode {
             isInteractiveDemoMode = false
@@ -882,8 +1022,10 @@ extension AntigravitySessionStore {
 
         lastScannedRelayURL = canonicalURLString
         let earlyOriginPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
-        let liveCookieInput = (await liveCookieReader?(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let trimmedCookie: String = {
+        let liveCookieInput: String = skipLiveCookieRead
+            ? ""
+            : ((await liveCookieReader?(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        var trimmedCookie: String = {
             if isRestoringSavedSession {
                 return SAPISIDHashGenerator.mergeRelayCookieHeaders(
                     fallbackCookieHeader: sessionCookie,
@@ -895,6 +1037,21 @@ extension AntigravitySessionStore {
                 liveCookieHeader: sessionCookie
             )
         }()
+        var silentRenewedApiKey: String? = nil
+        var silentRenewedAuthUser: String? = nil
+        if trimmedCookie.isEmpty, let renewer = liveSessionRenewer {
+            let reason = isRestoringSavedSession ? "cold-start-missing-cookie" : "connect-missing-cookie"
+            if let outcome = await renewer(earlyOriginPrefix, reason),
+               !outcome.requiresInteractiveSignIn,
+               let renewedRaw = outcome.cookieHeader {
+                let sanitizedRenewed = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(renewedRaw)
+                if SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(sanitizedRenewed) {
+                    trimmedCookie = sanitizedRenewed
+                    silentRenewedApiKey = outcome.relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    silentRenewedAuthUser = outcome.authUser?.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
         guard !trimmedCookie.isEmpty else {
             let fallbackName = parsedTarget?.instanceId.isEmpty == false ? parsedTarget!.instanceId : hostName
             Self.logCloudRelayDiagnostic(
@@ -989,12 +1146,16 @@ extension AntigravitySessionStore {
         let targetBadge = parsedTarget?.instanceId.isEmpty == false ? parsedTarget!.instanceId : "Cloud Relay"
         connectionStatusText = "Pairing with \(targetBadge) via Google Cloud Relay..."
 
-        let effectiveAuthUser = authUser ?? parsedTarget?.authUser
+        let effectiveAuthUser = authUser
+            ?? (silentRenewedAuthUser?.isEmpty == false ? silentRenewedAuthUser : nil)
+            ?? parsedTarget?.authUser
         let initialInstanceId = parsedTarget?.instanceId.isEmpty == false ? parsedTarget!.instanceId : "auto"
         let deepLinkConv = deepLinkedConversationId ?? parsedTarget?.conversationId
         let initialOriginPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
         let trimmedExplicitKey = relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSilentKey = silentRenewedApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         var effectiveRelayApiKey: String? = (trimmedExplicitKey?.isEmpty == false ? trimmedExplicitKey : nil)
+            ?? (trimmedSilentKey?.isEmpty == false ? trimmedSilentKey : nil)
         if effectiveRelayApiKey == nil && !ignoreCachedRelayApiKey && !SAPISIDHashGenerator.isLoopbackOrigin(initialOriginPrefix) {
             if let originCachedKey = await secretStore.loadRelayWebApiKey(forOrigin: initialOriginPrefix) {
                 effectiveRelayApiKey = originCachedKey
@@ -1013,7 +1174,7 @@ extension AntigravitySessionStore {
             isOnline: true
         )
         let liveSetter = liveCookieSetter
-        let secretStoreRef = secretStore
+        let liveRenewer = liveSessionRenewer
         let candidateClient = AntigravityRPCClient(
             host: hostInstance,
             sessionCookie: trimmedCookie,
@@ -1022,25 +1183,23 @@ extension AntigravitySessionStore {
             relayApiKey: effectiveRelayApiKey,
             onSetCookieReceived: { originURLString, setCookies in
                 await liveSetter?(originURLString, setCookies)
-                if let saved = await secretStoreRef.loadCredentials(), saved.channel == .cloudRelay {
-                    let rotated = SAPISIDHashGenerator.applySetCookieHeaders(
-                        currentCookieHeader: saved.sessionCookie ?? "",
-                        setCookieHeaders: setCookies
-                    )
-                    if !rotated.isEmpty && rotated != saved.sessionCookie {
-                        var updated = saved
-                        updated.sessionCookie = rotated
-                        await secretStoreRef.saveCredentials(updated.sanitizedForCloudRelayStorage(stripSessionCookie: false))
-                    }
-                }
-            }
+            },
+            onSilentSessionRenew: liveRenewer
         )
 
         let handshakeURLString = canonicalURLString
         let handshakeApiKey = effectiveRelayApiKey
+        let handshakeCookie = trimmedCookie
         let activeEngine = kmpEngine
+        if isRestoringSavedSession {
+            if isDirectCloudAccountNegativeCached(originURLString: initialOriginPrefix, authUser: effectiveAuthUser) {
+                await candidateClient.seedDirectCloudAccountUnavailable(true)
+            }
+        } else {
+            clearDirectCloudAccountNegativeCache(originURLString: initialOriginPrefix, authUser: effectiveAuthUser)
+        }
         let engineLabel = activeEngine?.engineName ?? "Swift-URLSession"
-        let cookieSummary = SAPISIDHashGenerator.summarizeCookieNames(trimmedCookie)
+        let cookieSummary = SAPISIDHashGenerator.summarizeCookieNames(handshakeCookie)
         let keySummary = handshakeApiKey.map { "len:\($0.count)" } ?? "none"
         Self.logCloudRelayDiagnostic(
             "Handshake start engine=\(engineLabel) origin=\(initialOriginPrefix) target=\(targetBadge) authUser=\(effectiveAuthUser ?? "auto") key=\(keySummary) ck=\(cookieSummary) restore=\(isRestoringSavedSession) strict=\(strictTargetMatch)"
@@ -1052,7 +1211,7 @@ extension AntigravitySessionStore {
                     if let activeEngine {
                         return try await activeEngine.connectCloudRelay(
                             relayURLString: handshakeURLString,
-                            sessionCookie: trimmedCookie,
+                            sessionCookie: handshakeCookie,
                             authUser: effectiveAuthUser,
                             resolvedInstanceUuid: resolvedInstanceUuid,
                             relayApiKey: handshakeApiKey,
@@ -1095,6 +1254,14 @@ extension AntigravitySessionStore {
             let finalUuid = handshake.resolvedInstanceUuid ?? hostInstance.instanceId
             let finalAuthUser = handshake.resolvedAuthUser ?? effectiveAuthUser ?? "0"
             let originPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
+            if await candidateClient.hasObservedDirectCloudAccountUnavailable() {
+                recordDirectCloudAccountUnavailable(originURLString: originPrefix, authUser: finalAuthUser)
+                if let effectiveAuthUser, effectiveAuthUser != finalAuthUser {
+                    recordDirectCloudAccountUnavailable(originURLString: originPrefix, authUser: effectiveAuthUser)
+                }
+            } else if handshake.isCloudReachable {
+                clearDirectCloudAccountNegativeCache(originURLString: originPrefix, authUser: finalAuthUser)
+            }
             let finalRelayURL = URL(string: "\(originPrefix)/r/\(finalUuid)") ?? url
             let handshakeApiKey = handshake.resolvedRelayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
             let kmpSavedApiKey: String? = (kmpEngine != nil && (handshakeApiKey?.isEmpty != false))
@@ -1203,20 +1370,22 @@ extension AntigravitySessionStore {
             }
 
             isCloudReauthRequired = false
+            isAutomationsAuthExpired = false
             isPresentingCloudReauthSheet = false
             shouldClearCookiesOnNextCloudReauth = false
 
-            let latestClientCookie = await candidateClient.currentSessionCookieHeader() ?? trimmedCookie
-            await liveCookieSeeder?(originPrefix, latestClientCookie)
+            // Browser Cookie Jar (`WKWebsiteDataStore`) is the single persisted source of truth;
+            // never duplicate Google session cookies into Keychain or overwrite live WebKit cookies
+            // with the unused pre-handshake Swift `candidateClient` snapshot.
             let savedCredentials = SavedBackendCredentials(
                 endpointURLString: finalRelayURL.absoluteString,
                 channel: .cloudRelay,
                 hostname: finalHostName,
-                sessionCookie: latestClientCookie,
+                sessionCookie: nil,
                 authUser: finalAuthUser,
                 resolvedInstanceUuid: finalUuid,
                 relayApiKey: finalRelayApiKey
-            ).sanitizedForCloudRelayStorage(stripSessionCookie: false)
+            ).sanitizedForCloudRelayStorage(stripSessionCookie: true)
             persistPairedHostLaunchHint(from: savedCredentials)
             await secretStore.saveCredentials(savedCredentials)
 
@@ -1231,7 +1400,9 @@ extension AntigravitySessionStore {
                 await secretStore.clearRelayWebApiKey(forOrigin: initialOriginPrefix)
             }
             isCloudReauthRequired = true
-            shouldClearCookiesOnNextCloudReauth = true
+            // Preserve `accounts.google.com` SSO cookies in WebKit so re-sign-in is 1-tap or silent
+            // (users still have the explicit "Reset Cookies" button inside the sign-in sheet).
+            shouldClearCookiesOnNextCloudReauth = false
             let errMsg = "Google session unauthorized: please sign in again. (\(reason))"
             if isRestoringSavedSession {
                 await applyOfflinePairedSession(
@@ -1384,6 +1555,11 @@ extension AntigravitySessionStore {
     }
 
     public func disconnectBackendAndClearKeychain() async {
+        let prevOrigin = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
+            ?? SAPISIDHashGenerator.defaultOrigin
+        let prevAuth = activeAuthUser
+        clearDirectCloudAccountNegativeCache(originURLString: prevOrigin, authUser: prevAuth)
+        clearDirectCloudAccountNegativeCache(originURLString: prevOrigin, authUser: "0")
         let wasInteractiveDemo = isInteractiveDemoMode
         isInteractiveDemoMode = false
         if wasInteractiveDemo {
@@ -1506,6 +1682,12 @@ extension AntigravitySessionStore {
             accountPlanDisplayName = nil
             isStarterOrFreeTier = false
             upgradeSubscriptionUri = nil
+            conversationPermissionPresets.removeAll()
+            draftLocalPermissionOverride = nil
+            draftRemotePermissionOverride = nil
+            markPermissionsHostDisconnected()
+            syncedPermissionHostName = nil
+            permissionSyncError = nil
         }
         preferencesStore.set(nil, forKey: Self.userDisplayNameDefaultsKey)
         _ = await projectionStore.drainOutbox()
@@ -1602,6 +1784,11 @@ extension AntigravitySessionStore {
         if wasSuspended || !isLiveBackendConnected {
             await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
         }
+        if activeHost.channel == .cloudRelay && !isCloudReauthRequired {
+            Task { [weak self] in
+                await self?.triggerProactiveCloudSessionRenewalIfStale()
+            }
+        }
 
         await refreshWorkspacesAndSummaries(
             forceFullSync: true,
@@ -1612,6 +1799,12 @@ extension AntigravitySessionStore {
             (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
             Task { [weak self] in
                 await self?.refreshUserProfile()
+            }
+        }
+        if !localPermissionSyncedFromHost &&
+            (activeHost.channel != .cloudRelay || isLiveBackendConnected || hasAnyOnlineLocalHost) {
+            Task { [weak self] in
+                await self?.refreshPermissionSettings()
             }
         }
         startSummarySubscriptionStream()
@@ -1786,13 +1979,12 @@ extension AntigravitySessionStore {
 
             var cachedProjects: [ProjectWorkspace] = []
             var cachedCloudProjects: [ProjectWorkspace] = []
-            var cachedSummariesById: [String: CascadeSummary] = [:]
             for shard in shards {
                 for proj in shard.projects where !Self.esddFixtureProjectIds.contains(proj.id) {
                     var copy = proj
                     if copy.runtime != .cloud && copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = shard.instanceId ?? offlineHost.instanceId
-                        if copy.hostName.isEmpty || copy.hostName == "MacBook Pro" {
+                        if copy.hostName.isEmpty || copy.hostName == "MacBook Pro" || copy.hostName == "Desktop" {
                             copy.hostName = shard.hostname.isEmpty ? offlineHost.hostname : shard.hostname
                         }
                     }
@@ -1801,8 +1993,18 @@ extension AntigravitySessionStore {
                         cachedCloudProjects.append(copy)
                     }
                 }
+            }
+            var knownCloudProjectIds = Set<String>()
+            for cp in cachedCloudProjects {
+                if !cp.id.isEmpty { knownCloudProjectIds.insert(cp.id.lowercased()) }
+                if let cpid = cp.cloudProjectId, !cpid.isEmpty { knownCloudProjectIds.insert(cpid.lowercased()) }
+            }
+            var cachedSummariesById: [String: CascadeSummary] = [:]
+            for shard in shards {
                 for s in shard.summaries where !Self.esddFixtureCascadeIds.contains(s.cascadeId) {
-                    var copy = s
+                    var copy = shard.isCloud
+                        ? s
+                        : Self.healCachedLocalShardSummary(s, knownCloudProjectIds: knownCloudProjectIds)
                     if !copy.isCloud && copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = shard.instanceId ?? offlineHost.instanceId
                         copy.originHostName = copy.originHostName ?? (shard.hostname.isEmpty ? offlineHost.hostname : shard.hostname)
@@ -2009,6 +2211,10 @@ extension AntigravitySessionStore {
             if case AntigravityRPCError.unauthorized = error { return true }
             return false
         }()
+        if isAuthError && activeHost.channel == .cloudRelay {
+            isCloudReauthRequired = true
+            shouldClearCookiesOnNextCloudReauth = false
+        }
         let nextCloudOnline = preserveCloudOnline
             && isDeviceNetworkReachable
             && !isAuthError
@@ -2049,6 +2255,9 @@ extension AntigravitySessionStore {
         if nextCloudOnline && !isLocalHostScope {
             connectionErrorText = nil
             connectionStatusText = "Cloud Online · Local hosts offline"
+        } else if isAuthError && updatedHost.channel == .cloudRelay {
+            connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            connectionStatusText = "Google Sign-In Expired"
         } else {
             connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
             connectionStatusText = "Offline · \(updatedHost.hostname)"
@@ -2077,6 +2286,9 @@ extension AntigravitySessionStore {
         hasPairedBackend = true
         isLiveBackendConnected = true
         isCloudOnline = true
+        isCloudReauthRequired = false
+        isAutomationsAuthExpired = false
+        shouldClearCookiesOnNextCloudReauth = false
         connectionErrorText = nil
 
         var updatedHost = activeHost
@@ -2118,10 +2330,65 @@ extension AntigravitySessionStore {
         }
     }
 
+    internal static func isMisclassifiedLocalSummary(
+        _ existing: CascadeSummary,
+        comparedTo incoming: CascadeSummary
+    ) -> Bool {
+        guard !incoming.isCloud else { return false }
+        let incomingLocalId = incoming.localProjectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let existingCloudId = existing.cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !incomingLocalId.isEmpty && !existingCloudId.isEmpty
+            && incomingLocalId.caseInsensitiveCompare(existingCloudId) == .orderedSame {
+            return true
+        }
+        return !existing.cascadeId.contains("/")
+            && existing.originInstanceUuid?.isEmpty == false
+            && AntigravityCloudDetector.isSyntheticUuidCloudUri(
+                existing.workspaceUri,
+                matchingId: existingCloudId.isEmpty ? nil : existingCloudId
+            )
+    }
+
+    internal static func healCachedLocalShardSummary(
+        _ summary: CascadeSummary,
+        knownCloudProjectIds: Set<String>
+    ) -> CascadeSummary {
+        guard !summary.cascadeId.contains("/"),
+              let rawCpid = summary.cloudProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawCpid.isEmpty,
+              AntigravityCloudDetector.isStandardHyphenatedUuid(rawCpid),
+              !knownCloudProjectIds.contains(rawCpid.lowercased()) else {
+            return summary
+        }
+        let hasSyntheticUri = summary.workspaceUri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || AntigravityCloudDetector.isSyntheticUuidCloudUri(summary.workspaceUri, matchingId: rawCpid)
+        guard hasSyntheticUri else { return summary }
+        var healed = summary
+        healed.isCloud = false
+        healed.localProjectId = healed.localProjectId ?? rawCpid
+        healed.cloudProjectId = nil
+        healed.workspaceUri = ""
+        healed.projectSlug = AntigravityCloudDetector.noProjectDisplayName
+        healed.branchName = ""
+        return healed
+    }
+
     internal static func normalizeNoProjectSummary(_ s: inout CascadeSummary) {
         guard !esddFixtureCascadeIds.contains(s.cascadeId) else { return }
         if let cpid = s.cloudProjectId, AntigravityCloudDetector.nonSentinelCloudProjectId(cpid) == nil {
             s.cloudProjectId = nil
+        }
+        let strippedSlug = AntigravityCloudDetector.stripProjectScopePrefix(s.projectSlug)
+        let hasSyntheticUuidSlug = AntigravityCloudDetector.isStandardHyphenatedUuid(strippedSlug)
+            && (s.workspaceUri.isEmpty || AntigravityCloudDetector.isSyntheticUuidCloudUri(s.workspaceUri))
+        if hasSyntheticUuidSlug {
+            let hasCloudPrefix = s.projectSlug.lowercased().hasPrefix("cloud:")
+            s.projectSlug = hasCloudPrefix
+                ? "cloud:\(AntigravityCloudDetector.noProjectDisplayName)"
+                : AntigravityCloudDetector.noProjectDisplayName
+            s.workspaceUri = ""
+            s.branchName = ""
+            return
         }
         guard (s.cloudProjectId ?? "").isEmpty else { return }
         if AntigravityCloudDetector.isGenericContainerURI(s.workspaceUri) {
@@ -2205,6 +2472,7 @@ extension AntigravitySessionStore {
         }
 
         // Link Cloud summaries (by projectId, workspaceUri, or owner/repo label) to their canonical Cloud project,
+        // resolve local summaries with `localProjectId` (and empty `workspaceUri`) to their local project,
         // and normalize unassigned / legacy `"workspace"` / `"outside-of-project"` / `"No Project"` / scratch playground summaries to `"Recents"`.
         for idx in summaries.indices {
             if let cp = AntigravityRPCClient.matchCloudProject(for: summaries[idx], cloudProjects: validCloudProjects) {
@@ -2213,6 +2481,35 @@ extension AntigravitySessionStore {
                 summaries[idx].projectSlug = cp.name
                 summaries[idx].workspaceUri = cp.workspaceUri
                 summaries[idx].originHostName = "Antigravity"
+            } else if !summaries[idx].isCloud,
+                      summaries[idx].workspaceUri.isEmpty,
+                      let lid = summaries[idx].localProjectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !lid.isEmpty {
+                let sOrigin = summaries[idx].originInstanceUuid
+                if let matchedWs = workspaces.first(where: { ws in
+                    !ws.isCloud
+                        && ws.localProjectId?.caseInsensitiveCompare(lid) == .orderedSame
+                        && (sOrigin == nil || ws.originInstanceUuid == nil || ws.originInstanceUuid == sOrigin)
+                }) {
+                    summaries[idx].projectSlug = matchedWs.displayName
+                    summaries[idx].workspaceUri = matchedWs.workspaceUri
+                    if summaries[idx].branchName.isEmpty {
+                        summaries[idx].branchName = matchedWs.activeBranch
+                    }
+                } else if let matchedProj = nonDemoExisting.first(where: { proj in
+                    !proj.isNoProject
+                        && proj.runtime != .cloud
+                        && proj.localProjectId?.caseInsensitiveCompare(lid) == .orderedSame
+                        && (sOrigin == nil || proj.originInstanceUuid == nil || proj.originInstanceUuid == sOrigin)
+                }) {
+                    summaries[idx].projectSlug = matchedProj.name
+                    summaries[idx].workspaceUri = matchedProj.workspaceUri
+                    if summaries[idx].branchName.isEmpty {
+                        summaries[idx].branchName = matchedProj.activeBranch
+                    }
+                } else {
+                    normalizeNoProjectSummary(&summaries[idx])
+                }
             } else {
                 normalizeNoProjectSummary(&summaries[idx])
             }
@@ -2857,7 +3154,8 @@ extension AntigravitySessionStore {
                     copy.title = existing.title
                     copy.hasResolvedTitle = true
                 }
-                if existing.isCloud && !copy.isCloud {
+                let existingWasMisclassifiedLocal = Self.isMisclassifiedLocalSummary(existing, comparedTo: remote)
+                if existing.isCloud && !copy.isCloud && !existingWasMisclassifiedLocal {
                     copy.isCloud = true
                     copy.originHostName = "Antigravity"
                 }
@@ -2870,12 +3168,18 @@ extension AntigravitySessionStore {
                     existingArchived: existing.isArchived,
                     incoming: remote
                 )
+                copy.permissionPreset = resolveMergedPermissionPreset(
+                    existingPreset: existing.permissionPreset,
+                    incoming: remote
+                )
                 copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
                 copy.totalSteps = max(existing.totalSteps, copy.stepCount)
-                copy.cloudProjectId = AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
-                    ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId)
+                copy.cloudProjectId = existingWasMisclassifiedLocal
+                    ? nil
+                    : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                        ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
                 copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                 if copy.originInstanceUuid == nil {
                     copy.originInstanceUuid = existing.originInstanceUuid
@@ -2885,8 +3189,7 @@ extension AntigravitySessionStore {
             return copy
         }
         let incomingSummaryIds = Set(mergedIncomingSummaries.map(\.cascadeId))
-        let incomingCloudCount = mergedIncomingSummaries.filter(\.isCloud).count
-        let oldestIncomingCloudDate = incomingCloudCount >= 20
+        let oldestIncomingCloudDate = handshake.hasMoreCloudPages
             ? mergedIncomingSummaries.filter(\.isCloud).map(\.updatedAt).min()
             : nil
         let now = Date()
@@ -3018,6 +3321,7 @@ extension AntigravitySessionStore {
             }
             if hostOnline {
                 await self?.refreshUserProfile()
+                await self?.refreshPermissionSettings()
                 await self?.refreshModelCatalog()
                 await self?.refreshAutomations()
                 await self?.replayPendingOutbox()

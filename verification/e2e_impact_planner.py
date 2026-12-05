@@ -164,15 +164,18 @@ def classify_file(path: str) -> dict[str, Any]:
         res["esdd_stages"] = [1]
         return res
 
-    # 4b-android. Android CI/release workflows & verification harnesses -> Android JVM/Roborazzi only (zero macOS/iOS impact)
+    # 4b-android. Android CI/release workflows & verification harnesses -> Android JVM/Roborazzi/Emulator only (zero macOS/iOS impact)
     if norm in {
         ".github/workflows/android-verify.yml",
         ".github/workflows/android-release.yml",
         "scripts/verify-android-16kb.py",
         "verification/android_visual_compare.py",
+        "verification/android-emulator-screenshots.py",
     }:
-        res = _empty_impact("android-ci-visual", "Android CI workflow or Roborazzi visual comparison harness changed (zero macOS/iOS impact)")
+        res = _empty_impact("android-ci-visual", "Android CI workflow or emulator/visual comparison harness changed (zero macOS/iOS impact)")
         res["android_unit_and_roborazzi"] = True
+        if norm == "verification/android-emulator-screenshots.py":
+            res["android_emulator_e2e"] = True
         return res
 
     # 4c. Client + Security/Compliance CR Agent (run-gemini-cli), AI Doc Hygiene & CI workflow security audit
@@ -241,7 +244,9 @@ def classify_file(path: str) -> dict[str, Any]:
             "scripts/mac-real-env-verify.sh",
             "scripts/sync-xcode.sh",
             "scripts/render-brand-icons.py",
+            "scripts/update-visual-showcase.py",
             "scripts/verify.py",
+            ".github/workflows/visual-showcase-release.yml",
         }
         or norm.startswith("scripts/assets/")
         or norm.startswith(".githooks/")
@@ -1032,8 +1037,8 @@ def render_markdown_summary(plan: dict[str, Any]) -> str:
             f"| `[Gate 0c]` Static Compatibility Guardrails | {'✅ RUN' if gates.get('gate0CompatGuardrails') else '⏭️ SKIP'} | {'Protocol/Models/Store/Bridge impacted or full' if gates.get('gate0CompatGuardrails') else 'Protocol/Models/Store/Bridge untouched'} |",
             f"| `[Gate 1]` Swift 6 `AntigravityData` XCTests | {'✅ RUN' if gates['gate1SwiftDataTests'] else '⏭️ SKIP'} | {'apps/ios/Packages/AntigravityData impacted or full' if gates['gate1SwiftDataTests'] else 'apps/ios/Packages/AntigravityData untouched'} |",
             f"| `[Gate 2]` Live Connect-RPC + v2.33 Capabilities + Compat Matrix | {'✅ RUN' if (gates['gate2LiveRPC'] or gates['gate2V233Capabilities']) else '⏭️ SKIP'} | LiveRPC/Matrix=`{gates['gate2LiveRPC']}`, v2.33=`{gates['gate2V233Capabilities']}` |",
-            f"| `[Gate 3]` Xcode iOS Build (`AGPocket.app`) | {'✅ RUN' if gates['gate3IOSBuild'] else '⏭️ SKIP'} | Mode=`{gates['iosSimulatorMode']}` |",
-            f"| `[Gate 3c]` Apple Watch Simulator (`AGPocketWatch.app`, W01–W08) | {'✅ RUN' if gates.get('runWatchOSSim') else '⏭️ SKIP'} | {'Watch app/bridge/specs impacted or full' if gates.get('runWatchOSSim') else 'Watch target unaffected'} |",
+            f"| `[Gate 3]` Xcode iOS Build (`PocketAGY.app`) | {'✅ RUN' if gates['gate3IOSBuild'] else '⏭️ SKIP'} | Mode=`{gates['iosSimulatorMode']}` |",
+            f"| `[Gate 3c]` Apple Watch Simulator (`PocketAGYWatch.app`, W01–W08) | {'✅ RUN' if gates.get('runWatchOSSim') else '⏭️ SKIP'} | {'Watch app/bridge/specs impacted or full' if gates.get('runWatchOSSim') else 'Watch target unaffected'} |",
             f"| `[Gate 3b]` Real Simulator XCUITests | {'✅ RUN (' + str(len(plan['xcuitests'])) + '/' + str(len(ALL_XCUITESTS)) + ')' if plan['xcuitests'] else '⏭️ SKIP (0/' + str(len(ALL_XCUITESTS)) + ')'} | {', '.join(f'`{t}`' for t in plan['xcuitests']) or 'None impacted'} |",
             f"| `[Gate 4]` Live Simulator App Connect-RPC Handshake | {'✅ RUN' if gates['runLiveAppRPC'] else '⏭️ SKIP'} | {'Connection/RPC impacted or full' if gates['runLiveAppRPC'] else 'Unaffected'} |",
             f"| `[Gate 5]` Native Simulator UE Screenshots | {'✅ RUN (' + str(len(plan['simulatorScreens'])) + '/13)' if plan['simulatorScreens'] else '⏭️ SKIP (0/13)'} | {', '.join(f'`{s}`' for s in plan['simulatorScreens']) or 'None impacted'} |",

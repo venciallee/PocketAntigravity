@@ -431,10 +431,163 @@ public object SapisidHashGenerator {
         return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
     }
 
+    private val setCookieAttributeNames: Set<String> = setOf(
+        "expires",
+        "max-age",
+        "domain",
+        "path",
+        "samesite",
+        "priority",
+    )
+
+    private fun isValidCookieNameToken(candidate: String): Boolean {
+        if (candidate.isEmpty()) return false
+        for (ch in candidate) {
+            val isTokenChar = ch in 'A'..'Z' ||
+                ch in 'a'..'z' ||
+                ch in '0'..'9' ||
+                ch in "!#$%&'*+-.^_`|~"
+            if (!isTokenChar) return false
+        }
+        return candidate.lowercase() !in setCookieAttributeNames
+    }
+
+    /**
+     * Splits a single or comma-folded HTTP `Set-Cookie` header (such as Apple Foundation / Ktor Darwin
+     * `NSHTTPURLResponse.allHeaderFields` joining multiple `Set-Cookie` headers with `, `) into individual
+     * `Set-Cookie` directives without splitting on commas inside `Expires=Wed, 21-Oct-2026 ...` dates.
+     */
+    public fun splitFoldedSetCookieHeader(rawHeader: String): List<String> {
+        val trimmed = rawHeader.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val result = mutableListOf<String>()
+        var segmentStart = 0
+        var i = 0
+        val len = trimmed.length
+        while (i < len) {
+            if (trimmed[i] == ',') {
+                var nextStart = i + 1
+                while (nextStart < len && trimmed[nextStart] == ' ') {
+                    nextStart += 1
+                }
+                val semiIdx = trimmed.indexOf(';', startIndex = nextStart).let { if (it < 0) len else it }
+                val nextCommaIdx = trimmed.indexOf(',', startIndex = nextStart).let { if (it < 0) len else it }
+                val bound = minOf(semiIdx, nextCommaIdx)
+                val eqIdx = trimmed.indexOf('=', startIndex = nextStart)
+                val looksLikeNewCookie = eqIdx in (nextStart + 1) until bound &&
+                    isValidCookieNameToken(trimmed.substring(nextStart, eqIdx).trim())
+                if (looksLikeNewCookie) {
+                    val piece = trimmed.substring(segmentStart, i).trim()
+                    if (piece.isNotEmpty()) {
+                        result.add(piece)
+                    }
+                    segmentStart = nextStart
+                    i = nextStart
+                    continue
+                }
+            }
+            i += 1
+        }
+        val tail = trimmed.substring(segmentStart).trim()
+        if (tail.isNotEmpty()) {
+            result.add(tail)
+        }
+        return result
+    }
+
+    private val httpDateMonthMap: Map<String, Int> = mapOf(
+        "jan" to 1, "feb" to 2, "mar" to 3, "apr" to 4,
+        "may" to 5, "jun" to 6, "jul" to 7, "aug" to 8,
+        "sep" to 9, "oct" to 10, "nov" to 11, "dec" to 12,
+    )
+
+    private val httpCookieDateRegex = Regex(
+        """(?i)(?:[a-z]{3,9},?\s+)?(\d{1,2})[\s-]+([a-z]{3})[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*(?:GMT|UTC)?""",
+    )
+
+    /**
+     * Parses RFC 6265 / RFC 1123 / RFC 850 HTTP cookie `Expires=` UTC dates
+     * (e.g. `Sat, 04-Dec-2027 08:00:00 GMT` or `Sat, 04 Dec 2027 08:00:00 GMT`)
+     * into Unix epoch milliseconds without platform locale/timezone dependencies.
+     */
+    public fun parseHttpCookieDateEpochMs(rawDate: String): Long? {
+        val m = httpCookieDateRegex.find(rawDate.trim()) ?: return null
+        val day = m.groupValues[1].toIntOrNull() ?: return null
+        val month = httpDateMonthMap[m.groupValues[2].lowercase()] ?: return null
+        val rawYear = m.groupValues[3].toIntOrNull() ?: return null
+        val year = when {
+            rawYear in 0..69 -> 2000 + rawYear
+            rawYear in 70..99 -> 1900 + rawYear
+            rawYear >= 1970 -> rawYear
+            else -> return null
+        }
+        val hour = m.groupValues[4].toIntOrNull() ?: return null
+        val minute = m.groupValues[5].toIntOrNull() ?: return null
+        val second = m.groupValues[6].toIntOrNull() ?: return null
+        if (day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+
+        // Howard Hinnant days_from_civil algorithm (exact UTC Gregorian calendar -> Unix epoch days).
+        val y = year.toLong() - if (month <= 2) 1L else 0L
+        val era = (if (y >= 0L) y else y - 399L) / 400L
+        val yoe = y - era * 400L
+        val doy = (153L * (month + if (month > 2) -3 else 9) + 2L) / 5L + day - 1L
+        val doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+        val daysSinceEpoch = era * 146097L + doe - 719468L
+        val epochSeconds = daysSinceEpoch * 86_400L + hour * 3_600L + minute * 60L + second
+        return epochSeconds * 1_000L
+    }
+
+    /**
+     * Extracts the earliest future expiry timestamp (epoch ms) across allowlisted Google auth cookies
+     * carried in `Set-Cookie` headers (handling comma-folded headers, RFC 6265 `Max-Age` precedence,
+     * and ignoring deletion directives). Returns `null` when no auth cookie specifies an expiry.
+     */
+    public fun earliestAuthCookieExpiryEpochMs(
+        setCookieHeaders: List<String>,
+        nowEpochMs: Long = currentTimeMillis(),
+    ): Long? {
+        if (setCookieHeaders.isEmpty()) return null
+        var earliest: Long? = null
+        val expandedHeaders = setCookieHeaders.flatMap(::splitFoldedSetCookieHeader)
+        for (rawSetCookie in expandedHeaders) {
+            val segments = rawSetCookie.split(';')
+            val nameVal = segments.firstOrNull()?.trim().orEmpty()
+            val eqIdx = nameVal.indexOf('=')
+            if (eqIdx <= 0) continue
+            val name = nameVal.substring(0, eqIdx).trim()
+            val value = nameVal.substring(eqIdx + 1).trim()
+            if (name !in GOOGLE_AUTH_COOKIE_ALLOWLIST) continue
+            if (value.isEmpty() || value.equals("deleted", ignoreCase = true)) continue
+
+            var maxAgeSeconds: Long? = null
+            var expiresEpochMs: Long? = null
+            for (attr in segments.drop(1)) {
+                val trimmedAttr = attr.trim()
+                val attrEq = trimmedAttr.indexOf('=')
+                if (attrEq <= 0) continue
+                val attrName = trimmedAttr.substring(0, attrEq).trim().lowercase()
+                val attrVal = trimmedAttr.substring(attrEq + 1).trim()
+                when (attrName) {
+                    "max-age" -> maxAgeSeconds = attrVal.toLongOrNull()
+                    "expires" -> expiresEpochMs = parseHttpCookieDateEpochMs(attrVal)
+                }
+            }
+            val effectiveExpiry = when {
+                maxAgeSeconds != null -> if (maxAgeSeconds <= 0L) null else nowEpochMs + maxAgeSeconds * 1_000L
+                expiresEpochMs != null -> if (expiresEpochMs <= nowEpochMs) null else expiresEpochMs
+                else -> null
+            }
+            if (effectiveExpiry != null && (earliest == null || effectiveExpiry < earliest)) {
+                earliest = effectiveExpiry
+            }
+        }
+        return earliest
+    }
+
     /**
      * Applies `Set-Cookie` rotation headers returned by `antigravity.google.com` or `aicode.clients6.google.com`
      * (such as rolling `SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, `__Secure-3PSIDTS`),
-     * preventing stale continuity-cookie replay across long-lived sessions.
+     * handling both unfolded lists and Ktor Darwin comma-folded `Set-Cookie` strings.
      */
     public fun applySetCookieHeaders(
         currentCookieHeader: String,
@@ -445,7 +598,8 @@ public object SapisidHashGenerator {
         for ((k, v) in parseCookies(currentCookieHeader)) {
             if (k in GOOGLE_AUTH_COOKIE_ALLOWLIST) merged[k] = v
         }
-        for (rawSetCookie in setCookieHeaders) {
+        val expandedHeaders = setCookieHeaders.flatMap(::splitFoldedSetCookieHeader)
+        for (rawSetCookie in expandedHeaders) {
             val segments = rawSetCookie.split(';')
             val nameVal = segments.firstOrNull()?.trim().orEmpty()
             val eqIdx = nameVal.indexOf('=')

@@ -10,22 +10,57 @@ extension AntigravitySessionStore {
         runtime: ProjectRuntimeTarget? = nil,
         source: ProjectSourceKind? = nil,
         selectedRepo: GitHubRepoItem? = nil,
-        branchWorktree: String? = nil
+        branchWorktree: String? = nil,
+        targetHostId: String? = nil,
+        targetHostName: String? = nil,
+        localFolderPath: String? = nil,
+        driveResourceLinks: [String]? = nil
     ) -> ProjectWorkspace {
         var draft = newProjectDraft
         if let runtime { draft.runsOn = runtime }
         if let source { draft.source = source }
         if let selectedRepo { draft.selectedRepo = selectedRepo }
         if let branchWorktree { draft.branchWorktree = branchWorktree }
+        if let targetHostId { draft.targetHostId = targetHostId }
+        if let targetHostName { draft.targetHostName = targetHostName }
+        if let localFolderPath { draft.localFolderPath = localFolderPath }
+        if let driveResourceLinks { draft.driveResourceLinks = driveResourceLinks }
         if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             draft.projectName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if draft.runsOn != .cloud {
+            draft.source = .noResource
+            draft.selectedRepo = nil
+            draft.driveResourceLinks = []
+            draft.envSetupScript = ""
+        } else if draft.source == .noResource {
+            draft.selectedRepo = nil
+            draft.driveResourceLinks = []
+        } else if draft.source == .driveFolder {
+            draft.selectedRepo = nil
+        }
 
-        let slug = draft.projectName.isEmpty ? "new-project" : draft.projectName
-        let repoPath = draft.selectedRepo?.fullName ?? "acme/\(slug)"
-        let pathDisplay = draft.runsOn == .cloud ? "cloud://\(repoPath)" : "~/code/\(slug)"
-        let workspaceUri = draft.runsOn == .cloud ? "cloud://\(repoPath)" : "file:///Users/wl/code/\(slug)"
-        let branch = draft.selectedRepo?.defaultBranch ?? "main"
+        let isCloud = draft.runsOn == .cloud
+        let slug = draft.resolvedProjectName()
+        let effectiveRepo = (isCloud && draft.source == .githubRepo) ? draft.selectedRepo : nil
+        let repoPath = effectiveRepo?.fullName ?? slug
+        let pathDisplay = isCloud ? "cloud://\(repoPath)" : draft.resolvedLocalPathDisplay(slug: slug)
+        let workspaceUri = isCloud ? "cloud://\(repoPath)" : draft.resolvedLocalWorkspaceURI(slug: slug)
+        let branch = effectiveRepo?.defaultBranch ?? "main"
+        let resolvedHostName: String = {
+            if isCloud { return "Antigravity" }
+            let explicit = draft.targetHostName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !explicit.isEmpty { return explicit }
+            let active = activeHost.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+            return active.isEmpty ? "Desktop" : active
+        }()
+        let resolvedOriginUuid: String? = {
+            if isCloud { return nil }
+            if let explicit = draft.targetHostId?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                return explicit
+            }
+            return activeHost.instanceId == "unpaired" ? nil : activeHost.instanceId
+        }()
 
         let created = ProjectWorkspace(
             id: slug,
@@ -33,12 +68,16 @@ extension AntigravitySessionStore {
             pathDisplay: pathDisplay,
             workspaceUri: workspaceUri,
             runtime: draft.runsOn,
-            hostName: draft.runsOn == .cloud ? "Cloud" : draft.runsOn.rawValue,
+            hostName: resolvedHostName,
             activeBranch: branch,
-            worktrees: [branch, "worktree/\(slug)"],
+            worktrees: [branch],
             isExpandedInHome: true,
-            rulesAndSkillsCount: 4
+            rulesAndSkillsCount: 4,
+            originInstanceUuid: resolvedOriginUuid
         )
+        let previousProjects = projects
+        let previousSelectedProjectId = selectedProjectId
+        let previousSelectedWorkspaceUri = selectedWorkspaceUri
         if let existingIdx = projects.firstIndex(where: { $0.id == slug }) {
             projects[existingIdx] = created
         } else {
@@ -62,12 +101,25 @@ extension AntigravitySessionStore {
                 await self?.refreshHostCapabilitiesFromClient()
                 if let self,
                    let idx = self.projects.firstIndex(where: { $0.id == slug }) {
+                    self.projects[idx].id = remoteCreated.id
+                    self.projects[idx].name = remoteCreated.name
+                    self.projects[idx].pathDisplay = remoteCreated.pathDisplay
+                    self.projects[idx].workspaceUri = remoteCreated.workspaceUri
+                    self.projects[idx].hostName = remoteCreated.hostName
                     self.projects[idx].cloudProjectId = remoteCreated.cloudProjectId ?? self.projects[idx].cloudProjectId
                     self.projects[idx].originInstanceUuid = remoteCreated.originInstanceUuid ?? self.projects[idx].originInstanceUuid
+                    if self.selectedProjectId == slug {
+                        self.selectedProjectId = remoteCreated.id
+                        self.selectedWorkspaceUri = remoteCreated.workspaceUri
+                    }
                     await storeRef.saveProjects(self.projects)
                 }
             } catch {
                 guard let self, isLive else { return }
+                self.projects = previousProjects
+                self.selectedProjectId = previousSelectedProjectId
+                self.selectedWorkspaceUri = previousSelectedWorkspaceUri
+                await storeRef.saveProjects(previousProjects)
                 await self.handleLiveCapabilityWriteError(
                     error,
                     capability: .conversationAnnotations,
@@ -449,6 +501,9 @@ extension AntigravitySessionStore {
         backgroundPollCounter += 1
         let isRelay = (activeHost.channel == .cloudRelay)
         let effectiveScope = targetScope ?? selectedHostScope
+        if isRelay && forceFullSync && effectiveScope == .antigravityCloud {
+            await clearDirectCloudNegativeCacheAndResetClient()
+        }
         let syncTimeout: TimeInterval = isRelay ? 14.0 : 3.5
         let useLightweight = !forceFullSync && isRelay && (backgroundPollCounter % 4 != 1) && isSummaryStreamHealthy
         let allowCrossHostFallback = (effectiveScope == .allHosts || effectiveScope == .antigravityCloud)
@@ -477,6 +532,8 @@ extension AntigravitySessionStore {
             } catch let authErr as AntigravityRPCError {
                 guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
                 if case .unauthorized = authErr {
+                    isCloudReauthRequired = true
+                    shouldClearCookiesOnNextCloudReauth = false
                     markBackendOffline(error: authErr)
                     connectionStatusText = "Google Sign-In Expired"
                     return
@@ -532,7 +589,8 @@ extension AntigravitySessionStore {
                 cloudWarmingUp: Bool,
                 availableRelayInstances: [RelayInstanceInfo],
                 succeededInstanceUuids: Set<String>,
-                cloudSucceeded: Bool
+                cloudSucceeded: Bool,
+                hasMoreCloudPages: Bool
             )
             if let kmpEngine {
                 let kmpSync = try await kmpEngine.refreshWorkspacesAndSummaries(
@@ -546,10 +604,11 @@ extension AntigravitySessionStore {
                     cloudWarmingUp: kmpSync.cloudWarmingUp,
                     availableRelayInstances: kmpSync.availableRelayInstances,
                     succeededInstanceUuids: Set(kmpSync.succeededInstanceUuids),
-                    cloudSucceeded: kmpSync.cloudSucceeded
+                    cloudSucceeded: kmpSync.cloudSucceeded,
+                    hasMoreCloudPages: kmpSync.hasMoreCloudPages
                 )
             } else {
-                federated = try await client.fetchFederatedWorkspacesAndSummaries(
+                let raw = try await client.fetchFederatedWorkspacesAndSummaries(
                     timeoutInterval: syncTimeout,
                     lightweightPoll: useLightweight,
                     skipRelayListRefresh: didRefreshRelayList,
@@ -557,8 +616,28 @@ extension AntigravitySessionStore {
                     includeLocal: includeLocal,
                     includeCloud: includeCloud
                 )
+                let hasMoreCloudPages: Bool
+                if includeCloud && raw.cloudSucceeded {
+                    hasMoreCloudPages = await client.hasPendingCloudConversationsPage()
+                } else {
+                    hasMoreCloudPages = false
+                }
+                federated = (
+                    workspaces: raw.workspaces,
+                    summaries: raw.summaries,
+                    cloudProjects: raw.cloudProjects,
+                    cloudWarmingUp: raw.cloudWarmingUp,
+                    availableRelayInstances: raw.availableRelayInstances,
+                    succeededInstanceUuids: raw.succeededInstanceUuids,
+                    cloudSucceeded: raw.cloudSucceeded,
+                    hasMoreCloudPages: hasMoreCloudPages
+                )
             }
             guard self.hostSwitchGeneration == generation, !self.isNetworkingSuspended else { return }
+
+            if isRelay {
+                await recordDirectCloudNegativeCacheIfObserved(from: client)
+            }
 
             if isRelay && !federated.availableRelayInstances.isEmpty {
                 syncRelayInstancesToHosts(
@@ -779,7 +858,8 @@ extension AntigravitySessionStore {
                         hydratingCascadeIds.remove(copy.cascadeId)
                         settledEmptyTitleCascadeIds.remove(copy.cascadeId)
                     }
-                    if existing.isCloud && !copy.isCloud {
+                    let existingWasMisclassifiedLocal = Self.isMisclassifiedLocalSummary(existing, comparedTo: remote)
+                    if existing.isCloud && !copy.isCloud && !existingWasMisclassifiedLocal {
                         copy.isCloud = true
                         copy.originHostName = "Antigravity"
                     }
@@ -793,11 +873,18 @@ extension AntigravitySessionStore {
                         existingArchived: existing.isArchived,
                         incoming: remote
                     )
+                    copy.permissionPreset = resolveMergedPermissionPreset(
+                        existingPreset: existing.permissionPreset,
+                        incoming: remote
+                    )
                     copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                     copy.stepCount = max(existing.stepCount, remote.stepCount)
                     copy.currentStepIndex = max(1, copy.stepCount)
                     copy.totalSteps = max(1, copy.stepCount)
-                    copy.cloudProjectId = remote.cloudProjectId ?? existing.cloudProjectId
+                    copy.cloudProjectId = existingWasMisclassifiedLocal
+                        ? nil
+                        : (AntigravityCloudDetector.nonSentinelCloudProjectId(remote.cloudProjectId)
+                            ?? AntigravityCloudDetector.nonSentinelCloudProjectId(existing.cloudProjectId))
                     copy.lastUserViewTime = [existing.lastUserViewTime, remote.lastUserViewTime].compactMap { $0 }.max()
                     if copy.originInstanceUuid == nil {
                         copy.originInstanceUuid = existing.originInstanceUuid
@@ -836,6 +923,12 @@ extension AntigravitySessionStore {
                    copy.updatedAt <= viewedAt {
                     copy.isUnread = false
                 }
+                copy.isUnread = resolveMergedUnreadState(
+                    cascadeId: copy.cascadeId,
+                    fallbackUnread: copy.isUnread,
+                    incoming: remote,
+                    now: now
+                )
                 if copy.isUnread != remote.isUnread
                     || copy.status != remote.status
                     || copy.stepCount != remote.stepCount {
@@ -849,8 +942,10 @@ extension AntigravitySessionStore {
             }
 
             let remoteIds = Set(mergedList.map(\.cascadeId))
-            let returnedCloudCount = mergedList.filter(\.isCloud).count
-            let oldestReturnedCloudDate = returnedCloudCount >= 20
+            // Only preserve older cached Cloud summaries beyond the returned page boundary when
+            // `ListConversations` actually has a non-empty `nextPageToken` (`hasMoreCloudPages`).
+            // Otherwise, deleted Cloud conversations/automations would linger in cache indefinitely.
+            let oldestReturnedCloudDate = (federated.cloudSucceeded && federated.hasMoreCloudPages)
                 ? mergedList.filter(\.isCloud).map(\.updatedAt).min()
                 : nil
 
@@ -1045,6 +1140,11 @@ extension AntigravitySessionStore {
         let isRelay = (activeHost.channel == .cloudRelay)
         if case AntigravityRPCError.unauthorized = error {
             isAutomationsAuthExpired = true
+            if isRelay {
+                isCloudReauthRequired = true
+                shouldClearCookiesOnNextCloudReauth = false
+                markBackendOffline(error: error)
+            }
             connectionStatusText = isRelay ? "Google Sign-In Expired" : "Offline · \(activeHost.hostname) (Auth Expired)"
             automationsErrorText = Self.formatAutomationError(error, isCloudRelay: isRelay)
             return
@@ -1525,7 +1625,34 @@ extension AntigravitySessionStore {
                     automationId: automationId,
                     instanceUuidOverride: originUuid
                 )
-                await self?.refreshAutomations(silent: true)
+                let isCloudTrigger = DirectOnePlatformCodec.isCloudTriggerAutomationId(
+                    removed.id,
+                    originInstanceUuid: originUuid
+                )
+                if let self {
+                    if isCloudTrigger,
+                       let linkedCid = removed.lastRunCascadeId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !linkedCid.isEmpty {
+                        let matchingIds = self.summaries
+                            .filter { AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, linkedCid) }
+                            .map(\.cascadeId)
+                        if !matchingIds.isEmpty {
+                            let matchSet = Set(matchingIds)
+                            self.summaries.removeAll { matchSet.contains($0.cascadeId) }
+                            for cid in matchSet {
+                                self.stepsByCascadeId.removeValue(forKey: cid)
+                                self.recentlyCreatedCascadeExpiryById.removeValue(forKey: cid)
+                            }
+                            await storeRef.saveProjectedSummaries(self.summaries)
+                        }
+                    }
+                    await self.refreshAutomations(silent: true)
+                    await self.refreshWorkspacesAndSummaries(
+                        forceFullSync: true,
+                        skipRelayMetadataProbe: true,
+                        targetScope: isCloudTrigger ? .antigravityCloud : nil
+                    )
+                }
             } catch {
                 guard let self else { return }
                 let insertIdx = min(idx, self.automations.count)

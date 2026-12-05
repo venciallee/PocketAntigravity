@@ -1617,23 +1617,19 @@ public struct CascadeChatViewController: View {
         let envBadgeAccessibilityValue = isActiveSessionCloud ? "cloud" : "local"
 
         return HStack(spacing: 8) {
-            Button {
+            AntigravityBackButton(
+                diameter: 38,
+                iconSize: 15.5,
+                accessibilityLabel: lang.t("Back", "返回"),
+                accessibilityIdentifier: "btn-back-sessions"
+            ) {
                 store.discardPendingDraftConversation()
                 if let onBack {
                     onBack()
                 } else {
                     store.activeRoute = .tabRoot
                 }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(lang.t("Back", "返回"))
-            .accessibilityIdentifier("btn-back-sessions")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(navTitle)
@@ -1770,8 +1766,9 @@ public struct CascadeChatViewController: View {
             }
             .accessibilityIdentifier("btn-chat-more")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 4)
     }
 
     // MARK: - Above-Composer Status Strip

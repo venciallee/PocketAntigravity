@@ -30,7 +30,7 @@ public struct PendingLiveActivityAction: Codable, Sendable, Equatable, Identifia
     }
 }
 
-/// Payload persisted by `AGPocketShare` Extension and consumed by `AntigravityApp` via `pocketagy://share/<id>`.
+/// Payload persisted by `PocketAGYShare` Extension and consumed by `AntigravityApp` via `pocketagy://share/<id>`.
 public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var text: String
@@ -53,7 +53,7 @@ public struct PendingSharePayload: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Credential-free shared queue bridging `AGPocketLiveActivity`, `AGPocketShare`, and the main app.
+/// Credential-free shared queue bridging `PocketAGYLiveActivity`, `PocketAGYShare`, and the main app.
 /// Uses the App Group suite when provisioned and gracefully falls back to a local file store in tests/simulator.
 public actor SharedAppGroupBridge {
     public static let shared = SharedAppGroupBridge()
@@ -64,6 +64,8 @@ public actor SharedAppGroupBridge {
 
     private let storageDirectory: URL
     private let suiteName: String
+    private let shouldReadAppGroupDefaults: Bool
+    private var didEnsureStorageDirectory: Bool = false
 
     public init(
         suiteName: String = SharedAppGroupBridge.appGroupSuiteName,
@@ -72,14 +74,22 @@ public actor SharedAppGroupBridge {
         self.suiteName = suiteName
         if let storageDirectory {
             self.storageDirectory = storageDirectory
+            self.shouldReadAppGroupDefaults = (suiteName != Self.appGroupSuiteName)
         } else if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) {
             self.storageDirectory = groupURL.appendingPathComponent("SharedBridge", isDirectory: true)
+            self.shouldReadAppGroupDefaults = true
         } else {
             let fallback = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSTemporaryDirectory())
             self.storageDirectory = fallback.appendingPathComponent("AntigravitySharedBridge", isDirectory: true)
+            self.shouldReadAppGroupDefaults = false
         }
-        try? FileManager.default.createDirectory(at: self.storageDirectory, withIntermediateDirectories: true)
+    }
+
+    private func ensureStorageDirectory() {
+        guard !didEnsureStorageDirectory else { return }
+        didEnsureStorageDirectory = true
+        try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
     }
 
     private func fileURL(for key: String) -> URL {
@@ -92,7 +102,8 @@ public actor SharedAppGroupBridge {
            let decoded = try? JSONDecoder().decode(type, from: data) {
             return decoded
         }
-        if let defaults = UserDefaults(suiteName: suiteName),
+        if shouldReadAppGroupDefaults,
+           let defaults = UserDefaults(suiteName: suiteName),
            let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode(type, from: data) {
             return decoded
@@ -102,9 +113,10 @@ public actor SharedAppGroupBridge {
 
     private func saveArray<T: Encodable>(_ items: [T], key: String) {
         guard let data = try? JSONEncoder().encode(items) else { return }
+        ensureStorageDirectory()
         let url = fileURL(for: key)
         try? data.write(to: url, options: .atomic)
-        if let defaults = UserDefaults(suiteName: suiteName) {
+        if shouldReadAppGroupDefaults, let defaults = UserDefaults(suiteName: suiteName) {
             defaults.set(data, forKey: key)
         }
     }
@@ -146,7 +158,7 @@ public actor SharedAppGroupBridge {
     }
 }
 
-/// Synchronous, credential-free snapshot mirror shared between `AGPocketWatch` and `AGPocketWatchWidgets`
+/// Synchronous, credential-free snapshot mirror shared between `PocketAGYWatch` and `PocketAGYWatchWidgets`
 /// complications / Smart Stack cards. Uses the App Group suite when provisioned and gracefully falls back
 /// to `UserDefaults.standard` + local cache file in unprovisioned personal-team or simulator builds.
 public enum WatchComplicationSnapshotStore {

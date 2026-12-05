@@ -27,7 +27,7 @@ public extension DisplayGroupBy {
     func localizedTitle(for language: AppLanguage) -> String {
         switch self {
         case .project: return language.t("Project", "项目")
-        case .host: return language.t("Host", "主机")
+        case .host: return language.t("Local / Cloud", "本地 / 云端")
         case .none: return language.t("None", "不分组")
         }
     }
@@ -46,7 +46,7 @@ public extension ConversationSortField {
 public extension ProjectRuntimeTarget {
     func localizedTitle(for language: AppLanguage) -> String {
         switch self {
-        case .macBookPro: return rawValue
+        case .macBookPro: return language.t("Desktop", "桌面设备")
         case .cloud: return language.t("Cloud", "云端")
         }
     }
@@ -55,8 +55,8 @@ public extension ProjectRuntimeTarget {
         switch self {
         case .macBookPro:
             return language.t(
-                "Runs locally on your paired MacBook Pro with direct filesystem access.",
-                "在已配对的本地 MacBook Pro 上运行，可直接访问本地文件系统。"
+                "Runs locally on your paired desktop device with direct filesystem access.",
+                "在已配对的桌面设备上本地运行，可直接访问本地文件系统。"
             )
         case .cloud:
             return language.t(
@@ -70,8 +70,9 @@ public extension ProjectRuntimeTarget {
 public extension ProjectSourceKind {
     func localizedTitle(for language: AppLanguage) -> String {
         switch self {
-        case .githubRepo: return language.t("GitHub repository", "GitHub 仓库")
-        case .driveFolder: return language.t("Drive folder", "云端硬盘文件夹")
+        case .noResource: return language.t("None", "不关联")
+        case .githubRepo: return language.t("GitHub", "GitHub")
+        case .driveFolder: return language.t("Google Drive", "Google Drive")
         }
     }
 }
@@ -228,6 +229,8 @@ public extension ContextCategory {
         case .files: return language.t("Files", "文件")
         case .folder: return language.t("Folder", "文件夹")
         case .mentions: return language.t("Mentions", "引用")
+        case .rules: return language.t("Rules", "规则")
+        case .plugins: return language.t("Plugins", "插件")
         case .actions: return language.t("Actions", "操作")
         case .skills: return language.t("Skills", "技能")
         case .drive: return language.t("Drive", "云端硬盘")

@@ -126,6 +126,16 @@ extension AntigravityRPCClient {
             }
         }
 
+        if (http.statusCode == 401 || http.statusCode == 403),
+           await self.attemptSilentSessionRenewal(reason: "http-\(http.statusCode)-ListInstances") {
+            let renewedKey = self.relayApiKey ?? activeApiKey
+            let retry = try await performRequest(apiKey: renewedKey)
+            data = retry.0
+            http = retry.1
+            activeApiKey = renewedKey
+            handshakeDiagBox.record("list(u=\(activeAuthUser)):renew_http\(http.statusCode)")
+        }
+
         if http.statusCode == 401 || http.statusCode == 403 {
             let unwrapped = CloudRelayJSPBCodec.unwrapGoogleRPCBody(data, responseHeaders: http.allHeaderFields)
             let text = String(data: unwrapped, encoding: .utf8)
@@ -239,6 +249,7 @@ extension AntigravityRPCClient {
             guard !trimmed.isEmpty,
                   trimmed.caseInsensitiveCompare("Antigravity Desktop") != .orderedSame,
                   trimmed.caseInsensitiveCompare("MacBook Pro") != .orderedSame,
+                  trimmed.caseInsensitiveCompare("Desktop") != .orderedSame,
                   !Self.isWildcardRelayIdentifier(trimmed),
                   trimmed.caseInsensitiveCompare(rawTarget) != .orderedSame else {
                 return nil
@@ -1025,7 +1036,8 @@ extension AntigravityRPCClient {
             isCloudReachable: isCloudReachable,
             hostCapabilities: activeProfile,
             succeededInstanceUuids: Array(federated.succeededInstanceUuids).sorted(),
-            initialSyncCompleted: initialSyncCompleted
+            initialSyncCompleted: initialSyncCompleted,
+            hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
         )
     }
 
@@ -1811,7 +1823,8 @@ extension AntigravityRPCClient {
                 refreshedLocalHostNames: refreshedNames,
                 refreshedCloud: federated.cloudSucceeded,
                 targetReachable: anyTargetReachable,
-                latencyMs: elapsedMs
+                latencyMs: elapsedMs,
+                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
             )
 
         case .antigravityCloud:
@@ -1834,7 +1847,8 @@ extension AntigravityRPCClient {
                 refreshedLocalHostNames: [],
                 refreshedCloud: federated.cloudSucceeded,
                 targetReachable: federated.cloudSucceeded,
-                latencyMs: elapsedMs
+                latencyMs: elapsedMs,
+                hasMoreCloudPages: federated.cloudSucceeded && hasPendingCloudConversationsPage()
             )
 
         case .localHost(let requestedId, let requestedName):
@@ -2431,20 +2445,24 @@ extension AntigravityRPCClient {
             merged.originHostName = "Antigravity"
         }
 
-        // 6. Annotations (`isPinned`, `isArchived`, `lastUserViewTime`, `isUnread`)
+        // 6. Annotations (`isPinned`, `isArchived`, `permissionPreset`, `lastUserViewTime`, `isUnread`)
         if resolved.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations {
             merged.isPinned = resolved.isPinned
             merged.isArchived = resolved.isArchived
+            merged.permissionPreset = resolved.permissionPreset
         } else if existing.hasAuthoritativeAnnotations && !resolved.hasAuthoritativeAnnotations {
             merged.isPinned = existing.isPinned
             merged.isArchived = existing.isArchived
+            merged.permissionPreset = existing.permissionPreset
         } else if resolved.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations {
             let preferResolved = resolved.stepCount >= existing.stepCount && resolved.updatedAt >= existing.updatedAt
             merged.isPinned = preferResolved ? resolved.isPinned : existing.isPinned
             merged.isArchived = preferResolved ? resolved.isArchived : existing.isArchived
+            merged.permissionPreset = preferResolved ? resolved.permissionPreset : existing.permissionPreset
         } else {
             merged.isPinned = existing.isPinned || resolved.isPinned
             merged.isArchived = existing.isArchived || resolved.isArchived
+            merged.permissionPreset = resolved.permissionPreset ?? existing.permissionPreset
         }
         merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolved.hasAuthoritativeAnnotations
         let latestViewed = [existing.lastUserViewTime, resolved.lastUserViewTime].compactMap { $0 }.max()

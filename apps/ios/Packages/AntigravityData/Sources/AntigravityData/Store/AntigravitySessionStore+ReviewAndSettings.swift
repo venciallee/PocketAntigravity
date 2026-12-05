@@ -180,6 +180,7 @@ extension AntigravitySessionStore {
             }
             locallyViewedAtByCascadeId[summaries[idx].cascadeId] = viewedAt
         }
+        pendingUnreadOverrideByCascadeId.removeAll()
         let snapshot = summaries
         let storeRef = projectionStore
         let shouldSyncRemote = !isVerificationMode
@@ -447,21 +448,416 @@ extension AntigravitySessionStore {
         activeRoute = .cascadeChat(activeCascadeId)
     }
 
-    // MARK: - Antigravity 2.0 (v2.33) Capabilities (P0 - P2)
+    // MARK: - Antigravity 2.0 (v2.33) Capabilities (P0 - P2) & Live Permissions Sync
 
-    /// Returns the effective permission preset for a conversation (falls back to runtime preset).
+    /// Returns the effective permission preset for a conversation or new-conversation draft:
+    /// 1. Explicit per-conversation override (`conversationPermissionPresets[cid]` or `summary.permissionPreset`),
+    /// 2. Explicit new-conversation draft override (`draftLocalPermissionOverride` / `draftRemotePermissionOverride`),
+    /// 3. Synced global preset (`permissionPreset(isRemote:)`).
     public func effectivePermissionPreset(
         for cascadeId: String? = nil,
         isRemoteOverride: Bool? = nil
     ) -> AgentPermissionPreset {
         let isRemote = isRemoteOverride ?? isActiveSessionCloud
-        let cid = cascadeId ?? activeCascadeId
-        if !cid.isEmpty,
-           let explicit = conversationPermissionPresets[cid],
-           explicit != .inheritGlobal {
-            return explicit.resolvedForRuntime(isRemote: isRemote)
+        let cid = (cascadeId ?? activeCascadeId).trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDraftCid = cid.isEmpty || cid.hasPrefix("cas-") || cid.hasPrefix("cascade-new-")
+        if !cid.isEmpty {
+            let summaryOverride = summaries.first(where: {
+                $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+            })?.permissionPreset
+            if let explicit = conversationPermissionPresets[cid] ?? summaryOverride,
+               explicit != .inheritGlobal {
+                return explicit.resolvedForRuntime(isRemote: isRemote)
+            }
+        }
+        if isDraftCid {
+            let draft = isRemote ? draftRemotePermissionOverride : draftLocalPermissionOverride
+            if let draft, draft != .inheritGlobal {
+                return draft.resolvedForRuntime(isRemote: isRemote)
+            }
         }
         return permissionPreset(isRemote: isRemote)
+    }
+
+    /// Returns `true` when the active conversation or draft explicitly overrides its global Settings preset.
+    public func hasConversationPermissionOverride(
+        for cascadeId: String? = nil,
+        isRemoteOverride: Bool? = nil
+    ) -> Bool {
+        let isRemote = isRemoteOverride ?? isActiveSessionCloud
+        let cid = (cascadeId ?? activeCascadeId).trimmingCharacters(in: .whitespacesAndNewlines)
+        let globalPreset = permissionPreset(isRemote: isRemote)
+        let explicit: AgentPermissionPreset?
+        if !cid.isEmpty {
+            let summaryOverride = summaries.first(where: {
+                $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+            })?.permissionPreset
+            explicit = conversationPermissionPresets[cid] ?? summaryOverride
+        } else {
+            explicit = isRemote ? draftRemotePermissionOverride : draftLocalPermissionOverride
+        }
+        guard let explicit, explicit != .inheritGlobal else { return false }
+        return explicit.resolvedForRuntime(isRemote: isRemote) != globalPreset
+    }
+
+    /// Ingests authoritative `annotations.permissionPreset` values from live summary updates.
+    public func syncConversationPermissionPresetsFromSummaries(_ items: [CascadeSummary]) {
+        for summary in items {
+            guard summary.hasAuthoritativeAnnotations || summary.permissionPreset != nil else { continue }
+            if let incoming = summary.permissionPreset, incoming != .inheritGlobal {
+                conversationPermissionPresets[summary.cascadeId] = incoming
+            } else if summary.hasAuthoritativeAnnotations {
+                conversationPermissionPresets.removeValue(forKey: summary.cascadeId)
+            }
+        }
+    }
+
+    public func markPermissionsHostDisconnected() {
+        isSyncingPermissions = false
+        localPermissionSyncedFromHost = false
+        remotePermissionSyncedFromHost = false
+    }
+
+    public func resolveOnlineDesktopTargetForPermissions(
+        instanceUuidOverride: String? = nil
+    ) -> (instanceUuid: String?, hostName: String)? {
+        if activeHost.channel != .cloudRelay {
+            guard isLiveBackendConnected || activeHost.isOnline else { return nil }
+            let uuid = instanceUuidOverride
+                ?? ((activeHost.instanceId.isEmpty || activeHost.instanceId == "unpaired") ? nil : activeHost.instanceId)
+            return (uuid, activeHost.hostname)
+        }
+        let reachable = availableRelayInstances.filter(\.status.isReachable)
+        if let override = instanceUuidOverride, !override.isEmpty,
+           let matched = reachable.first(where: { $0.uuid == override }) {
+            return (matched.uuid, matched.name)
+        }
+        if case .localHost(let selectedId, let selectedName) = selectedHostScope {
+            if let matched = reachable.first(where: {
+                $0.uuid == selectedId || $0.name == selectedName || $0.sameHostFamily(as: selectedName)
+            }) {
+                return (matched.uuid, matched.name)
+            }
+            if activeHost.isOnline && activeHost.instanceId == selectedId {
+                return (activeHost.instanceId, activeHost.hostname)
+            }
+            return nil
+        }
+        if let activeMatch = reachable.first(where: { $0.uuid == activeHost.instanceId }) ?? reachable.first {
+            return (activeMatch.uuid, activeMatch.name)
+        }
+        if isLiveBackendConnected && activeHost.isOnline && !activeHost.instanceId.isEmpty && activeHost.instanceId != "unpaired" {
+            return (activeHost.instanceId, activeHost.hostname)
+        }
+        return nil
+    }
+
+    /// Applies a fetched `SyncedPermissionSettingsSnapshot` into store state and persists last-known local cache.
+    public func applySyncedPermissionSnapshot(_ snapshot: SyncedPermissionSettingsSnapshot) {
+        if snapshot.localSyncedFromHost, let rawLocal = snapshot.localPreset {
+            let resolvedLocal = rawLocal.resolvedForRuntime(isRemote: false)
+            localPermissionPreset = resolvedLocal
+            appearancePreferences.globalPermissionPreset = resolvedLocal
+            appearancePreferences.terminalSandboxEnabled = resolvedLocal.usesTerminalSandbox
+            if !isVerificationMode {
+                preferencesStore.set(resolvedLocal.rawValue, forKey: Self.localPermissionDefaultsKey)
+                saveAppearancePreferences()
+            }
+            localPermissionSyncedFromHost = true
+        }
+        if snapshot.remoteSyncedFromHost, let rawRemote = snapshot.remotePreset {
+            let resolvedRemote = rawRemote.resolvedForRuntime(isRemote: true)
+            remotePermissionPreset = resolvedRemote
+            if !isVerificationMode {
+                preferencesStore.set(resolvedRemote.rawValue, forKey: Self.remotePermissionDefaultsKey)
+            }
+            remotePermissionSyncedFromHost = true
+        }
+        if let name = snapshot.hostName, !name.isEmpty {
+            syncedPermissionHostName = name
+        }
+        if snapshot.localSyncedFromHost || snapshot.remoteSyncedFromHost {
+            permissionSyncError = nil
+        }
+        isSyncingPermissions = false
+    }
+
+    /// Pulls synced global `This Computer` (`JetboxReadUserConfig`/`JetboxSubscribeToState`) and
+    /// `Remote` (`GetPermissionSettings`) presets from the paired Desktop host.
+    public func refreshPermissionSettings(instanceUuidOverride: String? = nil) async {
+        guard !isVerificationMode || hasPairedBackend || isLiveBackendConnected else { return }
+        guard let target = resolveOnlineDesktopTargetForPermissions(instanceUuidOverride: instanceUuidOverride) else {
+            markPermissionsHostDisconnected()
+            return
+        }
+        guard kmpEngine != nil || rpcClient != nil else {
+            markPermissionsHostDisconnected()
+            return
+        }
+        isSyncingPermissions = true
+        permissionSyncError = nil
+        do {
+            let snapshot: SyncedPermissionSettingsSnapshot?
+            if let engine = kmpEngine, engine.supportsNativePermissionSync {
+                snapshot = try await engine.fetchSyncedPermissionSettings(instanceUuidOverride: target.instanceUuid)
+            } else if let client = rpcClient {
+                snapshot = try await client.fetchSyncedPermissionSettings(
+                    instanceUuidOverride: target.instanceUuid,
+                    originHostName: target.hostName
+                )
+            } else {
+                snapshot = nil
+            }
+            if let snapshot {
+                applySyncedPermissionSnapshot(snapshot)
+            } else {
+                isSyncingPermissions = false
+            }
+        } catch is CancellationError {
+            isSyncingPermissions = false
+        } catch {
+            isSyncingPermissions = false
+            permissionSyncError = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+        }
+    }
+
+    /// Updates global `This Computer` (`isRemote = false`) or `Remote` (`isRemote = true`) permission preset.
+    /// In live mode, syncs to the paired Desktop host (`JetboxWriteState` / `UpdatePermissionSettings`) and
+    /// rolls back with a transparent inline error if the paired PC is offline or rejects the write.
+    @discardableResult
+    public func updateGlobalPermissionPreset(
+        _ preset: AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String? = nil
+    ) async -> Bool {
+        let resolved = preset.resolvedForRuntime(isRemote: isRemote)
+        let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        if !isLive {
+            setActivePermissionPreset(resolved, isRemoteOverride: isRemote)
+            permissionSyncError = nil
+            return true
+        }
+        guard let target = resolveOnlineDesktopTargetForPermissions(instanceUuidOverride: instanceUuidOverride),
+              (kmpEngine != nil || rpcClient != nil) else {
+            let offlineMsg = appearancePreferences.language.t(
+                "Paired Mac/PC is offline. Connect it to sync permission settings.",
+                "已配对的 Mac/PC 当前离线，连接后才能同步修改权限设置。"
+            )
+            permissionSyncError = offlineMsg
+            compatibilityNoticeText = offlineMsg
+            return false
+        }
+
+        let previousLocal = localPermissionPreset
+        let previousRemote = remotePermissionPreset
+        let previousAppearance = appearancePreferences
+
+        permissionSyncError = nil
+        if isRemote {
+            remotePermissionPreset = resolved
+            isUpdatingRemotePermission = true
+        } else {
+            localPermissionPreset = resolved
+            appearancePreferences.globalPermissionPreset = resolved
+            appearancePreferences.terminalSandboxEnabled = resolved.usesTerminalSandbox
+            isUpdatingLocalPermission = true
+        }
+
+        do {
+            if let engine = kmpEngine, engine.supportsNativePermissionSync {
+                let res = try await engine.updateGlobalPermissionPreset(
+                    resolved,
+                    isRemote: isRemote,
+                    instanceUuidOverride: target.instanceUuid
+                )
+                if !res.succeeded {
+                    let msg = res.errorMessage ?? appearancePreferences.language.t(
+                        "Failed to sync permission settings with Mac/PC.",
+                        "同步权限设置到 Mac/PC 失败。"
+                    )
+                    if isRemote {
+                        remotePermissionPreset = previousRemote
+                        isUpdatingRemotePermission = false
+                    } else {
+                        localPermissionPreset = previousLocal
+                        appearancePreferences = previousAppearance
+                        isUpdatingLocalPermission = false
+                    }
+                    permissionSyncError = msg
+                    compatibilityNoticeText = msg
+                    return false
+                }
+            } else if let client = rpcClient {
+                if isRemote {
+                    try await client.writeRemotePermissionPreset(resolved, instanceUuidOverride: target.instanceUuid)
+                } else {
+                    try await client.writeLocalPermissionPreset(resolved, instanceUuidOverride: target.instanceUuid)
+                }
+                await refreshHostCapabilitiesFromClient()
+            }
+
+            if isRemote {
+                isUpdatingRemotePermission = false
+                remotePermissionSyncedFromHost = true
+                preferencesStore.set(resolved.rawValue, forKey: Self.remotePermissionDefaultsKey)
+            } else {
+                isUpdatingLocalPermission = false
+                localPermissionSyncedFromHost = true
+                preferencesStore.set(resolved.rawValue, forKey: Self.localPermissionDefaultsKey)
+                saveAppearancePreferences()
+            }
+            syncedPermissionHostName = target.hostName
+            permissionSyncError = nil
+            return true
+        } catch is CancellationError {
+            if isRemote {
+                remotePermissionPreset = previousRemote
+                isUpdatingRemotePermission = false
+            } else {
+                localPermissionPreset = previousLocal
+                appearancePreferences = previousAppearance
+                isUpdatingLocalPermission = false
+            }
+            return false
+        } catch {
+            if isRemote {
+                remotePermissionPreset = previousRemote
+                isUpdatingRemotePermission = false
+            } else {
+                localPermissionPreset = previousLocal
+                appearancePreferences = previousAppearance
+                isUpdatingLocalPermission = false
+            }
+            let formatted = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            permissionSyncError = formatted
+            await handleLiveCapabilityWriteError(
+                error,
+                capability: .permissionPreset,
+                fallbackActionLabel: "Syncing permission settings"
+            )
+            return false
+        }
+    }
+
+    /// Selects a per-conversation permission preset (or new-conversation draft override) without mutating global Settings.
+    /// Existing conversations write `UpdateConversationAnnotations(annotations.permissionPreset)` with rollback on error.
+    @discardableResult
+    public func updateConversationPermissionPreset(
+        _ preset: AgentPermissionPreset,
+        for cascadeId: String? = nil,
+        isRemoteOverride: Bool? = nil
+    ) async -> Bool {
+        let isRemote = isRemoteOverride ?? isActiveSessionCloud
+        let resolved = preset.resolvedForRuntime(isRemote: isRemote)
+        let cid = (cascadeId ?? activeCascadeId).trimmingCharacters(in: .whitespacesAndNewlines)
+        let globalPreset = permissionPreset(isRemote: isRemote)
+        let nextOverride: AgentPermissionPreset? = (resolved == globalPreset) ? nil : resolved
+
+        let isDraft = cid.isEmpty || cid.hasPrefix("cas-") || cid.hasPrefix("cascade-new-")
+        if isDraft {
+            if isRemote {
+                draftRemotePermissionOverride = nextOverride
+            } else {
+                draftLocalPermissionOverride = nextOverride
+            }
+            if !cid.isEmpty {
+                if let nextOverride {
+                    conversationPermissionPresets[cid] = nextOverride
+                } else {
+                    conversationPermissionPresets.removeValue(forKey: cid)
+                }
+                if let idx = summaries.firstIndex(where: { $0.cascadeId == cid }) {
+                    summaries[idx].permissionPreset = nextOverride
+                }
+            }
+            permissionSyncError = nil
+            return true
+        }
+
+        let previousOverride = conversationPermissionPresets[cid]
+        let summaryIdx = summaries.firstIndex(where: {
+            $0.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier($0.cascadeId, cid)
+        })
+        let previousSummaryPreset = summaryIdx.map { summaries[$0].permissionPreset } ?? nil
+        let targetOriginUuid = summaryIdx.flatMap { summaries[$0].originInstanceUuid }
+
+        if let nextOverride {
+            conversationPermissionPresets[cid] = nextOverride
+        } else {
+            conversationPermissionPresets.removeValue(forKey: cid)
+        }
+        if let summaryIdx {
+            summaries[summaryIdx].permissionPreset = nextOverride
+            summaries[summaryIdx].hasAuthoritativeAnnotations = true
+        }
+
+        let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        guard isLive, (kmpEngine != nil || rpcClient != nil) else {
+            return true
+        }
+
+        do {
+            if let engine = kmpEngine, engine.supportsNativePermissionSync {
+                let res = try await engine.updateConversationPermissionPreset(
+                    cascadeId: cid,
+                    preset: resolved,
+                    isRemote: isRemote,
+                    instanceUuidOverride: targetOriginUuid
+                )
+                if !res.succeeded {
+                    if let previousOverride {
+                        conversationPermissionPresets[cid] = previousOverride
+                    } else {
+                        conversationPermissionPresets.removeValue(forKey: cid)
+                    }
+                    if let summaryIdx {
+                        summaries[summaryIdx].permissionPreset = previousSummaryPreset
+                    }
+                    let msg = res.errorMessage ?? appearancePreferences.language.t(
+                        "Failed to update conversation permission preset.",
+                        "更新当前对话权限失败。"
+                    )
+                    permissionSyncError = msg
+                    compatibilityNoticeText = msg
+                    return false
+                }
+            } else if let client = rpcClient {
+                try await client.setConversationPermissionPresetAnnotation(
+                    cascadeId: cid,
+                    preset: nextOverride,
+                    instanceUuidOverride: targetOriginUuid
+                )
+                await refreshHostCapabilitiesFromClient()
+            }
+            permissionSyncError = nil
+            return true
+        } catch is CancellationError {
+            if let previousOverride {
+                conversationPermissionPresets[cid] = previousOverride
+            } else {
+                conversationPermissionPresets.removeValue(forKey: cid)
+            }
+            if let summaryIdx {
+                summaries[summaryIdx].permissionPreset = previousSummaryPreset
+            }
+            return false
+        } catch {
+            if let previousOverride {
+                conversationPermissionPresets[cid] = previousOverride
+            } else {
+                conversationPermissionPresets.removeValue(forKey: cid)
+            }
+            if let summaryIdx {
+                summaries[summaryIdx].permissionPreset = previousSummaryPreset
+            }
+            permissionSyncError = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            await handleLiveCapabilityWriteError(
+                error,
+                capability: .conversationAnnotations,
+                fallbackActionLabel: "Updating conversation permission preset"
+            )
+            return false
+        }
     }
 
     public func setConversationPermissionPreset(_ preset: AgentPermissionPreset, for cascadeId: String? = nil) {
@@ -526,6 +922,22 @@ extension AntigravitySessionStore {
         }
     }
 
+    public func isProjectPinned(_ projectId: String) -> Bool {
+        appearancePreferences.pinnedProjectIds.contains(projectId)
+    }
+
+    public func toggleProjectPinnedPersisted(_ projectId: String) {
+        guard !projectId.isEmpty else { return }
+        if appearancePreferences.pinnedProjectIds.contains(projectId) {
+            appearancePreferences.pinnedProjectIds.remove(projectId)
+        } else {
+            appearancePreferences.pinnedProjectIds.insert(projectId)
+        }
+        if !isVerificationMode {
+            saveAppearancePreferences()
+        }
+    }
+
     public func setAppearanceMode(_ mode: AppAppearanceMode) {
         hasModifiedAppearanceModeInSession = true
         appearancePreferences.appearanceMode = mode
@@ -556,6 +968,7 @@ extension AntigravitySessionStore {
         if var prefs = await projectionStore.loadAppearancePreferences() {
             if isVerificationMode {
                 prefs.collapsedProjectIds = []
+                prefs.pinnedProjectIds = []
             }
             if hasModifiedAppearanceModeInSession {
                 prefs.appearanceMode = appearancePreferences.appearanceMode
@@ -1163,12 +1576,17 @@ extension AntigravitySessionStore {
             wasManuallyCancelled: wasManualStop,
             preferences: appearancePreferences
         ) {
+            let isZh = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
             let body: String
             switch newStatus {
-            case .waiting: body = "Approval or input required in \(title)"
-            case .done: body = "Agent finished working on \(title)"
-            case .error: body = "Run encountered an error in \(title)"
-            default: body = "Status updated in \(title)"
+            case .waiting, .blocked:
+                body = isZh ? "\(title) 需要你确认后继续" : "Approval or input required in \(title)"
+            case .done, .unspecified:
+                body = isZh ? "\(title) 已完成" : "Agent finished working on \(title)"
+            case .error:
+                body = isZh ? "\(title) 执行出错" : "Run encountered an error in \(title)"
+            default:
+                body = isZh ? "\(title) 状态已更新" : "Status updated in \(title)"
             }
             lastNotificationEvent = (id: UUID().uuidString, title: title, body: body, cascadeId: cascadeId)
         }

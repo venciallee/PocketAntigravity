@@ -30,14 +30,17 @@ import dev.antigravity.shared.model.ModelUsageQuota
 import dev.antigravity.shared.model.NewProjectDraft
 import dev.antigravity.shared.model.PlanInlineComment
 import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.ProjectSourceKind
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
 import dev.antigravity.shared.model.ResolvedEmbedResource
 import dev.antigravity.shared.model.SidecarManageAction
+import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkspaceInfo
+import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -99,6 +102,7 @@ public data class BackendHandshakeResult(
     public val isCloudReachable: Boolean = false,
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val initialSyncCompleted: Boolean = true,
+    public val hasMoreCloudPages: Boolean = false,
 )
 
 @Serializable
@@ -122,6 +126,7 @@ public data class FederatedWorkspaceSyncResult(
     public val succeededInstanceUuids: List<String> = emptyList(),
     public val cloudSucceeded: Boolean = false,
     public val latencyMs: Int = 0,
+    public val hasMoreCloudPages: Boolean = false,
 )
 
 @Serializable
@@ -166,6 +171,7 @@ public class AntigravityKmpRpcClient(
     ),
     httpClientOverride: HttpClient? = null,
     private val onSetCookieReceived: (suspend (String, List<String>) -> Unit)? = null,
+    private val onSilentSessionRenew: (suspend (originUrl: String, reason: String) -> SilentCookieRenewalResult?)? = null,
 ) {
     public companion object {
         public const val SERVICE_PREFIX: String = "/exa.language_server_pb.LanguageServerService"
@@ -191,10 +197,82 @@ public class AntigravityKmpRpcClient(
             "GetAllCustomAgentConfigs",
             "GetCommandModelConfigs",
             "GetUnleashData",
+            "JetboxReadUserConfig",
+            "GetPermissionSettings",
         )
+
+        /**
+         * Builds the 4 sequential single-field `JetboxWriteState` payloads matching Antigravity Web's
+         * `Settings > General > Permissions > This computer` preset write sequence.
+         * Uses canonical proto3 enum integers so Go `protojson` accepts them regardless of enum string prefix.
+         */
+        public fun buildJetboxUserSettingsPayloads(
+            preset: AgentPermissionPreset,
+        ): List<Pair<String, JsonObject>> {
+            val resolved = preset.resolveForRuntime(isRemote = false)
+            val sandboxEnabled: Boolean
+            val autoExecEnum: Int
+            val nonWorkspacePolicyEnum: Int
+            val presetEnum: Int
+            when (resolved) {
+                AgentPermissionPreset.REQUEST_REVIEW -> {
+                    sandboxEnabled = false
+                    autoExecEnum = 1 // CascadeCommandsAutoExecution.OFF
+                    nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+                    presetEnum = 2 // AgentPermissionPreset.REQUEST_REVIEW
+                }
+                AgentPermissionPreset.DEFAULT_POLICY,
+                AgentPermissionPreset.INHERIT_GLOBAL,
+                -> {
+                    sandboxEnabled = true
+                    autoExecEnum = 4 // CascadeCommandsAutoExecution.PROCEED_IN_SANDBOX
+                    nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+                    presetEnum = 1 // AgentPermissionPreset.DEFAULT
+                }
+                AgentPermissionPreset.AUTO -> {
+                    sandboxEnabled = true
+                    autoExecEnum = 2 // CascadeCommandsAutoExecution.AUTO
+                    nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+                    presetEnum = 6 // AgentPermissionPreset.AUTO
+                }
+                AgentPermissionPreset.TURBO -> {
+                    sandboxEnabled = false
+                    autoExecEnum = 3 // CascadeCommandsAutoExecution.EAGER
+                    nonWorkspacePolicyEnum = 1 // AgentSettingPolicy.ALLOW
+                    presetEnum = 3 // AgentPermissionPreset.TURBO
+                }
+            }
+            fun wrap(fieldName: String, value: JsonElement): Pair<String, JsonObject> =
+                fieldName to buildJsonObject {
+                    put(
+                        "userConfig",
+                        buildJsonObject {
+                            put(
+                                "userSettings",
+                                buildJsonObject {
+                                    put(fieldName, value)
+                                },
+                            )
+                        },
+                    )
+                }
+            return listOf(
+                wrap("enableTerminalSandbox", JsonPrimitive(sandboxEnabled)),
+                wrap("autoExecutionPolicy", JsonPrimitive(autoExecEnum)),
+                wrap("nonWorkspaceFileAccessPolicy", JsonPrimitive(nonWorkspacePolicyEnum)),
+                wrap("permissionPreset", JsonPrimitive(presetEnum)),
+            )
+        }
 
         public fun extractUnknownProtoFieldName(message: String): String? =
             ProtocolCompatibilityEngine.extractUnknownProtoFieldName(message)
+
+        internal fun isExplicitRemoteAgentUnavailableError(statusCode: Int, statusMessage: String): Boolean {
+            if (statusCode != 403) return false
+            val lower = statusMessage.lowercase()
+            return lower.contains("remote_agent_not_available") ||
+                lower.contains("remote agents are not available")
+        }
 
         public fun buildToolConfigForPermissionPreset(preset: AgentPermissionPreset): JsonObject = buildJsonObject {
             put("code", buildJsonObject { put("allowEditGitignore", true) })
@@ -380,6 +458,11 @@ public class AntigravityKmpRpcClient(
     private var didRunOriginApiKeyDiscovery: Boolean = false
     private val apiKeyDiscoveryMutex = Mutex()
     internal var apiKeyDiscoveryTimeoutMs: Long = 10_000L
+    private val silentRenewalMutex = Mutex()
+    private var lastSilentRenewalAttemptAtMs: Long = 0L
+    private var lastCookieFreshAtMs: Long = currentTimeMillis()
+    private var earliestCookieExpiryAtMs: Long? = null
+    internal var silentRenewalCooldownMs: Long = 60_000L
     private var cachedRelayInstances: List<RelayInstanceInfo> = emptyList()
     private val lastEndToEndVerifiedAtMsByUuid = linkedMapOf<String, Long>()
     private val consecutiveTransientProbeFailuresByUuid = linkedMapOf<String, Int>()
@@ -493,16 +576,135 @@ public class AntigravityKmpRpcClient(
     public suspend fun currentSessionCookieHeader(): String? =
         stateMutex.withLock { activeSessionCookie }
 
+    @Throws(Throwable::class)
+    public suspend fun lastCookieFreshEpochMs(): Long =
+        stateMutex.withLock { lastCookieFreshAtMs }
+
+    @Throws(Throwable::class)
+    public suspend fun earliestCookieExpiryEpochMs(): Long? =
+        stateMutex.withLock { earliestCookieExpiryAtMs }
+
+    /**
+     * Applies freshly rotated Google cookies (and optional refreshed `X-Goog-Api-Key` / `authUser`)
+     * captured from a headless WebView renewal directly into the in-memory session state.
+     */
+    @Throws(Throwable::class)
+    public suspend fun applyRenewedSession(
+        cookieHeader: String,
+        relayApiKey: String? = null,
+        authUser: String? = null,
+        earliestCookieExpiresAtEpochMs: Long? = null,
+    ): Boolean {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
+        val sanitized = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(cookieHeader)
+        if (!SapisidHashGenerator.hasRequiredGoogleAuthCookies(sanitized)) return false
+        val trimmedKey = relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmedUser = authUser?.trim()?.takeIf { it.isNotEmpty() }
+        val nowMs = currentTimeMillis()
+        stateMutex.withLock {
+            activeSessionCookie = sanitized
+            lastCookieFreshAtMs = nowMs
+            val existingExpiry = earliestCookieExpiryAtMs
+            if (earliestCookieExpiresAtEpochMs != null && earliestCookieExpiresAtEpochMs > nowMs) {
+                earliestCookieExpiryAtMs = earliestCookieExpiresAtEpochMs
+            } else if (existingExpiry != null && existingExpiry <= nowMs + 60L * 60L * 1_000L) {
+                // Cleared stale near-expiry marker until fresh Set-Cookie or Cookie Jar reports a new expiry.
+                earliestCookieExpiryAtMs = null
+            }
+            if (trimmedKey != null && trimmedKey !in rejectedRelayApiKeys) {
+                currentRelayApiKey = trimmedKey
+                handshakeKeySource = "renewed(len=${trimmedKey.length})"
+            }
+            if (explicitAuthUser == null && trimmedUser != null) {
+                currentAuthUser = trimmedUser
+            }
+            directOnePlatformCloudUnsupported = false
+        }
+        return true
+    }
+
+    /**
+     * Single-flight, cooldown-bounded silent headless browser renewal triggered on HTTP 401/403
+     * (or proactive foreground keep-alive). Concurrent callers coalesce behind `silentRenewalMutex`:
+     * if another caller already refreshed `activeSessionCookie`, waiting callers immediately return `true`
+     * without launching a second headless WebView.
+     */
+    internal suspend fun attemptSilentSessionRenewal(
+        reason: String,
+        force: Boolean = false,
+    ): Boolean {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
+        val renewer = onSilentSessionRenew ?: return false
+        val cookieBeforeWait = currentSessionCookieHeader()
+        return silentRenewalMutex.withLock {
+            val currentCookie = currentSessionCookieHeader()
+            if (!force && !currentCookie.isNullOrEmpty() && currentCookie != cookieBeforeWait) {
+                return@withLock true
+            }
+            val nowMs = currentTimeMillis()
+            if (!force && lastSilentRenewalAttemptAtMs > 0L && (nowMs - lastSilentRenewalAttemptAtMs) < silentRenewalCooldownMs) {
+                return@withLock false
+            }
+            lastSilentRenewalAttemptAtMs = nowMs
+            recordHandshakeTrace("silentRenew:$reason")
+            val outcome = try {
+                renewer(relayOrigin, reason)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            val renewedCookie = outcome?.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+            if (outcome != null && !outcome.requiresInteractiveSignIn && renewedCookie != null) {
+                val applied = applyRenewedSession(
+                    cookieHeader = renewedCookie,
+                    relayApiKey = outcome.relayApiKey,
+                    authUser = outcome.authUser,
+                    earliestCookieExpiresAtEpochMs = outcome.earliestCookieExpiresAtEpochMs,
+                )
+                recordHandshakeTrace("silentRenew:${if (applied) "ok" else "invalid"}")
+                applied
+            } else {
+                recordHandshakeTrace(
+                    "silentRenew:${if (outcome?.requiresInteractiveSignIn == true) "interactive" else "fail"}"
+                )
+                false
+            }
+        }
+    }
+
     private suspend fun recordResponseSetCookies(originUrl: String, response: HttpResponse) {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return
-        val setCookies = response.headers.getAll(io.ktor.http.HttpHeaders.SetCookie)
+        val rawSetCookies = response.headers.getAll(io.ktor.http.HttpHeaders.SetCookie)
             ?.filter { it.isNotBlank() }
             .orEmpty()
+        if (rawSetCookies.isEmpty()) return
+        val setCookies = rawSetCookies.flatMap(SapisidHashGenerator::splitFoldedSetCookieHeader)
         if (setCookies.isEmpty()) return
+        val nowMs = currentTimeMillis()
+        val observedExpiryMs = SapisidHashGenerator.earliestAuthCookieExpiryEpochMs(setCookies, nowEpochMs = nowMs)
         stateMutex.withLock {
-            val updated = SapisidHashGenerator.applySetCookieHeaders(activeSessionCookie.orEmpty(), setCookies)
+            val previous = activeSessionCookie.orEmpty()
+            val updated = SapisidHashGenerator.applySetCookieHeaders(previous, setCookies)
             if (updated.isNotEmpty()) {
                 activeSessionCookie = updated
+                // Only bump full session freshness when Google rotates PSIDTS directly; SIDCC-only
+                // rotations still need periodic headless RotateCookies keep-alive for __Secure-1PSIDTS.
+                val rotatedPsidts = setCookies.any { raw ->
+                    val name = raw.substringBefore('=').trim()
+                    name == "__Secure-1PSIDTS" || name == "__Secure-3PSIDTS"
+                }
+                if (rotatedPsidts && updated != previous) {
+                    lastCookieFreshAtMs = nowMs
+                }
+            }
+            if (observedExpiryMs != null) {
+                val existing = earliestCookieExpiryAtMs
+                earliestCookieExpiryAtMs = if (existing == null || existing <= nowMs) {
+                    observedExpiryMs
+                } else {
+                    minOf(existing, observedExpiryMs)
+                }
             }
         }
         try {
@@ -526,7 +728,27 @@ public class AntigravityKmpRpcClient(
     internal var directCloudEnsureEnvMaxWaitMs: Long = if (!ownsHttpClients) 3_000L else 120_000L
 
     private var directOnePlatformCloudUnsupported: Boolean = false
+    @kotlin.concurrent.Volatile
+    private var observedDirectCloudAccountUnavailable: Boolean = false
     private var lastDirectCloudVerifiedAtMs: Long? = null
+
+    public fun hasObservedDirectCloudAccountUnavailable(): Boolean = observedDirectCloudAccountUnavailable
+
+    @Throws(Throwable::class)
+    public suspend fun seedDirectCloudAccountUnavailable(unavailable: Boolean) {
+        stateMutex.withLock {
+            directOnePlatformCloudUnsupported = unavailable
+            observedDirectCloudAccountUnavailable = unavailable
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun clearDirectCloudAccountUnavailable() {
+        stateMutex.withLock {
+            directOnePlatformCloudUnsupported = false
+            observedDirectCloudAccountUnavailable = false
+        }
+    }
     private val unsupportedDirectOnePlatformMethods: MutableSet<String> = linkedSetOf()
     private var preferredCloudConversationPrefix: String? = null
     private val qualifiedCloudIdByBareId: LinkedHashMap<String, String> = linkedMapOf()
@@ -571,7 +793,39 @@ public class AntigravityKmpRpcClient(
         delay(expMs + jitterMs)
     }
 
-    private fun toDirectCloudRpcError(
+    private suspend fun hasDirectCloudSessionBeenVerified(): Boolean =
+        stateMutex.withLock { lastDirectCloudVerifiedAtMs != null }
+
+    private fun isExplicitSessionAuthExpired403Reason(reason: String): Boolean {
+        val lower = reason.lowercase()
+        return lower.contains("unauthenticated") ||
+            lower.contains("not signed in") ||
+            lower.contains("sign in") ||
+            lower.contains("session expired") ||
+            lower.contains("login required") ||
+            lower.contains("invalid credentials") ||
+            lower.contains("authuser")
+    }
+
+    private fun formatDirectCloud403ConversationError(
+        operation: String,
+        reason: String,
+    ): String {
+        val detail = reason.substringAfter(':', "").trim()
+        val lower = detail.lowercase()
+        val isGenericPermissionDenied = detail.isEmpty() ||
+            lower == "permission_denied" ||
+            lower == "permission denied" ||
+            lower == "the caller does not have permission" ||
+            lower == "the caller does not have permission."
+        return if (!isGenericPermissionDenied) {
+            "Antigravity Cloud denied access (403) while $operation: $detail"
+        } else {
+            "This Cloud conversation is no longer accessible or may have been deleted (403). Pull to refresh conversations."
+        }
+    }
+
+    private suspend fun toDirectCloudRpcError(
         operation: String,
         reason: String,
         timedOut: Boolean = false,
@@ -582,6 +836,15 @@ public class AntigravityKmpRpcClient(
             )
         }
         if (reason.startsWith("auth-403")) {
+            // Once the Google Cloud session has been verified (e.g. ListConversations/ListProjects succeeded),
+            // a 403 PERMISSION_DENIED on a single conversation/resource is resource-level (e.g. deleted trigger
+            // or inaccessible conversation) and must NEVER kick the user out globally.
+            if (hasDirectCloudSessionBeenVerified() && !isExplicitSessionAuthExpired403Reason(reason)) {
+                return AntigravityRpcError.HttpError(
+                    403,
+                    formatDirectCloud403ConversationError(operation, reason),
+                )
+            }
             return AntigravityRpcError.Unauthorized(
                 "Google Cloud permission denied (403) while trying to $operation ($reason). Please sign in again.",
             )
@@ -1358,6 +1621,19 @@ public class AntigravityKmpRpcClient(
             }
         }
 
+        if ((statusCode == 401 || statusCode == 403) &&
+            attemptSilentSessionRenewal(reason = "http-$statusCode-ListInstances")
+        ) {
+            val renewedKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+            val retry = perform(renewedKey)
+            response = retry.first
+            rawBytes = retry.second
+            statusCode = response.status.value
+            respHeaders = response.flattenHeaders()
+            activeApiKey = renewedKey
+            recordHandshakeTrace("list(u=$activeAuthUser):renew_http$statusCode")
+        }
+
         if (statusCode == 401 || statusCode == 403) {
             throw AntigravityRpcError.Unauthorized(
                 buildUnauthorizedDiagnostic(
@@ -1392,6 +1668,7 @@ public class AntigravityKmpRpcClient(
             it.isNotEmpty() &&
                 !it.equals("Antigravity Desktop", ignoreCase = true) &&
                 !it.equals("MacBook Pro", ignoreCase = true) &&
+                !it.equals("Desktop", ignoreCase = true) &&
                 !isWildcardRelayIdentifier(it) &&
                 !it.equals(rawTarget, ignoreCase = true)
         }
@@ -1718,6 +1995,7 @@ public class AntigravityKmpRpcClient(
     private suspend fun markDirectCloudVerified(nowMs: Long = currentTimeMillis()) {
         stateMutex.withLock {
             lastDirectCloudVerifiedAtMs = nowMs
+            observedDirectCloudAccountUnavailable = false
         }
     }
 
@@ -2042,6 +2320,7 @@ public class AntigravityKmpRpcClient(
                             availableRelayInstances = allRelayInstances,
                             cloudSucceeded = prewarmSucceeded,
                             latencyMs = max(1L, currentTimeMillis() - startMs).toInt(),
+                            hasMoreCloudPages = prewarmSucceeded && hasPendingCloudConversationsPage(),
                         )
                     }
                 } finally {
@@ -2102,6 +2381,7 @@ public class AntigravityKmpRpcClient(
             isCloudReachable = cloudReachable,
             succeededInstanceUuids = federated.succeededInstanceUuids,
             initialSyncCompleted = initialSyncCompleted,
+            hasMoreCloudPages = federated.hasMoreCloudPages,
         )
     }
 
@@ -2677,6 +2957,18 @@ public class AntigravityKmpRpcClient(
                 }
             }
 
+            if ((code == 401 || code == 403) &&
+                attemptSilentSessionRenewal(reason = "http-$code-ProxyCommand/$method")
+            ) {
+                val renewedKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                val retry = postWithKey(renewedKey)
+                response = retry.first
+                rawBytes = retry.second
+                code = response.status.value
+                respHeaders = response.flattenHeaders()
+                activeApiKey = renewedKey
+            }
+
             if (code == 401 || code == 403) {
                 throw AntigravityRpcError.Unauthorized(
                     buildUnauthorizedDiagnostic(
@@ -2774,6 +3066,7 @@ public class AntigravityKmpRpcClient(
                                 it.isNotBlank() &&
                                     !it.equals("Antigravity Desktop", ignoreCase = true) &&
                                     !it.equals("MacBook Pro", ignoreCase = true) &&
+                                    !it.equals("Desktop", ignoreCase = true) &&
                                     !isWildcardRelayIdentifier(it)
                             }.orEmpty()
                         }
@@ -3373,14 +3666,17 @@ public class AntigravityKmpRpcClient(
             }
         }
         val elapsedMs = max(1L, currentTimeMillis() - startMs).toInt()
+        val resolvedCloudSucceeded = includeCloud &&
+            (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud })
         return FederatedWorkspaceSyncResult(
             workspaces = enrichedMergedWorkspaces,
             summaries = sortedSummaries,
             cloudProjects = cloudProjects,
             availableRelayInstances = latestRelaySnapshot,
             succeededInstanceUuids = succeededUuids,
-            cloudSucceeded = includeCloud && (cloudSummariesSucceeded || cloudSummaries.isNotEmpty() || sortedSummaries.any { it.isCloud }),
+            cloudSucceeded = resolvedCloudSucceeded,
             latencyMs = elapsedMs,
+            hasMoreCloudPages = resolvedCloudSucceeded && hasPendingCloudConversationsPage(),
         )
     }
 
@@ -3470,6 +3766,12 @@ public class AntigravityKmpRpcClient(
             resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.isArchived
             else -> existing.isArchived || resolvedIncoming.isArchived
         }
+        val resolvedPermissionPreset = when {
+            resolvedIncoming.hasAuthoritativeAnnotations && !existing.hasAuthoritativeAnnotations -> resolvedIncoming.permissionPreset
+            existing.hasAuthoritativeAnnotations && !resolvedIncoming.hasAuthoritativeAnnotations -> existing.permissionPreset
+            resolvedIncoming.hasAuthoritativeAnnotations && existing.hasAuthoritativeAnnotations -> base.permissionPreset
+            else -> resolvedIncoming.permissionPreset ?: existing.permissionPreset
+        }
         val incomingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(resolvedIncoming.projectSlug)
         val existingHasNamedProj = !AntigravityCloudDetector.isNoProjectSlug(existing.projectSlug)
         val resolvedProjectSlug = when {
@@ -3498,6 +3800,7 @@ public class AntigravityKmpRpcClient(
             isCloud = existing.isCloud || resolvedIncoming.isCloud,
             cloudProjectId = resolvedCloudProjectId,
             localProjectId = resolvedIncoming.localProjectId ?: existing.localProjectId,
+            permissionPreset = resolvedPermissionPreset,
             hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || resolvedIncoming.hasAuthoritativeAnnotations,
         )
     }
@@ -4803,6 +5106,7 @@ public class AntigravityKmpRpcClient(
 
         val effectiveMaxRetries = maxOf(0, maxRetries)
         var lastResult: DirectOnePlatformUnaryResult = DirectOnePlatformUnaryResult.Unavailable("timeout")
+        var attemptedSilentRenewal = false
 
         for (attempt in 0..effectiveMaxRetries) {
             var response: HttpResponse? = null
@@ -4881,11 +5185,33 @@ public class AntigravityKmpRpcClient(
                             null
                         }
                         if (retryResp != null) {
+                            recordResponseSetCookies(aicodeOrigin, retryResp)
                             response = retryResp
                             statusCode = retryResp.status.value
                             data = retryResp.bodyAsBytes()
                         }
                     }
+                }
+            }
+
+            if ((statusCode == 401 || statusCode == 403) &&
+                !attemptedSilentRenewal &&
+                attemptSilentSessionRenewal(reason = "http-$statusCode-DirectCloud/$rpcMethod")
+            ) {
+                attemptedSilentRenewal = true
+                activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                val renewedResp = try {
+                    withSafeTimeoutOrNull(perCallTimeoutMs) { executeOnce(activeApiKey) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (renewedResp != null) {
+                    recordResponseSetCookies(aicodeOrigin, renewedResp)
+                    response = renewedResp
+                    statusCode = renewedResp.status.value
+                    data = renewedResp.bodyAsBytes()
                 }
             }
 
@@ -4923,10 +5249,14 @@ public class AntigravityKmpRpcClient(
                 return DirectOnePlatformUnaryResult.Unavailable("auth-401$msgTag")
             }
             if (statusCode == 403) {
-                if (shouldFallbackCloudToDesktopRelay()) {
+                val isExplicitAccountGate = isExplicitRemoteAgentUnavailableError(statusCode, statusMsg)
+                if (shouldFallbackCloudToDesktopRelay() || isExplicitAccountGate) {
                     stateMutex.withLock {
                         if (authoritativeCloudIds.isEmpty()) {
                             directOnePlatformCloudUnsupported = true
+                            if (isExplicitAccountGate) {
+                                observedDirectCloudAccountUnavailable = true
+                            }
                         }
                     }
                 }
@@ -6037,9 +6367,10 @@ public class AntigravityKmpRpcClient(
             var tryNextCandidate = false
             var abortDirect = false
             var retryWithNewKey = false
+            var retryWithRenewedSession = false
             var retryableFailure = false
 
-            suspend fun runOnce(apiKey: String?, allowKeyRefresh: Boolean) {
+            suspend fun runOnce(apiKey: String?, allowKeyRefresh: Boolean, allowSilentRenewal: Boolean) {
                 val headersMap = SapisidHashGenerator.buildRemoteAgentOnePlatformHeaders(
                     cookieHeader = currentSessionCookieHeader().orEmpty(),
                     origin = normalizedRelayOrigin,
@@ -6076,6 +6407,11 @@ public class AntigravityKmpRpcClient(
                             }
                         }
                         if (statusCode == 403) {
+                            if (allowSilentRenewal && attemptSilentSessionRenewal(reason = "http-403-DirectCloudStream")) {
+                                activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                                retryWithRenewedSession = true
+                                return@execute
+                            }
                             if (allowDesktopFallback) {
                                 stateMutex.withLock { unsupportedDirectOnePlatformMethods.add("StreamAgentStateUpdates") }
                             }
@@ -6088,6 +6424,11 @@ public class AntigravityKmpRpcClient(
                         }
                     }
                     if (statusCode == 403) {
+                        if (allowSilentRenewal && attemptSilentSessionRenewal(reason = "http-403-DirectCloudStream")) {
+                            activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                            retryWithRenewedSession = true
+                            return@execute
+                        }
                         if (allowDesktopFallback) {
                             stateMutex.withLock { unsupportedDirectOnePlatformMethods.add("StreamAgentStateUpdates") }
                         }
@@ -6095,6 +6436,11 @@ public class AntigravityKmpRpcClient(
                         return@execute
                     }
                     if (statusCode == 401) {
+                        if (allowSilentRenewal && attemptSilentSessionRenewal(reason = "http-401-DirectCloudStream")) {
+                            activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                            retryWithRenewedSession = true
+                            return@execute
+                        }
                         abortDirect = true
                         return@execute
                     }
@@ -6254,11 +6600,22 @@ public class AntigravityKmpRpcClient(
                 tryNextCandidate = false
                 abortDirect = false
                 retryableFailure = false
+                retryWithRenewedSession = false
                 try {
-                    runOnce(activeApiKey, allowKeyRefresh = streamAttempt == 0)
-                    if (retryWithNewKey) {
+                    runOnce(
+                        apiKey = activeApiKey,
+                        allowKeyRefresh = streamAttempt == 0,
+                        allowSilentRenewal = streamAttempt == 0,
+                    )
+                    if (retryWithNewKey || retryWithRenewedSession) {
+                        val wasKeyRetry = retryWithNewKey
                         retryWithNewKey = false
-                        runOnce(activeApiKey, allowKeyRefresh = false)
+                        retryWithRenewedSession = false
+                        runOnce(
+                            apiKey = activeApiKey,
+                            allowKeyRefresh = false,
+                            allowSilentRenewal = wasKeyRetry,
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -6328,8 +6685,18 @@ public class AntigravityKmpRpcClient(
                     }
                     if (!shouldFallbackCloudToDesktopRelay()) {
                         if (reason.startsWith("auth-403")) {
-                            throw AntigravityRpcError.Unauthorized(
-                                "Google Cloud permission denied (403) while loading this conversation. Please sign in to Google again.",
+                            // Google OnePlatform returns HTTP 401 (UNAUTHENTICATED) for expired sessions/cookies,
+                            // whereas HTTP 403 (PERMISSION_DENIED) on GetConversation indicates resource-level denial
+                            // (e.g. deleted Cloud Automation/conversation or mismatched ID). Do NOT trigger global re-auth
+                            // unless the session has never been verified AND the error explicitly states auth expiration.
+                            if (!hasDirectCloudSessionBeenVerified() && isExplicitSessionAuthExpired403Reason(reason)) {
+                                throw AntigravityRpcError.Unauthorized(
+                                    "Google Cloud session authorization failed (403) while loading this conversation. Please sign in to Google again.",
+                                )
+                            }
+                            throw AntigravityRpcError.HttpError(
+                                403,
+                                formatDirectCloud403ConversationError("loading this conversation", reason),
                             )
                         }
                         if (reason.startsWith("http-404") || reason == "not-found") {
@@ -8903,7 +9270,9 @@ public class AntigravityKmpRpcClient(
                     })
                     ComposerAttachmentChip.Kind.SKILL,
                     ComposerAttachmentChip.Kind.WORKFLOW,
-                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION -> add(buildJsonObject {
+                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION,
+                    ComposerAttachmentChip.Kind.RULE_MENTION,
+                    ComposerAttachmentChip.Kind.PLUGIN_MENTION -> add(buildJsonObject {
                         put("item", buildJsonObject {
                             put("mention", buildJsonObject {
                                 put("kind", chip.kind.name.lowercase())
@@ -9374,6 +9743,7 @@ public class AntigravityKmpRpcClient(
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun cancelCascadeInvocation(
         cascadeId: String,
         instanceUuidOverride: String? = null,
@@ -9454,9 +9824,15 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    @Throws(Throwable::class)
     public suspend fun pinCascade(cascadeId: String, isPinned: Boolean, instanceUuidOverride: String? = null) {
         if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, pinned = isPinned)) {
             return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
         }
         val annotationsBody = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -9464,7 +9840,7 @@ public class AntigravityKmpRpcClient(
             put("mergeAnnotations", true)
         }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
@@ -9474,20 +9850,26 @@ public class AntigravityKmpRpcClient(
                     put("cascadeId", cascadeId)
                     put("isPinned", isPinned)
                 },
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = effectiveInstanceUuid,
             )
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun renameCascade(cascadeId: String, newTitle: String, instanceUuidOverride: String? = null) {
         if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, title = newTitle)) {
             return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
         }
         val annotationsBody = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -9495,7 +9877,7 @@ public class AntigravityKmpRpcClient(
             put("mergeAnnotations", true)
         }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
@@ -9505,35 +9887,47 @@ public class AntigravityKmpRpcClient(
                     put("cascadeId", cascadeId)
                     put("title", newTitle)
                 },
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = effectiveInstanceUuid,
             )
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun moveCascadeToWorkspace(
         cascadeId: String,
         workspaceUri: String,
         instanceUuidOverride: String? = null,
     ) {
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
         callUnaryJson(
             method = "MoveCascadeToWorkspace",
             body = buildJsonObject {
                 put("cascadeId", cascadeId)
                 put("workspaceUri", workspaceUri)
             },
-            instanceUuidOverride = instanceUuidOverride,
+            instanceUuidOverride = effectiveInstanceUuid,
         )
     }
 
+    @Throws(Throwable::class)
     public suspend fun archiveCascade(cascadeId: String, isArchived: Boolean = true, instanceUuidOverride: String? = null) {
         if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, archived = isArchived)) {
             return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
         }
         val annotationsBody = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -9541,7 +9935,7 @@ public class AntigravityKmpRpcClient(
             put("mergeAnnotations", true)
         }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
@@ -9551,35 +9945,138 @@ public class AntigravityKmpRpcClient(
                     put("cascadeId", cascadeId)
                     put("isArchived", isArchived)
                 },
-                instanceUuidOverride = instanceUuidOverride,
+                instanceUuidOverride = effectiveInstanceUuid,
             )
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("UpdateConversationAnnotations", annotationsBody, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
     }
 
+    @Throws(Throwable::class)
     public suspend fun deleteCascade(cascadeId: String, instanceUuidOverride: String? = null) {
         if (tryDeleteConversationDirectCloud(cascadeId = cascadeId)) {
             return
         }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
         val body = buildJsonObject { put("cascadeId", cascadeId) }
         if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = effectiveInstanceUuid)
             return
         }
         try {
-            callUnaryJson("DeleteCascade", body, instanceUuidOverride = instanceUuidOverride)
+            callUnaryJson("DeleteCascade", body, instanceUuidOverride = effectiveInstanceUuid)
         } catch (e: Throwable) {
             if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
-                callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = instanceUuidOverride)
+                callUnaryJson("DeleteCascadeTrajectory", body, instanceUuidOverride = effectiveInstanceUuid)
             } else {
                 throw e
             }
         }
+    }
+
+    /**
+     * Synchronizes conversation read/unread state to Direct OnePlatform Cloud
+     * (`UpsertConversationConfig.last_user_view_time`) or Desktop / Cloud Relay
+     * (`UpdateConversationAnnotations` with `markedAsUnread` + `lastUserViewTime` fallback).
+     */
+    @Throws(Throwable::class)
+    public suspend fun setCascadeUnread(
+        cascadeId: String,
+        isUnread: Boolean,
+        updatedAtEpochMs: Long? = null,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val nowMs = currentTimeMillis()
+        val targetViewEpochMs = if (isUnread) {
+            // Strictly older than `updatedAtEpochMs` by 60s (and > Jan 1 2000 so Timestamp decodes)
+            val baseMs = updatedAtEpochMs?.takeIf { it > 946_745_000_000L } ?: nowMs
+            maxOf(946_685_000_000L, baseMs - 60_000L)
+        } else {
+            maxOf(nowMs, (updatedAtEpochMs ?: 0L) + 1_000L)
+        }
+        if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, lastUserViewTimeEpochMs = targetViewEpochMs)) {
+            return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val timestampIso = JsonStepAndSummaryDecoder.formatIso8601Utc(targetViewEpochMs)
+        val primaryAnnotations = buildJsonObject {
+            if (isUnread) {
+                put("markedAsUnread", true)
+            } else {
+                put("lastUserViewTime", timestampIso)
+                put("markedAsUnread", false)
+            }
+        }
+        val primaryBody = buildJsonObject {
+            put("cascadeId", cascadeId)
+            put("annotations", primaryAnnotations)
+            put("mergeAnnotations", true)
+        }
+        try {
+            callUnaryJson(
+                method = "UpdateConversationAnnotations",
+                body = primaryBody,
+                instanceUuidOverride = effectiveInstanceUuid,
+                perCallTimeoutMs = 8_000L,
+            )
+        } catch (e: AntigravityRpcError.HttpError) {
+            if (e.statusCode == 400) {
+                val fallbackBody = buildJsonObject {
+                    put("cascadeId", cascadeId)
+                    put("annotations", buildJsonObject { put("lastUserViewTime", timestampIso) })
+                    put("mergeAnnotations", true)
+                }
+                callUnaryJson(
+                    method = "UpdateConversationAnnotations",
+                    body = fallbackBody,
+                    instanceUuidOverride = effectiveInstanceUuid,
+                    perCallTimeoutMs = 8_000L,
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun markCascadeViewed(
+        cascadeId: String,
+        viewedAtEpochMs: Long = currentTimeMillis(),
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        if (tryUpsertConversationConfigDirectCloud(cascadeId = cascadeId, lastUserViewTimeEpochMs = viewedAtEpochMs)) {
+            return
+        }
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val timestampIso = JsonStepAndSummaryDecoder.formatIso8601Utc(viewedAtEpochMs)
+        callUnaryJson(
+            method = "UpdateConversationAnnotations",
+            body = buildJsonObject {
+                put("cascadeId", cascadeId)
+                put("annotations", buildJsonObject { put("lastUserViewTime", timestampIso) })
+                put("mergeAnnotations", true)
+            },
+            instanceUuidOverride = effectiveInstanceUuid,
+            perCallTimeoutMs = 6_000L,
+        )
     }
 
     // MARK: - Signed-In User Profile (`GetUserStatus`)
@@ -10147,18 +10644,246 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    /**
+     * Reads synced global permission settings from the paired Antigravity Desktop host:
+     * - `This Computer` (`localPreset`): unary `JetboxReadUserConfig({})`, falling back to a 1-frame
+     *   `JetboxSubscribeToState({})` snapshot when `JetboxReadUserConfig` is absent/empty.
+     * - `Remote` (`remotePreset`): unary `GetPermissionSettings({})`.
+     * Never swallows `401`/`403` Unauthorized errors.
+     */
+    @Throws(Throwable::class)
+    public suspend fun fetchSyncedPermissionSettings(
+        instanceUuidOverride: String? = null,
+        originHostName: String? = null,
+    ): SyncedPermissionSettingsSnapshot {
+        val effectiveUuid = instanceUuidOverride ?: currentResolvedInstanceUuid()
+        val effectiveHostName = originHostName?.takeIf { it.isNotBlank() } ?: host.hostname
+
+        var localPreset: AgentPermissionPreset? = null
+        var localSynced = false
+        try {
+            val resp = callUnaryJson(
+                method = "JetboxReadUserConfig",
+                body = JsonObject(emptyMap()),
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = false,
+                perCallTimeoutMs = 6_000L,
+            )
+            val parsed = JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(resp)
+            if (parsed != null) {
+                localPreset = parsed
+                localSynced = true
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (auth: AntigravityRpcError.Unauthorized) {
+            throw auth
+        } catch (_: Throwable) {
+            // Fall through to 1-frame JetboxSubscribeToState snapshot below.
+        }
+
+        if (!localSynced) {
+            try {
+                withSafeTimeoutOrNull(3_000L) {
+                    subscribeEnvelopeStream(
+                        method = "JetboxSubscribeToState",
+                        body = JsonObject(emptyMap()),
+                        instanceUuidOverride = instanceUuidOverride,
+                        allowCrossHostFailover = false,
+                    ).collect { stateFrame ->
+                        val parsed = JsonStepAndSummaryDecoder.decodeLocalPermissionPresetFromUserConfig(stateFrame)
+                        if (parsed != null) {
+                            localPreset = parsed
+                            localSynced = true
+                            throw SnapshotCompleteSignal()
+                        }
+                    }
+                }
+            } catch (_: SnapshotCompleteSignal) {
+                // Received initial state snapshot; close stream cleanly.
+            } catch (c: CancellationException) {
+                throw c
+            } catch (auth: AntigravityRpcError.Unauthorized) {
+                throw auth
+            } catch (_: Throwable) {
+                // Best-effort read; leave localSynced = false so UI knows local settings were not read.
+            }
+        }
+
+        var remotePreset: AgentPermissionPreset? = null
+        var remoteSynced = false
+        try {
+            val remoteResp = callUnaryJson(
+                method = "GetPermissionSettings",
+                body = JsonObject(emptyMap()),
+                instanceUuidOverride = instanceUuidOverride,
+                allowCrossHostFailover = false,
+                perCallTimeoutMs = 6_000L,
+            )
+            remotePreset = JsonStepAndSummaryDecoder.decodeRemotePermissionPresetFromSettings(remoteResp)
+            remoteSynced = true
+        } catch (c: CancellationException) {
+            throw c
+        } catch (auth: AntigravityRpcError.Unauthorized) {
+            throw auth
+        } catch (_: Throwable) {
+            // Older hosts without GetPermissionSettings leave remoteSynced = false.
+        }
+
+        return SyncedPermissionSettingsSnapshot(
+            localPreset = localPreset,
+            remotePreset = remotePreset,
+            localSyncedFromHost = localSynced,
+            remoteSyncedFromHost = remoteSynced,
+            hostInstanceId = effectiveUuid,
+            hostName = effectiveHostName,
+        )
+    }
+
+    /**
+     * Writes the paired Desktop (`This Computer`) global permission preset via sequential
+     * `JetboxWriteState` updates matching Antigravity Web (`enableTerminalSandbox`,
+     * `autoExecutionPolicy`, `nonWorkspaceFileAccessPolicy`, `permissionPreset`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun writeLocalPermissionPreset(
+        preset: AgentPermissionPreset,
+        instanceUuidOverride: String? = null,
+    ) {
+        val payloads = buildJetboxUserSettingsPayloads(preset)
+        val optionalNewFields = setOf("nonWorkspaceFileAccessPolicy", "permissionPreset")
+        var coreFieldsSucceeded = 0
+        for ((fieldName, body) in payloads) {
+            try {
+                callUnaryJson(
+                    method = "JetboxWriteState",
+                    body = body,
+                    instanceUuidOverride = instanceUuidOverride,
+                    allowCrossHostFailover = false,
+                    allowStripUnknownFields = false,
+                    perCallTimeoutMs = 10_000L,
+                )
+                if (fieldName !in optionalNewFields) {
+                    coreFieldsSucceeded += 1
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
+                val unknownField = extractUnknownProtoFieldName(e.message.orEmpty())
+                if (fieldName in optionalNewFields &&
+                    coreFieldsSucceeded > 0 &&
+                    unknownField != null &&
+                    unknownField.equals(fieldName, ignoreCase = true)
+                ) {
+                    // Older Desktop host lacks this newer optional UserSettings field while core policy succeeded.
+                    continue
+                }
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Writes the `Remote` global permission preset via `UpdatePermissionSettings({ "preset": <int> })`
+     * matching Antigravity Web.
+     */
+    @Throws(Throwable::class)
+    public suspend fun writeRemotePermissionPreset(
+        preset: AgentPermissionPreset,
+        instanceUuidOverride: String? = null,
+    ) {
+        val resolved = preset.resolveForRuntime(isRemote = true)
+        callUnaryJson(
+            method = "UpdatePermissionSettings",
+            body = buildJsonObject {
+                put("preset", resolved.protoEnumInt)
+            },
+            instanceUuidOverride = instanceUuidOverride,
+            allowCrossHostFailover = false,
+            allowStripUnknownFields = false,
+            perCallTimeoutMs = 10_000L,
+        )
+    }
+
+    /**
+     * Updates a conversation's per-conversation `annotations.permissionPreset` via
+     * `UpdateConversationAnnotations` (matching Antigravity Web's `cascadeIds` + `mergeAnnotations: true`),
+     * falling back to singular `cascadeId` if an older host rejects `cascadeIds`, and to legacy
+     * `SetPermissionPreset` if `UpdateConversationAnnotations` is unimplemented.
+     * Pass `preset = null` or `AgentPermissionPreset.INHERIT_GLOBAL` to clear the override (`UNSPECIFIED = 0`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun setConversationPermissionPresetAnnotation(
+        cascadeId: String,
+        preset: AgentPermissionPreset?,
+        instanceUuidOverride: String? = null,
+    ) {
+        val effectiveInstanceUuid = if (channel == RemoteConnectionChannel.CLOUD_RELAY) {
+            pinnedInstanceForCascade(cascadeId) ?: instanceUuidOverride
+        } else {
+            instanceUuidOverride
+        }
+        val presetEnumInt = when (preset) {
+            null, AgentPermissionPreset.INHERIT_GLOBAL -> 0
+            else -> preset.protoEnumInt
+        }
+        val bodyWithCascadeIds = buildJsonObject {
+            put("cascadeIds", buildJsonArray { add(JsonPrimitive(cascadeId)) })
+            put("annotations", buildJsonObject { put("permissionPreset", presetEnumInt) })
+            put("mergeAnnotations", true)
+        }
+        try {
+            callUnaryJson(
+                method = "UpdateConversationAnnotations",
+                body = bodyWithCascadeIds,
+                instanceUuidOverride = effectiveInstanceUuid,
+                allowStripUnknownFields = false,
+            )
+            return
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Throwable) {
+            val unknownField = extractUnknownProtoFieldName(e.message.orEmpty())
+            if (unknownField != null && unknownField.equals("cascadeIds", ignoreCase = true)) {
+                val singularBody = buildJsonObject {
+                    put("cascadeId", cascadeId)
+                    put("annotations", buildJsonObject { put("permissionPreset", presetEnumInt) })
+                    put("mergeAnnotations", true)
+                }
+                callUnaryJson(
+                    method = "UpdateConversationAnnotations",
+                    body = singularBody,
+                    instanceUuidOverride = effectiveInstanceUuid,
+                    allowStripUnknownFields = false,
+                )
+                return
+            }
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                val fallbackPreset = preset ?: AgentPermissionPreset.INHERIT_GLOBAL
+                callUnaryJson(
+                    method = "SetPermissionPreset",
+                    body = buildJsonObject {
+                        put("cascadeId", cascadeId)
+                        put("preset", fallbackPreset.wireValue)
+                        put("label", fallbackPreset.rawValue)
+                    },
+                    instanceUuidOverride = effectiveInstanceUuid,
+                )
+                return
+            }
+            throw e
+        }
+    }
+
+    @Throws(Throwable::class)
     public suspend fun setConversationPermissionPreset(
         cascadeId: String,
         preset: AgentPermissionPreset,
         instanceUuidOverride: String? = null,
     ) {
-        callUnaryJson(
-            method = "SetPermissionPreset",
-            body = buildJsonObject {
-                put("cascadeId", cascadeId)
-                put("preset", preset.wireValue)
-                put("label", preset.rawValue)
-            },
+        setConversationPermissionPresetAnnotation(
+            cascadeId = cascadeId,
+            preset = preset,
             instanceUuidOverride = instanceUuidOverride,
         )
     }
@@ -10466,17 +11191,31 @@ public class AntigravityKmpRpcClient(
         return V233RpcPayloadCodec.parseCloudGitHubRepos(resp)
     }
 
+    @Throws(Throwable::class)
     public suspend fun createProjectWorkspace(draft: NewProjectDraft): ProjectWorkspace {
-        val repoName = draft.selectedRepo?.fullName ?: draft.projectName
-        if (channel == RemoteConnectionChannel.CLOUD_RELAY && draft.runsOn == ProjectRuntimeTarget.CLOUD) {
+        val isCloud = draft.runsOn == ProjectRuntimeTarget.CLOUD
+        val slug = draft.resolvedProjectName()
+        val effectiveGithubRepo = when {
+            !isCloud -> null
+            draft.source == ProjectSourceKind.NONE || draft.source == ProjectSourceKind.DRIVE_FOLDER -> null
+            else -> draft.selectedRepo
+        }
+        val effectiveDriveLinks = when {
+            !isCloud -> emptyList()
+            draft.source == ProjectSourceKind.NONE -> emptyList()
+            draft.source == ProjectSourceKind.GITHUB_REPO && draft.driveResourceLinks.isEmpty() -> emptyList()
+            else -> draft.driveResourceLinks.map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        val repoName = effectiveGithubRepo?.fullName ?: slug
+        if (channel == RemoteConnectionChannel.CLOUD_RELAY && isCloud) {
             val allowDesktopFallback = shouldFallbackCloudToDesktopRelay()
             val newProjectId = randomUuidV4()
             val directReq = DirectOnePlatformCodec.encodeCreateProjectRequest(
                 projectId = newProjectId,
-                title = draft.projectName,
+                title = slug,
                 setupScript = draft.envSetupScript,
-                githubRepoFullName = draft.selectedRepo?.fullName,
-                driveLinks = draft.driveResourceLinks,
+                githubRepoFullName = effectiveGithubRepo?.fullName,
+                driveLinks = effectiveDriveLinks,
             )
             val failReason: String? = when (
                 val directRes = callDirectOnePlatformUnary(
@@ -10490,12 +11229,12 @@ public class AntigravityKmpRpcClient(
                     val cloudUri = "cloud://$repoName"
                     val created = decoded ?: ProjectWorkspace(
                         id = newProjectId,
-                        name = draft.projectName,
+                        name = slug,
                         pathDisplay = cloudUri,
                         workspaceUri = cloudUri,
                         runtime = ProjectRuntimeTarget.CLOUD,
                         hostName = "Antigravity",
-                        activeBranch = draft.selectedRepo?.defaultBranch ?: "main",
+                        activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
                         cloudProjectId = newProjectId,
                         originInstanceUuid = null,
                     )
@@ -10514,7 +11253,7 @@ public class AntigravityKmpRpcClient(
                 )
             }
             val resourceEntries = buildJsonArray {
-                draft.selectedRepo?.let { repo ->
+                effectiveGithubRepo?.let { repo ->
                     add(
                         buildJsonObject {
                             put(
@@ -10528,27 +11267,24 @@ public class AntigravityKmpRpcClient(
                         }
                     )
                 }
-                for (link in draft.driveResourceLinks) {
-                    val trimmed = link.trim()
-                    if (trimmed.isNotEmpty()) {
-                        add(
-                            buildJsonObject {
-                                put(
-                                    "remoteResource",
-                                    buildJsonObject {
-                                        put("type", "google_drive")
-                                        put("name", trimmed)
-                                        put("displayName", trimmed)
-                                    },
-                                )
-                            }
-                        )
-                    }
+                for (link in effectiveDriveLinks) {
+                    add(
+                        buildJsonObject {
+                            put(
+                                "remoteResource",
+                                buildJsonObject {
+                                    put("type", "google_drive")
+                                    put("name", link)
+                                    put("displayName", link)
+                                },
+                            )
+                        }
+                    )
                 }
             }
             val projectObj = buildJsonObject {
                 put("id", newProjectId)
-                put("name", draft.projectName)
+                put("name", slug)
                 put("backendType", "BACKEND_TYPE_REMOTE_AICODE")
                 if (resourceEntries.isNotEmpty()) {
                     put("projectResources", buildJsonObject { put("resources", resourceEntries) })
@@ -10567,7 +11303,7 @@ public class AntigravityKmpRpcClient(
             )
             val returnedProj = res["project"] as? JsonObject
             val finalId = (returnedProj?.get("id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: newProjectId
-            val finalName = (returnedProj?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: draft.projectName
+            val finalName = (returnedProj?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: slug
             val cloudUri = "cloud://$repoName"
             val created = ProjectWorkspace(
                 id = finalId,
@@ -10576,7 +11312,7 @@ public class AntigravityKmpRpcClient(
                 workspaceUri = cloudUri,
                 runtime = ProjectRuntimeTarget.CLOUD,
                 hostName = "Antigravity",
-                activeBranch = draft.selectedRepo?.defaultBranch ?: "main",
+                activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
                 cloudProjectId = finalId,
                 originInstanceUuid = currentResolvedInstanceUuid(),
             )
@@ -10584,33 +11320,50 @@ public class AntigravityKmpRpcClient(
             return created
         }
 
+        val targetInstanceOverride = if (isCloud) null else draft.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
         val body = buildJsonObject {
-            put("name", draft.projectName)
-            put("runtime", if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "cloud" else "macbook_pro")
-            put("source", draft.source.displayTitle)
-            put("repository", repoName)
-            put("branchWorktree", draft.branchWorktree)
-            if (draft.driveResourceLinks.isNotEmpty()) {
-                put("googleDriveLinks", buildJsonArray { draft.driveResourceLinks.forEach { add(JsonPrimitive(it)) } })
-            }
-            if (draft.uploadedFilePaths.isNotEmpty()) {
-                put("uploadedFilePaths", buildJsonArray { draft.uploadedFilePaths.forEach { add(JsonPrimitive(it)) } })
-            }
-            if (draft.envSetupScript.isNotBlank()) {
-                put("envSetupScript", draft.envSetupScript)
+            put("name", slug)
+            put("runtime", if (isCloud) "cloud" else "local")
+            if (isCloud) {
+                put("source", draft.source.displayTitle)
+                put("repository", repoName)
+                if (effectiveDriveLinks.isNotEmpty()) {
+                    put("googleDriveLinks", buildJsonArray { effectiveDriveLinks.forEach { add(JsonPrimitive(it)) } })
+                }
+                if (draft.uploadedFilePaths.isNotEmpty()) {
+                    put("uploadedFilePaths", buildJsonArray { draft.uploadedFilePaths.forEach { add(JsonPrimitive(it)) } })
+                }
+                if (draft.envSetupScript.isNotBlank()) {
+                    put("envSetupScript", draft.envSetupScript)
+                }
+            } else {
+                val trimmedFolder = draft.localFolderPath.trim()
+                if (trimmedFolder.isNotEmpty()) {
+                    put("folderPath", trimmedFolder)
+                }
             }
         }
-        val res = callUnaryJson("CreateProjectWorkspace", body)
+        val res = callUnaryJson(
+            method = "CreateProjectWorkspace",
+            body = body,
+            instanceUuidOverride = targetInstanceOverride,
+        )
         val workspaceUri = (res["workspaceUri"] as? JsonPrimitive)?.contentOrNull
-            ?: if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "cloud://$repoName" else "file:///Users/dev/code/${draft.projectName}"
+            ?: if (isCloud) "cloud://$repoName" else draft.resolvedLocalWorkspaceUri(slug)
+        val resolvedHostName = if (isCloud) {
+            "Antigravity"
+        } else {
+            draft.targetHostName.trim().ifBlank { host.hostname }
+        }
         return ProjectWorkspace(
-            id = draft.projectName,
-            name = draft.projectName,
-            pathDisplay = if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "cloud://$repoName" else "~/code/${draft.projectName}",
+            id = slug,
+            name = slug,
+            pathDisplay = if (isCloud) "cloud://$repoName" else draft.resolvedLocalPathDisplay(slug),
             workspaceUri = workspaceUri,
             runtime = draft.runsOn,
-            hostName = if (draft.runsOn == ProjectRuntimeTarget.CLOUD) "Antigravity" else host.hostname,
-            activeBranch = draft.selectedRepo?.defaultBranch ?: "main",
+            hostName = resolvedHostName,
+            activeBranch = effectiveGithubRepo?.defaultBranch ?: "main",
+            originInstanceUuid = if (isCloud) null else (targetInstanceOverride ?: currentResolvedInstanceUuid()),
         )
     }
 
@@ -11031,11 +11784,24 @@ public class AntigravityKmpRpcClient(
         } else {
             descriptionText.ifEmpty { displayName }
         }
-        val projectSlug = userProjectId?.let { projectNameById[it] ?: it }
+        val agentPerms = (cfg["agentPermissions"] ?: cfg["agent_permissions"]) as? JsonObject
+        val permWorkspaceUris = ((agentPerms?.get("workspaceUris") ?: agentPerms?.get("workspace_uris")) as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
+            .orEmpty()
+        val firstWorkspaceName = permWorkspaceUris.firstOrNull()
+            ?.removePrefix("file://")
+            ?.trimEnd('/')
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() }
+        val projectSlug = userProjectId?.let { projectNameById[it]?.takeIf { n -> n.isNotBlank() } }
+            ?: firstWorkspaceName
+            ?: userProjectId?.takeIf { pid ->
+                !isRawUuidString(pid) && AntigravityCloudDetector.nonSentinelCloudProjectId(pid) != null
+            }
             ?: if (allProjects) "All projects" else "This Computer"
         val hasRuntimeError = statusRaw.contains("ERROR") || statusRaw.contains("BACKOFF") || lastError != null
         val scheduleLabel = if (isSchedule) {
-            if (cronExpr.isNotEmpty()) cronExpr else "Scheduled"
+            if (cronExpr.isNotEmpty()) DirectOnePlatformCodec.humanCronSummary(cronExpr) else "Scheduled"
         } else {
             "Always On"
         }
@@ -11637,6 +12403,37 @@ public class AntigravityKmpRpcClient(
         )
     }
 
+    @Throws(Throwable::class)
+    public suspend fun restartAutomation(
+        automationId: String,
+        instanceUuidOverride: String? = null,
+    ) {
+        val relayUuid = instanceUuidOverride?.takeIf { it != "cloud:aicode" }
+        callUnaryJson(
+            method = "ManageSidecar",
+            body = buildJsonObject {
+                put("sidecarId", automationId)
+                put("action", SidecarManageAction.RESTART.wireValue)
+            },
+            instanceUuidOverride = relayUuid,
+        )
+    }
+
+    private fun isRawUuidString(raw: String): Boolean {
+        val s = raw.trim()
+        if (s.length != 36) return false
+        for (i in s.indices) {
+            val ch = s[i]
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                if (ch != '-') return false
+            } else {
+                val isHex = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+                if (!isHex) return false
+            }
+        }
+        return true
+    }
+
     // MARK: - 5-Byte Connect-RPC Server Streaming (`JetboxSubscribeToSummaries`, `StreamCascadeReactiveUpdates`)
 
     public fun subscribeCascadeReactiveUpdates(
@@ -11753,7 +12550,11 @@ public class AntigravityKmpRpcClient(
             val streamClient = if (method == "StreamAgentStateUpdates") interactiveStreamHttpClient else streamingHttpClient
             val cidTag = ((body["conversationId"] as? JsonPrimitive)?.contentOrNull ?: "-").take(16)
 
-            suspend fun executeCloudStreamOnce(apiKey: String?, allowKeyRefreshRetry: Boolean): Boolean {
+            suspend fun executeCloudStreamOnce(
+                apiKey: String?,
+                allowKeyRefreshRetry: Boolean,
+                allowSilentRenewalRetry: Boolean,
+            ): Pair<Boolean, Boolean> {
                 val traceStream = method == "StreamAgentStateUpdates"
                 val streamStartMs = currentTimeMillis()
                 val headers = SapisidHashGenerator.buildApiServiceHeaders(
@@ -11765,6 +12566,7 @@ public class AntigravityKmpRpcClient(
                     timestampSeconds = currentTimeMillis() / 1000L,
                 )
                 var retryWithRefreshedKey = false
+                var retryWithRenewedSession = false
                 try {
                     streamClient.preparePost(url) {
                         for ((k, v) in headers) {
@@ -11798,6 +12600,13 @@ public class AntigravityKmpRpcClient(
                                 }
                             }
                             if (code == 403) {
+                                if (allowSilentRenewalRetry &&
+                                    attemptSilentSessionRenewal(reason = "http-403-StreamProxyCommand/$method")
+                                ) {
+                                    activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                                    retryWithRenewedSession = true
+                                    return@execute
+                                }
                                 throw AntigravityRpcError.Unauthorized(
                                     buildUnauthorizedDiagnostic(
                                         operation = "StreamProxyCommand/$method",
@@ -11815,6 +12624,13 @@ public class AntigravityKmpRpcClient(
                             )
                         }
                         if (code == 401 || code == 403) {
+                            if (allowSilentRenewalRetry &&
+                                attemptSilentSessionRenewal(reason = "http-$code-StreamProxyCommand/$method")
+                            ) {
+                                activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                                retryWithRenewedSession = true
+                                return@execute
+                            }
                             val errBytes = runCatching { response.bodyAsBytes() }.getOrDefault(ByteArray(0))
                             throw AntigravityRpcError.Unauthorized(
                                 buildUnauthorizedDiagnostic(
@@ -12026,11 +12842,20 @@ public class AntigravityKmpRpcClient(
                     }
                     throw e
                 }
-                return retryWithRefreshedKey
+                return retryWithRefreshedKey to retryWithRenewedSession
             }
 
-            if (executeCloudStreamOnce(activeApiKey, allowKeyRefreshRetry = true)) {
-                executeCloudStreamOnce(activeApiKey, allowKeyRefreshRetry = false)
+            val (needsKeyRetry, needsRenewalRetry) = executeCloudStreamOnce(
+                apiKey = activeApiKey,
+                allowKeyRefreshRetry = true,
+                allowSilentRenewalRetry = true,
+            )
+            if (needsKeyRetry || needsRenewalRetry) {
+                executeCloudStreamOnce(
+                    apiKey = activeApiKey,
+                    allowKeyRefreshRetry = false,
+                    allowSilentRenewalRetry = needsKeyRetry && !needsRenewalRetry,
+                )
             }
         } else {
             val url = "$endpointBaseUrl$SERVICE_PREFIX/$method"
@@ -12075,6 +12900,68 @@ public class AntigravityKmpRpcClient(
                         if (obj != null) emit(obj)
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Searches files in the active Desktop workspace via `SearchWorkspaceFiles`.
+     * Never fails silently when the paired host does not implement this RPC: returns
+     * `isHostUnsupported = true` with an explicit user-facing explanation.
+     */
+    @Throws(Throwable::class)
+    public suspend fun searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String? = null,
+        limit: Int = 20,
+        instanceUuidOverride: String? = null,
+    ): dev.antigravity.shared.model.WorkspaceFileSearchResult {
+        val cleanedWorkspace = workspaceUri?.trim().orEmpty()
+        if (cleanedWorkspace.startsWith("cloud://")) {
+            return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+        }
+        val currentProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
+        if (currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles")) {
+            return dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                files = emptyList(),
+                isHostUnsupported = true,
+                unsupportedMessage = currentProfile.userFacingUnsupportedMessage(HostCapability.WORKSPACE_FILE_SEARCH),
+            )
+        }
+        val reqBody = buildJsonObject {
+            put("query", query.trim())
+            if (cleanedWorkspace.isNotEmpty()) {
+                put("workspaceUri", cleanedWorkspace)
+            }
+            put("limit", limit.coerceIn(1, 50))
+        }
+        return try {
+            val res = callUnaryJson(
+                method = "SearchWorkspaceFiles",
+                body = reqBody,
+                instanceUuidOverride = instanceUuidOverride,
+                perCallTimeoutMs = 4_000L,
+            )
+            val items = AntigravityKmpRpcClientV233.parseSearchWorkspaceFilesResponse(
+                resp = res,
+                workspaceUri = cleanedWorkspace,
+            )
+            dev.antigravity.shared.model.WorkspaceFileSearchResult(files = items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                val updatedProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
+                dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                    files = emptyList(),
+                    isHostUnsupported = true,
+                    unsupportedMessage = updatedProfile.userFacingUnsupportedMessage(HostCapability.WORKSPACE_FILE_SEARCH),
+                )
+            } else {
+                dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                    files = emptyList(),
+                    errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),
+                )
             }
         }
     }

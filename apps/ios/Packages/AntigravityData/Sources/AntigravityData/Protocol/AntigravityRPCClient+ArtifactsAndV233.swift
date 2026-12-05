@@ -535,14 +535,317 @@ extension AntigravityRPCClient {
         )
     }
 
-    public func setConversationPermissionPreset(cascadeId: String, preset: AgentPermissionPreset) async throws {
+    /// Builds the 4 sequential single-field `JetboxWriteState` payloads matching Antigravity Web's
+    /// `Settings > General > Permissions > This computer` preset write sequence.
+    public static func buildJetboxUserSettingsPayloads(
+        for preset: AgentPermissionPreset
+    ) -> [(fieldName: String, body: [String: JSONValue])] {
+        let resolved = preset.resolvedForRuntime(isRemote: false)
+        let sandboxEnabled: Bool
+        let autoExecEnum: Int
+        let nonWorkspacePolicyEnum: Int
+        let presetEnum: Int
+        switch resolved {
+        case .requestReview:
+            sandboxEnabled = false
+            autoExecEnum = 1 // CascadeCommandsAutoExecution.OFF
+            nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+            presetEnum = 2 // AgentPermissionPreset.REQUEST_REVIEW
+        case .defaultPolicy, .inheritGlobal:
+            sandboxEnabled = true
+            autoExecEnum = 4 // CascadeCommandsAutoExecution.PROCEED_IN_SANDBOX
+            nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+            presetEnum = 1 // AgentPermissionPreset.DEFAULT
+        case .auto:
+            sandboxEnabled = true
+            autoExecEnum = 2 // CascadeCommandsAutoExecution.AUTO
+            nonWorkspacePolicyEnum = 2 // AgentSettingPolicy.ASK
+            presetEnum = 6 // AgentPermissionPreset.AUTO
+        case .turbo:
+            sandboxEnabled = false
+            autoExecEnum = 3 // CascadeCommandsAutoExecution.EAGER
+            nonWorkspacePolicyEnum = 1 // AgentSettingPolicy.ALLOW
+            presetEnum = 3 // AgentPermissionPreset.TURBO
+        }
+        func wrap(_ fieldName: String, _ value: JSONValue) -> (fieldName: String, body: [String: JSONValue]) {
+            (
+                fieldName: fieldName,
+                body: [
+                    "userConfig": .object([
+                        "userSettings": .object([
+                            fieldName: value
+                        ])
+                    ])
+                ]
+            )
+        }
+        return [
+            wrap("enableTerminalSandbox", .bool(sandboxEnabled)),
+            wrap("autoExecutionPolicy", .int(autoExecEnum)),
+            wrap("nonWorkspaceFileAccessPolicy", .int(nonWorkspacePolicyEnum)),
+            wrap("permissionPreset", .int(presetEnum))
+        ]
+    }
+
+    private actor JetboxStateSnapshotBox {
+        var resolvedPreset: AgentPermissionPreset?
+        var finished = false
+        var streamError: Error?
+
+        func setPreset(_ preset: AgentPermissionPreset) {
+            if resolvedPreset == nil {
+                resolvedPreset = preset
+            }
+        }
+
+        func markFinished(error: Error? = nil) {
+            finished = true
+            if streamError == nil {
+                streamError = error
+            }
+        }
+
+        func snapshot() -> (preset: AgentPermissionPreset?, finished: Bool, error: Error?) {
+            (resolvedPreset, finished, streamError)
+        }
+    }
+
+    /// Fetches synced global permission settings (`This Computer` + `Remote`) from the paired Desktop host.
+    /// Never swallows `401`/`403` Unauthorized errors.
+    public func fetchSyncedPermissionSettings(
+        instanceUuidOverride: String? = nil,
+        originHostName: String? = nil
+    ) async throws -> SyncedPermissionSettingsSnapshot {
+        let effectiveUuid = instanceUuidOverride ?? resolvedInstanceUuid
+        let effectiveHostName = (originHostName?.isEmpty == false) ? originHostName : initialHostName
+
+        var localPreset: AgentPermissionPreset?
+        var localSynced = false
+        do {
+            let resp = try await callUnaryJSON(
+                method: "JetboxReadUserConfig",
+                body: [:],
+                instanceUuidOverride: instanceUuidOverride,
+                allowCrossHostFailover: false,
+                timeoutInterval: 6.0
+            )
+            if let parsed = Self.decodeLocalPermissionPresetFromUserConfig(resp) {
+                localPreset = parsed
+                localSynced = true
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let auth as AntigravityRPCError {
+            if case .unauthorized = auth { throw auth }
+        } catch {
+            // Fall through to 1-frame JetboxSubscribeToState snapshot below.
+        }
+
+        if !localSynced {
+            do {
+                let stream = try subscribeEnvelopeStream(
+                    method: "JetboxSubscribeToState",
+                    requestPayload: [:],
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false
+                )
+                let box = JetboxStateSnapshotBox()
+                let readerTask = Task {
+                    do {
+                        for try await event in stream {
+                            if let parsed = Self.decodeLocalPermissionPresetFromUserConfig(event) {
+                                await box.setPreset(parsed)
+                                await box.markFinished()
+                                break
+                            }
+                        }
+                        await box.markFinished()
+                    } catch {
+                        await box.markFinished(error: error)
+                    }
+                }
+                defer { readerTask.cancel() }
+
+                let deadline = Date().addingTimeInterval(3.0)
+                while Date() < deadline {
+                    let st = await box.snapshot()
+                    if let preset = st.preset {
+                        localPreset = preset
+                        localSynced = true
+                        break
+                    }
+                    if st.finished {
+                        if let err = st.error,
+                           case AntigravityRPCError.unauthorized = err {
+                            throw err
+                        }
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let auth as AntigravityRPCError {
+                if case .unauthorized = auth { throw auth }
+            } catch {
+                // Best-effort read; leave localSynced = false.
+            }
+        }
+
+        var remotePreset: AgentPermissionPreset?
+        var remoteSynced = false
+        do {
+            let remoteResp = try await callUnaryJSON(
+                method: "GetPermissionSettings",
+                body: [:],
+                instanceUuidOverride: instanceUuidOverride,
+                allowCrossHostFailover: false,
+                timeoutInterval: 6.0
+            )
+            remotePreset = Self.decodeRemotePermissionPresetFromSettings(remoteResp)
+            remoteSynced = true
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let auth as AntigravityRPCError {
+            if case .unauthorized = auth { throw auth }
+        } catch {
+            // Older hosts without GetPermissionSettings leave remoteSynced = false.
+        }
+
+        return SyncedPermissionSettingsSnapshot(
+            localPreset: localPreset,
+            remotePreset: remotePreset,
+            localSyncedFromHost: localSynced,
+            remoteSyncedFromHost: remoteSynced,
+            hostInstanceId: effectiveUuid,
+            hostName: effectiveHostName
+        )
+    }
+
+    /// Writes the paired Desktop (`This Computer`) global permission preset via sequential `JetboxWriteState` updates.
+    public func writeLocalPermissionPreset(
+        _ preset: AgentPermissionPreset,
+        instanceUuidOverride: String? = nil
+    ) async throws {
+        let payloads = Self.buildJetboxUserSettingsPayloads(for: preset)
+        let optionalNewFields: Set<String> = ["nonWorkspaceFileAccessPolicy", "permissionPreset"]
+        var coreFieldsSucceeded = 0
+        for item in payloads {
+            do {
+                _ = try await callUnaryJSON(
+                    method: "JetboxWriteState",
+                    body: item.body,
+                    instanceUuidOverride: instanceUuidOverride,
+                    allowCrossHostFailover: false,
+                    timeoutInterval: 10.0,
+                    allowStripUnknownFields: false
+                )
+                if !optionalNewFields.contains(item.fieldName) {
+                    coreFieldsSucceeded += 1
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(from: error.localizedDescription)
+                if optionalNewFields.contains(item.fieldName),
+                   coreFieldsSucceeded > 0,
+                   let unknownField,
+                   unknownField.caseInsensitiveCompare(item.fieldName) == .orderedSame {
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    /// Writes the `Remote` global permission preset via `UpdatePermissionSettings({ "preset": <int> })`.
+    public func writeRemotePermissionPreset(
+        _ preset: AgentPermissionPreset,
+        instanceUuidOverride: String? = nil
+    ) async throws {
+        let resolved = preset.resolvedForRuntime(isRemote: true)
         _ = try await callUnaryJSON(
-            method: "SetPermissionPreset",
-            body: [
-                "cascadeId": .string(cascadeId),
-                "preset": .string(preset.wireValue),
-                "label": .string(preset.rawValue)
-            ]
+            method: "UpdatePermissionSettings",
+            body: ["preset": .int(resolved.protoEnumInt)],
+            instanceUuidOverride: instanceUuidOverride,
+            allowCrossHostFailover: false,
+            timeoutInterval: 10.0,
+            allowStripUnknownFields: false
+        )
+    }
+
+    /// Updates a conversation's per-conversation `annotations.permissionPreset` via `UpdateConversationAnnotations`
+    /// (`cascadeIds` + `mergeAnnotations: true`), falling back to singular `cascadeId` or legacy `SetPermissionPreset`.
+    public func setConversationPermissionPresetAnnotation(
+        cascadeId: String,
+        preset: AgentPermissionPreset?,
+        instanceUuidOverride: String? = nil
+    ) async throws {
+        let effectiveInstanceUuid = (channel == .cloudRelay)
+            ? (pinnedInstance(for: cascadeId) ?? instanceUuidOverride)
+            : instanceUuidOverride
+        let presetEnumInt: Int = {
+            switch preset {
+            case .none, .inheritGlobal: return 0
+            case .some(let concrete): return concrete.protoEnumInt
+            }
+        }()
+        let bodyWithCascadeIds: [String: JSONValue] = [
+            "cascadeIds": .array([.string(cascadeId)]),
+            "annotations": .object(["permissionPreset": .int(presetEnumInt)]),
+            "mergeAnnotations": .bool(true)
+        ]
+        do {
+            _ = try await callUnaryJSON(
+                method: "UpdateConversationAnnotations",
+                body: bodyWithCascadeIds,
+                instanceUuidOverride: effectiveInstanceUuid,
+                allowStripUnknownFields: false
+            )
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if let unknownField = ProtocolCompatibilityEngine.extractUnknownProtoFieldName(from: error.localizedDescription),
+               unknownField.caseInsensitiveCompare("cascadeIds") == .orderedSame {
+                _ = try await callUnaryJSON(
+                    method: "UpdateConversationAnnotations",
+                    body: [
+                        "cascadeId": .string(cascadeId),
+                        "annotations": .object(["permissionPreset": .int(presetEnumInt)]),
+                        "mergeAnnotations": .bool(true)
+                    ],
+                    instanceUuidOverride: effectiveInstanceUuid,
+                    allowStripUnknownFields: false
+                )
+                return
+            }
+            if ProtocolCompatibilityEngine.isMethodUnimplementedError(error) {
+                let fallbackPreset = preset ?? .inheritGlobal
+                _ = try await callUnaryJSON(
+                    method: "SetPermissionPreset",
+                    body: [
+                        "cascadeId": .string(cascadeId),
+                        "preset": .string(fallbackPreset.wireValue),
+                        "label": .string(fallbackPreset.rawValue)
+                    ],
+                    instanceUuidOverride: effectiveInstanceUuid
+                )
+                return
+            }
+            throw error
+        }
+    }
+
+    public func setConversationPermissionPreset(
+        cascadeId: String,
+        preset: AgentPermissionPreset,
+        instanceUuidOverride: String? = nil
+    ) async throws {
+        try await setConversationPermissionPresetAnnotation(
+            cascadeId: cascadeId,
+            preset: preset,
+            instanceUuidOverride: instanceUuidOverride
         )
     }
 

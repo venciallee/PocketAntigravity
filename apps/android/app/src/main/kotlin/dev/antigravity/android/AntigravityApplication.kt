@@ -2,6 +2,8 @@ package dev.antigravity.android
 
 import android.app.Application
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -13,12 +15,32 @@ class AntigravityApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppGraph.init(this)
-        runCatching { AndroidLiveUpdateBuilder.ensureChannels(this) }
         val coordinator = AppGraph.coordinator(this)
+        AppGraph.appScope.launch(Dispatchers.Default) {
+            try {
+                AndroidLiveUpdateBuilder.ensureChannels(this@AntigravityApplication)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Best-effort notification channel setup off the main startup thread.
+            }
+        }
         AppGraph.appScope.launch {
-            runCatching { coordinator.hydrateOfflineCache() }
+            try {
+                coordinator.hydrateOfflineCache()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Best-effort offline cache hydration.
+            }
             if (!coordinator.isVerificationMode) {
-                runCatching { coordinator.restoreSavedSession() }
+                try {
+                    coordinator.restoreSavedSession()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Handshake failure is reflected in ConnectionState; never crash startup.
+                }
             }
         }
     }

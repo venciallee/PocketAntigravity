@@ -169,12 +169,13 @@ public final class LiveActivityCoordinator {
             workspaceName: AntigravityCloudDetector.displayProjectLabel(summary.projectSlug),
             branchName: summary.branchName.isEmpty ? "main" : summary.branchName
         )
+        let staleInterval: TimeInterval = (isRunning || isWaiting) ? 300 : 1200
         do {
             _ = try Activity.request(
                 attributes: attributes,
                 content: ActivityContent(
                     state: contentState,
-                    staleDate: Date().addingTimeInterval(isRunning || isWaiting ? 600 : 1800)
+                    staleDate: Date().addingTimeInterval(staleInterval)
                 ),
                 pushType: nil
             )
@@ -200,6 +201,55 @@ public final class LiveActivityCoordinator {
             runStartTimes.removeAll()
         }
         activeCascadeId = nil
+    }
+
+    /// Publishes a deterministic real `ActivityKit` Live Activity for simulator Dynamic Island capture.
+    public func startShowcaseDemoActivity() {
+        #if canImport(ActivityKit) && os(iOS)
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let existingIds = Activity<AntigravityActivityAttributes>.activities.map(\.id)
+        if !existingIds.isEmpty {
+            Task.detached(priority: .utility) {
+                await Self.endActivities(ids: existingIds)
+            }
+        }
+        let attributes = AntigravityActivityAttributes(
+            cascadeId: "cas-rate-limiter",
+            cascadeTitle: "Add rate limiter to /transfers",
+            hostName: "MacBook Pro",
+            workspaceName: "ledger-svc",
+            branchName: "main"
+        )
+        let contentState = AntigravityActivityAttributes.ContentState(
+            statusRaw: CortexStepStatus.inProgress.jsonName,
+            currentStepIndex: 4,
+            totalSteps: 7,
+            activeToolAction: "go test ./internal/...",
+            pendingApprovalCommand: nil,
+            elapsedSeconds: 161,
+            additions: 128,
+            deletions: 14,
+            runningTaskCount: 2,
+            waitingTaskCount: 0,
+            completedTaskCount: 0,
+            startedAt: Date().addingTimeInterval(-161),
+            focusTitle: "Add rate limiter to /transfers",
+            focusCascadeId: "cas-rate-limiter"
+        )
+        do {
+            _ = try Activity.request(
+                attributes: attributes,
+                content: ActivityContent(
+                    state: contentState,
+                    staleDate: Date().addingTimeInterval(300)
+                ),
+                pushType: nil
+            )
+            activeCascadeId = "cas-rate-limiter"
+        } catch {
+            // Simulator environment without Live Activity support falls back cleanly.
+        }
+        #endif
     }
 
     private func refreshTrackedActiveTasks(from store: AntigravitySessionStore, recordCompletions: Bool) {
@@ -262,7 +312,7 @@ public final class LiveActivityCoordinator {
         }
         let content = ActivityContent(
             state: contentState,
-            staleDate: Date().addingTimeInterval(contentState.phase == .completed ? 1800 : 600)
+            staleDate: Date().addingTimeInterval(contentState.phase == .completed ? 1200 : 300)
         )
         if let alertTitle, let alertBody {
             let alert = AlertConfiguration(

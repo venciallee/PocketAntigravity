@@ -466,6 +466,9 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                             isConnected: connState.isConnected,
                             isCloudOnline: connState.isCloudOnline,
                             isConnecting: connState.isConnecting,
+                            requiresCloudSignIn: connState.requiresCloudSignIn,
+                            statusText: connState.statusText,
+                            errorText: connState.errorText,
                             activeHostInstanceId: activeHost?.instanceId,
                             activeHostName: activeHost?.hostname,
                             activeHostIsOnline: activeHost?.isOnline ?? false,
@@ -501,6 +504,11 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
 
     public func resetTransportConnectionPool(reason: String, force: Bool) async {
         try? await coordinator.resetTransportConnectionPool(reason: reason, force: force)
+    }
+
+    public func renewCloudSessionIfStale(force: Bool) async -> Bool {
+        let outcome = try? await coordinator.renewCloudSessionIfStale(force: force)
+        return outcome?.cookieHeader != nil
     }
 
     public func disconnectAndClearCredentials() async {
@@ -571,6 +579,68 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func renameConversation(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.renameConversationRemote(
+                cascadeId: cascadeId,
+                newTitle: newTitle,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func setConversationUnread(
+        cascadeId: String,
+        isUnread: Bool,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.setConversationUnread(
+                cascadeId: cascadeId,
+                isUnread: isUnread,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func setConversationArchived(
+        cascadeId: String,
+        isArchived: Bool,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.setConversationArchivedRemote(
+                cascadeId: cascadeId,
+                isArchived: isArchived,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func deleteConversation(
+        cascadeId: String,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.deleteConversationRemote(
+                cascadeId: cascadeId,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var supportsNativeCustomizations: Bool { true }
 
     public func fetchCustomizationsCatalog(
@@ -583,6 +653,41 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
                 instanceUuidOverride: instanceUuidOverride
             )
             return KmpModelConverters.toSwiftCustomizationsCatalog(catalog)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String?,
+        limit: Int
+    ) async throws -> AntigravityData.WorkspaceFileSearchResult {
+        do {
+            let result = try await coordinator.searchWorkspaceFilesForMention(
+                query: query,
+                workspaceUri: workspaceUri,
+                isCloudSession: isCloudSession,
+                instanceUuidOverride: instanceUuidOverride,
+                limit: Int32(limit)
+            )
+            let files = result.files.map { item in
+                AntigravityData.WorkspaceFileSearchItem(
+                    path: item.path,
+                    displayName: item.displayName,
+                    uri: item.uri,
+                    isDirectory: item.isDirectory,
+                    isRecent: item.isRecent
+                )
+            }
+            return AntigravityData.WorkspaceFileSearchResult(
+                files: files,
+                isHostUnsupported: result.isHostUnsupported,
+                unsupportedMessage: result.unsupportedMessage,
+                errorMessage: result.errorMessage
+            )
         } catch {
             throw KmpModelConverters.mapKmpError(error)
         }
@@ -631,6 +736,71 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public var supportsNativePermissionSync: Bool { true }
+
+    public func fetchSyncedPermissionSettings(
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.SyncedPermissionSettingsSnapshot? {
+        do {
+            guard let snapshot = try await coordinator.refreshPermissionSettings(
+                instanceUuidOverride: instanceUuidOverride
+            ) else {
+                return nil
+            }
+            return KmpModelConverters.toSwiftPermissionSettingsSnapshot(snapshot)
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func updateGlobalPermissionPreset(
+        _ preset: AntigravityData.AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.PermissionPresetWriteResult {
+        do {
+            guard let kmpPreset = KmpBridgeHelpers.shared.permissionPresetFromRaw(rawValue: preset.rawValue) else {
+                return AntigravityData.PermissionPresetWriteResult(succeeded: false)
+            }
+            let res = try await coordinator.updateGlobalPermissionPreset(
+                preset: kmpPreset,
+                isRemote: isRemote,
+                instanceUuidOverride: instanceUuidOverride
+            )
+            return AntigravityData.PermissionPresetWriteResult(
+                succeeded: res.succeeded,
+                errorMessage: res.errorMessage
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func updateConversationPermissionPreset(
+        cascadeId: String?,
+        preset: AntigravityData.AgentPermissionPreset,
+        isRemote: Bool,
+        instanceUuidOverride: String?
+    ) async throws -> AntigravityData.PermissionPresetWriteResult {
+        do {
+            guard let kmpPreset = KmpBridgeHelpers.shared.permissionPresetFromRaw(rawValue: preset.rawValue) else {
+                return AntigravityData.PermissionPresetWriteResult(succeeded: false)
+            }
+            let res = try await coordinator.updateConversationPermissionPreset(
+                cascadeId: cascadeId,
+                preset: kmpPreset,
+                isRemote: isRemote,
+                instanceUuidOverride: instanceUuidOverride
+            )
+            return AntigravityData.PermissionPresetWriteResult(
+                succeeded: res.succeeded,
+                errorMessage: res.errorMessage
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var lastHandshakeDiagnostic: String {
         coordinator.lastHandshakeDiagnostic()
     }
@@ -656,6 +826,7 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
     public func onBackground() {}
     public func onForeground() async {}
     public func resetTransportConnectionPool(reason: String, force: Bool) async {}
+    public func renewCloudSessionIfStale(force: Bool) async -> Bool { false }
     public func disconnectAndClearCredentials() async {}
     public func fetchUserDisplayName() async -> String? { nil }
     public func fetchModelCatalog(forceRefresh: Bool) async -> AntigravityData.AntigravityRPCClient.LiveModelCatalogResult? { nil }

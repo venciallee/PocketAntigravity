@@ -866,10 +866,10 @@ txt = Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "AntigravityShared.xcframework" not in txt, "XCFramework reference was not stripped"
 assert "apps/ios/Packages/AntigravityData" in txt, "AntigravityData package was lost"
 assert "apps/ios/Config/LocalSigning.xcconfig" in txt, "LocalSigning.xcconfig configFiles was lost"
-assert "target: AGPocketLiveActivity" in txt, "AGPocketLiveActivity target was lost"
-assert "target: AGPocketShare" in txt, "AGPocketShare target was lost"
-assert "target: AGPocketWatch" in txt, "AGPocketWatch target was lost"
-assert "AGPocketUITests:" in txt, "AGPocketUITests target was lost"
+assert "target: PocketAGYLiveActivity" in txt, "PocketAGYLiveActivity target was lost"
+assert "target: PocketAGYShare" in txt, "PocketAGYShare target was lost"
+assert "target: PocketAGYWatch" in txt, "PocketAGYWatch target was lost"
+assert "PocketAGYUITests:" in txt, "PocketAGYUITests target was lost"
 PY
 
   # 4. KMP freshness detection: missing -> fresh -> stale

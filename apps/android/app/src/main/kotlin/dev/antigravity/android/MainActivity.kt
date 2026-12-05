@@ -1,8 +1,10 @@
 package dev.antigravity.android
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -13,8 +15,10 @@ import androidx.lifecycle.lifecycleScope
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidSharePayloadParser
 import dev.antigravity.android.core.platform.BiometricApprovalController
+import dev.antigravity.android.ui.AndroidShowcaseScene
 import dev.antigravity.android.ui.AntigravityAppRoot
 import dev.antigravity.android.ui.liveprogress.AgentProgressForegroundService
+import dev.antigravity.android.ui.liveprogress.defaultLiveProgressSpecSnapshot
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.RemoteHostInstance
@@ -31,6 +35,7 @@ class MainActivity : FragmentActivity() {
 
     private var activeCoordinator by mutableStateOf<AntigravityCoreCoordinator?>(null)
     private var activeVerifyScene by mutableStateOf<EsddVerifySceneCase?>(null)
+    private var activeShowcaseScene by mutableStateOf<AndroidShowcaseScene?>(null)
     private var darkThemeOverride by mutableStateOf<Boolean?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,7 +49,19 @@ class MainActivity : FragmentActivity() {
             AntigravityAppRoot(
                 coordinator = coordinator,
                 initialVerifyScene = activeVerifyScene,
+                initialShowcaseScene = activeShowcaseScene,
                 darkThemeOverride = darkThemeOverride,
+                onResolvedDarkThemeChanged = { isDark ->
+                    val barStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(
+                        statusBarStyle = barStyle,
+                        navigationBarStyle = barStyle,
+                    )
+                },
                 onBiometricPrompt = { title, onSuccess ->
                     if (biometricController.canAuthenticate(this)) {
                         biometricController.authenticate(
@@ -107,12 +124,30 @@ class MainActivity : FragmentActivity() {
     private fun applyLaunchIntent(incomingIntent: Intent?) {
         val dataUri = incomingIntent?.data
 
-        // 1. Deterministic ESDD verification deep link (`antigravity://verify/<case>`)
+        // 1. Deterministic ESDD verification deep link (`pocketagy://verify/<case>`)
         val verifyScene = resolveVerifySceneFromUri(dataUri)
         if (verifyScene != null) {
             activeCoordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
             activeVerifyScene = verifyScene
+            activeShowcaseScene = null
             darkThemeOverride = resolveAppearanceOverride(dataUri)
+            return
+        }
+
+        // 1b. Extra app-local showcase deep links (`pocketagy://showcase/<slug>`)
+        if (isStopShowcaseNotificationUri(dataUri)) {
+            AgentProgressForegroundService.stop(this)
+            return
+        }
+        val showcaseScene = resolveShowcaseSceneFromUri(dataUri)
+        if (showcaseScene != null) {
+            activeCoordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+            activeVerifyScene = null
+            activeShowcaseScene = showcaseScene
+            darkThemeOverride = resolveAppearanceOverride(dataUri)
+            if (showcaseScene == AndroidShowcaseScene.LIVE_UPDATE_NOTIFICATION) {
+                AgentProgressForegroundService.startOrUpdate(this, defaultLiveProgressSpecSnapshot())
+            }
             return
         }
 
@@ -120,6 +155,7 @@ class MainActivity : FragmentActivity() {
         val coordinator = AppGraph.coordinator(applicationContext)
         activeCoordinator = coordinator
         activeVerifyScene = null
+        activeShowcaseScene = null
         darkThemeOverride = resolveAppearanceOverride(dataUri)
 
         // 3. Incoming Android Share Intent (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`)
@@ -225,6 +261,44 @@ class MainActivity : FragmentActivity() {
                 "light" -> false
                 else -> null
             }
+        }
+
+        fun resolveShowcaseSceneFromUri(uri: Uri?): AndroidShowcaseScene? {
+            if (uri == null) return null
+            if (!uri.scheme.equals("pocketagy", ignoreCase = true) &&
+                !uri.scheme.equals("antigravity", ignoreCase = true)
+            ) {
+                return null
+            }
+            if (!uri.host.equals("showcase", ignoreCase = true)) return null
+            val rawSlug = uri.lastPathSegment?.trim().orEmpty()
+            if (rawSlug.isEmpty()) return null
+
+            AndroidShowcaseScene.entries.firstOrNull {
+                it.rawValue.equals(rawSlug, ignoreCase = true) || it.name.equals(rawSlug, ignoreCase = true)
+            }?.let { return it }
+
+            return when (rawSlug.lowercase()) {
+                "ue00", "welcome" -> AndroidShowcaseScene.WELCOME
+                "ue00b", "connect-host", "connect" -> AndroidShowcaseScene.CONNECT_HOST
+                "ue01c", "global-search", "search" -> AndroidShowcaseScene.GLOBAL_SEARCH
+                "ue07c", "conversation-overview", "overview" -> AndroidShowcaseScene.CONVERSATION_OVERVIEW
+                "ue09b", "model-usage", "usage" -> AndroidShowcaseScene.MODEL_USAGE
+                "ue13b", "live-update-notification", "live-notification" -> AndroidShowcaseScene.LIVE_UPDATE_NOTIFICATION
+                else -> null
+            }
+        }
+
+        private fun isStopShowcaseNotificationUri(uri: Uri?): Boolean {
+            if (uri == null) return false
+            if (!uri.scheme.equals("pocketagy", ignoreCase = true) &&
+                !uri.scheme.equals("antigravity", ignoreCase = true)
+            ) {
+                return false
+            }
+            if (!uri.host.equals("showcase", ignoreCase = true)) return false
+            val slug = uri.lastPathSegment?.trim()?.lowercase().orEmpty()
+            return slug == "stop-live-notification" || slug == "stop_live_notification"
         }
     }
 }

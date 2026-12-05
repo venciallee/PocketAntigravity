@@ -831,6 +831,39 @@ final class AntigravityV233Tests: XCTestCase {
                 preferences: mutedPrefs
             )
         )
+
+        // Blocked approvals and active-run -> unspecified natural completions should notify
+        XCTAssertTrue(
+            NotificationPolicy.shouldNotify(
+                previousStatus: .inProgress,
+                newStatus: .blocked,
+                wasManuallyCancelled: false,
+                preferences: defaultPrefs
+            )
+        )
+        XCTAssertTrue(
+            NotificationPolicy.shouldNotify(
+                previousStatus: .inProgress,
+                newStatus: .unspecified,
+                wasManuallyCancelled: false,
+                preferences: defaultPrefs
+            )
+        )
+
+        // Surgical per-cascade notification cleanup must NEVER remove notifications for sibling tasks
+        let delivered: [NotificationPolicy.DeliveredNotificationMeta] = [
+            .init(identifier: "notif-a-1", threadIdentifier: "cas-a", userInfoCascadeId: "cas-a"),
+            .init(identifier: "notif-a-2", threadIdentifier: "cas-a", userInfoCascadeId: nil),
+            .init(identifier: "notif-b-1", threadIdentifier: "cas-b", userInfoCascadeId: "cas-b"),
+            .init(identifier: "notif-c-1", threadIdentifier: "", userInfoCascadeId: "cas-c")
+        ]
+        let toClearForA = NotificationPolicy.matchingIdentifiersToClear(
+            forCascadeId: "cas-a",
+            delivered: delivered
+        )
+        XCTAssertEqual(toClearForA, ["notif-a-1", "notif-a-2"])
+        XCTAssertFalse(toClearForA.contains("notif-b-1"))
+        XCTAssertFalse(toClearForA.contains("notif-c-1"))
     }
 
     // MARK: - TC-26: Appearance Mode Switching, Cold-Start Persistence & Legacy Migration
@@ -1248,6 +1281,8 @@ final class AntigravityV233Tests: XCTestCase {
         XCTAssertEqual(AgentPermissionPreset.turbo.localizedTitle(for: .zhHans), "极速")
         XCTAssertEqual(CortexStepStatus.inProgress.localizedTitle(for: .zhHans), "运行中")
         XCTAssertEqual(CortexStepStatus.waiting.localizedTitle(for: .english), "WAITING")
+        XCTAssertEqual(DisplayGroupBy.host.localizedTitle(for: .english), "Local / Cloud")
+        XCTAssertEqual(DisplayGroupBy.host.localizedTitle(for: .zhHans), "本地 / 云端")
         XCTAssertEqual(
             AppLocalizationFormatter.localizeConnectionStatus("Offline · MacBook Pro", language: .zhHans),
             "离线 · MacBook Pro"
@@ -1671,5 +1706,77 @@ final class AntigravityV233Tests: XCTestCase {
         await projection.clearCachedProjections()
         let cleared = await projection.loadModelCatalog()
         XCTAssertNil(cleared)
+    }
+
+    @MainActor
+    func testTC35_SidebarContextMenuPinProjectUnreadArchiveAndStopParity() async throws {
+        // 1. Legacy AppAppearancePreferences without `pinnedProjectIds` decodes safely to empty set
+        let legacyJSON = Data("""
+        {
+          "interfaceLayout": "Software Engineering",
+          "theme": "Matte Obsidian",
+          "fontSizePt": 14,
+          "collapsedProjectIds": ["sample-svc"]
+        }
+        """.utf8)
+        let decodedLegacy = try JSONDecoder().decode(AppAppearancePreferences.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.collapsedProjectIds, ["sample-svc"])
+        XCTAssertTrue(decodedLegacy.pinnedProjectIds.isEmpty)
+
+        // 2. toggleProjectPinnedPersisted persists & reloads across fresh store launch
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AntigravityPinProjectTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let projection = LocalProjectionStore(storageDirectory: tempDir)
+        let prefsStore = InMemoryPreferencesStore()
+        let liveStore = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: prefsStore
+        )
+        XCTAssertFalse(liveStore.isProjectPinned("sample-svc"))
+        liveStore.toggleProjectPinnedPersisted("sample-svc")
+        XCTAssertTrue(liveStore.isProjectPinned("sample-svc"))
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        let reloadedStore = AntigravitySessionStore.makeLiveStore(
+            projectionStore: projection,
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: prefsStore
+        )
+        await reloadedStore.loadPersistedV233Preferences()
+        XCTAssertTrue(reloadedStore.isProjectPinned("sample-svc"))
+
+        // 3. JSON decoder recognizes `annotations.markedAsUnread = true`
+        let decodedUnread = try XCTUnwrap(
+            AntigravityRPCClient.decodeTrajectorySummaryEntry(
+                cascadeId: "33333333-4444-5555-6666-777777777777",
+                value: .object([
+                    "summary": .string("Unread Sync Task"),
+                    "stepCount": .int(2),
+                    "status": .string("CASCADE_RUN_STATUS_IDLE"),
+                    "annotations": .object(["markedAsUnread": .bool(true)])
+                ])
+            )
+        )
+        XCTAssertTrue(decodedUnread.isUnread)
+
+        // 4. Archive / Unarchive & Stop any non-active running conversation by ID
+        let verifyStore = AntigravitySessionStore.makeESDDVerificationStore()
+        verifyStore.setCascadeArchived("cas-upgrade-go", isArchived: true)
+        XCTAssertTrue(verifyStore.summaries.first(where: { $0.cascadeId == "cas-upgrade-go" })?.isArchived == true)
+        verifyStore.setCascadeArchived("cas-upgrade-go", isArchived: false)
+        XCTAssertTrue(verifyStore.summaries.first(where: { $0.cascadeId == "cas-upgrade-go" })?.isArchived == false)
+
+        verifyStore.activeCascadeId = "cas-rate-limiter"
+        verifyStore.stopCascadeStreaming("cas-dark-mode-cloud")
+        XCTAssertEqual(
+            verifyStore.summaries.first(where: { $0.cascadeId == "cas-dark-mode-cloud" })?.status,
+            .cancelled
+        )
     }
 }

@@ -152,9 +152,16 @@ public enum class HostCapability(
         rpcMethods = listOf("RevertConversationToStep"),
     ),
     PERMISSION_PRESET(
-        displayTitle = "Per-Conversation Permission Preset",
+        displayTitle = "Permission Settings Sync",
         minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
-        rpcMethods = listOf("SetPermissionPreset"),
+        rpcMethods = listOf(
+            "JetboxReadUserConfig",
+            "JetboxSubscribeToState",
+            "JetboxWriteState",
+            "GetPermissionSettings",
+            "UpdatePermissionSettings",
+            "SetPermissionPreset",
+        ),
     ),
     CUSTOMIZATIONS_CATALOG(
         displayTitle = "Plugins & MCP Controls",
@@ -200,6 +207,11 @@ public enum class HostCapability(
         displayTitle = "Response Feedback Telemetry",
         minimumRecommendedVersion = AntigravitySemVer(2, 10, 0),
         rpcMethods = listOf("RecordAnalyticsEvent"),
+    ),
+    WORKSPACE_FILE_SEARCH(
+        displayTitle = "Workspace File Search (@ Mentions)",
+        minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
+        rpcMethods = listOf("SearchWorkspaceFiles"),
     );
 
     public companion object {
@@ -701,7 +713,9 @@ public object ProtocolCompatibilityEngine {
         val trimmed = text.trim()
         return trimmed.startsWith("Antigravity Desktop is offline") ||
             trimmed.startsWith("Conversation history could not be found on this host") ||
-            trimmed.startsWith("This conversation was not found on this host")
+            trimmed.startsWith("This conversation was not found on this host") ||
+            trimmed.startsWith("This Cloud conversation is no longer accessible") ||
+            trimmed.startsWith("Antigravity Cloud denied access (403)")
     }
 
     /**

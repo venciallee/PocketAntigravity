@@ -387,4 +387,69 @@ class VoiceLocaleResolverTest {
         val s2 = session.beginSession(existingDraft = "Fix bug")
         assertEquals("Fix bug in login", session.applyTranscript(sessionId = s2, transcript = "in login"))
     }
+
+    @Test
+    fun draftSessionCancelAndRestoreRevertsOnlyCurrentUtteranceAndBlocksStaleCallbacks() {
+        val session = VoiceDictationDraftSession()
+
+        // 1. No active session -> returns null
+        assertNull(session.cancelAndRestoreDraft())
+
+        // 2. Empty prefix -> cancel restores empty string and drops delayed callbacks
+        val s1 = session.beginSession(existingDraft = "")
+        assertEquals("帮我排查超时", session.applyTranscript(sessionId = s1, transcript = "帮我排查超时"))
+        assertEquals("", session.cancelAndRestoreDraft())
+        assertFalse(session.isActive)
+        assertNull(session.applyTranscript(sessionId = s1, transcript = "帮我排查超时 还有日志"))
+        assertNull(session.cancelAndRestoreDraft())
+
+        // 3. Existing typed prefix -> cancel discards spoken suffix and preserves typed prefix verbatim
+        val s2 = session.beginSession(existingDraft = "Check auth.swift")
+        assertEquals(
+            "Check auth.swift and shorten timeout",
+            session.applyTranscript(sessionId = s2, transcript = "and shorten timeout"),
+        )
+        assertEquals("Check auth.swift", session.cancelAndRestoreDraft())
+        assertFalse(session.isActive)
+        assertNull(session.applyTranscript(sessionId = s2, transcript = "late trailing words"))
+    }
+
+    @Test
+    fun voiceWaveformNormalizerMapsRmsAndDbSmoothlyAndMaintainsRollingHistory() {
+        // Silence & non-finite inputs snap cleanly to quiet baseline dots (0f)
+        assertEquals(0f, VoiceWaveformNormalizer.normalizeLinearRms(0.0))
+        assertEquals(0f, VoiceWaveformNormalizer.normalizeLinearRms(0.002))
+        assertEquals(0f, VoiceWaveformNormalizer.normalizeLinearRms(Double.NaN))
+        assertEquals(0f, VoiceWaveformNormalizer.normalizeAndroidRmsDb(-2f))
+        assertEquals(0f, VoiceWaveformNormalizer.normalizeAndroidRmsDb(Float.NaN))
+
+        // Speech levels scale monotonically within (0f, 1f]
+        val softLinear = VoiceWaveformNormalizer.normalizeLinearRms(0.025)
+        val loudLinear = VoiceWaveformNormalizer.normalizeLinearRms(0.25)
+        assertTrue(softLinear in 0.15f..0.75f, "Expected moderate softLinear=$softLinear")
+        assertTrue(loudLinear > softLinear && loudLinear <= 1f, "Expected loudLinear=$loudLinear > $softLinear")
+
+        val softDb = VoiceWaveformNormalizer.normalizeAndroidRmsDb(3.5f)
+        val loudDb = VoiceWaveformNormalizer.normalizeAndroidRmsDb(10.5f)
+        assertTrue(softDb in 0.2f..0.7f, "Expected moderate softDb=$softDb")
+        assertEquals(1f, loudDb)
+
+        // Smoothing attacks quickly and releases smoothly with clean zero snap
+        val attacked = VoiceWaveformNormalizer.smoothLevel(previous = 0f, incoming = 0.8f)
+        assertTrue(attacked >= 0.5f, "Attack should respond quickly: $attacked")
+        val released = VoiceWaveformNormalizer.smoothLevel(previous = 0.8f, incoming = 0f)
+        assertTrue(released in 0.4f..0.6f, "Release should decay smoothly: $released")
+        assertEquals(0f, VoiceWaveformNormalizer.smoothLevel(previous = 0.02f, incoming = 0f))
+
+        // Rolling history stays pinned to DEFAULT_BAR_COUNT and shifts left-to-right
+        val initial = VoiceWaveformNormalizer.initialSamples()
+        assertEquals(VoiceWaveformNormalizer.DEFAULT_BAR_COUNT, initial.size)
+        assertTrue(initial.all { it == 0f })
+        val step1 = VoiceWaveformNormalizer.appendSample(initial, 0.72f)
+        assertEquals(VoiceWaveformNormalizer.DEFAULT_BAR_COUNT, step1.size)
+        assertEquals(0.72f, step1.last())
+        val step2 = VoiceWaveformNormalizer.appendSample(step1, 0.25f)
+        assertEquals(0.72f, step2[step2.size - 2])
+        assertEquals(0.25f, step2.last())
+    }
 }

@@ -1,6 +1,9 @@
 package dev.antigravity.shared.domain
 
 import dev.antigravity.shared.model.AgentsHostFilterScope
+import dev.antigravity.shared.model.NewProjectOnlineHost
+import dev.antigravity.shared.model.NewProjectTargetResolution
+import dev.antigravity.shared.model.NewProjectTargetResolver
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.UserGreetingFormatter
@@ -65,6 +68,7 @@ public data class ConnectionState(
         get() {
             if (!hasPairedBackend) return true
             if (!isDeviceNetworkReachable) return false
+            if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && requiresCloudSignIn) return false
             if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && availableRelayInstances.isNotEmpty()) {
                 return availableRelayInstances.any { it.status.isReachable }
             }
@@ -102,6 +106,7 @@ public data class ConnectionState(
     public fun isLocalHostOnline(instanceId: String?, hostname: String?): Boolean {
         if (!hasPairedBackend) return true
         if (!isDeviceNetworkReachable) return false
+        if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && requiresCloudSignIn) return false
         val trimmedId = instanceId?.trim().orEmpty()
         val trimmedName = hostname?.trim().orEmpty()
 
@@ -191,6 +196,83 @@ public data class ConnectionState(
             }
         }
     }
+
+    /**
+     * Online paired desktop hosts (excluding Cloud placeholders and unpaired entries),
+     * resolved with their authoritative live display names from `availableRelayInstances` when present.
+     */
+    public fun onlineLocalHostsForProjectCreation(isVerificationMode: Boolean = false): List<NewProjectOnlineHost> {
+        if (!hasPairedBackend) {
+            if (isVerificationMode) {
+                val fixtureHost = activeHost?.takeIf {
+                    it.instanceId != "unpaired" &&
+                        it.instanceId != "antigravity-cloud" &&
+                        !it.hostname.equals("cloud", ignoreCase = true)
+                }
+                if (fixtureHost != null) {
+                    return listOf(
+                        NewProjectOnlineHost(
+                            instanceId = fixtureHost.instanceId,
+                            displayName = fixtureHost.hostname.trim().ifBlank { "Desktop" },
+                        )
+                    )
+                }
+            }
+            return emptyList()
+        }
+        if (!isDeviceNetworkReachable) return emptyList()
+
+        if (activeHost?.channel == RemoteConnectionChannel.CLOUD_RELAY && availableRelayInstances.isNotEmpty()) {
+            return availableRelayInstances
+                .filter { it.status.isReachable }
+                .mapNotNull { inst ->
+                    val resolvedName = inst.name.trim().ifEmpty {
+                        knownHosts.firstOrNull { it.instanceId == inst.uuid }?.hostname?.trim().orEmpty()
+                    }
+                    if (inst.uuid.isBlank() || resolvedName.isBlank()) {
+                        null
+                    } else {
+                        NewProjectOnlineHost(instanceId = inst.uuid, displayName = resolvedName)
+                    }
+                }
+                .distinctBy { it.instanceId }
+        }
+
+        val localHosts = knownHosts.filter {
+            it.instanceId != "unpaired" &&
+                it.instanceId != "antigravity-cloud" &&
+                !it.hostname.equals("cloud", ignoreCase = true)
+        }.distinctBy { it.instanceId }
+
+        return localHosts
+            .filter { isLocalHostOnline(it.instanceId, it.hostname) }
+            .map { host ->
+                NewProjectOnlineHost(
+                    instanceId = host.instanceId,
+                    displayName = host.hostname.trim().ifBlank { "Desktop" },
+                )
+            }
+    }
+
+    /**
+     * Resolves available run targets and default selection for New Project:
+     * - 0 online devices -> Cloud only (if available), never a fake "MacBook Pro"
+     * - 1 online device  -> Selected by default (unless scoped to Cloud), showing real device name
+     * - N online devices -> Default one selected (honoring active scope), switchable among online devices & Cloud
+     */
+    public fun resolveNewProjectTargets(isVerificationMode: Boolean = false): NewProjectTargetResolution {
+        val onlineHosts = onlineLocalHostsForProjectCreation(isVerificationMode = isVerificationMode)
+        val cloudAvailable = if (!hasPairedBackend) {
+            isVerificationMode
+        } else {
+            isHostScopeOnline(AgentsHostFilterScope.AntigravityCloud)
+        }
+        return NewProjectTargetResolver.resolve(
+            onlineHosts = onlineHosts,
+            isCloudAvailable = cloudAvailable,
+            preferredHostScope = selectedHostScope,
+        )
+    }
 }
 
 /**
@@ -226,24 +308,9 @@ public class ConnectionDomainStore(
             tlsConfig = tlsConfig,
             onSetCookieReceived = { originUrl, setCookies ->
                 liveCookieProvider?.applySetCookieHeaders(originUrl, setCookies)
-                try {
-                    val saved = secretStore.loadCredentials()
-                    if (saved != null && saved.channel == RemoteConnectionChannel.CLOUD_RELAY) {
-                        val rotated = SapisidHashGenerator.applySetCookieHeaders(
-                            currentCookieHeader = saved.sessionCookie.orEmpty(),
-                            setCookieHeaders = setCookies,
-                        )
-                        if (rotated.isNotEmpty() && rotated != saved.sessionCookie) {
-                            secretStore.saveCredentials(
-                                saved.copy(sessionCookie = rotated).sanitizedForCloudRelayStorage(stripSessionCookie = false),
-                            )
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    // Best-effort continuity cookie sync.
-                }
+            },
+            onSilentSessionRenew = { originUrl, reason ->
+                liveCookieProvider?.renewSessionSilently(originUrl, reason)
             },
         )
     },
@@ -425,7 +492,7 @@ public class ConnectionDomainStore(
         endpointUrlString: String,
         csrfToken: String,
         certSha256: String? = null,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         isRestoringSavedSession: Boolean = false,
     ): BackendHandshakeResult {
         val trimmed = endpointUrlString.trim()
@@ -526,6 +593,28 @@ public class ConnectionDomainStore(
         hostName: String = "Antigravity Desktop",
         isRestoringSavedSession: Boolean = false,
         strictTargetMatch: Boolean = false,
+    ): BackendHandshakeResult = connectCloudRelayInternal(
+        relayUrlString = relayUrlString,
+        sessionCookie = sessionCookie,
+        authUser = authUser,
+        resolvedInstanceUuid = resolvedInstanceUuid,
+        relayApiKey = relayApiKey,
+        hostName = hostName,
+        isRestoringSavedSession = isRestoringSavedSession,
+        strictTargetMatch = strictTargetMatch,
+        skipLiveCookieRead = false,
+    )
+
+    internal suspend fun connectCloudRelayInternal(
+        relayUrlString: String,
+        sessionCookie: String,
+        authUser: String? = null,
+        resolvedInstanceUuid: String? = null,
+        relayApiKey: String? = null,
+        hostName: String = "Antigravity Desktop",
+        isRestoringSavedSession: Boolean = false,
+        strictTargetMatch: Boolean = false,
+        skipLiveCookieRead: Boolean = false,
     ): BackendHandshakeResult {
         val trimmedInput = relayUrlString.trim()
         val parsed = RemoteHostInstance.parseRemoteControlTarget(
@@ -537,8 +626,12 @@ public class ConnectionDomainStore(
             throw AntigravityRpcError.InvalidEndpoint(relayUrlString)
         }
         val originPrefix = parsed?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
-        val liveCookie = liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
-        val trimmedCookie = if (isRestoringSavedSession) {
+        val liveCookie = if (skipLiveCookieRead) {
+            ""
+        } else {
+            liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
+        }
+        var trimmedCookie = if (isRestoringSavedSession) {
             SapisidHashGenerator.mergeRelayCookieHeaders(
                 fallbackCookieHeader = sessionCookie,
                 liveCookieHeader = liveCookie,
@@ -548,6 +641,32 @@ public class ConnectionDomainStore(
                 fallbackCookieHeader = liveCookie,
                 liveCookieHeader = sessionCookie,
             )
+        }
+        var silentRenewedApiKey: String? = null
+        var silentRenewedAuthUser: String? = null
+        if (trimmedCookie.isEmpty()) {
+            val silentOutcome = try {
+                liveCookieProvider?.renewSessionSilently(
+                    originUrl = originPrefix,
+                    reason = if (isRestoringSavedSession) "cold-start-missing-cookie" else "connect-missing-cookie",
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            val silentCookieHeader = silentOutcome?.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+            if (silentOutcome != null &&
+                !silentOutcome.requiresInteractiveSignIn &&
+                silentCookieHeader != null
+            ) {
+                val sanitizedSilent = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(silentCookieHeader)
+                if (SapisidHashGenerator.hasRequiredGoogleAuthCookies(sanitizedSilent)) {
+                    trimmedCookie = sanitizedSilent
+                    silentRenewedApiKey = silentOutcome.relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
+                    silentRenewedAuthUser = silentOutcome.authUser?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
         }
         if (trimmedCookie.isEmpty()) {
             val backoffDelay = ConnectionPowerPolicy.offlineBackoffBaseDelaySeconds(
@@ -571,7 +690,7 @@ public class ConnectionDomainStore(
             throw AntigravityRpcError.Unauthorized("Missing Google session cookie")
         }
 
-        val effectiveAuth = authUser ?: parsed?.authUser
+        val effectiveAuth = authUser ?: silentRenewedAuthUser ?: parsed?.authUser
         val initialId = parsed?.instanceId?.takeIf { it.isNotEmpty() } ?: "auto"
         val hostInstance = RemoteHostInstance(
             instanceId = resolvedInstanceUuid ?: initialId,
@@ -597,12 +716,20 @@ public class ConnectionDomainStore(
             bypassProxyForLocalHosts = true,
         )
         val effectiveApiKey = relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: silentRenewedApiKey
             ?: if (isRestoringSavedSession) {
                 secretStore.loadCredentials()?.relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
             } else {
                 null
             }
         val candidate = clientFactory(hostInstance, null, trimmedCookie, effectiveAuth, resolvedInstanceUuid, effectiveApiKey, tlsConfig)
+        if (isRestoringSavedSession) {
+            if (isDirectCloudAccountNegativeCached(originPrefix, effectiveAuth)) {
+                candidate.seedDirectCloudAccountUnavailable(true)
+            }
+        } else {
+            clearDirectCloudAccountNegativeCache(originPrefix, effectiveAuth)
+        }
 
         return try {
             val handshake = awaitHandshakeWithHardTimeout(candidate, allowCrossHostFallback = !strictTargetMatch)
@@ -613,6 +740,14 @@ public class ConnectionDomainStore(
             val finalHostName = handshake.resolvedHostname?.takeIf { it.isNotBlank() } ?: hostName
             val finalUuid = handshake.resolvedInstanceUuid?.takeIf { it.isNotBlank() } ?: hostInstance.instanceId
             val finalAuthUser = handshake.resolvedAuthUser ?: effectiveAuth ?: "0"
+            if (candidate.hasObservedDirectCloudAccountUnavailable()) {
+                recordDirectCloudAccountUnavailable(originPrefix, finalAuthUser)
+                if (effectiveAuth != null && effectiveAuth != finalAuthUser) {
+                    recordDirectCloudAccountUnavailable(originPrefix, effectiveAuth)
+                }
+            } else if (handshake.isCloudReachable) {
+                clearDirectCloudAccountNegativeCache(originPrefix, finalAuthUser)
+            }
             val finalApiKey = candidate.currentRelayApiKey() ?: handshake.resolvedRelayApiKey ?: effectiveApiKey
             val finalRelayUrl = "${originPrefix.trimEnd('/')}/r/$finalUuid"
 
@@ -647,18 +782,17 @@ public class ConnectionDomainStore(
                 markAbsentCloudRelayOffline = handshake.availableRelayInstances.isNotEmpty(),
             )
             projectionStorage.saveKnownHosts(updatedHosts)
-            val persistedCookie = candidate.currentSessionCookieHeader() ?: trimmedCookie
             secretStore.saveCredentials(
                 SavedBackendCredentials(
                     endpointUrlString = finalRelayUrl,
                     channel = RemoteConnectionChannel.CLOUD_RELAY,
                     hostname = finalHostName,
-                    sessionCookie = persistedCookie,
+                    sessionCookie = null,
                     authUser = finalAuthUser,
                     resolvedInstanceUuid = finalUuid,
                     relayApiKey = finalApiKey,
                     pairedAtEpochMs = currentTimeMillis(),
-                ).sanitizedForCloudRelayStorage(stripSessionCookie = false)
+                ).sanitizedForCloudRelayStorage(stripSessionCookie = true)
             )
 
             val cloudOnline = handshake.isCloudReachable || handshake.isSelectedHostOnline
@@ -752,7 +886,7 @@ public class ConnectionDomainStore(
             val targetUrl = params["url"] ?: throw AntigravityRpcError.InvalidEndpoint(trimmed)
             val csrf = params["csrf"].orEmpty()
             val sha256 = params["sha256"]
-            val name = params["name"]?.takeIf { it.isNotBlank() } ?: "MacBook Pro"
+            val name = params["name"]?.takeIf { it.isNotBlank() } ?: "Desktop"
             return connectDirectLan(
                 endpointUrlString = targetUrl,
                 csrfToken = csrf,
@@ -813,18 +947,31 @@ public class ConnectionDomainStore(
                 isRestoringSavedSession = true,
             )
             RemoteConnectionChannel.CLOUD_RELAY -> {
-                val sanitizedSaved = saved.sanitizedForCloudRelayStorage(stripSessionCookie = false)
-                if (sanitizedSaved != saved) {
-                    secretStore.saveCredentials(sanitizedSaved)
-                }
-                val originPrefix = RemoteHostInstance.parseRemoteControlTarget(sanitizedSaved.endpointUrlString)?.relayOrigin
+                val legacyCookie = saved.sessionCookie
+                    ?.let(SapisidHashGenerator::sanitizeGoogleRelayCookieHeader)
+                    .orEmpty()
+                val originPrefix = RemoteHostInstance.parseRemoteControlTarget(saved.endpointUrlString)?.relayOrigin
                     ?: SapisidHashGenerator.DEFAULT_ORIGIN
                 val liveCookie = liveCookieProvider?.readCookieHeader(originPrefix)?.trim().orEmpty()
-                val effectiveCookie = SapisidHashGenerator.mergeRelayCookieHeaders(
-                    fallbackCookieHeader = sanitizedSaved.sessionCookie.orEmpty(),
-                    liveCookieHeader = liveCookie,
-                )
-                connectCloudRelay(
+                val sanitizedSaved = saved.sanitizedForCloudRelayStorage(stripSessionCookie = true)
+                if (liveCookie.isEmpty() && legacyCookie.isNotEmpty() && liveCookieProvider != null) {
+                    // One-time upgrade migration into native browser Cookie Jar before scrubbing secretStore.
+                    val seedHeaders = legacyCookie.split(';')
+                        .map { it.trim() }
+                        .filter { '=' in it }
+                        .map { "$it; Domain=.google.com; Path=/; Secure" }
+                    if (seedHeaders.isNotEmpty()) {
+                        liveCookieProvider.applySetCookieHeaders(
+                            originUrl = originPrefix,
+                            setCookieHeaders = seedHeaders,
+                        )
+                    }
+                }
+                if (sanitizedSaved != saved && (liveCookie.isNotEmpty() || liveCookieProvider != null)) {
+                    secretStore.saveCredentials(sanitizedSaved)
+                }
+                val effectiveCookie = if (liveCookie.isNotEmpty()) liveCookie else legacyCookie
+                connectCloudRelayInternal(
                     relayUrlString = sanitizedSaved.endpointUrlString,
                     sessionCookie = effectiveCookie,
                     authUser = sanitizedSaved.authUser,
@@ -833,6 +980,7 @@ public class ConnectionDomainStore(
                     hostName = sanitizedSaved.hostname,
                     isRestoringSavedSession = true,
                     strictTargetMatch = strictTargetMatchOverride ?: false,
+                    skipLiveCookieRead = true,
                 )
             }
         }
@@ -1081,7 +1229,7 @@ public class ConnectionDomainStore(
                             endpointUrlString = nextUrl,
                             hostname = inst.name.ifBlank { saved.hostname },
                             resolvedInstanceUuid = inst.uuid,
-                        ).sanitizedForCloudRelayStorage(stripSessionCookie = false),
+                        ).sanitizedForCloudRelayStorage(stripSessionCookie = true),
                     )
                 }
             } catch (e: CancellationException) {
@@ -1598,12 +1746,18 @@ public class ConnectionDomainStore(
 
     @Throws(Throwable::class)
     public suspend fun disconnectAndClearCredentials() {
+        val activeOrigin = _state.value.activeHost?.endpointUrl?.let {
+            RemoteHostInstance.parseRemoteControlTarget(it)?.relayOrigin
+        } ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        val prevAuthUser = _state.value.activeAuthUser
         connectGeneration += 1
         stopNetworkMonitoring()
         replaceClient(null)
         reconnectAttempt = 0
         preferencesStore.putString(KEY_SELECTED_HOST_SCOPE, null)
         preferencesStore.putString(KEY_USER_DISPLAY_NAME, null)
+        clearDirectCloudAccountNegativeCache(activeOrigin, prevAuthUser)
+        clearDirectCloudAccountNegativeCache(activeOrigin, "0")
         secretStore.clearCredentials()
         try {
             liveCookieProvider?.clearCookies()
@@ -1773,9 +1927,65 @@ public class ConnectionDomainStore(
         return out
     }
 
+    private fun directCloudUnavailablePrefKey(originUrl: String, authUser: String?): String {
+        val normalizedOrigin = SapisidHashGenerator.normalizeOrigin(originUrl)
+        val normalizedAuth = authUser?.trim().orEmpty().ifEmpty { "0" }
+        return "$KEY_DIRECT_CLOUD_UNAVAILABLE_PREFIX$normalizedOrigin::$normalizedAuth"
+    }
+
+    internal fun isDirectCloudAccountNegativeCached(
+        originUrl: String,
+        authUser: String?,
+        nowMs: Long = currentTimeMillis(),
+    ): Boolean {
+        val key = directCloudUnavailablePrefKey(originUrl, authUser)
+        val expiryMs = preferencesStore.getString(key)?.trim()?.toLongOrNull() ?: return false
+        if (expiryMs > nowMs) {
+            return true
+        }
+        preferencesStore.putString(key, null)
+        return false
+    }
+
+    internal fun recordDirectCloudAccountUnavailable(
+        originUrl: String,
+        authUser: String?,
+        nowMs: Long = currentTimeMillis(),
+    ) {
+        val key = directCloudUnavailablePrefKey(originUrl, authUser)
+        preferencesStore.putString(key, (nowMs + DIRECT_CLOUD_UNAVAILABLE_TTL_MS).toString())
+    }
+
+    internal fun clearDirectCloudAccountNegativeCache(
+        originUrl: String,
+        authUser: String?,
+    ) {
+        preferencesStore.putString(directCloudUnavailablePrefKey(originUrl, authUser), null)
+    }
+
+    internal suspend fun clearDirectCloudNegativeCacheAndResetClient() {
+        val stateSnapshot = _state.value
+        val activeOrigin = stateSnapshot.activeHost?.endpointUrl?.let {
+            RemoteHostInstance.parseRemoteControlTarget(it)?.relayOrigin
+        } ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        clearDirectCloudAccountNegativeCache(activeOrigin, stateSnapshot.activeAuthUser)
+        activeClient()?.clearDirectCloudAccountUnavailable()
+    }
+
+    internal fun recordDirectCloudNegativeCacheIfObserved(client: AntigravityKmpRpcClient) {
+        if (!client.hasObservedDirectCloudAccountUnavailable()) return
+        val stateSnapshot = _state.value
+        val activeOrigin = stateSnapshot.activeHost?.endpointUrl?.let {
+            RemoteHostInstance.parseRemoteControlTarget(it)?.relayOrigin
+        } ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        recordDirectCloudAccountUnavailable(activeOrigin, stateSnapshot.activeAuthUser)
+    }
+
     internal companion object {
         private const val KEY_SELECTED_HOST_SCOPE = "antigravity.kmp.selectedHostScope.v1"
         private const val KEY_USER_DISPLAY_NAME = "antigravity.userDisplayName.v1"
+        internal const val KEY_DIRECT_CLOUD_UNAVAILABLE_PREFIX = "antigravity.cloud.remoteAgentUnavailableUntilMs.v1::"
+        internal const val DIRECT_CLOUD_UNAVAILABLE_TTL_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 22_000L
 
         internal fun isBackendOfflineError(error: Throwable): Boolean {

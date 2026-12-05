@@ -100,6 +100,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
     case streamChunking
     case agentStatePaging
     case analyticsFeedback
+    case workspaceFileSearch
 
     public var displayTitle: String {
         switch self {
@@ -121,6 +122,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .streamChunking: return "Chunked Relay Streaming"
         case .agentStatePaging: return "Agent State Step Paging"
         case .analyticsFeedback: return "Response Feedback Telemetry"
+        case .workspaceFileSearch: return "Workspace File Search (@ Mentions)"
         }
     }
 
@@ -133,7 +135,7 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .turnDiff, .gitVcs, .conversationOverview, .sideQuestion,
              .revertToStep, .permissionPreset, .customizationsCatalog,
              .fullTextSearch, .backgroundTaskControl, .thinkingEffortExtra,
-             .orchestratorModels, .usageQuota:
+             .orchestratorModels, .usageQuota, .workspaceFileSearch:
             return AntigravitySemVer(major: 2, minor: 33, patch: 0)
         case .streamChunking:
             return AntigravitySemVer(major: 2, minor: 0, patch: 0)
@@ -155,12 +157,21 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .conversationOverview: return ["GetConversationOverview"]
         case .sideQuestion: return ["SendSideQuestion"]
         case .revertToStep: return ["RevertConversationToStep"]
-        case .permissionPreset: return ["SetPermissionPreset"]
+        case .permissionPreset:
+            return [
+                "JetboxReadUserConfig",
+                "JetboxSubscribeToState",
+                "JetboxWriteState",
+                "GetPermissionSettings",
+                "UpdatePermissionSettings",
+                "SetPermissionPreset"
+            ]
         case .customizationsCatalog: return ["GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"]
         case .fullTextSearch: return ["SearchAllConversations"]
         case .backgroundTaskControl: return ["CancelBackgroundTask", "StopSubagent"]
         case .agentStatePaging: return ["RequestAgentStatePageUpdate"]
         case .analyticsFeedback: return ["RecordAnalyticsEvent"]
+        case .workspaceFileSearch: return ["SearchWorkspaceFiles"]
         case .thinkingEffortExtra, .orchestratorModels, .usageQuota, .streamChunking:
             return []
         }
@@ -184,7 +195,12 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .sideQuestion
         case "RevertConversationToStep":
             return .revertToStep
-        case "SetPermissionPreset":
+        case "JetboxReadUserConfig",
+             "JetboxSubscribeToState",
+             "JetboxWriteState",
+             "GetPermissionSettings",
+             "UpdatePermissionSettings",
+             "SetPermissionPreset":
             return .permissionPreset
         case "GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin":
             return .customizationsCatalog
@@ -196,6 +212,8 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .agentStatePaging
         case "RecordAnalyticsEvent":
             return .analyticsFeedback
+        case "SearchWorkspaceFiles":
+            return .workspaceFileSearch
         default:
             return nil
         }
@@ -689,6 +707,8 @@ public enum ProtocolCompatibilityEngine: Sendable {
         return trimmed.hasPrefix("Antigravity Desktop is offline")
             || trimmed.hasPrefix("Conversation history could not be found on this host")
             || trimmed.hasPrefix("This conversation was not found on this host")
+            || trimmed.hasPrefix("This Cloud conversation is no longer accessible")
+            || trimmed.hasPrefix("Antigravity Cloud denied access (403)")
     }
 
     /// Formats an RPC/transport failure cleanly for UI presentation (never doubling `HTTP 404: HTTP 404:`

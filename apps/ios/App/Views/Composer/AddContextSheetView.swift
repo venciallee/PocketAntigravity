@@ -67,6 +67,8 @@ public struct AddContextSheetView: View {
     public var onPickDeviceFile: (() -> Void)?
     public var onDismiss: (() -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.antigravityDesignProfile) private var designProfile
     @State private var searchQuery: String = ""
     @State private var activeCategoryFilter: CategoryTile? = nil
     @State private var selectedItemIds: Set<String>
@@ -317,37 +319,39 @@ public struct AddContextSheetView: View {
                         }
                     }
                     popoverCategoryRow(icon: "paperclip", title: lang.t("Files", "文件"), trailingLabel: nil, testId: "ctx-menu-files") {
-                        activeCategoryFilter = .files
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .files
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "folder", title: lang.t("Folder", "文件夹"), trailingLabel: nil, testId: "ctx-menu-folder") {
-                        activeCategoryFilter = .folder
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .folder
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "at", title: lang.t("Mentions", "引用"), trailingLabel: nil, testId: "ctx-menu-mentions") {
-                        activeCategoryFilter = .mentions
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .mentions
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "slash.circle", title: lang.t("Actions", "快捷指令"), trailingLabel: nil, testId: "ctx-menu-actions") {
-                        activeCategoryFilter = .actions
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = .actions
+                            isExpandedToPicker = true
+                        }
                     }
                     popoverCategoryRow(icon: "externaldrive", title: lang.t("Drive", "云端硬盘"), trailingLabel: lang.t("Set up", "去配置"), testId: "ctx-menu-drive") {
-                        activeCategoryFilter = nil
-                        isExpandedToPicker = true
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
+                            activeCategoryFilter = nil
+                            isExpandedToPicker = true
+                        }
                     }
                 }
                 .padding(.bottom, 10)
                 .frame(width: 274)
-                .background(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(AntigravityTheme.surfacePopover)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-                .shadow(color: AntigravityTheme.glassShadow, radius: 22, x: 0, y: 10)
+                .antigravityLiquidGlassPopover(cornerRadius: 24)
                 .padding(.leading, 14)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("add-context-popover")
@@ -418,54 +422,46 @@ public struct AddContextSheetView: View {
                 // Header Bar
                 ZStack {
                     Text(lang.t("Add Context", "添加上下文"))
-                        .font(.system(size: 18, weight: .bold))
+                        .font(.system(size: 17.5, weight: .semibold))
                         .foregroundStyle(AntigravityTheme.inkReading)
 
                     HStack {
                         Spacer()
-                        Button {
+                        AntigravityGlassIconButton(
+                            systemImage: "xmark",
+                            diameter: 36,
+                            iconSize: 13.5,
+                            iconWeight: .semibold,
+                            iconTint: AntigravityTheme.inkReading,
+                            accessibilityLabel: lang.t("Close", "关闭"),
+                            accessibilityIdentifier: "btn-close-add-context"
+                        ) {
                             dismissSheet()
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(AntigravityTheme.surfaceBadge)
-                                    .frame(width: 32, height: 32)
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(AntigravityTheme.inkLabel)
-                            }
-                            .frame(width: AntigravityTheme.minTouchTargetPt, height: AntigravityTheme.minTouchTargetPt)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("btn-close-add-context")
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, isPresentedAsNativeSheet ? 10 : 0)
-
-                // Search Bar
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(AntigravityTheme.inkSecondary)
-                    TextField(lang.t("Search files, folders, skills...", "搜索文件、文件夹、技能..."), text: $searchQuery)
-                        .font(.system(size: 15))
-                        .foregroundStyle(AntigravityTheme.inkReading)
-                }
-                .padding(.horizontal, 14)
-                .frame(minHeight: AntigravityTheme.minTouchTargetPt)
-                .background(AntigravityTheme.surfaceBadge)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .accessibilityIdentifier("context-search-input")
+                .padding(.top, isPresentedAsNativeSheet ? 16 : 0)
+
+                // Liquid Glass Capsule Search Bar
+                AntigravityLiquidGlassSearchField(
+                    text: $searchQuery,
+                    placeholder: lang.t("Search files, folders, skills...", "搜索文件、文件夹、技能..."),
+                    inputAccessibilityIdentifier: "context-search-input",
+                    clearAccessibilityLabel: lang.t("Clear search", "清除搜索内容")
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
 
                 // 5 Category Tiles
                 HStack(spacing: 8) {
                     ForEach(CategoryTile.allCases) { tile in
                         let isSelected = activeCategoryFilter == tile
                         Button {
-                            activeCategoryFilter = (activeCategoryFilter == tile) ? nil : tile
+                            AntigravityHaptics.selection()
+                            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                                activeCategoryFilter = (activeCategoryFilter == tile) ? nil : tile
+                            }
                         } label: {
                             VStack(spacing: 6) {
                                 Image(systemName: tile.iconName)
@@ -477,17 +473,20 @@ public struct AddContextSheetView: View {
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, minHeight: 62)
-                            .background(isSelected ? AntigravityTheme.surfaceSelectionTint : AntigravityTheme.surfaceSheetGroup)
+                            .background(
+                                isSelected ? AntigravityTheme.surfaceSelectionTint.opacity(0.85) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            )
+                            .antigravityGlassSheetCard(cornerRadius: 16)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                    .stroke(
-                                        isSelected ? AntigravityTheme.accentPeriwinkle : AntigravityTheme.cardBorder,
-                                        lineWidth: isSelected ? 1.5 : 1
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? AntigravityTheme.accentPeriwinkle : Color.clear,
+                                        lineWidth: isSelected ? 1.5 : 0
                                     )
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                         .accessibilityIdentifier(tile.testId)
                     }
                 }
@@ -522,12 +521,7 @@ public struct AddContextSheetView: View {
                                         }
                                         .padding(.horizontal, 13)
                                         .frame(maxWidth: .infinity, minHeight: 54)
-                                        .background(AntigravityTheme.surfaceSheetGroup)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                                .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .antigravityGlassSheetCard(cornerRadius: 16)
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(lang.t("Choose images from Photos", "从相册选择图片"))
@@ -557,12 +551,7 @@ public struct AddContextSheetView: View {
                                         }
                                         .padding(.horizontal, 13)
                                         .frame(maxWidth: .infinity, minHeight: 54)
-                                        .background(AntigravityTheme.surfaceSheetGroup)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                                .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .antigravityGlassSheetCard(cornerRadius: 16)
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(lang.t("Attach file or media from Files", "从“文件”附加文档或媒体"))
@@ -591,12 +580,8 @@ public struct AddContextSheetView: View {
                                             }
                                         }
                                     }
-                                    .background(AntigravityTheme.surfaceSheetGroup)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .stroke(AntigravityTheme.cardBorder, lineWidth: 1)
-                                    )
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .antigravityGlassSheetCard(cornerRadius: 18)
                                 }
                             }
                         }
@@ -604,6 +589,7 @@ public struct AddContextSheetView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
                 }
+                .antigravitySoftVerticalScrollEdges()
 
                 // Sticky Bottom Footer
                 Divider()
@@ -617,23 +603,23 @@ public struct AddContextSheetView: View {
                     Spacer()
 
                     Button {
+                        AntigravityHaptics.lightImpact()
                         commitSelection()
                     } label: {
                         Text(lang.t("Add to message", "添加到消息"))
                             .font(.system(size: 15.5, weight: .bold))
                             .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
                             .padding(.horizontal, 24)
-                            .frame(minHeight: 48)
-                            .background(AntigravityTheme.accentPeriwinkle)
-                            .clipShape(Capsule())
+                            .frame(minHeight: 46)
+                            .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                     .accessibilityIdentifier("btn-add-to-message")
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
             }
-            .background(AntigravityTheme.surfaceSheet)
+            .background(isPresentedAsNativeSheet ? Color.clear : AntigravityTheme.surfaceSheet)
             .clipShape(
                 RoundedRectangle(
                     cornerRadius: isPresentedAsNativeSheet ? 0 : 28,
@@ -641,16 +627,20 @@ public struct AddContextSheetView: View {
                 )
             )
         }
-        .background(isPresentedAsNativeSheet ? AntigravityTheme.surfaceSheet : AntigravityTheme.canvasObsidian)
+        .antigravityLiquidGlassSheetSurface(isNativeSheet: isPresentedAsNativeSheet)
+        .background(isPresentedAsNativeSheet ? Color.clear : AntigravityTheme.canvasObsidian)
+        .sensoryFeedback(.selection, trigger: selectedItemIds.count)
     }
 
     private func contextRowButton(_ row: ContextRowSpec) -> some View {
         let isSelected = selectedItemIds.contains(row.id)
         return Button {
-            if isSelected {
-                selectedItemIds.remove(row.id)
-            } else {
-                selectedItemIds.insert(row.id)
+            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                if isSelected {
+                    selectedItemIds.remove(row.id)
+                } else {
+                    selectedItemIds.insert(row.id)
+                }
             }
         } label: {
             HStack(spacing: 12) {

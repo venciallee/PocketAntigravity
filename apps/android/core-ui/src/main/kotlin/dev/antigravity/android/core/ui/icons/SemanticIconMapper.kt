@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.rounded.Tune
@@ -68,7 +68,7 @@ fun SemanticIcon.toMaterialIcon(): ImageVector = when (this) {
     SemanticIcon.PERMISSION_REVIEW -> Icons.Rounded.Visibility
     SemanticIcon.PERMISSION_SANDBOX -> Icons.Rounded.Lock
     SemanticIcon.PERMISSION_AUTO -> Icons.Rounded.VerifiedUser
-    SemanticIcon.PERMISSION_TURBO -> Icons.Rounded.Security
+    SemanticIcon.PERMISSION_TURBO -> Icons.Rounded.GppMaybe
     SemanticIcon.PERMISSION_INHERIT_GLOBAL -> Icons.Rounded.Tune
 
     // Slash Commands

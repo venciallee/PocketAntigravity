@@ -986,6 +986,12 @@ extension AntigravitySessionStore {
         store.isVerificationMode = true
         store.isInitialSessionCheckComplete = true
         store.isCloudOnline = true
+        store.newProjectDraft = NewProjectDraft(
+            runsOn: .cloud,
+            source: .githubRepo,
+            selectedRepo: GitHubRepoItem.sampleCatalog.first,
+            projectName: "ledger-svc-cloud"
+        )
         store.userDisplayName = "Alex"
         store.customizations = CustomizationsCatalog.defaultCatalog
         store.customizationsLoadPhase = .loaded

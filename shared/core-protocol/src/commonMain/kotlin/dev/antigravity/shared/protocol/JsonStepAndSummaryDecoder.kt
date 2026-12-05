@@ -1,5 +1,6 @@
 package dev.antigravity.shared.protocol
 
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AntigravityCloudDetector
 import dev.antigravity.shared.model.AskQuestionInteractionSpec
 import dev.antigravity.shared.model.BrowserUploadInteractionSpec
@@ -34,6 +35,7 @@ import dev.antigravity.shared.model.WorkflowScriptInteractionSpec
 import dev.antigravity.shared.model.WorkspaceInfo
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -146,6 +148,13 @@ public object JsonStepAndSummaryDecoder {
                 container.bool("hide_from_conversation_list") == true
         }
         if (hideFromList) return true
+
+        val isSoftDeleted = containers.any { container ->
+            container.bool("deleted") == true ||
+                container.bool("isDeleted") == true ||
+                container.bool("is_deleted") == true
+        }
+        if (isSoftDeleted) return true
 
         val sourceTokens = containers.flatMap { container ->
             listOfNotNull(
@@ -304,33 +313,50 @@ public object JsonStepAndSummaryDecoder {
             AntigravityCloudDetector.isCloudWorkspaceUri(rawUri, cascadeId = cascadeId, sourceHint = sourceHint)
 
         val isScratch = AntigravityCloudDetector.isPlaygroundScratchUri(rawUri)
-        val hasConcreteLocalUri = !isCloud && rawUri.isNotEmpty() && !isScratch
-        val cloudProjectId = if (isCloud || (!hasConcreteLocalUri && rawUri.isEmpty())) rawProjectId else null
-        val localProjectId = if (hasConcreteLocalUri) rawProjectId else null
+        val isCloudProjectContext = isCloud || (forceCloud && (rawUri.isEmpty() || isScratch))
+        val cloudProjectId = if (isCloudProjectContext) rawProjectId else null
+        val localProjectId = if (!isCloudProjectContext && !isCloud) rawProjectId else null
         val isUnassigned = cloudProjectId.isNullOrEmpty() && localProjectId.isNullOrEmpty() && (rawUri.isEmpty() || isScratch)
 
         val uri = when {
             isUnassigned -> if (isScratch) rawUri else ""
-            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() -> "cloud://$cloudProjectId"
-            else -> AntigravityCloudDetector.normalizeWorkspaceUri(rawUri, isCloud = isCloud)
+            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() ->
+                if (AntigravityCloudDetector.isStandardHyphenatedUuid(cloudProjectId)) "" else "cloud://$cloudProjectId"
+            rawUri.isEmpty() -> ""
+            else -> {
+                val normalized = AntigravityCloudDetector.normalizeWorkspaceUri(rawUri, isCloud = isCloud)
+                if (isCloud && AntigravityCloudDetector.isSyntheticUuidCloudUri(normalized)) "" else normalized
+            }
         }
 
         val explicitSlug = (obj.str("projectSlug") ?: obj.str("project"))?.trim()
         val slug = when {
-            !explicitSlug.isNullOrEmpty() && !AntigravityCloudDetector.isNoProjectSlug(explicitSlug) -> explicitSlug
+            !explicitSlug.isNullOrEmpty() &&
+                !AntigravityCloudDetector.isNoProjectSlug(explicitSlug) &&
+                !AntigravityCloudDetector.isStandardHyphenatedUuid(explicitSlug) -> explicitSlug
             isUnassigned -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
-            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() -> cloudProjectId
+            rawUri.isEmpty() && !cloudProjectId.isNullOrEmpty() ->
+                if (AntigravityCloudDetector.isStandardHyphenatedUuid(cloudProjectId)) {
+                    AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                } else {
+                    cloudProjectId
+                }
+            rawUri.isEmpty() -> AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
             else -> {
                 val derived = extractWorkspaceDisplayName(uri.ifEmpty { rawUri })
-                if (derived.isNotEmpty() && !AntigravityCloudDetector.isNoProjectSlug(derived)) {
+                if (derived.isNotEmpty() &&
+                    !AntigravityCloudDetector.isNoProjectSlug(derived) &&
+                    !(isCloud && AntigravityCloudDetector.isStandardHyphenatedUuid(derived))
+                ) {
                     derived
                 } else {
-                    cloudProjectId ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
+                    cloudProjectId?.takeUnless { AntigravityCloudDetector.isStandardHyphenatedUuid(it) }
+                        ?: AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME
                 }
             }
         }
 
-        val branch = if (isUnassigned) {
+        val branch = if (isUnassigned || (rawUri.isEmpty() && cloudProjectId.isNullOrEmpty())) {
             ""
         } else {
             selectedWorkspace?.str("gitBranch")
@@ -364,15 +390,20 @@ public object JsonStepAndSummaryDecoder {
             ?: formatRelativeTimeLabel(updatedEpochMs, nowEpochMs)
 
         val explicitUnread = listOf(
+            obj.bool("markedAsUnread"),
+            obj.bool("marked_as_unread"),
             obj.bool("isUnread"),
             obj.bool("unread"),
             obj.bool("hasUnread"),
             obj.bool("hasUnreadMessages"),
             obj.bool("hasUnseenUpdates"),
             obj.bool("unseen"),
+            annotations?.bool("markedAsUnread"),
+            annotations?.bool("marked_as_unread"),
             annotations?.bool("isUnread"),
             annotations?.bool("unread"),
             annotations?.bool("hasUnread"),
+            trajMeta?.bool("markedAsUnread"),
             trajMeta?.bool("unread"),
             trajMeta?.bool("isUnread"),
         ).firstOrNull { it != null }
@@ -396,6 +427,12 @@ public object JsonStepAndSummaryDecoder {
             ?: annotations?.bool("archived")
             ?: annotations?.bool("isArchived")
             ?: false
+        val permissionPreset = parseAgentPermissionPreset(
+            annotations?.get("permissionPreset")
+                ?: annotations?.get("permission_preset")
+                ?: obj["permissionPreset"]
+                ?: obj["permission_preset"],
+        )
 
         val explicitSubtitle = obj.str("statusSubtitle") ?: obj.str("subtitle")
         val subtitle = buildLiveStatusSubtitle(
@@ -435,6 +472,7 @@ public object JsonStepAndSummaryDecoder {
             originInstanceUuid = originInstanceUuid,
             originHostName = if (isCloud) "Antigravity" else originHostName,
             lastUserViewTimeEpochMs = lastViewedEpochMs,
+            permissionPreset = permissionPreset,
             hasResolvedTitle = hasResolvedTitle,
             hasAuthoritativeAnnotations = hasAuthoritativeAnnotations,
         )
@@ -1766,6 +1804,86 @@ public object JsonStepAndSummaryDecoder {
         return result
     }
 
+    /**
+     * Parses `.exa.codeium_common_pb.AgentPermissionPreset` from a protojson element (int or string).
+     * Returns `null` for `UNSPECIFIED (0)`, `NONE (5)`, `INHERIT_GLOBAL`, or absent values.
+     */
+    public fun parseAgentPermissionPreset(element: JsonElement?): AgentPermissionPreset? {
+        val prim = element as? JsonPrimitive ?: return null
+        if (prim is JsonNull) return null
+        val intVal = prim.intOrNull
+        if (intVal != null) {
+            return AgentPermissionPreset.fromProtoValue(rawInt = intVal)
+        }
+        return AgentPermissionPreset.fromProtoValue(rawString = prim.contentOrNull)
+    }
+
+    /**
+     * Resolves the paired Desktop (`This Computer`) global permission preset from a
+     * `JetboxReadUserConfig` or `JetboxSubscribeToState` payload (`userConfig.userSettings`).
+     * Mirrors Antigravity Web's exact `permissionPreset` -> `autoExecutionPolicy` fallback order.
+     */
+    public fun decodeLocalPermissionPresetFromUserConfig(root: JsonObject): AgentPermissionPreset? {
+        val stateObj = root.obj("state")
+        val userConfig = root.obj("userConfig")
+            ?: root.obj("user_config")
+            ?: stateObj?.obj("userConfig")
+            ?: stateObj?.obj("user_config")
+        val userSettings = userConfig?.obj("userSettings")
+            ?: userConfig?.obj("user_settings")
+            ?: root.obj("userSettings")
+            ?: root.obj("user_settings")
+            ?: return null
+
+        val explicitPreset = parseAgentPermissionPreset(
+            userSettings["permissionPreset"] ?: userSettings["permission_preset"],
+        )
+        if (explicitPreset != null) {
+            return explicitPreset.resolveForRuntime(isRemote = false)
+        }
+
+        val autoExecEl = userSettings["autoExecutionPolicy"] ?: userSettings["auto_execution_policy"]
+        val autoExecPrim = autoExecEl as? JsonPrimitive
+        val autoExecInt = autoExecPrim?.intOrNull ?: autoExecPrim?.contentOrNull?.toIntOrNull()
+        val autoExecStr = autoExecPrim?.contentOrNull?.trim()?.uppercase().orEmpty()
+        val sandboxEnabled = userSettings.bool("enableTerminalSandbox")
+            ?: userSettings.bool("enable_terminal_sandbox")
+
+        return when {
+            autoExecInt == 3 || autoExecStr == "EAGER" || autoExecStr.endsWith("_EAGER") ->
+                AgentPermissionPreset.TURBO
+            autoExecInt == 2 || autoExecStr == "AUTO" || autoExecStr.endsWith("_AUTO") ->
+                AgentPermissionPreset.AUTO
+            autoExecInt == 4 || autoExecStr == "PROCEED_IN_SANDBOX" || autoExecStr.endsWith("_PROCEED_IN_SANDBOX") ->
+                AgentPermissionPreset.DEFAULT_POLICY
+            autoExecInt == 1 || autoExecStr == "OFF" || autoExecStr.endsWith("_OFF") ->
+                if (sandboxEnabled == true) AgentPermissionPreset.DEFAULT_POLICY else AgentPermissionPreset.REQUEST_REVIEW
+            else -> AgentPermissionPreset.DEFAULT_POLICY
+        }
+    }
+
+    /**
+     * Resolves the `Remote` global permission preset from a `GetPermissionSettings` response.
+     * Mirrors Antigravity Web: `REQUEST_REVIEW` -> Request Review; `DEFAULT`/`VETTED`/`AUTO` -> Default;
+     * `TURBO`/`UNSPECIFIED`/`NONE`/omitted -> Turbo.
+     */
+    public fun decodeRemotePermissionPresetFromSettings(root: JsonObject): AgentPermissionPreset {
+        val rawEl = root["globalPreset"]
+            ?: root["global_preset"]
+            ?: root["preset"]
+        val parsed = parseAgentPermissionPreset(rawEl)
+        return when (parsed) {
+            AgentPermissionPreset.REQUEST_REVIEW -> AgentPermissionPreset.REQUEST_REVIEW
+            AgentPermissionPreset.DEFAULT_POLICY,
+            AgentPermissionPreset.AUTO,
+            -> AgentPermissionPreset.DEFAULT_POLICY
+            AgentPermissionPreset.TURBO,
+            AgentPermissionPreset.INHERIT_GLOBAL,
+            null,
+            -> AgentPermissionPreset.TURBO
+        }
+    }
+
     private fun nonEmpty(value: String?): String? =
         value?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -1779,4 +1897,37 @@ public object JsonStepAndSummaryDecoder {
     private val RFC3339_REGEX = Regex(
         """^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$"""
     )
+
+    /**
+     * Formats an epoch timestamp in milliseconds as an RFC 3339 / ISO-8601 UTC string
+     * (`YYYY-MM-DDTHH:MM:SS.mmmZ`) in pure Kotlin without platform date formatter dependencies.
+     */
+    public fun formatIso8601Utc(epochMs: Long): String {
+        val clampedMs = epochMs.coerceAtLeast(0L)
+        val totalSeconds = clampedMs / 1000L
+        val millis = (clampedMs % 1000L).toInt()
+        val daysSinceEpoch = totalSeconds / 86_400L
+        val secondsOfDay = (totalSeconds % 86_400L).toInt()
+
+        val hour = secondsOfDay / 3600
+        val minute = (secondsOfDay % 3600) / 60
+        val second = secondsOfDay % 60
+
+        // Howard Hinnant's civil-from-days algorithm (Gregorian calendar).
+        val z = daysSinceEpoch + 719_468L
+        val era = (if (z >= 0) z else z - 146_096L) / 146_097L
+        val doe = (z - era * 146_097L).toInt() // [0, 146096]
+        val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365 // [0, 399]
+        val y = yoe.toLong() + era * 400L
+        val doy = doe - (365 * yoe + yoe / 4 - yoe / 100) // [0, 365]
+        val mp = (5 * doy + 2) / 153 // [0, 11]
+        val day = doy - (153 * mp + 2) / 5 + 1 // [1, 31]
+        val month = mp + (if (mp < 10) 3 else -9) // [1, 12]
+        val year = y + (if (month <= 2) 1L else 0L)
+
+        fun pad(value: Long, width: Int): String = value.toString().padStart(width, '0')
+        return "${pad(year, 4)}-${pad(month.toLong(), 2)}-${pad(day.toLong(), 2)}" +
+            "T${pad(hour.toLong(), 2)}:${pad(minute.toLong(), 2)}:${pad(second.toLong(), 2)}" +
+            ".${pad(millis.toLong(), 3)}Z"
+    }
 }

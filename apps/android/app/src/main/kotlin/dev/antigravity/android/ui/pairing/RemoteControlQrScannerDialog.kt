@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Size
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,13 +35,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
@@ -58,9 +60,9 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -81,10 +83,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -138,7 +142,6 @@ fun RemoteControlQrScannerDialog(
 
     var linkText by rememberSaveable { mutableStateOf(initialValue) }
     var scannerErrorMessage by remember { mutableStateOf<String?>(null) }
-    var showManualEntry by rememberSaveable { mutableStateOf(false) }
 
     val hasCameraFeature = remember(context) {
         runCatching {
@@ -250,76 +253,118 @@ fun RemoteControlQrScannerDialog(
 
     val isCameraActive = hasCameraFeature && cameraPermissionGranted && cameraUnavailableReason == null
 
+    BackHandler(onBack = onDismiss)
+
     Box(
         modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.68f))
+                .background(Color.Black.copy(alpha = if (colors.isDark) 0.62f else 0.34f))
                 .clickable(onClick = onDismiss),
         )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
                 .pointerInput(Unit) { detectTapGestures {} }
                 .testTag("dialog-remote-control-link"),
-            shape = RoundedCornerShape(24.dp),
-            color = colors.surfaceCard,
+            shape = RoundedCornerShape(28.dp),
+            color = colors.surfaceSheet,
             border = BorderStroke(1.dp, colors.cardBorder),
-            tonalElevation = 6.dp,
+            shadowElevation = if (colors.isDark) 16.dp else 12.dp,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 18.dp)
+                    .padding(top = 12.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Header Row: Cancel · Title · Paste
+                // Drag indicator handle
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.sheetHandle),
+                )
+
+                // Header Row: Circular Close · Concise Title · Capsule Paste
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    TextButton(
+                    Surface(
                         onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        shape = CircleShape,
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier.size(38.dp),
                     ) {
-                        Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = tr("Cancel", "取消"),
+                                tint = colors.inkReading,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
+
                     Text(
-                        text = tr("Scan Remote Control QR", "扫描远程控制二维码"),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        text = tr("Scan QR Code", "扫描二维码"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
                         color = colors.inkReading,
                     )
-                    TextButton(
+
+                    Surface(
                         onClick = {
                             val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             val pasted = mgr?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                             if (pasted.isNotEmpty()) {
                                 linkText = pasted
-                                if (!handleDetectedQr(pasted)) {
-                                    showManualEntry = true
-                                }
+                                handleDetectedQr(pasted)
                             } else {
                                 scannerErrorMessage = if (isChinese) "剪贴板为空。" else "Clipboard is empty."
                             }
                         },
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("btn-paste-remote-link"),
+                        shape = CircleShape,
+                        color = colors.surfaceCard,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
+                            .testTag("btn-paste-remote-link"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentPaste,
-                            contentDescription = null,
-                            tint = colors.accentPeriwinkle,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(tr("Paste", "粘贴"), color = colors.accentPeriwinkle)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentPaste,
+                                contentDescription = null,
+                                tint = colors.accentPeriwinkle,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = tr("Paste", "粘贴"),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = colors.accentPeriwinkle,
+                            )
+                        }
                     }
                 }
 
@@ -327,10 +372,10 @@ fun RemoteControlQrScannerDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isCameraActive && !showManualEntry) 320.dp else 190.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .height(if (isCameraActive) 340.dp else 190.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .background(colors.canvasObsidian)
-                        .border(1.dp, colors.cardBorder, RoundedCornerShape(20.dp))
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(24.dp))
                         .testTag("qr-camera-viewfinder"),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -354,17 +399,41 @@ fun RemoteControlQrScannerDialog(
                             modifier = Modifier.fillMaxSize(),
                         )
 
-                        // Periwinkle Dashed Reticle Frame
-                        val reticleColor = colors.accentPeriwinkle.copy(alpha = 0.85f)
-                        Canvas(modifier = Modifier.size(196.dp)) {
-                            drawRoundRect(
-                                color = reticleColor,
-                                cornerRadius = CornerRadius(20.dp.toPx(), 20.dp.toPx()),
-                                style = Stroke(
-                                    width = 2.5.dp.toPx(),
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(32f, 18f), 0f),
-                                ),
+                        // Modern 4-Corner Periwinkle Viewfinder Brackets
+                        val reticleColor = colors.accentPeriwinkle.copy(alpha = 0.92f)
+                        Canvas(modifier = Modifier.size(200.dp)) {
+                            val len = 28.dp.toPx()
+                            val r = 16.dp.toPx()
+                            val w = size.width
+                            val h = size.height
+                            val stroke = Stroke(
+                                width = 3.5.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
                             )
+                            val cornersPath = Path().apply {
+                                // Top-left
+                                moveTo(0f, len)
+                                lineTo(0f, r)
+                                arcTo(Rect(0f, 0f, r * 2f, r * 2f), 180f, 90f, false)
+                                lineTo(len, 0f)
+                                // Top-right
+                                moveTo(w - len, 0f)
+                                lineTo(w - r, 0f)
+                                arcTo(Rect(w - r * 2f, 0f, w, r * 2f), 270f, 90f, false)
+                                lineTo(w, len)
+                                // Bottom-right
+                                moveTo(w, h - len)
+                                lineTo(w, h - r)
+                                arcTo(Rect(w - r * 2f, h - r * 2f, w, h), 0f, 90f, false)
+                                lineTo(w - len, h)
+                                // Bottom-left
+                                moveTo(len, h)
+                                lineTo(r, h)
+                                arcTo(Rect(0f, h - r * 2f, r * 2f, h), 90f, 90f, false)
+                                lineTo(0f, h - len)
+                            }
+                            drawPath(path = cornersPath, color = reticleColor, style = stroke)
                         }
 
                         // Floating Bottom Controls: Zoom · AF Refocus · Torch
@@ -496,10 +565,13 @@ fun RemoteControlQrScannerDialog(
 
                 Text(
                     text = tr(
-                        "Open Antigravity on Mac/PC → Remote Control. Tap preview to focus or pinch to zoom.",
-                        "在 Mac/PC 上打开 Antigravity → 远程控制。轻点画面可对焦，双指可缩放。",
+                        "Antigravity → Remote Control",
+                        "电脑端 Antigravity → 远程控制",
                     ),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
                     color = colors.inkSecondary,
                     textAlign = TextAlign.Center,
                 )
@@ -514,8 +586,8 @@ fun RemoteControlQrScannerDialog(
                     )
                 }
 
-                // Choose QR Screenshot from Photos
-                FilledTonalButton(
+                // Pure Capsule CTA: Choose from Photos
+                OutlinedButton(
                     onClick = {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -523,11 +595,12 @@ fun RemoteControlQrScannerDialog(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 46.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .testTag("btn-qr-pick-photo"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = colors.surfaceElevated,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.surfaceCard,
                         contentColor = colors.inkReading,
                     ),
                 ) {
@@ -538,13 +611,16 @@ fun RemoteControlQrScannerDialog(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = tr("Choose QR from Photos", "从相册选择二维码"),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        text = tr("Choose from Photos", "从相册选择"),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                     )
                 }
 
-                // Manual Link Input (Always shown when camera isn't live; toggleable when camera is live)
-                if (!isCameraActive || showManualEntry) {
+                // Fallback Link Input (only when camera isn't live; hidden when camera is active)
+                if (!isCameraActive) {
                     OutlinedTextField(
                         value = linkText,
                         onValueChange = { linkText = it },
@@ -558,7 +634,7 @@ fun RemoteControlQrScannerDialog(
                             fontFamily = FontFamily.Monospace,
                             color = colors.inkReading,
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = colors.surfaceInput,
                             unfocusedContainerColor = colors.surfaceInput,
@@ -572,24 +648,17 @@ fun RemoteControlQrScannerDialog(
                         enabled = linkText.trim().isNotEmpty(),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 46.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("btn-submit-remote-link"),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accentPeriwinkle,
                             contentColor = colors.inkOnPrimaryCta,
                         ),
                     ) {
-                        Text(tr("Connect", "连接"))
-                    }
-                } else {
-                    TextButton(
-                        onClick = { showManualEntry = true },
-                        modifier = Modifier.testTag("btn-toggle-manual-qr-entry"),
-                    ) {
                         Text(
-                            text = tr("Enter link or device ID manually", "手动输入链接或设备 ID"),
-                            color = colors.accentPeriwinkle,
+                            text = tr("Connect", "连接"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         )
                     }
                 }
