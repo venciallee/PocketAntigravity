@@ -1179,6 +1179,12 @@ extension AntigravitySessionStore {
                     if let localViewed = locallyViewedAtByCascadeId[cid], merged.updatedAt <= localViewed {
                         merged.isUnread = false
                     }
+                    merged.isUnread = resolveMergedUnreadState(
+                        cascadeId: cid,
+                        fallbackUnread: merged.isUnread,
+                        incoming: decoded,
+                        now: now
+                    )
 
                     merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                         status: merged.status,

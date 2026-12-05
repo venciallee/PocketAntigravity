@@ -544,9 +544,13 @@ public struct AntigravityRootContainerView: View {
                             onDismiss: { store.presentedSheet = nil }
                         )
                         .antigravityLiquidGlassSheet(detents: [.large], dragIndicator: .visible)
-                    case .contextMenuPreview:
-                        ConversationContextPreviewMenu(store: store, onDismiss: { store.presentedSheet = nil })
-                            .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
+                    case .contextMenuPreview(let cid):
+                        ConversationContextPreviewMenu(
+                            store: store,
+                            targetCascadeId: cid.isEmpty ? "cas-flaky-settlement" : cid,
+                            onDismiss: { store.presentedSheet = nil }
+                        )
+                        .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
                     case .permissionGate(let stepIndex):
                         InteractionGateSheetController(store: store, mode: .permissionGate, stepIndex: stepIndex)
                     case .askQuestion, .newCascadeSheet:

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FilterList
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -95,6 +97,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -103,6 +106,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -2037,13 +2041,67 @@ fun AgentsSidebarDrawerContent(
         )
 
         // Scrollable Pinned & Projects list
+        val clipboardManager = LocalClipboardManager.current
+        val groupBy = displayOptions.groupBy
+        val consumedIds = mutableSetOf<String>()
+        val namedProjects = allProjects.filterNot { project ->
+            project.isNoProject || AntigravityCloudDetector.isNoProjectSlug(project.id)
+        }
+        val rawGroups = namedProjects.map { project ->
+            val projIsCloud = project.runtime == ProjectRuntimeTarget.CLOUD
+            val projectItems = visibleSummaries.filter { s ->
+                if (s.cascadeId in consumedIds) return@filter false
+                val summaryIsCloud = coordinator.isSummaryCloudRuntime(s.cascadeId, s)
+                if (summaryIsCloud != projIsCloud) return@filter false
+                val sameHostForFallback = projIsCloud ||
+                    project.originInstanceUuid.isNullOrBlank() ||
+                    s.originInstanceUuid.isNullOrBlank() ||
+                    s.originInstanceUuid == project.originInstanceUuid
+                val matchesProject = s.projectSlug == project.id ||
+                    (s.projectSlug == project.name && sameHostForFallback)
+                matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
+            }
+            projectItems.forEach { consumedIds.add(it.cascadeId) }
+            project to projectItems
+        }
+        val populatedRuntimeNames = rawGroups
+            .filter { (_, items) -> items.isNotEmpty() }
+            .map { (proj, _) -> "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" }
+            .toSet()
+        val dedupedGroups = rawGroups
+            .filterNot { (proj, items) ->
+                items.isEmpty() && "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" in populatedRuntimeNames
+            }
+            .let { groups ->
+                if (displayOptions.sortProjectsOrder == "Alphabetical") {
+                    groups.sortedWith(
+                        compareBy<Pair<ProjectWorkspace, List<CascadeSummary>>>(
+                            { (proj, _) -> proj.name.lowercase() },
+                            { (proj, _) -> proj.id },
+                        ),
+                    )
+                } else {
+                    groups
+                }
+            }
+        val pinnedProjectGroups = if (displayOptions.archivedOnly || groupBy == DisplayGroupBy.NONE) {
+            emptyList()
+        } else {
+            dedupedGroups.filter { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
+        }
+        val unpinnedGroups = if (displayOptions.archivedOnly || groupBy == DisplayGroupBy.NONE) {
+            dedupedGroups
+        } else {
+            dedupedGroups.filterNot { (proj, _) -> proj.id in workspaceState.pinnedProjectIds }
+        }
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 12.dp),
         ) {
-            if (pinnedItems.isNotEmpty()) {
+            if (pinnedItems.isNotEmpty() || pinnedProjectGroups.isNotEmpty()) {
                 item(key = "section-pinned") {
                     Text(
                         text = tr("Pinned", "已置顶"),
@@ -2052,14 +2110,16 @@ fun AgentsSidebarDrawerContent(
                             fontWeight = FontWeight.Medium,
                         ),
                         color = colors.inkSecondary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
+                            .testTag("sidebar-section-pinned"),
                     )
                 }
                 items(pinnedItems, key = { "pinned-${it.cascadeId}" }) { summary ->
                     DrawerConversationRow(
                         summary = summary,
                         isSelected = summary.cascadeId == activeHighlightCascadeId,
-                        indented = false,
+                        indentLevel = 0,
                         displayTitle = coordinator.displayTitleForSummary(summary),
                         onVisible = {
                             if (!coordinator.isVerificationMode) {
@@ -2070,10 +2130,30 @@ fun AgentsSidebarDrawerContent(
                         onLongClick = { onLongPressConversation(summary.cascadeId) },
                     )
                 }
+                pinnedProjectGroups.forEach { (project, projectItems) ->
+                    drawerProjectGroupItems(
+                        project = project,
+                        projectItems = projectItems,
+                        isCollapsed = project.id in workspaceState.collapsedProjectIds,
+                        nestedUnderRuntime = false,
+                        isLastProjectInSection = false,
+                        isPinnedGroup = true,
+                        activeHighlightCascadeId = activeHighlightCascadeId,
+                        coordinator = coordinator,
+                        onSelectProject = onSelectProject,
+                        onNewConversation = onNewConversation,
+                        onOpenProjectCustomizations = onOpenProjectCustomizations,
+                        onRevealProjectInFinder = onRevealProjectInFinder,
+                        onOpenConversation = onOpenConversation,
+                        onLongPressConversation = onLongPressConversation,
+                        onCopyProjectName = { name ->
+                            clipboardManager.setText(AnnotatedString(name))
+                        },
+                    )
+                }
             }
 
             // Projects / Conversations Section Header with Display Options + Create Project icons
-            val groupBy = displayOptions.groupBy
             item(key = "section-projects") {
                 Row(
                     modifier = Modifier
@@ -2123,57 +2203,16 @@ fun AgentsSidebarDrawerContent(
                 }
             }
 
-            val consumedIds = mutableSetOf<String>()
-            val namedProjects = allProjects.filterNot { project ->
-                project.isNoProject || AntigravityCloudDetector.isNoProjectSlug(project.id)
-            }
-            val rawGroups = namedProjects.map { project ->
-                val projIsCloud = project.runtime == ProjectRuntimeTarget.CLOUD
-                val projectItems = visibleSummaries.filter { s ->
-                    if (s.cascadeId in consumedIds) return@filter false
-                    val summaryIsCloud = coordinator.isSummaryCloudRuntime(s.cascadeId, s)
-                    if (summaryIsCloud != projIsCloud) return@filter false
-                    val sameHostForFallback = projIsCloud ||
-                        project.originInstanceUuid.isNullOrBlank() ||
-                        s.originInstanceUuid.isNullOrBlank() ||
-                        s.originInstanceUuid == project.originInstanceUuid
-                    val matchesProject = s.projectSlug == project.id ||
-                        (s.projectSlug == project.name && sameHostForFallback)
-                    matchesProject && (displayOptions.archivedOnly || !s.isPinned || s.cascadeId == esddProjectAnchoredId)
-                }
-                projectItems.forEach { consumedIds.add(it.cascadeId) }
-                project to projectItems
-            }
-            val populatedRuntimeNames = rawGroups
-                .filter { (_, items) -> items.isNotEmpty() }
-                .map { (proj, _) -> "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" }
-                .toSet()
-            val dedupedGroups = rawGroups
-                .filterNot { (proj, items) ->
-                    items.isEmpty() && "${proj.runtime == ProjectRuntimeTarget.CLOUD}|${proj.name}" in populatedRuntimeNames
-                }
-                .let { groups ->
-                    if (displayOptions.sortProjectsOrder == "Alphabetical") {
-                        groups.sortedWith(
-                            compareBy<Pair<ProjectWorkspace, List<CascadeSummary>>>(
-                                { (proj, _) -> proj.name.lowercase() },
-                                { (proj, _) -> proj.id },
-                            ),
-                        )
-                    } else {
-                        groups
-                    }
-                }
-
             when (groupBy) {
                 DisplayGroupBy.PROJECT -> {
-                    dedupedGroups.forEach { (project, projectItems) ->
+                    unpinnedGroups.forEach { (project, projectItems) ->
                         drawerProjectGroupItems(
                             project = project,
                             projectItems = projectItems,
                             isCollapsed = project.id in workspaceState.collapsedProjectIds,
                             nestedUnderRuntime = false,
                             isLastProjectInSection = false,
+                            isPinnedGroup = false,
                             activeHighlightCascadeId = activeHighlightCascadeId,
                             coordinator = coordinator,
                             onSelectProject = onSelectProject,
@@ -2182,13 +2221,16 @@ fun AgentsSidebarDrawerContent(
                             onRevealProjectInFinder = onRevealProjectInFinder,
                             onOpenConversation = onOpenConversation,
                             onLongPressConversation = onLongPressConversation,
+                            onCopyProjectName = { name ->
+                                clipboardManager.setText(AnnotatedString(name))
+                            },
                         )
                     }
                 }
 
                 DisplayGroupBy.HOST -> {
-                    val localProjectGroups = dedupedGroups.filter { (proj, _) -> proj.runtime != ProjectRuntimeTarget.CLOUD }
-                    val cloudProjectGroups = dedupedGroups.filter { (proj, _) -> proj.runtime == ProjectRuntimeTarget.CLOUD }
+                    val localProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime != ProjectRuntimeTarget.CLOUD }
+                    val cloudProjectGroups = unpinnedGroups.filter { (proj, _) -> proj.runtime == ProjectRuntimeTarget.CLOUD }
                     val runtimeProjectSections = buildList {
                         if (localProjectGroups.isNotEmpty()) add(false to localProjectGroups)
                         if (cloudProjectGroups.isNotEmpty()) add(true to cloudProjectGroups)
@@ -2242,6 +2284,7 @@ fun AgentsSidebarDrawerContent(
                                 isCollapsed = project.id in workspaceState.collapsedProjectIds,
                                 nestedUnderRuntime = true,
                                 isLastProjectInSection = projectIndex == sectionGroups.lastIndex,
+                                isPinnedGroup = false,
                                 activeHighlightCascadeId = activeHighlightCascadeId,
                                 coordinator = coordinator,
                                 onSelectProject = onSelectProject,
@@ -2250,6 +2293,9 @@ fun AgentsSidebarDrawerContent(
                                 onRevealProjectInFinder = onRevealProjectInFinder,
                                 onOpenConversation = onOpenConversation,
                                 onLongPressConversation = onLongPressConversation,
+                                onCopyProjectName = { name ->
+                                    clipboardManager.setText(AnnotatedString(name))
+                                },
                             )
                         }
                     }
@@ -2498,6 +2544,7 @@ private fun LazyListScope.drawerProjectGroupItems(
     isCollapsed: Boolean,
     nestedUnderRuntime: Boolean,
     isLastProjectInSection: Boolean,
+    isPinnedGroup: Boolean = false,
     activeHighlightCascadeId: String,
     coordinator: AntigravityCoreCoordinator,
     onSelectProject: (String) -> Unit,
@@ -2506,12 +2553,18 @@ private fun LazyListScope.drawerProjectGroupItems(
     onRevealProjectInFinder: (projectId: String) -> Unit,
     onOpenConversation: (String) -> Unit,
     onLongPressConversation: (String) -> Unit,
+    onCopyProjectName: (String) -> Unit,
 ) {
     val isCloudProject = project.runtime == ProjectRuntimeTarget.CLOUD
     val isLocalProject = !isCloudProject
     val hasVisibleItems = !isCollapsed && projectItems.isNotEmpty()
+    val displayProjectName = if (coordinator.isVerificationMode && isCloudProject && !project.name.contains("/")) {
+        "acme/${project.name}"
+    } else {
+        project.name
+    }
 
-    item(key = "project-header-${project.id}") {
+    item(key = if (isPinnedGroup) "pinned-project-header-${project.id}" else "project-header-${project.id}") {
         val colors = MaterialTheme.antigravityColors
         var projectMenuExpanded by remember(project.id) { mutableStateOf(false) }
         val leadingIcon = when {
@@ -2577,11 +2630,7 @@ private fun LazyListScope.drawerProjectGroupItems(
                         .testTag("project-runtime-icon-${project.id}"),
                 )
                 Text(
-                    text = if (coordinator.isVerificationMode && isCloudProject && !project.name.contains("/")) {
-                        "acme/${project.name}"
-                    } else {
-                        project.name
-                    },
+                    text = displayProjectName,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -2591,6 +2640,16 @@ private fun LazyListScope.drawerProjectGroupItems(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (isPinnedGroup) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = tr("Pinned project", "已置顶项目"),
+                        tint = colors.accentPeriwinkle.copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .size(13.dp)
+                            .testTag("project-pinned-badge-${project.id}"),
+                    )
+                }
                 if (isCollapsed && projectItems.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(100.dp),
@@ -2655,6 +2714,48 @@ private fun LazyListScope.drawerProjectGroupItems(
                 modifier = Modifier.testTag("project-context-menu-${project.id}"),
             ) {
                 DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (isPinnedGroup) {
+                                tr("Unpin project", "取消置顶项目")
+                            } else {
+                                tr("Pin project", "置顶项目")
+                            },
+                            color = colors.inkReading,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        projectMenuExpanded = false
+                        coordinator.toggleProjectPinned(project.id)
+                    },
+                    modifier = Modifier.testTag("project-menu-pin-${project.id}"),
+                )
+                DropdownMenuItem(
+                    text = { Text(tr("Copy project name", "复制项目名称"), color = colors.inkReading) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        projectMenuExpanded = false
+                        onCopyProjectName(displayProjectName)
+                    },
+                    modifier = Modifier.testTag("project-menu-copy-name-${project.id}"),
+                )
+                HorizontalDivider(color = colors.subtleDivider)
+                DropdownMenuItem(
                     text = { Text(tr("New conversation in project", "在项目中新建会话"), color = colors.inkReading) },
                     leadingIcon = {
                         Icon(
@@ -2709,7 +2810,10 @@ private fun LazyListScope.drawerProjectGroupItems(
     }
 
     if (hasVisibleItems) {
-        itemsIndexed(projectItems, key = { _, it -> "proj-${project.id}-${it.cascadeId}" }) { index, summary ->
+        itemsIndexed(
+            items = projectItems,
+            key = { _, it -> (if (isPinnedGroup) "pinned-proj-" else "proj-") + "${project.id}-${it.cascadeId}" },
+        ) { index, summary ->
             val colors = MaterialTheme.antigravityColors
             val isLastRowInSection = isLastProjectInSection && index == projectItems.lastIndex
             Box(

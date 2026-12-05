@@ -4903,6 +4903,97 @@ class AndroidInteractiveE2eTest {
     }
 
     @Test
+    fun atc60_sidebarContextMenuParityPinProjectRenameCopyStopAndDeleteConfirm() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.SIDEBAR_DRAWER,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Long-press project header -> exposes Pin project & Copy project name
+        composeRule.onNodeWithTag("project-header-ledger-svc").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project-menu-pin-ledger-svc").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-menu-copy-name-ledger-svc").assertIsDisplayed()
+
+        // Tap Pin project -> moves entire project into Pinned section with pin badge & zero duplication
+        composeRule.onNodeWithTag("project-menu-pin-ledger-svc").performClick()
+        composeRule.waitForIdle()
+        assertTrue(coordinator.isProjectPinned("ledger-svc"))
+        composeRule.onNodeWithTag("sidebar-section-pinned").assertIsDisplayed()
+        composeRule.onNodeWithTag("project-pinned-badge-ledger-svc", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(
+            "Pinned project must appear once (in Pinned) and never duplicate in Projects",
+            1,
+            composeRule.onAllNodesWithTag("project-header-ledger-svc").fetchSemanticsNodes().size,
+        )
+
+        // 2. Long-press a conversation inside the pinned project -> shows Unpin Project + Pin This Conversation + Copy >
+        composeRule.onNodeWithTag("conversation-row-cas-flaky-settlement").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("context-menu-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-rename").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-pin").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-pin-project").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-unread").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy").assertIsDisplayed()
+        composeRule.onNodeWithTag("action-archive").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-delete").performScrollTo().assertIsDisplayed()
+
+        // Expand Copy submenu -> verifies all 3 browser-aligned copy targets
+        composeRule.onNodeWithTag("action-copy").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-copy-name").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy-id").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-copy-project").performScrollTo().assertIsDisplayed()
+
+        // Unpin Entire Project from conversation context sheet -> project returns to Projects
+        composeRule.onNodeWithTag("action-pin-project").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.isProjectPinned("ledger-svc"))
+
+        // 3. Long-press running conversation -> exposes contextual Stop & Rename dialog
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-stop").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("action-rename").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rename-dialog-input").performTextReplacement("Renamed Rate Limiter Task")
+        composeRule.onNodeWithTag("rename-dialog-save").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Renamed Rate Limiter Task",
+            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-rate-limiter" }.title,
+        )
+
+        // Stop active conversation from context menu
+        composeRule.onNodeWithTag("conversation-row-cas-rate-limiter").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-stop").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            CortexStepStatus.CANCELLED,
+            coordinator.syncState.value.summaries.first { it.cascadeId == "cas-rate-limiter" }.status,
+        )
+
+        // 4. Delete requires explicit confirmation (Safety by Default)
+        composeRule.onNodeWithTag("conversation-row-cas-upgrade-go").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("action-delete").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        // Not deleted yet until confirmed
+        assertTrue(coordinator.syncState.value.summaries.any { it.cascadeId == "cas-upgrade-go" })
+        composeRule.onNodeWithTag("delete-dialog-confirm").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertFalse(coordinator.syncState.value.summaries.any { it.cascadeId == "cas-upgrade-go" })
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
     fun atc63_material3GlobalSearchModalSheetFiltersAndDismissesCleanly() {
         val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
         composeRule.setContent {

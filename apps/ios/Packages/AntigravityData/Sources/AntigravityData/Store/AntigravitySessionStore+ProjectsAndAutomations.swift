@@ -923,6 +923,12 @@ extension AntigravitySessionStore {
                    copy.updatedAt <= viewedAt {
                     copy.isUnread = false
                 }
+                copy.isUnread = resolveMergedUnreadState(
+                    cascadeId: copy.cascadeId,
+                    fallbackUnread: copy.isUnread,
+                    incoming: remote,
+                    now: now
+                )
                 if copy.isUnread != remote.isUnread
                     || copy.status != remote.status
                     || copy.stepCount != remote.stepCount {

@@ -579,6 +579,68 @@ public final class KmpCoreEngineAdapter: AntigravityKmpEnginePort, @unchecked Se
         }
     }
 
+    public func renameConversation(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.renameConversationRemote(
+                cascadeId: cascadeId,
+                newTitle: newTitle,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func setConversationUnread(
+        cascadeId: String,
+        isUnread: Bool,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.setConversationUnread(
+                cascadeId: cascadeId,
+                isUnread: isUnread,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func setConversationArchived(
+        cascadeId: String,
+        isArchived: Bool,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.setConversationArchivedRemote(
+                cascadeId: cascadeId,
+                isArchived: isArchived,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
+    public func deleteConversation(
+        cascadeId: String,
+        instanceUuidOverride: String?
+    ) async throws {
+        do {
+            try await coordinator.deleteConversationRemote(
+                cascadeId: cascadeId,
+                instanceUuidOverride: instanceUuidOverride
+            )
+        } catch {
+            throw KmpModelConverters.mapKmpError(error)
+        }
+    }
+
     public var supportsNativeCustomizations: Bool { true }
 
     public func fetchCustomizationsCatalog(

@@ -34,6 +34,7 @@ public data class WorkspaceAndAutomationState(
     public val attachedComposerChips: List<ComposerAttachmentChip> = emptyList(),
     public val displayOptions: AgentDisplayOptions = AgentDisplayOptions(),
     public val collapsedProjectIds: Set<String> = emptySet(),
+    public val pinnedProjectIds: Set<String> = emptySet(),
     public val selectedProjectId: String = "ledger-svc",
     public val newProjectDraft: NewProjectDraft = NewProjectDraft(),
     public val lastCapabilityError: String? = null,
@@ -53,6 +54,7 @@ public class WorkspaceAndAutomationStore(
         WorkspaceAndAutomationState(
             displayOptions = loadPersistedDisplayOptions(preferencesStore),
             collapsedProjectIds = loadPersistedCollapsedProjectIds(preferencesStore),
+            pinnedProjectIds = loadPersistedPinnedProjectIds(preferencesStore),
         ),
     )
     public val state: StateFlow<WorkspaceAndAutomationState> = _state.asStateFlow()
@@ -75,6 +77,7 @@ public class WorkspaceAndAutomationStore(
                 attachedComposerChips = attachedComposerChips,
                 displayOptions = AgentDisplayOptions(),
                 collapsedProjectIds = emptySet(),
+                pinnedProjectIds = emptySet(),
                 selectedProjectId = selectedProjectId,
                 newProjectDraft = NewProjectDraft(
                     runsOn = ProjectRuntimeTarget.CLOUD,
@@ -149,12 +152,40 @@ public class WorkspaceAndAutomationStore(
         }
     }
 
+    public fun isProjectPinned(projectId: String): Boolean =
+        projectId in _state.value.pinnedProjectIds
+
+    public fun toggleProjectPinned(projectId: String, persist: Boolean = true) {
+        if (projectId.isBlank()) return
+        var nextPinnedSnapshot: Set<String> = emptySet()
+        _state.update { prev ->
+            val nextPinned = if (projectId in prev.pinnedProjectIds) {
+                prev.pinnedProjectIds - projectId
+            } else {
+                prev.pinnedProjectIds + projectId
+            }
+            nextPinnedSnapshot = nextPinned
+            prev.copy(pinnedProjectIds = nextPinned)
+        }
+        if (persist && !isFixtureSeeded) {
+            persistPinnedProjectIds(nextPinnedSnapshot)
+        }
+    }
+
+    private fun persistPinnedProjectIds(ids: Set<String>) {
+        runCatching {
+            val encoded = Json.encodeToString(ids.sorted())
+            preferencesStore.putString(KEY_PINNED_PROJECT_IDS, encoded)
+        }
+    }
+
     public fun selectProject(projectId: String) {
         _state.update { it.copy(selectedProjectId = projectId) }
     }
 
     public companion object {
         internal const val KEY_COLLAPSED_PROJECT_IDS: String = "antigravity.kmp.collapsedProjectIds.v1"
+        internal const val KEY_PINNED_PROJECT_IDS: String = "antigravity.kmp.pinnedProjectIds.v1"
         internal const val KEY_DISPLAY_OPTIONS: String = "antigravity.kmp.displayOptions.v1"
         private val displayOptionsJson = Json {
             ignoreUnknownKeys = true
@@ -163,6 +194,13 @@ public class WorkspaceAndAutomationStore(
 
         private fun loadPersistedCollapsedProjectIds(preferencesStore: KeyValuePreferencesStore): Set<String> {
             val raw = preferencesStore.getString(KEY_COLLAPSED_PROJECT_IDS) ?: return emptySet()
+            return runCatching {
+                Json.decodeFromString<List<String>>(raw).toSet()
+            }.getOrDefault(emptySet())
+        }
+
+        private fun loadPersistedPinnedProjectIds(preferencesStore: KeyValuePreferencesStore): Set<String> {
+            val raw = preferencesStore.getString(KEY_PINNED_PROJECT_IDS) ?: return emptySet()
             return runCatching {
                 Json.decodeFromString<List<String>>(raw).toSet()
             }.getOrDefault(emptySet())

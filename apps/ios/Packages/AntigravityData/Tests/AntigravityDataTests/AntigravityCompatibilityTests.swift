@@ -4222,6 +4222,8 @@ final class AntigravityCompatibilityTests: XCTestCase {
         try await client.pinCascade(cascadeId: cloudConvId, isPinned: true)
         try await client.renameCascade(cascadeId: cloudConvId, newTitle: "Renamed Cloud")
         try await client.archiveCascade(cascadeId: cloudConvId, isArchived: true)
+        try await client.archiveCascade(cascadeId: cloudConvId, isArchived: false)
+        try await client.setCascadeUnread(cascadeId: cloudConvId, isUnread: true)
         try await client.markCascadeViewed(cascadeId: cloudConvId)
         try await client.deleteCascade(cascadeId: cloudConvId)
 

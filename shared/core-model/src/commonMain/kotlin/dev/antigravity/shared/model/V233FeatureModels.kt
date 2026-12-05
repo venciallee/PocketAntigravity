@@ -744,6 +744,7 @@ public data class AppAppearancePreferences(
     public val appearanceMode: AppAppearanceMode = AppAppearanceMode.SYSTEM,
     public val theme: AppThemePreset = AppThemePreset.OBSIDIAN,
     public val collapsedProjectIds: Set<String> = emptySet(),
+    public val pinnedProjectIds: Set<String> = emptySet(),
     public val globalPermissionPreset: AgentPermissionPreset = AgentPermissionPreset.DEFAULT_POLICY,
     public val useDynamicColor: Boolean = false,
     public val language: AppLanguage = AppLanguage.ENGLISH,
