@@ -149,7 +149,7 @@ def canonical_slug(filename: str) -> str | None:
     stem = Path(filename).stem
     if stem in SKIP_SOURCE_STEMS:
         return None
-    if any(tok in stem for tok in ("CMP_", "OVERVIEW", "COMPARISON", "REF_VS_")):
+    if any(tok in stem for tok in ("CMP_", "_SCREENS_OVERVIEW", "COMPARISON", "REF_VS_")):
         return None
     if stem == "SETTINGS_DARK":
         return "ue15-settings"
@@ -192,7 +192,7 @@ def is_blank_frame(img_path: Path) -> bool:
         if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n":
             return True
         w, h = struct.unpack(">II", raw[16:24])
-        if w * h >= 1_000_000 and len(raw) < 85_000:
+        if w * h >= 1_000_000 and len(raw) < 45_000:
             return True
         return False
     except OSError:
