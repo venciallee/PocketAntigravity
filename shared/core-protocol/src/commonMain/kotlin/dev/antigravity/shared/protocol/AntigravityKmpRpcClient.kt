@@ -8993,7 +8993,9 @@ public class AntigravityKmpRpcClient(
                     })
                     ComposerAttachmentChip.Kind.SKILL,
                     ComposerAttachmentChip.Kind.WORKFLOW,
-                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION -> add(buildJsonObject {
+                    ComposerAttachmentChip.Kind.CONVERSATION_MENTION,
+                    ComposerAttachmentChip.Kind.RULE_MENTION,
+                    ComposerAttachmentChip.Kind.PLUGIN_MENTION -> add(buildJsonObject {
                         put("item", buildJsonObject {
                             put("mention", buildJsonObject {
                                 put("kind", chip.kind.name.lowercase())
@@ -12163,6 +12165,68 @@ public class AntigravityKmpRpcClient(
                         if (obj != null) emit(obj)
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * Searches files in the active Desktop workspace via `SearchWorkspaceFiles`.
+     * Never fails silently when the paired host does not implement this RPC: returns
+     * `isHostUnsupported = true` with an explicit user-facing explanation.
+     */
+    @Throws(Throwable::class)
+    public suspend fun searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String? = null,
+        limit: Int = 20,
+        instanceUuidOverride: String? = null,
+    ): dev.antigravity.shared.model.WorkspaceFileSearchResult {
+        val cleanedWorkspace = workspaceUri?.trim().orEmpty()
+        if (cleanedWorkspace.startsWith("cloud://")) {
+            return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+        }
+        val currentProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
+        if (currentProfile.isMethodKnownUnsupported("SearchWorkspaceFiles")) {
+            return dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                files = emptyList(),
+                isHostUnsupported = true,
+                unsupportedMessage = currentProfile.userFacingUnsupportedMessage(HostCapability.WORKSPACE_FILE_SEARCH),
+            )
+        }
+        val reqBody = buildJsonObject {
+            put("query", query.trim())
+            if (cleanedWorkspace.isNotEmpty()) {
+                put("workspaceUri", cleanedWorkspace)
+            }
+            put("limit", limit.coerceIn(1, 50))
+        }
+        return try {
+            val res = callUnaryJson(
+                method = "SearchWorkspaceFiles",
+                body = reqBody,
+                instanceUuidOverride = instanceUuidOverride,
+                perCallTimeoutMs = 4_000L,
+            )
+            val items = AntigravityKmpRpcClientV233.parseSearchWorkspaceFilesResponse(
+                resp = res,
+                workspaceUri = cleanedWorkspace,
+            )
+            dev.antigravity.shared.model.WorkspaceFileSearchResult(files = items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (ProtocolCompatibilityEngine.isMethodUnimplementedError(e)) {
+                val updatedProfile = capabilityProfile(hostKey = stateMutex.withLock { hostCapabilityKey(instanceUuidOverride) })
+                dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                    files = emptyList(),
+                    isHostUnsupported = true,
+                    unsupportedMessage = updatedProfile.userFacingUnsupportedMessage(HostCapability.WORKSPACE_FILE_SEARCH),
+                )
+            } else {
+                dev.antigravity.shared.model.WorkspaceFileSearchResult(
+                    files = emptyList(),
+                    errorMessage = ProtocolCompatibilityEngine.formatUserFacingRpcError(e),
+                )
             }
         }
     }

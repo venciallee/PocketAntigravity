@@ -61,6 +61,10 @@ public struct ChatComposerView: View {
     @State private var isImportingMedia: Bool = false
     @State private var mediaErrorMessage: String? = nil
     @State private var voiceManager = VoiceInputManager()
+    @State private var isMentionPopupDismissed: Bool = false
+    @State private var mentionBrowseFilter: MentionBrowseCategory? = nil
+    @State private var mentionHostSearchResult: WorkspaceFileSearchResult = .empty
+    @State private var isSearchingMentionHostFiles: Bool = false
 
     public init(
         store: AntigravitySessionStore,
@@ -100,6 +104,7 @@ public struct ChatComposerView: View {
         if newValue != previous {
             voiceManager.handleDraftTextChanged(newValue)
             store.isSlashPopupDismissedManually = false
+            isMentionPopupDismissed = false
         }
     }
 
@@ -132,13 +137,21 @@ public struct ChatComposerView: View {
         return joined.isEmpty ? nil : joined
     }
 
-    private var activeMentionQuery: String? {
-        guard let lastToken = currentDraftText.split(whereSeparator: \.isWhitespace).last,
-              lastToken.hasPrefix("@"),
-              lastToken.count >= 2 else {
-            return nil
+    private var activeMentionContext: MentionMatchContext? {
+        guard !isMentionPopupDismissed, activeSlashCommands.isEmpty else { return nil }
+        return MentionAutocompleteEngine.activeMentionContext(in: currentDraftText)
+    }
+
+    private var activeMentionWorkspaceUri: String {
+        if !isHomeComposer, let ws = store.activeSummary?.workspaceUri, !ws.isEmpty {
+            return ws
         }
-        return String(lastToken.dropFirst())
+        return store.selectedWorkspaceUri
+    }
+
+    private var mentionSearchTaskKey: String {
+        guard let ctx = activeMentionContext else { return "inactive" }
+        return "\(resolvedIsRemoteSession ? "cloud" : "local")|\(activeMentionWorkspaceUri)|\(ctx.query)"
     }
 
     private var activeSlashCommands: [SlashCommandItem] {
@@ -346,46 +359,44 @@ public struct ChatComposerView: View {
                 .layoutPriority(2)
             }
 
-            // Typo-Tolerant @Mention Autocomplete Popup
-            if let mentionQuery = activeMentionQuery {
-                let matches = store.filteredMentionCandidates(for: mentionQuery)
-                if !matches.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(matches.prefix(5)) { candidate in
-                                Button {
-                                    let chipLabel = "@\(candidate.title)"
-                                    if !attachedChipLabels.contains(chipLabel) {
-                                        attachedChipLabels.append(chipLabel)
-                                    }
-                                    var updated = currentDraftText
-                                    if let range = updated.range(of: "@[^\\s]*$", options: .regularExpression) {
-                                        updated.removeSubrange(range)
-                                        setCurrentDraftText(updated)
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "doc.text")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                                        Text("@\(candidate.title)")
-                                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(AntigravityTheme.inkReading)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(AntigravityTheme.surfacePill, in: Capsule())
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
+            // Categorized @Mention Autocomplete Popup (bare `@` browse + live host file search)
+            if let mentionCtx = activeMentionContext {
+                let matches = store.filteredMentionCandidates(
+                    for: mentionCtx.query,
+                    isCloudSession: resolvedIsRemoteSession,
+                    workspaceUri: activeMentionWorkspaceUri,
+                    hostSearchFiles: mentionHostSearchResult.files,
+                    browseFilter: mentionCtx.isBareTrigger ? mentionBrowseFilter : nil
+                )
+                MentionAutocompletePopupView(
+                    query: mentionCtx.query,
+                    candidates: matches,
+                    isCloudSession: resolvedIsRemoteSession,
+                    isSearchingHostFiles: isSearchingMentionHostFiles,
+                    hostSearchUnsupportedMessage: mentionHostSearchResult.unsupportedMessage,
+                    activeBrowseFilter: mentionBrowseFilter,
+                    language: lang,
+                    maxHeight: 280,
+                    onSelectBrowseFilter: { mentionBrowseFilter = $0 },
+                    onSelectCandidate: { candidate in
+                        let chip = MentionAutocompleteEngine.toAttachmentChip(
+                            candidate: candidate,
+                            workspaceUri: activeMentionWorkspaceUri
+                        )
+                        if !store.composerAttachments.contains(where: { $0.id == chip.id || $0.label == chip.label }) {
+                            store.composerAttachments.append(chip)
                         }
+                        if !attachedChipLabels.contains(chip.label) {
+                            attachedChipLabels.append(chip.label)
+                        }
+                        let updated = MentionAutocompleteEngine.applySelection(toDraft: currentDraftText)
+                        setCurrentDraftText(updated)
+                    },
+                    onDismiss: {
+                        isMentionPopupDismissed = true
                     }
-                    .accessibilityIdentifier("composer-mention-popup")
-                }
+                )
+                .layoutPriority(2)
             }
 
             // Queued Follow-Up Messages Strip (with 1-tap Steer / Send, tap-to-edit, and remove)
@@ -704,6 +715,33 @@ public struct ChatComposerView: View {
                         .stroke(AntigravityTheme.composerOuterRim, lineWidth: 1)
                 }
             }
+        }
+        .task(id: mentionSearchTaskKey) {
+            guard let ctx = activeMentionContext else {
+                isSearchingMentionHostFiles = false
+                mentionBrowseFilter = nil
+                mentionHostSearchResult = .empty
+                return
+            }
+            if resolvedIsRemoteSession {
+                isSearchingMentionHostFiles = false
+                mentionHostSearchResult = .empty
+                return
+            }
+            isSearchingMentionHostFiles = true
+            if !ctx.query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+            }
+            let res = await store.searchWorkspaceFilesForMention(
+                query: ctx.query,
+                workspaceUri: activeMentionWorkspaceUri,
+                isCloudSession: resolvedIsRemoteSession,
+                instanceUuidOverride: isHomeComposer ? nil : store.activeSummary?.originInstanceUuid
+            )
+            guard !Task.isCancelled else { return }
+            mentionHostSearchResult = res
+            isSearchingMentionHostFiles = false
         }
         .onAppear {
             if !isHomeComposer && !store.composerDraftText.isEmpty && currentDraftText.isEmpty {

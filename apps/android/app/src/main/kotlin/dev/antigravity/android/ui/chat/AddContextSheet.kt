@@ -329,17 +329,83 @@ fun AddContextSheetScreen(
             }
         } else {
             // Interactive multi-select drilldown sheet when a category is chosen
-            val filtered = remember(workspaceState.contextCandidates, drilldownCategory, searchQuery) {
-                val q = searchQuery.trim().lowercase()
-                workspaceState.contextCandidates
-                    .distinctBy { it.id }
-                    .filter { item ->
-                        val catMatch = drilldownCategory == null || item.category == drilldownCategory
-                        val qMatch = q.isEmpty() || item.title.lowercase().contains(q) || item.subtitle.lowercase().contains(q)
-                        catMatch && qMatch
-                    }
+            val syncState by coordinator.syncState.collectAsState()
+            val settingsState by coordinator.settingsStore.state.collectAsState()
+            val activeCascadeId = coordinator.chatState.value.activeCascadeId
+            val activeSummary = syncState.summaries.firstOrNull { it.cascadeId == activeCascadeId }
+            val activeWorkspaceUri = activeSummary?.workspaceUri?.takeIf { it.isNotBlank() }
+                ?: workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.workspaceUri
+                ?: ""
+            val isCloudSession = activeSummary?.isCloud
+                ?: (workspaceState.projects.firstOrNull { it.id == workspaceState.selectedProjectId }?.runtime == dev.antigravity.shared.model.ProjectRuntimeTarget.CLOUD)
+            var liveSearchResult by remember(drilldownCategory, activeWorkspaceUri) {
+                mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty)
             }
-            val selectedCount = workspaceState.contextCandidates.count { it.isSelected }
+            var liveSelectedIds by remember(drilldownCategory) { mutableStateOf(emptySet<String>()) }
+
+            androidx.compose.runtime.LaunchedEffect(drilldownCategory, searchQuery, activeWorkspaceUri, isCloudSession) {
+                if (coordinator.isVerificationMode || isCloudSession) return@LaunchedEffect
+                if (drilldownCategory != ContextCandidateCategory.FILES && drilldownCategory != ContextCandidateCategory.FOLDER) return@LaunchedEffect
+                if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180L)
+                liveSearchResult = try {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = searchQuery,
+                        workspaceUri = activeWorkspaceUri,
+                        isCloudSession = false,
+                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                }
+            }
+
+            val effectiveCandidates = remember(
+                coordinator.isVerificationMode,
+                workspaceState.contextCandidates,
+                drilldownCategory,
+                searchQuery,
+                liveSearchResult,
+                syncState.summaries,
+                syncState.workspaces,
+                settingsState.customizations,
+                isCloudSession,
+                activeWorkspaceUri,
+            ) {
+                if (coordinator.isVerificationMode) {
+                    val q = searchQuery.trim().lowercase()
+                    workspaceState.contextCandidates
+                        .distinctBy { it.id }
+                        .filter { item ->
+                            val catMatch = drilldownCategory == null || item.category == drilldownCategory
+                            val qMatch = q.isEmpty() || item.title.lowercase().contains(q) || item.subtitle.lowercase().contains(q)
+                            catMatch && qMatch
+                        }
+                } else {
+                    coordinator.filteredMentionCandidates(
+                        query = searchQuery,
+                        isCloudSession = isCloudSession,
+                        workspaceUri = activeWorkspaceUri,
+                        hostSearchFiles = liveSearchResult.files,
+                        activeCascadeId = activeCascadeId,
+                    ).filter { item ->
+                        when (drilldownCategory) {
+                            null -> true
+                            ContextCandidateCategory.MENTIONS ->
+                                item.category == ContextCandidateCategory.MENTIONS ||
+                                    item.category == ContextCandidateCategory.RULES ||
+                                    item.category == ContextCandidateCategory.PLUGINS
+                            else -> item.category == drilldownCategory
+                        }
+                    }
+                }
+            }
+            val selectedCount = if (coordinator.isVerificationMode) {
+                workspaceState.contextCandidates.count { it.isSelected }
+            } else {
+                liveSelectedIds.size
+            }
 
             Surface(
                 modifier = Modifier
@@ -406,6 +472,15 @@ fun AddContextSheetScreen(
                         }
                     }
 
+                    if (!liveSearchResult.unsupportedMessage.isNullOrBlank()) {
+                        Text(
+                            text = liveSearchResult.unsupportedMessage!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWaiting,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -413,19 +488,44 @@ fun AddContextSheetScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        filtered.forEach { item ->
+                        effectiveCandidates.forEach { item ->
+                            val isChecked = if (coordinator.isVerificationMode) {
+                                item.isSelected
+                            } else {
+                                item.id in liveSelectedIds
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { coordinator.workspaceStore.toggleContextCandidate(item.id) }
+                                    .clickable {
+                                        if (coordinator.isVerificationMode) {
+                                            coordinator.workspaceStore.toggleContextCandidate(item.id)
+                                        } else {
+                                            liveSelectedIds = if (item.id in liveSelectedIds) {
+                                                liveSelectedIds - item.id
+                                            } else {
+                                                liveSelectedIds + item.id
+                                            }
+                                        }
+                                    }
                                     .padding(vertical = 6.dp)
                                     .testTag("context-candidate-${item.id}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Checkbox(
-                                    checked = item.isSelected,
-                                    onCheckedChange = { coordinator.workspaceStore.toggleContextCandidate(item.id) },
+                                    checked = isChecked,
+                                    onCheckedChange = {
+                                        if (coordinator.isVerificationMode) {
+                                            coordinator.workspaceStore.toggleContextCandidate(item.id)
+                                        } else {
+                                            liveSelectedIds = if (item.id in liveSelectedIds) {
+                                                liveSelectedIds - item.id
+                                            } else {
+                                                liveSelectedIds + item.id
+                                            }
+                                        }
+                                    },
                                     colors = CheckboxDefaults.colors(
                                         checkedColor = colors.accentPeriwinkle,
                                         checkmarkColor = colors.inkOnPrimaryCta,
@@ -453,7 +553,20 @@ fun AddContextSheetScreen(
 
                     Button(
                         onClick = {
-                            coordinator.workspaceStore.applySelectedContextToComposer()
+                            if (coordinator.isVerificationMode) {
+                                coordinator.workspaceStore.applySelectedContextToComposer()
+                            } else {
+                                effectiveCandidates
+                                    .filter { it.id in liveSelectedIds }
+                                    .forEach { item ->
+                                        coordinator.workspaceStore.addComposerChip(
+                                            dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(
+                                                candidate = item,
+                                                workspaceUri = activeWorkspaceUri,
+                                            ),
+                                        )
+                                    }
+                            }
                             onDismiss()
                         },
                         modifier = Modifier

@@ -2716,6 +2716,7 @@ public struct ComposerAttachmentChip: Codable, Sendable, Equatable, Identifiable
         case fileMention
         case folder
         case conversationMention
+        case ruleMention
         case imageScreenshot
         case terminalLog
         case action

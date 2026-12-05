@@ -150,6 +150,8 @@ public fun ContextCandidateCategory.localizedTitle(language: AppLanguage): Strin
     ContextCandidateCategory.FILES -> language.t("Files", "文件")
     ContextCandidateCategory.FOLDER -> language.t("Folder", "文件夹")
     ContextCandidateCategory.MENTIONS -> language.t("Mentions", "引用")
+    ContextCandidateCategory.RULES -> language.t("Rules", "规则")
+    ContextCandidateCategory.PLUGINS -> language.t("Plugins", "插件")
     ContextCandidateCategory.ACTIONS -> language.t("Actions", "操作")
     ContextCandidateCategory.DRIVE -> language.t("Drive", "云端硬盘")
     ContextCandidateCategory.SKILLS -> language.t("Skills", "技能")

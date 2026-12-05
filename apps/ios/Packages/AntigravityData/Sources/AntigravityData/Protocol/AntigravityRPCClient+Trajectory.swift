@@ -5641,7 +5641,7 @@ extension AntigravityRPCClient {
                         ])
                     ])
                 )
-            case .pluginMention, .skill, .conversationMention, .action:
+            case .pluginMention, .ruleMention, .skill, .conversationMention, .action:
                 items.append(
                     .object([
                         "item": .object([

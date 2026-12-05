@@ -347,6 +347,10 @@ fun CascadeChatScreen(
     }
 
     var isSlashPopupDismissed by remember(activeCascadeId) { mutableStateOf(false) }
+    var isMentionPopupDismissed by remember(activeCascadeId) { mutableStateOf(false) }
+    var mentionBrowseFilter by remember(activeCascadeId) { mutableStateOf<dev.antigravity.shared.model.MentionBrowseCategory?>(null) }
+    var mentionHostSearchResult by remember(activeCascadeId) { mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty) }
+    var isSearchingMentionHostFiles by remember(activeCascadeId) { mutableStateOf(false) }
 
     fun handleChatClientSlashAction(cmd: SlashCommandItem): Boolean {
         if (cmd.executionKind != SlashCommandExecutionKind.CLIENT_ACTION) return false
@@ -995,6 +999,7 @@ fun CascadeChatScreen(
                         voiceController.handleUserDraftChanged(updated)
                         coordinator.chatStore.setDraftInputText(updated)
                         isSlashPopupDismissed = false
+                        isMentionPopupDismissed = false
                     },
                     chips = workspaceState.attachedComposerChips,
                     onRemoveChip = { coordinator.workspaceStore.removeComposerChip(it) },
@@ -1900,6 +1905,63 @@ fun CascadeChatScreen(
                 }
             }
 
+            val chatMentionContext = remember(chatState.draftInputText, isMentionPopupDismissed, chatSlashMatches) {
+                if (isMentionPopupDismissed || chatSlashMatches.isNotEmpty()) {
+                    null
+                } else {
+                    dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(chatState.draftInputText)
+                }
+            }
+            LaunchedEffect(chatMentionContext?.query, activeSummary?.workspaceUri, resolvedIsCloud, activeSummary?.originInstanceUuid) {
+                val ctx = chatMentionContext
+                if (ctx == null || resolvedIsCloud) {
+                    isSearchingMentionHostFiles = false
+                    if (ctx == null) {
+                        mentionBrowseFilter = null
+                        mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                    }
+                    return@LaunchedEffect
+                }
+                isSearchingMentionHostFiles = true
+                if (ctx.query.isNotEmpty()) {
+                    kotlinx.coroutines.delay(180L)
+                }
+                mentionHostSearchResult = try {
+                    coordinator.searchWorkspaceFilesForMention(
+                        query = ctx.query,
+                        workspaceUri = activeSummary?.workspaceUri,
+                        isCloudSession = resolvedIsCloud,
+                        instanceUuidOverride = activeSummary?.originInstanceUuid,
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                }
+                isSearchingMentionHostFiles = false
+            }
+            val chatMentionCandidates = remember(
+                chatMentionContext,
+                resolvedIsCloud,
+                activeSummary?.workspaceUri,
+                mentionHostSearchResult,
+                mentionBrowseFilter,
+                syncState.summaries,
+                syncState.workspaces,
+                settingsState.customizations,
+                workspaceState.contextCandidates,
+            ) {
+                val ctx = chatMentionContext ?: return@remember emptyList()
+                coordinator.filteredMentionCandidates(
+                    query = ctx.query,
+                    isCloudSession = resolvedIsCloud,
+                    workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                    hostSearchFiles = mentionHostSearchResult.files,
+                    activeCascadeId = activeCascadeId,
+                    browseFilter = if (ctx.query.isEmpty()) mentionBrowseFilter else null,
+                )
+            }
+
             if (chatSlashMatches.isNotEmpty()) {
                 SlashCommandAutocompletePopup(
                     commands = chatSlashMatches,
@@ -1910,6 +1972,29 @@ fun CascadeChatScreen(
                         }
                     },
                     onDismiss = { isSlashPopupDismissed = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            } else if (chatMentionContext != null) {
+                MentionAutocompletePopup(
+                    query = chatMentionContext.query,
+                    candidates = chatMentionCandidates,
+                    isCloudSession = resolvedIsCloud,
+                    isSearchingHostFiles = isSearchingMentionHostFiles,
+                    hostSearchUnsupportedMessage = mentionHostSearchResult.unsupportedMessage,
+                    activeBrowseFilter = mentionBrowseFilter,
+                    onSelectBrowseFilter = { mentionBrowseFilter = it },
+                    onSelectCandidate = { candidate ->
+                        val chip = dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(
+                            candidate = candidate,
+                            workspaceUri = activeSummary?.workspaceUri.orEmpty(),
+                        )
+                        coordinator.workspaceStore.addComposerChip(chip)
+                        val updated = dev.antigravity.shared.model.MentionContextEngine.applySelection(chatState.draftInputText)
+                        coordinator.chatStore.setDraftInputText(updated)
+                    },
+                    onDismiss = { isMentionPopupDismissed = true },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 14.dp, vertical = 8.dp),

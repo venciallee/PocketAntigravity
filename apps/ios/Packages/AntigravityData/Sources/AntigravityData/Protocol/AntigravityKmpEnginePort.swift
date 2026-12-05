@@ -343,6 +343,15 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Searches workspace files on the paired Desktop host (`SearchWorkspaceFiles`).
+    func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String?,
+        limit: Int
+    ) async throws -> WorkspaceFileSearchResult
+
     /// Zero-secret stage-by-stage diagnostic breadcrumb from the active or latest KMP handshake attempt.
     var lastHandshakeDiagnostic: String { get }
 }
@@ -362,6 +371,15 @@ public extension AntigravityKmpEnginePort {
         isEnabled: Bool,
         instanceUuidOverride: String?
     ) async throws {}
+    func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String?,
+        limit: Int
+    ) async throws -> WorkspaceFileSearchResult {
+        .empty
+    }
     func setAutoPinOnMessage(_ enabled: Bool) {}
     func pinConversation(
         cascadeId: String,
