@@ -577,17 +577,27 @@ public struct AgentsHomeViewController: View {
                         activeHomeSheet = nil
                     }
                 )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
 
             case .displayOptions:
-                DisplayOptionsSheetView(store: store, onDismiss: { activeHomeSheet = nil })
+                DisplayOptionsSheetView(
+                    store: store,
+                    isPresentedAsNativeSheet: true,
+                    onDismiss: { activeHomeSheet = nil }
+                )
+                .antigravityLiquidGlassSheet(detents: [.fraction(0.76), .large], dragIndicator: .visible)
 
             case .newProject:
-                CreateProjectSheetView(store: store, onDismiss: { activeHomeSheet = nil })
+                CreateProjectSheetView(
+                    store: store,
+                    isPresentedAsNativeSheet: true,
+                    onDismiss: { activeHomeSheet = nil }
+                )
+                .antigravityLiquidGlassSheet(detents: [.large], dragIndicator: .visible)
 
             case .contextMenu:
                 ConversationContextPreviewMenu(store: store, onDismiss: { activeHomeSheet = nil })
+                    .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
 
             case .googleSignIn:
                 let targetURL = store.lastScannedRelayURL.isEmpty
@@ -2222,11 +2232,15 @@ private struct GlobalConversationSearchSheet: View {
         store.appearancePreferences.language
     }
 
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var matchingConversations: [CascadeSummary] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = trimmedQuery.lowercased()
         let isLive = !store.isVerificationMode || store.hasPairedBackend || store.isLiveBackendConnected
         let base = store.summaries.filter { !$0.isArchived && (!isLive || store.summaryMatchesHostScope($0)) }
-        guard !q.isEmpty else { return Array(base.prefix(8)) }
+        guard !q.isEmpty else { return Array(base.prefix(12)) }
         return base.filter {
             store.displayTitle(for: $0).lowercased().contains(q)
                 || $0.projectSlug.lowercased().contains(q)
@@ -2235,80 +2249,140 @@ private struct GlobalConversationSearchSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                TextField(lang.t("Search conversations & projects", "搜索对话与项目"), text: $query)
-                    .font(.system(size: 16))
-                    .foregroundStyle(AntigravityTheme.textPrimary)
-                    .onChange(of: query) { _, newValue in
-                        if !store.isVerificationMode {
-                            Task { await store.runFullTextConversationSearch(newValue) }
-                        }
-                    }
-                    .accessibilityIdentifier("global-search-input")
-
-                Button(lang.t("Cancel", "取消")) {
-                    onDismiss()
-                }
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 46)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(AntigravityTheme.surfaceElevated)
+        VStack(spacing: 0) {
+            AntigravityLiquidGlassSearchField(
+                text: $query,
+                placeholder: lang.t("Search conversations & projects", "搜索对话与项目"),
+                inputAccessibilityIdentifier: "global-search-input",
+                clearAccessibilityLabel: lang.t("Clear search", "清除搜索内容"),
+                dismissAccessibilityLabel: lang.t("Close search", "关闭搜索"),
+                dismissAccessibilityIdentifier: "btn-close-global-search",
+                onDismiss: onDismiss
             )
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(matchingConversations) { summary in
-                        Button {
-                            onSelectConversation(summary.cascadeId)
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(store.displayTitle(for: summary))
-                                        .font(.system(size: 15.5, weight: .medium))
-                                        .foregroundStyle(AntigravityTheme.textPrimary)
-                                        .lineLimit(1)
-                                    let displayProject = AntigravityCloudDetector.displayProjectLabel(
-                                        summary.projectSlug,
-                                        fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
-                                    )
-                                    Text("\(displayProject) · \(summary.statusSubtitle)")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(AntigravityTheme.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Text(AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang))
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(AntigravityTheme.textMuted)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(AntigravityTheme.surfaceCard)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .onAppear {
-                            store.requestPreloadForVisibleConversation(summary.cascadeId)
-                        }
-                    }
+            .onChange(of: query) { _, newValue in
+                if !store.isVerificationMode {
+                    Task { await store.runFullTextConversationSearch(newValue) }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .padding(.bottom, 12)
+
+            if matchingConversations.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer(minLength: 28)
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(AntigravityTheme.inkMuted)
+                    Text(
+                        trimmedQuery.isEmpty
+                            ? lang.t("No recent conversations", "暂无最近对话")
+                            : lang.t("No results for \"\(trimmedQuery)\"", "未找到与“\(trimmedQuery)”匹配的对话")
+                    )
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(AntigravityTheme.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 28)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(
+                            trimmedQuery.isEmpty
+                                ? lang.t("RECENT", "最近")
+                                : lang.t("RESULTS (\(matchingConversations.count))", "匹配结果（\(matchingConversations.count)）")
+                        )
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .padding(.horizontal, 6)
+
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(matchingConversations.enumerated()), id: \.element.id) { index, summary in
+                                searchResultRow(summary)
+                                if index < matchingConversations.count - 1 {
+                                    Divider()
+                                        .overlay(AntigravityTheme.subtleDivider)
+                                        .padding(.leading, 40)
+                                }
+                            }
+                        }
+                        .antigravityGlassSheetCard(cornerRadius: 20)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 28)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .antigravitySoftVerticalScrollEdges()
             }
         }
-        .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("global-search-sheet")
+    }
+
+    private func searchResultRow(_ summary: CascadeSummary) -> some View {
+        let displayProject = AntigravityCloudDetector.displayProjectLabel(
+            summary.projectSlug,
+            fallback: lang.t(AntigravityCloudDetector.noProjectDisplayName, "最近")
+        )
+        return Button {
+            onSelectConversation(summary.cascadeId)
+        } label: {
+            HStack(spacing: 12) {
+                searchStatusIndicator(for: summary)
+                    .frame(width: 16, height: 16)
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(store.displayTitle(for: summary))
+                        .font(.system(size: 15.5, weight: .medium))
+                        .foregroundStyle(AntigravityTheme.inkReading)
+                        .lineLimit(1)
+                    Text("\(displayProject) · \(summary.statusSubtitle)")
+                        .font(.system(size: 13))
+                        .foregroundStyle(AntigravityTheme.inkSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Text(AppLocalizationFormatter.localizeRelativeTime(summary.relativeTimeLabel, language: lang))
+                    .font(.system(size: 12.5).monospacedDigit())
+                    .foregroundStyle(AntigravityTheme.inkMuted)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(minHeight: 56)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onAppear {
+            store.requestPreloadForVisibleConversation(summary.cascadeId)
+        }
+    }
+
+    @ViewBuilder
+    private func searchStatusIndicator(for summary: CascadeSummary) -> some View {
+        if summary.status == .waiting {
+            Circle()
+                .fill(AntigravityTheme.statusWaiting)
+                .frame(width: 8, height: 8)
+        } else if summary.status == .inProgress || summary.status == .pending {
+            AntigravityRunningArcIndicatorView(isAnimated: !store.isVerificationMode || store.isLiveBackendConnected)
+        } else if summary.isUnread {
+            Circle()
+                .fill(AntigravityTheme.accentPeriwinkle)
+                .frame(width: 8, height: 8)
+        } else {
+            Image(systemName: summary.isCloud ? "cloud" : "bubble.left")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(AntigravityTheme.inkMuted)
+        }
     }
 }
 

@@ -4795,6 +4795,51 @@ class AndroidInteractiveE2eTest {
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }
+
+    @Test
+    fun atc63_material3GlobalSearchModalSheetFiltersAndDismissesCleanly() {
+        val coordinator = AntigravityCoreCoordinator.createEsddVerificationCoordinator()
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = EsddVerifySceneCase.AGENTS_HOME,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open Material 3 Global Search modal sheet from Home top bar
+        composeRule.onNodeWithTag("btn-search").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("search-input").assertIsDisplayed()
+
+        // 2. Typing filters conversations and shows Clear button
+        composeRule.onNodeWithTag("search-input").performTextInput("Settlement")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-clear-search").assertIsDisplayed()
+        composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).assertIsDisplayed()
+
+        // 3. Clearing query restores recent conversations
+        composeRule.onNodeWithTag("btn-clear-search").performClick()
+        composeRule.waitForIdle()
+
+        // 4. Leading Back arrow dismisses the M3 search sheet cleanly
+        composeRule.onNodeWithTag("btn-close-search").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-greeting").assertIsDisplayed()
+
+        // 5. Re-open and select a conversation navigates into Chat
+        composeRule.onNodeWithTag("btn-search").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("Fix flaky TestSettlementBatch", substring = true).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("global-search-sheet").assertDoesNotExist()
+        composeRule.onNodeWithTag("composer-text-input").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
 }
 
 

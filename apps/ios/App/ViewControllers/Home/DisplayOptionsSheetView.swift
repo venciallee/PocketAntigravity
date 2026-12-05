@@ -5,6 +5,7 @@ import AntigravityData
 /// Matches `/home/antigravity/iOS_·_Display_Options.png` 1:1.
 public struct DisplayOptionsSheetView: View {
     @Bindable public var store: AntigravitySessionStore
+    public var isPresentedAsNativeSheet: Bool
     public var onDismiss: (() -> Void)?
 
     public typealias GroupByOption = DisplayGroupBy
@@ -29,9 +30,11 @@ public struct DisplayOptionsSheetView: View {
     public init(
         store: AntigravitySessionStore,
         initialSortPopoverPresented: Bool? = nil,
+        isPresentedAsNativeSheet: Bool = false,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
+        self.isPresentedAsNativeSheet = isPresentedAsNativeSheet
         self.onDismiss = onDismiss
         _isSortPopoverPresented = State(
             initialValue: initialSortPopoverPresented ?? (store.isVerificationMode && store.isSortPopoverPresented)
@@ -102,95 +105,101 @@ public struct DisplayOptionsSheetView: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
-            // Dimmed Sidebar Projects backdrop matching UE02 reference composition (`ios-display-options.png`)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(lang.t("Projects", "项目"))
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(AntigravityTheme.textSecondary.opacity(0.45))
-                    .padding(.leading, 18)
-                    .padding(.top, 56)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                ZStack {
-                    AntigravityTheme.canvasObsidian
-                    AntigravityTheme.scrimOverlay
-                }
-                .ignoresSafeArea()
-            )
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isSortPopoverPresented {
-                    setSortPopoverPresented(false)
-                } else {
-                    onDismiss?()
-                }
-            }
-
-            // Bottom Sheet Surface
-            ZStack(alignment: .topTrailing) {
-                VStack(spacing: 12) {
-                    Capsule()
-                        .fill(AntigravityTheme.sheetHandle)
-                        .frame(width: 38, height: 5)
-                        .padding(.top, 10)
-
-                    sheetHeaderBar
-
-                    VStack(spacing: 12) {
-                        groupingAndSortingCard
-                        filterAndDisplayCard
-                        togglesCard
-                        markAllAsReadCard
+        Group {
+            if isPresentedAsNativeSheet {
+                nativeLiquidGlassSheetBody
+            } else {
+                ZStack(alignment: .bottom) {
+                    // Dimmed Sidebar Projects backdrop matching UE02 reference composition (`ios-display-options.png`)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(lang.t("Projects", "项目"))
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(AntigravityTheme.textSecondary.opacity(0.45))
+                            .padding(.leading, 18)
+                            .padding(.top, 56)
+                        Spacer()
                     }
-                    .padding(.horizontal, 16)
-
-                    Spacer(minLength: 10)
-                }
-                .frame(maxWidth: .infinity)
-                .background(
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: 28,
-                        bottomLeadingRadius: 0,
-                        bottomTrailingRadius: 0,
-                        topTrailingRadius: 28,
-                        style: .continuous
-                    )
-                    .fill(AntigravityTheme.surfaceSheet)
-                )
-                .overlay(
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: 28,
-                        bottomLeadingRadius: 0,
-                        bottomTrailingRadius: 0,
-                        topTrailingRadius: 28,
-                        style: .continuous
-                    )
-                    .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
-
-                // Transparent full-sheet dismiss scrim + floating Sort Popover Menu anchored below "Sort Conversations"
-                if isSortPopoverPresented {
-                    Color.black.opacity(0.001)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            setSortPopoverPresented(false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(
+                        ZStack {
+                            AntigravityTheme.canvasObsidian
+                            AntigravityTheme.scrimOverlay
                         }
-                        .accessibilityIdentifier("sort-popover-dismiss-scrim")
+                        .ignoresSafeArea()
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isSortPopoverPresented {
+                            setSortPopoverPresented(false)
+                        } else {
+                            onDismiss?()
+                        }
+                    }
 
-                    sortPopoverMenu
-                        .padding(.top, 180)
-                        .padding(.trailing, 24)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                    // Bottom Sheet Surface
+                    ZStack(alignment: .topTrailing) {
+                        VStack(spacing: 12) {
+                            Capsule()
+                                .fill(AntigravityTheme.sheetHandle)
+                                .frame(width: 38, height: 5)
+                                .padding(.top, 10)
+
+                            sheetHeaderBar
+
+                            VStack(spacing: 12) {
+                                groupingAndSortingCard
+                                filterAndDisplayCard
+                                togglesCard
+                                markAllAsReadCard
+                            }
+                            .padding(.horizontal, 16)
+
+                            Spacer(minLength: 10)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 28,
+                                bottomLeadingRadius: 0,
+                                bottomTrailingRadius: 0,
+                                topTrailingRadius: 28,
+                                style: .continuous
+                            )
+                            .fill(AntigravityTheme.surfaceSheet)
+                        )
+                        .overlay(
+                            UnevenRoundedRectangle(
+                                topLeadingRadius: 28,
+                                bottomLeadingRadius: 0,
+                                bottomTrailingRadius: 0,
+                                topTrailingRadius: 28,
+                                style: .continuous
+                            )
+                            .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
+                        )
+
+                        // Transparent full-sheet dismiss scrim + floating Sort Popover Menu anchored below "Sort Conversations"
+                        if isSortPopoverPresented {
+                            Color.black.opacity(0.001)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    setSortPopoverPresented(false)
+                                }
+                                .accessibilityIdentifier("sort-popover-dismiss-scrim")
+
+                            sortPopoverMenu
+                                .padding(.top, 180)
+                                .padding(.trailing, 24)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                        }
+                    }
+                    .padding(.top, 108)
+                    .ignoresSafeArea(edges: .bottom)
                 }
+                .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
             }
-            .padding(.top, 108)
-            .ignoresSafeArea(edges: .bottom)
         }
-        .background(AntigravityTheme.canvasObsidian.ignoresSafeArea())
         .onDisappear {
             if !store.isVerificationMode {
                 store.isSortPopoverPresented = false
@@ -198,43 +207,108 @@ public struct DisplayOptionsSheetView: View {
         }
     }
 
+    private var nativeLiquidGlassSheetBody: some View {
+        ZStack(alignment: .topTrailing) {
+            VStack(spacing: 0) {
+                sheetHeaderBar
+                    .padding(.top, 16)
+                    .padding(.bottom, 10)
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 14) {
+                        groupingAndSortingCard
+                        filterAndDisplayCard
+                        togglesCard
+                        markAllAsReadCard
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 28)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .antigravitySoftVerticalScrollEdges()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+            if isSortPopoverPresented {
+                Color.black.opacity(0.001)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        setSortPopoverPresented(false)
+                    }
+                    .accessibilityIdentifier("sort-popover-dismiss-scrim")
+
+                sortPopoverMenu
+                    .padding(.top, 168)
+                    .padding(.trailing, 20)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+            }
+        }
+        .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
+    }
+
     // MARK: - Header Bar (Reset / Display Options / Done)
 
     private var sheetHeaderBar: some View {
-        HStack {
-            Button {
-                setSortPopoverPresented(false)
-                store.resetDisplayOptions()
-            } label: {
-                Text(lang.t("Reset", "重置"))
-                    .font(.system(size: 16.5, weight: .regular))
-                    .foregroundStyle(AntigravityTheme.textSecondary)
-                    .frame(minWidth: 56, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("sheet-reset-btn")
-
-            Spacer()
-
+        ZStack {
             Text(lang.t("Display Options", "显示选项"))
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 17.5, weight: .semibold))
                 .foregroundStyle(AntigravityTheme.textPrimary)
 
-            Spacer()
+            AntigravityGlassEffectGroup(spacing: 8) {
+                HStack {
+                    if isPresentedAsNativeSheet {
+                        AntigravityGlassCapsuleButton(
+                            title: lang.t("Reset", "重置"),
+                            foregroundColor: AntigravityTheme.textSecondary,
+                            accessibilityIdentifier: "sheet-reset-btn"
+                        ) {
+                            setSortPopoverPresented(false)
+                            store.resetDisplayOptions()
+                        }
+                    } else {
+                        Button {
+                            setSortPopoverPresented(false)
+                            store.resetDisplayOptions()
+                        } label: {
+                            Text(lang.t("Reset", "重置"))
+                                .font(.system(size: 16.5, weight: .regular))
+                                .foregroundStyle(AntigravityTheme.textSecondary)
+                                .frame(minWidth: 56, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("sheet-reset-btn")
+                    }
 
-            Button {
-                setSortPopoverPresented(false)
-                onDismiss?()
-            } label: {
-                Text(lang.t("Done", "完成"))
-                    .font(.system(size: 16.5, weight: .semibold))
-                    .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                    .frame(minWidth: 56, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
+                    Spacer()
+
+                    if isPresentedAsNativeSheet {
+                        AntigravityGlassCapsuleButton(
+                            title: lang.t("Done", "完成"),
+                            foregroundColor: AntigravityTheme.accentPeriwinkle,
+                            accessibilityIdentifier: "sheet-done-btn"
+                        ) {
+                            setSortPopoverPresented(false)
+                            onDismiss?()
+                        }
+                    } else {
+                        Button {
+                            setSortPopoverPresented(false)
+                            onDismiss?()
+                        } label: {
+                            Text(lang.t("Done", "完成"))
+                                .font(.system(size: 16.5, weight: .semibold))
+                                .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                                .frame(minWidth: 56, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("sheet-done-btn")
+                    }
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("sheet-done-btn")
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
     }
 
     // MARK: - Card 1: Group By / Sort Conversations / Sort Projects
@@ -325,10 +399,7 @@ public struct DisplayOptionsSheetView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("row-sort-projects")
         }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AntigravityTheme.surfaceSheetGroup)
-        )
+        .antigravityGlassSheetCard(cornerRadius: 18)
     }
 
     // MARK: - Card 2: Filter / Display
@@ -392,10 +463,7 @@ public struct DisplayOptionsSheetView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("row-display-density")
         }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AntigravityTheme.surfaceSheetGroup)
-        )
+        .antigravityGlassSheetCard(cornerRadius: 18)
     }
 
     // MARK: - Card 3: Auto Pin & Archived Only Toggles
@@ -460,10 +528,7 @@ public struct DisplayOptionsSheetView: View {
             .padding(.horizontal, 16)
             .frame(minHeight: 60)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AntigravityTheme.surfaceSheetGroup)
-        )
+        .antigravityGlassSheetCard(cornerRadius: 18)
     }
 
     // MARK: - Card 4: Mark All as Read
@@ -483,10 +548,7 @@ public struct DisplayOptionsSheetView: View {
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 52)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(AntigravityTheme.surfaceSheetGroup)
-            )
+            .antigravityGlassSheetCard(cornerRadius: 18)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -558,15 +620,7 @@ public struct DisplayOptionsSheetView: View {
             }
         }
         .frame(width: 236)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(AntigravityTheme.surfacePopover.opacity(0.97))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1)
-        )
-        .shadow(color: AntigravityTheme.glassShadow, radius: 24, x: 0, y: 12)
+        .antigravityLiquidGlassPopover(cornerRadius: 20)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sort-popover-menu")
     }
