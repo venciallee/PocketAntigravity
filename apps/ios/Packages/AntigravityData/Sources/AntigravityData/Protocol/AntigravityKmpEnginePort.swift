@@ -380,6 +380,15 @@ public protocol AntigravityKmpEnginePort: Sendable {
         instanceUuidOverride: String?
     ) async throws
 
+    /// Searches workspace files on the paired Desktop host (`SearchWorkspaceFiles`).
+    func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String?,
+        limit: Int
+    ) async throws -> WorkspaceFileSearchResult
+
     /// Indicates whether the KMP engine natively synchronizes global and per-conversation permission settings.
     var supportsNativePermissionSync: Bool { get }
 
@@ -442,6 +451,15 @@ public extension AntigravityKmpEnginePort {
         isEnabled: Bool,
         instanceUuidOverride: String?
     ) async throws {}
+    func searchWorkspaceFiles(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String?,
+        limit: Int
+    ) async throws -> WorkspaceFileSearchResult {
+        .empty
+    }
     func setAutoPinOnMessage(_ enabled: Bool) {}
     func pinConversation(
         cascadeId: String,

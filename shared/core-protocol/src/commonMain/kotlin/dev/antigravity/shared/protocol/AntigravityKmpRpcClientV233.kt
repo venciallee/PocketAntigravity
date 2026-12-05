@@ -1940,6 +1940,89 @@ internal object V233RpcPayloadCodec {
         )
     }
 
+    fun parseSearchWorkspaceFilesResponse(
+        resp: JsonObject,
+        workspaceUri: String = "",
+    ): List<dev.antigravity.shared.model.WorkspaceFileSearchItem> {
+        val out = mutableListOf<dev.antigravity.shared.model.WorkspaceFileSearchItem>()
+        val seen = linkedSetOf<String>()
+
+        fun appendEntry(el: JsonElement, forceRecent: Boolean) {
+            when (el) {
+                is JsonPrimitive -> {
+                    val rawPath = el.contentOrNull?.trim().orEmpty()
+                    if (rawPath.isEmpty() || !seen.add(rawPath.lowercase())) return
+                    val isDir = rawPath.endsWith("/")
+                    val trimmed = rawPath.trimEnd('/')
+                    val displayName = if (isDir) "${trimmed.substringAfterLast('/')}/" else trimmed.substringAfterLast('/')
+                    val uri = if (rawPath.startsWith("file://") || rawPath.startsWith("cloud://")) {
+                        rawPath
+                    } else if (rawPath.startsWith("/")) {
+                        "file://$rawPath"
+                    } else if (workspaceUri.isNotBlank() && !workspaceUri.startsWith("cloud://")) {
+                        "file://${workspaceUri.removePrefix("file://").trimEnd('/')}/$rawPath"
+                    } else {
+                        "antigravity://file/$rawPath"
+                    }
+                    out.add(
+                        dev.antigravity.shared.model.WorkspaceFileSearchItem(
+                            path = rawPath,
+                            displayName = displayName.ifBlank { rawPath },
+                            uri = uri,
+                            isDirectory = isDir,
+                            isRecent = forceRecent,
+                        ),
+                    )
+                }
+                is JsonObject -> {
+                    val rawPath = nonEmpty(el.str("path"))
+                        ?: nonEmpty(el.str("relativePath"))
+                        ?: nonEmpty(el.str("filePath"))
+                        ?: nonEmpty(el.str("uri"))
+                        ?: return
+                    if (!seen.add(rawPath.lowercase())) return
+                    val isDir = el.bool("isDirectory") ?: el.bool("isDir") ?: rawPath.endsWith("/")
+                    val isRecent = forceRecent || (el.bool("isRecent") == true) || (el.bool("recentlyOpened") == true)
+                    val trimmed = rawPath.trimEnd('/')
+                    val displayName = nonEmpty(el.str("displayName"))
+                        ?: nonEmpty(el.str("name"))
+                        ?: if (isDir) "${trimmed.substringAfterLast('/')}/" else trimmed.substringAfterLast('/')
+                    val uri = nonEmpty(el.str("uri"))
+                        ?: nonEmpty(el.str("absoluteUri"))
+                        ?: if (rawPath.startsWith("file://") || rawPath.startsWith("cloud://")) {
+                            rawPath
+                        } else if (rawPath.startsWith("/")) {
+                            "file://$rawPath"
+                        } else if (workspaceUri.isNotBlank() && !workspaceUri.startsWith("cloud://")) {
+                            "file://${workspaceUri.removePrefix("file://").trimEnd('/')}/$rawPath"
+                        } else {
+                            "antigravity://file/$rawPath"
+                        }
+                    out.add(
+                        dev.antigravity.shared.model.WorkspaceFileSearchItem(
+                            path = rawPath,
+                            displayName = displayName.ifBlank { rawPath },
+                            uri = uri,
+                            isDirectory = isDir,
+                            isRecent = isRecent,
+                        ),
+                    )
+                }
+                else -> Unit
+            }
+        }
+
+        val recentArr = resp.arr("recentFiles") ?: resp.arr("recentlyOpened") ?: resp.arr("recent")
+        if (recentArr != null) {
+            for (el in recentArr) appendEntry(el, forceRecent = true)
+        }
+        val filesArr = resp.arr("files") ?: resp.arr("items") ?: resp.arr("matches")
+        if (filesArr != null) {
+            for (el in filesArr) appendEntry(el, forceRecent = false)
+        }
+        return out
+    }
+
     // MARK: - Internal JSON & Path Helpers
 
     private fun pathBaseName(rawPath: String): String {

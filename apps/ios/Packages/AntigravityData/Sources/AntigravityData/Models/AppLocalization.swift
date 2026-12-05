@@ -229,6 +229,8 @@ public extension ContextCategory {
         case .files: return language.t("Files", "文件")
         case .folder: return language.t("Folder", "文件夹")
         case .mentions: return language.t("Mentions", "引用")
+        case .rules: return language.t("Rules", "规则")
+        case .plugins: return language.t("Plugins", "插件")
         case .actions: return language.t("Actions", "操作")
         case .skills: return language.t("Skills", "技能")
         case .drive: return language.t("Drive", "云端硬盘")

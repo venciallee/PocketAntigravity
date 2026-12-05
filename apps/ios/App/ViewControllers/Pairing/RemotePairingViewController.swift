@@ -14,6 +14,7 @@ public struct RemotePairingViewController: View {
     public var onBack: (() -> Void)?
     public var onDismiss: (() -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pendingRelayURL: String = ""
     @State private var pendingScannedQRCode: String? = nil
     @State private var isShowingQRScanner: Bool = false
@@ -706,7 +707,10 @@ public struct RemotePairingViewController: View {
                 ForEach(AppAppearanceMode.allCases) { mode in
                     let isSelected = (currentMode == mode)
                     Button {
-                        store.setAppearanceMode(mode)
+                        AntigravityHaptics.selection()
+                        withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                            store.setAppearanceMode(mode)
+                        }
                     } label: {
                         VStack(spacing: 8) {
                             appearancePreviewThumbnail(for: mode)
@@ -730,7 +734,7 @@ public struct RemotePairingViewController: View {
                         )
                         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.96))
                     .accessibilityIdentifier(appearanceModeAccessibilityId(for: mode))
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                     .accessibilityValue(isSelected ? "selected" : "unselected")
@@ -835,8 +839,11 @@ public struct RemotePairingViewController: View {
         isSelected: Bool
     ) -> some View {
         Button {
-            store.appearancePreferences.theme = preset
-            store.saveAppearancePreferences()
+            AntigravityHaptics.selection()
+            withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                store.appearancePreferences.theme = preset
+                store.saveAppearancePreferences()
+            }
         } label: {
             VStack(spacing: 5) {
                 ZStack {
@@ -870,7 +877,7 @@ public struct RemotePairingViewController: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AntigravityTactileButtonStyle(pressedScale: 0.94))
         .accessibilityIdentifier("theme-preset-\(idKey)")
     }
 
@@ -888,35 +895,17 @@ public struct RemotePairingViewController: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 2) {
-                ForEach(AppLanguage.allCases) { option in
-                    let isSelected = (currentLang == option)
-                    Button {
-                        store.setAppLanguage(option)
-                    } label: {
-                        Text(option.displayLabel)
-                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? AntigravityTheme.textPrimary : AntigravityTheme.textSecondary)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 34)
-                            .background(
-                                Group {
-                                    if isSelected {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(AntigravityTheme.surfaceActiveTabSlot)
-                                    }
-                                }
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("btn-lang-\(option.rawValue)")
-                }
-            }
-            .padding(3)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(AntigravityTheme.surfaceSubtleBox)
+            AntigravitySegmentedPill(
+                options: AppLanguage.allCases,
+                selected: currentLang,
+                minItemHeight: 34,
+                trackBackground: AntigravityTheme.surfaceSubtleBox,
+                cornerRadius: 12,
+                label: { $0.displayLabel },
+                accessibilityId: { "btn-lang-\($0.rawValue)" },
+                onSelect: { store.setAppLanguage($0) }
             )
+            .frame(maxWidth: 164)
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
@@ -1276,8 +1265,11 @@ public struct RemotePairingViewController: View {
                     let iconName = entry.1
                     let isSelected = (selected == strategy)
                     Button {
-                        store.appearancePreferences.queuedMessageDeliveryStrategy = strategy
-                        store.saveAppearancePreferences()
+                        AntigravityHaptics.selection()
+                        withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
+                            store.appearancePreferences.queuedMessageDeliveryStrategy = strategy
+                            store.saveAppearancePreferences()
+                        }
                     } label: {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: iconName)

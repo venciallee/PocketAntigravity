@@ -1638,7 +1638,7 @@ public struct AgentsSidebarDrawerPanelView: View {
                 Spacer()
 
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(AntigravityMotion.disclosure()) {
                         isSearchExpanded.toggle()
                         if !isSearchExpanded { searchQuery = "" }
                     }
@@ -2513,6 +2513,8 @@ private struct GlobalConversationSearchSheet: View {
     var onSelectProject: (String) -> Void
     var onDismiss: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isSearchFieldFocused: Bool
     @State private var query: String = ""
 
     private var lang: AppLanguage {
@@ -2670,6 +2672,7 @@ private struct GlobalConversationSearchSheet: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(AntigravityTheme.inkMuted)
         }
+>>>>>>> origin/main
     }
 }
 

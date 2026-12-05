@@ -2315,6 +2315,8 @@ public data class ComposerAttachmentChip(
         FILE_MENTION,
         FOLDER,
         CONVERSATION_MENTION,
+        RULE_MENTION,
+        PLUGIN_MENTION,
         IMAGE_SCREENSHOT,
         TERMINAL_LOG,
         SKILL,

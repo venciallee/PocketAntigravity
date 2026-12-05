@@ -2183,19 +2183,75 @@ extension AntigravitySessionStore {
     }
 
     public func filteredMentionCandidates(for query: String) -> [ContextCandidateItem] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return contextCandidates }
-        return contextCandidates.filter { candidate in
-            let hay = "\(candidate.title) \(candidate.subtitle)".lowercased()
-            if hay.contains(q) { return true }
-            // Typo-tolerant subsequence match for @ mentions (v2.32.0+)
-            var qIdx = q.startIndex
-            for ch in hay {
-                if qIdx < q.endIndex && ch == q[qIdx] {
-                    qIdx = q.index(after: qIdx)
-                }
-            }
-            return qIdx == q.endIndex
+        filteredMentionCandidates(
+            for: query,
+            isCloudSession: isActiveSessionCloud,
+            workspaceUri: selectedWorkspaceUri,
+            hostSearchFiles: [],
+            browseFilter: nil
+        )
+    }
+
+    public func filteredMentionCandidates(
+        for query: String,
+        isCloudSession: Bool,
+        workspaceUri: String,
+        hostSearchFiles: [WorkspaceFileSearchItem] = [],
+        browseFilter: MentionBrowseCategory? = nil
+    ) -> [ContextCandidateItem] {
+        let isLive = !isVerificationMode && (hasPairedBackend || isLiveBackendConnected)
+        let liveRules = (isLive && !hasLiveCustomizationsCatalog) ? [] : customizations.rules
+        let livePlugins = (isLive && !hasLiveCustomizationsCatalog) ? [] : customizations.plugins
+        let indexedFiles: [String] = {
+            if isCloudSession { return [] }
+            let trimmedWs = workspaceUri.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matching = trimmedWs.isEmpty
+                ? workspaces
+                : workspaces.filter { $0.workspaceUri.caseInsensitiveCompare(trimmedWs) == .orderedSame }
+            return (matching.isEmpty ? workspaces : matching).flatMap(\.indexedFiles)
+        }()
+        let fixtures = isVerificationMode ? contextCandidates : []
+        return MentionAutocompleteEngine.buildCandidates(
+            query: query,
+            isCloudSession: isCloudSession,
+            hostSearchFiles: hostSearchFiles,
+            workspaceIndexedFiles: indexedFiles,
+            workspaceUri: workspaceUri,
+            rules: liveRules,
+            conversations: summaries,
+            plugins: livePlugins,
+            fixtureCandidates: fixtures,
+            activeCascadeId: activeCascadeId,
+            browseFilter: browseFilter
+        )
+    }
+
+    public func searchWorkspaceFilesForMention(
+        query: String,
+        workspaceUri: String?,
+        isCloudSession: Bool,
+        instanceUuidOverride: String? = nil,
+        limit: Int = 20
+    ) async -> WorkspaceFileSearchResult {
+        guard !isVerificationMode, !isCloudSession else { return .empty }
+        let cleanedWs = workspaceUri?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if cleanedWs.hasPrefix("cloud://") { return .empty }
+        guard let engine = kmpEngine else { return .empty }
+        do {
+            return try await engine.searchWorkspaceFiles(
+                query: query,
+                workspaceUri: cleanedWs.isEmpty ? nil : cleanedWs,
+                isCloudSession: isCloudSession,
+                instanceUuidOverride: instanceUuidOverride,
+                limit: limit
+            )
+        } catch {
+            return WorkspaceFileSearchResult(
+                files: [],
+                isHostUnsupported: false,
+                unsupportedMessage: nil,
+                errorMessage: error.localizedDescription
+            )
         }
     }
 }

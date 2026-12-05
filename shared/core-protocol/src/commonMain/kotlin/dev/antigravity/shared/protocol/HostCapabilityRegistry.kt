@@ -207,6 +207,11 @@ public enum class HostCapability(
         displayTitle = "Response Feedback Telemetry",
         minimumRecommendedVersion = AntigravitySemVer(2, 10, 0),
         rpcMethods = listOf("RecordAnalyticsEvent"),
+    ),
+    WORKSPACE_FILE_SEARCH(
+        displayTitle = "Workspace File Search (@ Mentions)",
+        minimumRecommendedVersion = AntigravitySemVer(2, 33, 0),
+        rpcMethods = listOf("SearchWorkspaceFiles"),
     );
 
     public companion object {

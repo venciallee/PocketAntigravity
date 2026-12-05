@@ -19,14 +19,24 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +68,10 @@ import dev.antigravity.android.ui.home.AgentsHomeScreen
 import dev.antigravity.shared.domain.AntigravityCoreCoordinator
 import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppLanguage
+import dev.antigravity.shared.model.ContextCandidateCategory
+import dev.antigravity.shared.model.ContextCandidateItem
+import dev.antigravity.shared.model.MentionBrowseCategory
+import dev.antigravity.shared.model.MentionContextEngine
 import dev.antigravity.shared.model.SlashCommandItem
 import dev.antigravity.shared.model.localizedSummaryDescription
 import dev.antigravity.shared.model.localizedTitle
@@ -752,3 +766,364 @@ private fun localizedSlashSummary(cmd: SlashCommandItem, lang: AppLanguage): Str
         else -> cmd.summary
     }
 }
+
+/**
+ * Floating, categorized `@` Mention Context autocomplete card shared across
+ * Android `AgentsHomeScreen` and `CascadeChatScreen`, aligned with Antigravity Web
+ * and iOS `MentionAutocompletePopupView`.
+ */
+@Composable
+fun MentionAutocompletePopup(
+    query: String,
+    candidates: List<ContextCandidateItem>,
+    isCloudSession: Boolean,
+    isSearchingHostFiles: Boolean,
+    hostSearchUnsupportedMessage: String?,
+    activeBrowseFilter: MentionBrowseCategory?,
+    onSelectBrowseFilter: (MentionBrowseCategory?) -> Unit,
+    onSelectCandidate: (ContextCandidateItem) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    maxHeight: Dp = 296.dp,
+) {
+    val colors = LocalAntigravityColors.current
+    val browseCategories = remember(isCloudSession) {
+        MentionContextEngine.browseCategories(isCloudSession)
+    }
+    val recentFiles = remember(candidates) {
+        candidates.filter {
+            it.isRecent && (it.category == ContextCandidateCategory.FILES || it.category == ContextCandidateCategory.FOLDER)
+        }
+    }
+    val otherFiles = remember(candidates) {
+        candidates.filter {
+            !it.isRecent && (it.category == ContextCandidateCategory.FILES || it.category == ContextCandidateCategory.FOLDER)
+        }
+    }
+    val rules = remember(candidates) {
+        candidates.filter { it.category == ContextCandidateCategory.RULES }
+    }
+    val conversations = remember(candidates) {
+        candidates.filter { it.category == ContextCandidateCategory.MENTIONS }
+    }
+    val plugins = remember(candidates) {
+        candidates.filter { it.category == ContextCandidateCategory.PLUGINS }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("composer-mention-popup"),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfacePopover,
+        border = BorderStroke(1.dp, colors.cardBorder),
+        shadowElevation = 12.dp,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AlternateEmail,
+                    contentDescription = null,
+                    tint = colors.accentPeriwinkle,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = if (isCloudSession) {
+                        tr("Mention (Cloud)", "引用上下文（云端）")
+                    } else {
+                        tr("Mention Context", "引用上下文")
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = colors.inkSecondary,
+                )
+                if (isSearchingHostFiles) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.6.dp,
+                        color = colors.accentPeriwinkle,
+                    )
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surfaceElevated,
+                    ) {
+                        Text(
+                            text = candidates.size.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceElevated.copy(alpha = 0.85f))
+                        .clickable(onClick = onDismiss)
+                        .testTag("composer-mention-dismiss"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = tr("Dismiss mention menu", "关闭引用菜单"),
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            // Browse category filter pills (always available when bare `@` is typed)
+            if (query.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MentionBrowseFilterChip(
+                        label = tr("All", "全部"),
+                        selected = activeBrowseFilter == null,
+                        onClick = { onSelectBrowseFilter(null) },
+                        testTag = "mention-filter-all",
+                    )
+                    for (cat in browseCategories) {
+                        MentionBrowseFilterChip(
+                            label = when (cat) {
+                                MentionBrowseCategory.RULES -> tr("Rules", "规则")
+                                MentionBrowseCategory.CONVERSATIONS -> tr("Conversations", "对话")
+                                MentionBrowseCategory.PLUGINS -> tr("Plugins", "插件")
+                            },
+                            selected = activeBrowseFilter == cat,
+                            onClick = { onSelectBrowseFilter(if (activeBrowseFilter == cat) null else cat) },
+                            testTag = "mention-filter-${cat.name.lowercase()}",
+                        )
+                    }
+                }
+            }
+
+            if (!hostSearchUnsupportedMessage.isNullOrBlank() && !isCloudSession) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.statusWaiting.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("mention-host-unsupported-banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = null,
+                        tint = colors.statusWaiting,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = hostSearchUnsupportedMessage,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = colors.inkReading,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.subtleDivider)
+
+            if (candidates.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                ) {
+                    Text(
+                        text = when {
+                            isSearchingHostFiles -> tr("Searching workspace files…", "正在搜索主机文件…")
+                            isCloudSession -> tr(
+                                "No matching rules or conversations. Cloud sessions support Rules and Conversations only.",
+                                "未找到匹配的规则或对话。云端对话仅支持引用规则与对话。",
+                            )
+                            else -> tr(
+                                "No matching files, rules, conversations, or plugins.",
+                                "未找到匹配的文件、规则、对话或插件。",
+                            )
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                        color = colors.inkMuted,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp, max = maxHeight),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (recentFiles.isNotEmpty()) {
+                        item(key = "mention-sec-recent") {
+                            MentionSectionHeader(tr("Recently opened", "最近打开"))
+                        }
+                        items(recentFiles, key = { "recent-${it.id}" }) { item ->
+                            MentionCandidateRow(item = item, onClick = { onSelectCandidate(item) })
+                        }
+                    }
+                    if (otherFiles.isNotEmpty()) {
+                        item(key = "mention-sec-files") {
+                            MentionSectionHeader(tr("Files", "文件"))
+                        }
+                        items(otherFiles, key = { "file-${it.id}" }) { item ->
+                            MentionCandidateRow(item = item, onClick = { onSelectCandidate(item) })
+                        }
+                    }
+                    if (rules.isNotEmpty()) {
+                        item(key = "mention-sec-rules") {
+                            MentionSectionHeader(tr("Rules", "规则"))
+                        }
+                        items(rules, key = { "rule-${it.id}" }) { item ->
+                            MentionCandidateRow(item = item, onClick = { onSelectCandidate(item) })
+                        }
+                    }
+                    if (conversations.isNotEmpty()) {
+                        item(key = "mention-sec-convs") {
+                            MentionSectionHeader(tr("Conversations", "对话"))
+                        }
+                        items(conversations, key = { "conv-${it.id}" }) { item ->
+                            MentionCandidateRow(item = item, onClick = { onSelectCandidate(item) })
+                        }
+                    }
+                    if (plugins.isNotEmpty()) {
+                        item(key = "mention-sec-plugins") {
+                            MentionSectionHeader(tr("Plugins", "插件"))
+                        }
+                        items(plugins, key = { "plugin-${it.id}" }) { item ->
+                            MentionCandidateRow(item = item, onClick = { onSelectCandidate(item) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MentionBrowseFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = LocalAntigravityColors.current
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) colors.accentPeriwinkle.copy(alpha = 0.18f) else colors.surfaceElevated,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) colors.accentPeriwinkle.copy(alpha = 0.45f) else colors.cardBorder,
+        ),
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = if (selected) colors.accentPeriwinkle else colors.inkSecondary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun MentionSectionHeader(title: String) {
+    val colors = LocalAntigravityColors.current
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.6.sp,
+        ),
+        color = colors.inkMuted,
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun MentionCandidateRow(
+    item: ContextCandidateItem,
+    onClick: () -> Unit,
+) {
+    val colors = LocalAntigravityColors.current
+    val icon = when {
+        item.isRecent -> Icons.Rounded.History
+        item.category == ContextCandidateCategory.FOLDER -> Icons.Rounded.Folder
+        item.category == ContextCandidateCategory.FILES -> Icons.Rounded.Description
+        item.category == ContextCandidateCategory.RULES -> Icons.Rounded.Gavel
+        item.category == ContextCandidateCategory.PLUGINS -> Icons.Rounded.Extension
+        else -> Icons.Rounded.ChatBubbleOutline
+    }
+    val isMono = item.category == ContextCandidateCategory.FILES ||
+        item.category == ContextCandidateCategory.FOLDER ||
+        item.category == ContextCandidateCategory.RULES
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("mention-row-${item.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.accentPeriwinkle,
+            modifier = Modifier.size(16.dp),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = if (isMono) FontFamily.Monospace else FontFamily.Default,
+                ),
+                color = colors.inkReading,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.subtitle.isNotBlank()) {
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
