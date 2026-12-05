@@ -41,8 +41,10 @@ final class MentionAutocompleteEngineTests: XCTestCase {
             CascadeSummary(
                 cascadeId: "cas-1",
                 title: "Auth refactor",
+                projectSlug: "app",
                 workspaceUri: "file:///Users/dev/app",
-                projectSlug: "app"
+                status: .done,
+                stepCount: 3
             )
         ]
         let plugins = [

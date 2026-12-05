@@ -49,6 +49,8 @@ import dev.antigravity.shared.model.CortexStepType
 import dev.antigravity.shared.model.DisplayGroupBy
 import dev.antigravity.shared.model.EsddVerifySceneCase
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.ProjectRuntimeTarget
+import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.RequestedInteraction
@@ -56,6 +58,7 @@ import dev.antigravity.shared.model.ThinkingEffortLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -4491,6 +4494,126 @@ class AndroidInteractiveE2eTest {
         assertEquals(0, composeRule.onAllNodesWithTag("project-header-demo-service").fetchSemanticsNodes().size)
         composeRule.onNodeWithText("Local demo-service session").assertIsDisplayed()
         composeRule.onNodeWithText("Cloud demo-service session").assertIsDisplayed()
+
+        kotlinx.coroutines.runBlocking { coordinator.close() }
+    }
+
+    @Test
+    fun atc60_automationsCreateWithPromptOpensInstantlySwitchesDeviceAndBlocksOfflineSend() {
+        val offlineHostId = "host-mini-offline-01"
+        val onlineHostId = "host-mbp-online-02"
+        val coordinator = AntigravityCoreCoordinator(
+            autoPreloadConversations = false,
+            enableForegroundHeartbeatLoop = false,
+        )
+        val offlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = offlineHostId,
+            hostname = "Mac mini",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$offlineHostId",
+            isOnline = false,
+        )
+        val onlineHost = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = onlineHostId,
+            hostname = "MacBook Pro",
+            version = "2.36.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+            endpointUrl = "https://antigravity.google.com/r/$onlineHostId",
+            isOnline = true,
+        )
+        coordinator.connectionStore.seedVerificationConnection(
+            activeHost = offlineHost,
+            knownHosts = listOf(offlineHost, onlineHost),
+            statusText = "Connected · MacBook Pro",
+            isCloudOnline = true,
+        )
+        coordinator.isVerificationMode = false
+        kotlinx.coroutines.runBlocking {
+            coordinator.connectionStore.syncRelayInstances(
+                instances = listOf(
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = offlineHostId,
+                        name = "Mac mini",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                    ),
+                    dev.antigravity.shared.protocol.RelayInstanceInfo(
+                        uuid = onlineHostId,
+                        name = "MacBook Pro",
+                        version = "2.36.0",
+                        supportsChunking = true,
+                        status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                    ),
+                ),
+                latencyMs = 24,
+                succeededInstanceUuids = listOf(onlineHostId),
+                allowCrossHostPromotion = false,
+                cloudSucceeded = true,
+            )
+        }
+        coordinator.connectionStore.selectHostScope(
+            dev.antigravity.shared.model.AgentsHostFilterScope.LocalHost(offlineHostId, "Mac mini"),
+        )
+        coordinator.workspaceStore.seedFixture(
+            projects = listOf(
+                ProjectWorkspace(
+                    id = "mbp-repo",
+                    name = "mbp-repo",
+                    pathDisplay = "~/code/mbp-repo",
+                    workspaceUri = "file:///Users/dev/code/mbp-repo",
+                    runtime = ProjectRuntimeTarget.MAC_BOOK_PRO,
+                    hostName = "MacBook Pro",
+                    originInstanceUuid = onlineHostId,
+                ),
+            ),
+            automations = emptyList(),
+            availableRepos = emptyList(),
+            contextCandidates = emptyList(),
+            selectedProjectId = "mbp-repo",
+        )
+
+        composeRule.setContent {
+            AntigravityAppRoot(
+                coordinator = coordinator,
+                initialVerifyScene = null,
+            )
+        }
+        composeRule.waitForIdle()
+
+        // 1. Open Automations from sidebar -> "Create with Prompt" is immediately available with zero blocking spinner.
+        composeRule.onNodeWithTag("btn-sidebar").performClick()
+        composeRule.onNodeWithTag("drawer-automations").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("btn-empty-agent-automation").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // 2. Jumps directly into unsent /automation draft conversation (no loading pill, removable chip, target host selector).
+        composeRule.onNodeWithTag("chat-pending-draft-card").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-workflow-chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("draft-project-selector").assertIsDisplayed()
+        composeRule.onNodeWithTag("draft-host-selector").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat-loading-steps").assertDoesNotExist()
+
+        // 3. Selected device (Mac mini) is offline -> Send is disabled and offline hint is visible.
+        composeRule.onNodeWithText("Mac mini is offline", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsNotEnabled()
+
+        // 4. Switch target device right inside the conversation page to online MacBook Pro -> Send immediately enables.
+        composeRule.onNodeWithTag("draft-host-selector").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("draft-host-option-$onlineHostId").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Create Automation with Prompt", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsEnabled()
+
+        // 5. Navigating back before sending discards draft cleanly with zero orphan summaries.
+        composeRule.onNodeWithTag("btn-chat-back").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, coordinator.syncState.value.summaries.size)
+        assertNull(coordinator.chatState.value.pendingDraftConversation)
 
         kotlinx.coroutines.runBlocking { coordinator.close() }
     }

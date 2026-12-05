@@ -60,6 +60,8 @@ class MentionContextEngineTest {
                 title = "Rate limiter design",
                 workspaceUri = "file:///Users/dev/app",
                 projectSlug = "app",
+                status = CortexStepStatus.DONE,
+                stepCount = 3,
             ),
         )
         val plugins = listOf(
