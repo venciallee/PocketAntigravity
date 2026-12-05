@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -1449,6 +1450,111 @@ class AndroidInteractiveE2eTest {
         composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsNotEnabled()
         composeRule.onNodeWithTag("composer-btn-voice-send").assertIsNotEnabled()
         composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsEnabled()
+    }
+
+    @Test
+    fun atc30c_composerMorphingToolbarTransitionsSmoothlyBetweenTextAndVoiceModes() {
+        var isVoiceActive by mutableStateOf(false)
+        var canSend by mutableStateOf(false)
+        var addContextClicks = 0
+        var cancelClicks = 0
+        var stopToEditClicks = 0
+        var directSendClicks = 0
+        var idleSendClicks = 0
+
+        composeRule.setContent {
+            dev.antigravity.android.core.ui.theme.AntigravityTheme {
+                val colors = dev.antigravity.android.core.ui.theme.LocalAntigravityColors.current
+                dev.antigravity.android.ui.chat.ComposerMorphingToolbar(
+                    isVoiceActive = isVoiceActive,
+                    isVoiceStarting = false,
+                    isFinishingForSend = false,
+                    waveformSamples = listOf(0f, 0.25f, 0.8f, 0.5f),
+                    canSend = canSend,
+                    showStreamingStop = false,
+                    showSteerIcon = false,
+                    addContextTestTag = "composer-btn-add-context",
+                    addIconTint = colors.inkLabel,
+                    highlightAddContext = false,
+                    micTestTag = "composer-btn-voice",
+                    micIconTint = colors.inkSecondary,
+                    micIconSizeDp = 19f,
+                    primarySendTestTag = "composer-btn-send",
+                    idleSendBackground = if (canSend) colors.accentPeriwinkle else colors.surfacePopover,
+                    idleSendForeground = if (canSend) colors.inkOnPrimaryCta else colors.inkSecondary,
+                    sendContentDescription = "Send message",
+                    onAddContext = { addContextClicks += 1 },
+                    onCancelVoice = {
+                        cancelClicks += 1
+                        isVoiceActive = false
+                    },
+                    onStartVoice = { isVoiceActive = true },
+                    onLongClickMic = {},
+                    onStopVoiceToEdit = {
+                        stopToEditClicks += 1
+                        isVoiceActive = false
+                    },
+                    onPrimaryAction = { idleSendClicks += 1 },
+                    onDirectSendVoice = {
+                        directSendClicks += 1
+                        isVoiceActive = false
+                    },
+                    idleCenterContent = {
+                        androidx.compose.material3.Text(
+                            text = "Gemini 4 Neon",
+                            modifier = androidx.compose.ui.Modifier
+                                .weight(1f)
+                                .testTag("composer-pill-model"),
+                        )
+                    },
+                    voiceLanguageMenuContent = {},
+                )
+            }
+        }
+
+        // 1. Idle Text Mode: `+`, Model pill, `mic`, disabled `→`
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed().performClick()
+        assertEquals(1, addContextClicks)
+        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed().assertIsNotEnabled()
+
+        // 2. Text -> Voice morph via tapping `mic`
+        composeRule.onNodeWithTag("composer-btn-voice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-voice-recording-bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-voice-waveform").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsDisplayed().assertIsNotEnabled()
+
+        // 3. Speech arrives -> pinned send activates; tap `■` to morph Voice -> Text Edit
+        composeRule.runOnIdle { canSend = true }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-send").assertIsEnabled()
+        composeRule.onNodeWithTag("composer-btn-voice-stop").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, stopToEditClicks)
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-pill-model").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-voice").assertIsDisplayed()
+        composeRule.onNodeWithTag("composer-btn-send").assertIsDisplayed().assertIsEnabled()
+
+        // 4. Re-enter Voice -> Cancel (`×`) morphs cleanly back to Text Mode
+        composeRule.onNodeWithTag("composer-btn-voice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-cancel").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, cancelClicks)
+        composeRule.onNodeWithTag("composer-btn-add-context").assertIsDisplayed()
+
+        // 5. Re-enter Voice -> Direct Send (`→`) completes and returns to Text Mode
+        composeRule.onNodeWithTag("composer-btn-voice").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("composer-btn-voice-send").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, directSendClicks)
+        composeRule.onNodeWithTag("composer-btn-send").performClick()
+        assertEquals(1, idleSendClicks)
     }
 
     @Test
