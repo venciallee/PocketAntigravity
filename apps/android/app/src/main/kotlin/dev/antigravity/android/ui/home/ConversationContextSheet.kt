@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +33,8 @@ import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -47,7 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -58,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetGroupCard
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
@@ -84,6 +86,7 @@ fun ConversationContextSheetScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
+    val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
     val clipboardManager = LocalClipboardManager.current
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
@@ -152,73 +155,45 @@ fun ConversationContextSheetScreen(
 
     val scrimColor = if (colors.isDark) Color.Black.copy(alpha = 0.56f) else Color.Black.copy(alpha = 0.34f)
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.canvasObsidian),
-    ) {
-        AgentsSidebarDrawerOverlay(
-            coordinator = coordinator,
-            onDismiss = {},
-            onNewConversation = {},
-            onOpenAutomations = {},
-            onOpenCustomizations = {},
-            onOpenDisplayOptions = {},
-            onOpenNewProject = {},
-            onOpenConversation = {},
-            onLongPressConversation = {},
-            onOpenSettings = {},
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        Box(
+    Box(modifier = modifier.fillMaxSize()) {
+        AntigravityMaterialSheetContainer(
+            onDismiss = onDismiss,
             modifier = Modifier
                 .fillMaxSize()
-                .background(scrimColor)
-                .clickable(onClick = onDismiss),
-        )
-
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .testTag("context-menu-sheet"),
-            shape = RoundedCornerShape(
-                topStart = AntigravityDesignTokens.SheetCornerRadius,
-                topEnd = AntigravityDesignTokens.SheetCornerRadius,
-            ),
-            color = colors.surfaceSheet,
-            border = BorderStroke(1.dp, colors.cardBorder),
-            tonalElevation = 4.dp,
+                .background(colors.canvasObsidian),
+            sheetModifier = Modifier.testTag("context-menu-sheet"),
+            backdrop = {
+                AgentsSidebarDrawerOverlay(
+                    coordinator = coordinator,
+                    onDismiss = {},
+                    onNewConversation = {},
+                    onOpenAutomations = {},
+                    onOpenCustomizations = {},
+                    onOpenDisplayOptions = {},
+                    onOpenNewProject = {},
+                    onOpenConversation = {},
+                    onLongPressConversation = {},
+                    onOpenSettings = {},
+                    modifier = Modifier.fillMaxSize(),
+                )
+            },
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(bottom = 14.dp),
+                    .padding(bottom = 18.dp),
             ) {
-                Box(
+                // Compact M3 tonal preview card (`and-context-menu.png`)
+                AntigravityMaterialSheetGroupCard(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 10.dp, bottom = 12.dp)
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(100.dp))
-                        .background(colors.sheetHandle),
-                )
-
-                // Compact preview card (`and-context-menu.png`)
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .testTag("context-preview-card"),
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.cardBorder),
+                    cornerRadius = 18.dp,
+                    containerColor = colorScheme.surfaceContainerHigh,
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -236,14 +211,14 @@ fun ConversationContextSheetScreen(
                                         fontSize = 15.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
-                                    color = colors.inkReading,
+                                    color = colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = metadataLine,
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                    color = colors.inkSecondary,
+                                    color = colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                 )
                             }
@@ -252,8 +227,8 @@ fun ConversationContextSheetScreen(
                         Text(
                             text = previewExcerpt,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 19.sp,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
                             ),
                             color = colors.inkLabel,
                             maxLines = 2,
@@ -262,7 +237,7 @@ fun ConversationContextSheetScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 Column(
                     modifier = Modifier
@@ -419,21 +394,21 @@ fun ConversationContextSheetScreen(
                         .fillMaxWidth()
                         .clickable(enabled = false, onClick = {})
                         .testTag("rename-conversation-dialog"),
-                    shape = RoundedCornerShape(24.dp),
-                    color = colors.surfacePopover,
+                    shape = RoundedCornerShape(28.dp),
+                    color = colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, colors.cardBorder),
                     tonalElevation = 6.dp,
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text(
                             text = tr("Rename Conversation", "重命名会话"),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkReading,
+                            color = colorScheme.onSurface,
                         )
                         OutlinedTextField(
                             value = renameDraft,
@@ -443,14 +418,14 @@ fun ConversationContextSheetScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("rename-dialog-input"),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = colors.surfaceInput,
                                 unfocusedContainerColor = colors.surfaceInput,
                                 focusedBorderColor = colors.accentPeriwinkle,
                                 unfocusedBorderColor = colors.cardBorder,
-                                focusedTextColor = colors.inkReading,
-                                unfocusedTextColor = colors.inkReading,
+                                focusedTextColor = colorScheme.onSurface,
+                                unfocusedTextColor = colorScheme.onSurface,
                             ),
                         )
                         Row(
@@ -462,7 +437,7 @@ fun ConversationContextSheetScreen(
                                 onClick = { showRenameDialog = false },
                                 modifier = Modifier.testTag("rename-dialog-cancel"),
                             ) {
-                                Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                                Text(tr("Cancel", "取消"), color = colorScheme.onSurfaceVariant)
                             }
                             TextButton(
                                 enabled = trimmedDraft.isNotEmpty(),
@@ -495,21 +470,21 @@ fun ConversationContextSheetScreen(
                         .fillMaxWidth()
                         .clickable(enabled = false, onClick = {})
                         .testTag("delete-conversation-dialog"),
-                    shape = RoundedCornerShape(24.dp),
-                    color = colors.surfacePopover,
+                    shape = RoundedCornerShape(28.dp),
+                    color = colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, colors.cardBorder),
                     tonalElevation = 6.dp,
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(20.dp),
+                            .padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
                             text = tr("Delete Conversation?", "删除此会话？"),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkReading,
+                            color = colorScheme.onSurface,
                         )
                         Text(
                             text = tr(
@@ -517,7 +492,7 @@ fun ConversationContextSheetScreen(
                                 "“$title”将被永久删除，无法恢复。",
                             ),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkSecondary,
+                            color = colorScheme.onSurfaceVariant,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -528,7 +503,7 @@ fun ConversationContextSheetScreen(
                                 onClick = { showDeleteConfirmDialog = false },
                                 modifier = Modifier.testTag("delete-dialog-cancel"),
                             ) {
-                                Text(tr("Cancel", "取消"), color = colors.inkSecondary)
+                                Text(tr("Cancel", "取消"), color = colorScheme.onSurfaceVariant)
                             }
                             TextButton(
                                 onClick = {
@@ -552,44 +527,46 @@ fun ConversationContextSheetScreen(
 private fun ContextSheetActionRow(
     icon: ImageVector,
     label: String,
-    tint: Color = MaterialTheme.antigravityColors.inkReading,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     trailingIcon: ImageVector? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.antigravityColors
-    Row(
+    ListItem(
+        headlineContent = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        leadingContent = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(21.dp),
+            )
+        },
+        trailingContent = trailingIcon?.let { trailing ->
+            {
+                Icon(
+                    imageVector = trailing,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = AntigravityDesignTokens.MinTouchTarget)
             .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(21.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (trailingIcon != null) {
-            Icon(
-                imageVector = trailingIcon,
-                contentDescription = null,
-                tint = colors.inkSecondary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-    }
+            .padding(horizontal = 8.dp),
+    )
 }
 
 @Composable
@@ -599,7 +576,7 @@ private fun ContextSheetSubActionRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.antigravityColors
+    val colorScheme = MaterialTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -612,13 +589,13 @@ private fun ContextSheetSubActionRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = colors.inkSecondary,
+            tint = colorScheme.onSurfaceVariant,
             modifier = Modifier.size(18.dp),
         )
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
-            color = colors.inkReading,
+            color = colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

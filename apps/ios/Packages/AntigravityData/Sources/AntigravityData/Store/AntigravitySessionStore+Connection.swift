@@ -654,11 +654,10 @@ extension AntigravitySessionStore {
             return nil
         }
         if saved.channel == .cloudRelay {
+            // Preserve any legacy Keychain sessionCookie transiently in-memory so `connectSavedCredentials`
+            // can perform a one-time migration into `WKWebsiteDataStore` if needed, then strip it on disk.
             let sanitized = saved.sanitizedForCloudRelayStorage(stripSessionCookie: false)
-            if sanitized != saved {
-                await secretStore.saveCredentials(sanitized)
-                saved = sanitized
-            }
+            saved = sanitized
         }
         persistPairedHostLaunchHint(from: saved)
         await hydratePersistedHostProjectionsIfNeeded(
@@ -690,13 +689,16 @@ extension AntigravitySessionStore {
             let originPrefix = RemoteHostInstance.parseRemoteControlTarget(saved.endpointURLString)?.relayOrigin
                 ?? SAPISIDHashGenerator.defaultOrigin
             let liveCookie = (await liveCookieReader?(originPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let effectiveCookie = SAPISIDHashGenerator.mergeRelayCookieHeaders(
-                fallbackCookieHeader: saved.sessionCookie ?? "",
-                liveCookieHeader: liveCookie
-            )
-            if liveCookie.isEmpty && !effectiveCookie.isEmpty {
-                await liveCookieSeeder?(originPrefix, effectiveCookie)
+            let legacyCookie = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(saved.sessionCookie ?? "")
+            if liveCookie.isEmpty && !legacyCookie.isEmpty {
+                // One-time upgrade migration into WebKit Cookie Jar so future launches read strictly from browser storage.
+                await liveCookieSeeder?(originPrefix, legacyCookie)
             }
+            let strippedForDisk = saved.sanitizedForCloudRelayStorage(stripSessionCookie: true)
+            if strippedForDisk != saved && (!liveCookie.isEmpty || liveCookieSeeder != nil) {
+                await secretStore.saveCredentials(strippedForDisk)
+            }
+            let effectiveCookie = !liveCookie.isEmpty ? liveCookie : legacyCookie
             return await connectCloudRelayInternal(
                 relayURLString: saved.endpointURLString,
                 sessionCookie: effectiveCookie,
@@ -1023,7 +1025,7 @@ extension AntigravitySessionStore {
         let liveCookieInput: String = skipLiveCookieRead
             ? ""
             : ((await liveCookieReader?(earlyOriginPrefix))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
-        let trimmedCookie: String = {
+        var trimmedCookie: String = {
             if isRestoringSavedSession {
                 return SAPISIDHashGenerator.mergeRelayCookieHeaders(
                     fallbackCookieHeader: sessionCookie,
@@ -1035,6 +1037,21 @@ extension AntigravitySessionStore {
                 liveCookieHeader: sessionCookie
             )
         }()
+        var silentRenewedApiKey: String? = nil
+        var silentRenewedAuthUser: String? = nil
+        if trimmedCookie.isEmpty, let renewer = liveSessionRenewer {
+            let reason = isRestoringSavedSession ? "cold-start-missing-cookie" : "connect-missing-cookie"
+            if let outcome = await renewer(earlyOriginPrefix, reason),
+               !outcome.requiresInteractiveSignIn,
+               let renewedRaw = outcome.cookieHeader {
+                let sanitizedRenewed = SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader(renewedRaw)
+                if SAPISIDHashGenerator.hasRequiredGoogleAuthCookies(sanitizedRenewed) {
+                    trimmedCookie = sanitizedRenewed
+                    silentRenewedApiKey = outcome.relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    silentRenewedAuthUser = outcome.authUser?.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
         guard !trimmedCookie.isEmpty else {
             let fallbackName = parsedTarget?.instanceId.isEmpty == false ? parsedTarget!.instanceId : hostName
             Self.logCloudRelayDiagnostic(
@@ -1129,12 +1146,16 @@ extension AntigravitySessionStore {
         let targetBadge = parsedTarget?.instanceId.isEmpty == false ? parsedTarget!.instanceId : "Cloud Relay"
         connectionStatusText = "Pairing with \(targetBadge) via Google Cloud Relay..."
 
-        let effectiveAuthUser = authUser ?? parsedTarget?.authUser
+        let effectiveAuthUser = authUser
+            ?? (silentRenewedAuthUser?.isEmpty == false ? silentRenewedAuthUser : nil)
+            ?? parsedTarget?.authUser
         let initialInstanceId = parsedTarget?.instanceId.isEmpty == false ? parsedTarget!.instanceId : "auto"
         let deepLinkConv = deepLinkedConversationId ?? parsedTarget?.conversationId
         let initialOriginPrefix = parsedTarget?.relayOrigin ?? SAPISIDHashGenerator.defaultOrigin
         let trimmedExplicitKey = relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSilentKey = silentRenewedApiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         var effectiveRelayApiKey: String? = (trimmedExplicitKey?.isEmpty == false ? trimmedExplicitKey : nil)
+            ?? (trimmedSilentKey?.isEmpty == false ? trimmedSilentKey : nil)
         if effectiveRelayApiKey == nil && !ignoreCachedRelayApiKey && !SAPISIDHashGenerator.isLoopbackOrigin(initialOriginPrefix) {
             if let originCachedKey = await secretStore.loadRelayWebApiKey(forOrigin: initialOriginPrefix) {
                 effectiveRelayApiKey = originCachedKey
@@ -1153,7 +1174,7 @@ extension AntigravitySessionStore {
             isOnline: true
         )
         let liveSetter = liveCookieSetter
-        let secretStoreRef = secretStore
+        let liveRenewer = liveSessionRenewer
         let candidateClient = AntigravityRPCClient(
             host: hostInstance,
             sessionCookie: trimmedCookie,
@@ -1162,22 +1183,13 @@ extension AntigravitySessionStore {
             relayApiKey: effectiveRelayApiKey,
             onSetCookieReceived: { originURLString, setCookies in
                 await liveSetter?(originURLString, setCookies)
-                if let saved = await secretStoreRef.loadCredentials(), saved.channel == .cloudRelay {
-                    let rotated = SAPISIDHashGenerator.applySetCookieHeaders(
-                        currentCookieHeader: saved.sessionCookie ?? "",
-                        setCookieHeaders: setCookies
-                    )
-                    if !rotated.isEmpty && rotated != saved.sessionCookie {
-                        var updated = saved
-                        updated.sessionCookie = rotated
-                        await secretStoreRef.saveCredentials(updated.sanitizedForCloudRelayStorage(stripSessionCookie: false))
-                    }
-                }
-            }
+            },
+            onSilentSessionRenew: liveRenewer
         )
 
         let handshakeURLString = canonicalURLString
         let handshakeApiKey = effectiveRelayApiKey
+        let handshakeCookie = trimmedCookie
         let activeEngine = kmpEngine
         if isRestoringSavedSession {
             if isDirectCloudAccountNegativeCached(originURLString: initialOriginPrefix, authUser: effectiveAuthUser) {
@@ -1187,7 +1199,7 @@ extension AntigravitySessionStore {
             clearDirectCloudAccountNegativeCache(originURLString: initialOriginPrefix, authUser: effectiveAuthUser)
         }
         let engineLabel = activeEngine?.engineName ?? "Swift-URLSession"
-        let cookieSummary = SAPISIDHashGenerator.summarizeCookieNames(trimmedCookie)
+        let cookieSummary = SAPISIDHashGenerator.summarizeCookieNames(handshakeCookie)
         let keySummary = handshakeApiKey.map { "len:\($0.count)" } ?? "none"
         Self.logCloudRelayDiagnostic(
             "Handshake start engine=\(engineLabel) origin=\(initialOriginPrefix) target=\(targetBadge) authUser=\(effectiveAuthUser ?? "auto") key=\(keySummary) ck=\(cookieSummary) restore=\(isRestoringSavedSession) strict=\(strictTargetMatch)"
@@ -1199,7 +1211,7 @@ extension AntigravitySessionStore {
                     if let activeEngine {
                         return try await activeEngine.connectCloudRelay(
                             relayURLString: handshakeURLString,
-                            sessionCookie: trimmedCookie,
+                            sessionCookie: handshakeCookie,
                             authUser: effectiveAuthUser,
                             resolvedInstanceUuid: resolvedInstanceUuid,
                             relayApiKey: handshakeApiKey,
@@ -1358,20 +1370,22 @@ extension AntigravitySessionStore {
             }
 
             isCloudReauthRequired = false
+            isAutomationsAuthExpired = false
             isPresentingCloudReauthSheet = false
             shouldClearCookiesOnNextCloudReauth = false
 
-            let latestClientCookie = await candidateClient.currentSessionCookieHeader() ?? trimmedCookie
-            await liveCookieSeeder?(originPrefix, latestClientCookie)
+            // Browser Cookie Jar (`WKWebsiteDataStore`) is the single persisted source of truth;
+            // never duplicate Google session cookies into Keychain or overwrite live WebKit cookies
+            // with the unused pre-handshake Swift `candidateClient` snapshot.
             let savedCredentials = SavedBackendCredentials(
                 endpointURLString: finalRelayURL.absoluteString,
                 channel: .cloudRelay,
                 hostname: finalHostName,
-                sessionCookie: latestClientCookie,
+                sessionCookie: nil,
                 authUser: finalAuthUser,
                 resolvedInstanceUuid: finalUuid,
                 relayApiKey: finalRelayApiKey
-            ).sanitizedForCloudRelayStorage(stripSessionCookie: false)
+            ).sanitizedForCloudRelayStorage(stripSessionCookie: true)
             persistPairedHostLaunchHint(from: savedCredentials)
             await secretStore.saveCredentials(savedCredentials)
 
@@ -1386,7 +1400,9 @@ extension AntigravitySessionStore {
                 await secretStore.clearRelayWebApiKey(forOrigin: initialOriginPrefix)
             }
             isCloudReauthRequired = true
-            shouldClearCookiesOnNextCloudReauth = true
+            // Preserve `accounts.google.com` SSO cookies in WebKit so re-sign-in is 1-tap or silent
+            // (users still have the explicit "Reset Cookies" button inside the sign-in sheet).
+            shouldClearCookiesOnNextCloudReauth = false
             let errMsg = "Google session unauthorized: please sign in again. (\(reason))"
             if isRestoringSavedSession {
                 await applyOfflinePairedSession(
@@ -1767,6 +1783,11 @@ extension AntigravitySessionStore {
         }
         if wasSuspended || !isLiveBackendConnected {
             await rpcClient?.resetTransportConnectionPool(reason: "foreground", force: wasSuspended)
+        }
+        if activeHost.channel == .cloudRelay && !isCloudReauthRequired {
+            Task { [weak self] in
+                await self?.triggerProactiveCloudSessionRenewalIfStale()
+            }
         }
 
         await refreshWorkspacesAndSummaries(
@@ -2190,6 +2211,10 @@ extension AntigravitySessionStore {
             if case AntigravityRPCError.unauthorized = error { return true }
             return false
         }()
+        if isAuthError && activeHost.channel == .cloudRelay {
+            isCloudReauthRequired = true
+            shouldClearCookiesOnNextCloudReauth = false
+        }
         let nextCloudOnline = preserveCloudOnline
             && isDeviceNetworkReachable
             && !isAuthError
@@ -2230,6 +2255,9 @@ extension AntigravitySessionStore {
         if nextCloudOnline && !isLocalHostScope {
             connectionErrorText = nil
             connectionStatusText = "Cloud Online · Local hosts offline"
+        } else if isAuthError && updatedHost.channel == .cloudRelay {
+            connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
+            connectionStatusText = "Google Sign-In Expired"
         } else {
             connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
             connectionStatusText = "Offline · \(updatedHost.hostname)"
@@ -2258,6 +2286,9 @@ extension AntigravitySessionStore {
         hasPairedBackend = true
         isLiveBackendConnected = true
         isCloudOnline = true
+        isCloudReauthRequired = false
+        isAutomationsAuthExpired = false
+        shouldClearCookiesOnNextCloudReauth = false
         connectionErrorText = nil
 
         var updatedHost = activeHost

@@ -76,7 +76,7 @@ public struct ModelAndModeSheetView: View {
             if isPresentedAsNativeSheet {
                 sheetInnerContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .background(Self.sheetSurfaceColor.ignoresSafeArea())
+                    .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
             } else {
                 ZStack(alignment: .bottom) {
                     AntigravityTheme.canvasObsidian.ignoresSafeArea()
@@ -123,8 +123,7 @@ public struct ModelAndModeSheetView: View {
         }
         .sheet(item: $selectedLockedModelForNotice) { lockedModel in
             thirdPartySubscriptionSheet(for: lockedModel)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+                .antigravityLiquidGlassSheet(detents: [.medium], dragIndicator: .visible)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("model-picker-sheet")
@@ -141,85 +140,69 @@ public struct ModelAndModeSheetView: View {
                     .padding(.top, 10)
             }
 
-            // Header: leading `< Model` (on Usage page) or live Refresh (on Model page), centered title, trailing blue `Done`
+            // Header: leading Liquid Glass `< Model` or Refresh, centered title, trailing Liquid Glass `Done`
             ZStack {
                 Text(showUsagePage ? lang.t("Usage", "用量") : lang.t("Model", "模型"))
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.system(size: 17.5, weight: .semibold))
                     .foregroundStyle(AntigravityTheme.inkReading)
 
-                HStack {
-                    if showUsagePage {
-                        Button {
-                            withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
-                                showUsagePage = false
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 14.5, weight: .semibold))
-                                Text(lang.t("Model", "模型"))
-                                    .font(.system(size: 16, weight: .medium))
-                            }
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            .frame(minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("btn-usage-back")
-                    } else if isLivePairedMode {
-                        Button {
-                            Task {
-                                await store.refreshModelCatalog(forceRefresh: true)
-                                revealExtraModelsIfSelected()
-                            }
-                        } label: {
-                            Group {
-                                if store.isRefreshingModels {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .tint(AntigravityTheme.accentPeriwinkle)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
+                AntigravityGlassEffectGroup(spacing: 8) {
+                    HStack {
+                        if showUsagePage {
+                            AntigravityGlassCapsuleButton(
+                                title: lang.t("Model", "模型"),
+                                leadingSystemImage: "chevron.left",
+                                foregroundColor: AntigravityTheme.inkReading,
+                                accessibilityIdentifier: "btn-usage-back"
+                            ) {
+                                withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+                                    showUsagePage = false
                                 }
                             }
-                            .frame(minWidth: AntigravityTheme.minTouchTargetPt, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .leading)
-                            .contentShape(Rectangle())
+                        } else if isLivePairedMode {
+                            AntigravityGlassIconButton(
+                                systemImage: "arrow.clockwise",
+                                diameter: 36,
+                                iconSize: 14.5,
+                                iconWeight: .semibold,
+                                iconTint: AntigravityTheme.inkReading,
+                                isLoading: store.isRefreshingModels,
+                                accessibilityLabel: lang.t("Refresh models", "刷新模型列表"),
+                                accessibilityIdentifier: "btn-refresh-models"
+                            ) {
+                                Task {
+                                    await store.refreshModelCatalog(forceRefresh: true)
+                                    revealExtraModelsIfSelected()
+                                }
+                            }
+                            .disabled(store.isRefreshingModels)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(store.isRefreshingModels)
-                        .accessibilityLabel(lang.t("Refresh models", "刷新模型列表"))
-                        .accessibilityIdentifier("btn-refresh-models")
-                    }
 
-                    Spacer()
+                        Spacer()
 
-                    Button {
-                        applyAndDismiss()
-                    } label: {
-                        Text(lang.t("Done", "完成"))
-                            .font(.system(size: 16.5, weight: .semibold))
-                            .foregroundStyle(AntigravityTheme.accentPeriwinkle)
-                            .frame(minWidth: 52, minHeight: AntigravityTheme.minTouchTargetPt, alignment: .trailing)
-                            .contentShape(Rectangle())
+                        AntigravityGlassCapsuleButton(
+                            title: lang.t("Done", "完成"),
+                            foregroundColor: AntigravityTheme.accentPeriwinkle,
+                            accessibilityIdentifier: "btn-model-done"
+                        ) {
+                            applyAndDismiss()
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("btn-model-done")
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, isPresentedAsNativeSheet ? 10 : 6)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16)
+            .padding(.top, isPresentedAsNativeSheet ? 16 : 6)
+            .padding(.bottom, 8)
 
             if showUsagePage {
                 ScrollView(.vertical, showsIndicators: false) {
                     usageDetailPage
                         .padding(.horizontal, 16)
-                        .padding(.top, 10)
+                        .padding(.top, 8)
                         .padding(.bottom, 28)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .antigravitySoftVerticalScrollEdges()
                 .transition(.asymmetric(
                     insertion: .move(edge: .trailing).combined(with: .opacity),
                     removal: .move(edge: .trailing).combined(with: .opacity)
@@ -237,10 +220,11 @@ public struct ModelAndModeSheetView: View {
                         quotaLimitsFooter
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, 6)
                     .padding(.bottom, 28)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .antigravitySoftVerticalScrollEdges()
                 .transition(.asymmetric(
                     insertion: .move(edge: .leading).combined(with: .opacity),
                     removal: .move(edge: .leading).combined(with: .opacity)
@@ -270,12 +254,7 @@ public struct ModelAndModeSheetView: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
-        .background(AntigravityTheme.surfaceElevated.opacity(0.72))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-        )
+        .antigravityGlassSheetCard(cornerRadius: 14)
         .accessibilityIdentifier("model-sync-status-banner")
     }
 
@@ -325,7 +304,9 @@ public struct ModelAndModeSheetView: View {
                             ForEach(orchestratorModels, id: \.modelId) { preset in
                                 let isPresetSelected = preset.containsModelId(store.selectedModelConfig.modelId)
                                 Button {
-                                    selectModelOption(preset)
+                                    withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                                        selectModelOption(preset)
+                                    }
                                 } label: {
                                     Text(preset.shortOrchestratorRoleLabel)
                                         .font(.system(size: 13.5, weight: isPresetSelected ? .semibold : .regular))
@@ -333,18 +314,13 @@ public struct ModelAndModeSheetView: View {
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.85)
                                         .frame(maxWidth: .infinity, minHeight: 34)
-                                        .background(
-                                            Group {
-                                                if isPresetSelected {
-                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .fill(AntigravityTheme.surfaceActiveTabSlot)
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                                                        )
-                                                }
+                                        .background {
+                                            if isPresetSelected {
+                                                Capsule()
+                                                    .fill(Color.clear)
+                                                    .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
                                             }
-                                        )
+                                        }
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -353,8 +329,8 @@ public struct ModelAndModeSheetView: View {
                         }
                         .padding(4)
                         .background(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .fill(AntigravityTheme.surfaceObsidian)
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
                         )
                     }
                 }
@@ -408,12 +384,8 @@ public struct ModelAndModeSheetView: View {
                 .accessibilityIdentifier("btn-more-models")
             }
         }
-        .background(AntigravityTheme.surfaceSheetGroup)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .antigravityGlassSheetCard(cornerRadius: 20)
     }
 
     @ViewBuilder
@@ -483,7 +455,9 @@ public struct ModelAndModeSheetView: View {
                     ForEach(model.supportedEfforts, id: \.self) { effort in
                         let isEffortSelected = (store.selectedModelConfig.effort == effort)
                         Button {
-                            selectEffortOption(effort)
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                                selectEffortOption(effort)
+                            }
                         } label: {
                             Text(effortDisplayLabel(effort))
                                 .font(.system(size: 13.5, weight: isEffortSelected ? .semibold : .regular))
@@ -491,18 +465,13 @@ public struct ModelAndModeSheetView: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                                 .frame(maxWidth: .infinity, minHeight: 36)
-                                .background(
-                                    Group {
-                                        if isEffortSelected {
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .fill(AntigravityTheme.surfaceActiveTabSlot)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                                                )
-                                        }
+                                .background {
+                                    if isEffortSelected {
+                                        Capsule()
+                                            .fill(Color.clear)
+                                            .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
                                     }
-                                )
+                                }
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -511,8 +480,8 @@ public struct ModelAndModeSheetView: View {
                 }
                 .padding(4)
                 .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(AntigravityTheme.surfaceObsidian)
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
                 )
             }
         }
@@ -596,12 +565,8 @@ public struct ModelAndModeSheetView: View {
                 }
             }
         }
-        .background(AntigravityTheme.surfaceSheetGroup)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .antigravityGlassSheetCard(cornerRadius: 20)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("disabled-models-section")
     }
@@ -621,14 +586,15 @@ public struct ModelAndModeSheetView: View {
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                 }
                 Spacer()
-                Button {
+                AntigravityGlassIconButton(
+                    systemImage: "xmark",
+                    diameter: 34,
+                    iconSize: 13.5,
+                    accessibilityLabel: lang.t("Close", "关闭"),
+                    accessibilityIdentifier: "btn-close-subscription-notice"
+                ) {
                     selectedLockedModelForNotice = nil
-                } label: {
-                    Text(lang.t("Close", "关闭"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AntigravityTheme.accentPeriwinkle)
                 }
-                .buttonStyle(.plain)
             }
 
             Text(OfficialGoogleSubscriptionLinks.thirdPartyPurchaseNotice(language: lang))
@@ -636,12 +602,7 @@ public struct ModelAndModeSheetView: View {
                 .foregroundStyle(AntigravityTheme.inkReading)
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AntigravityTheme.surfaceSheetGroup)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-                )
+                .antigravityGlassSheetCard(cornerRadius: 16)
 
             VStack(spacing: 10) {
                 Button {
@@ -654,10 +615,9 @@ public struct ModelAndModeSheetView: View {
                         Text(lang.t("Get Google One on App Store", "前往 App Store 下载 Google One"))
                             .font(.system(size: 15, weight: .semibold))
                     }
-                    .foregroundStyle(AntigravityTheme.canvasObsidian)
+                    .foregroundStyle(AntigravityTheme.inkOnPrimaryCTA)
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(AntigravityTheme.accentPeriwinkle)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(AntigravityTheme.accentPeriwinkle, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("btn-sheet-google-one")
@@ -674,8 +634,7 @@ public struct ModelAndModeSheetView: View {
                     }
                     .foregroundStyle(AntigravityTheme.inkReading)
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(AntigravityTheme.surfaceElevated)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .antigravityLiquidGlass(in: Capsule(), isInteractive: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("btn-sheet-google-app")
@@ -699,7 +658,7 @@ public struct ModelAndModeSheetView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Self.sheetSurfaceColor.ignoresSafeArea())
+        .antigravityLiquidGlassSheetSurface(isNativeSheet: true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("third-party-subscription-sheet")
     }
@@ -875,12 +834,8 @@ public struct ModelAndModeSheetView: View {
                 accessibilityId: "\(idPrefix)-5h"
             )
         }
-        .background(AntigravityTheme.surfaceSheetGroup)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(AntigravityTheme.cardBorder, lineWidth: 1)
-        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .antigravityGlassSheetCard(cornerRadius: 20)
     }
 
     private func usageLimitRow(

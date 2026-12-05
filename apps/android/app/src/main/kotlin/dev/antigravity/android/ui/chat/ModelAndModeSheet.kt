@@ -11,12 +11,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -35,11 +34,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,7 +69,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetGroupCard
 import dev.antigravity.android.core.ui.theme.LocalAntigravityColors
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.tr
@@ -84,6 +90,7 @@ import kotlinx.coroutines.launch
  * the selected model using that model's actual `supportedEfforts`), expandable `More models`,
  * disabled/paid-plan models with third-party Google / Google One guidance, and Five Hour / Weekly quota bars.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelAndModeSheetScreen(
     coordinator: AntigravityCoreCoordinator,
@@ -92,6 +99,7 @@ fun ModelAndModeSheetScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAntigravityColors.current
+    val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -153,170 +161,139 @@ fun ModelAndModeSheetScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(if (showHomeBackdrop) colors.canvasObsidian else Color.Transparent),
-    ) {
-        if (showHomeBackdrop) {
-            AgentsHomeScreen(
-                coordinator = coordinator,
-                onOpenSidebar = {},
-                onOpenConversation = {},
-                showGreeting = false,
-                showNeedsApprovalBanner = false,
-                showSearchAction = false,
-                showHostChevron = false,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        Box(
+    Box(modifier = modifier.fillMaxSize()) {
+        AntigravityMaterialSheetContainer(
+            onDismiss = onDismiss,
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (colors.isDark) 0.56f else 0.34f))
-                .clickable(onClick = onDismiss),
-        )
-
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .testTag("model-picker-sheet"),
-            shape = RoundedCornerShape(
-                topStart = AntigravityDesignTokens.SheetCornerRadius,
-                topEnd = AntigravityDesignTokens.SheetCornerRadius,
-            ),
-            color = colors.surfaceSheet,
-            border = BorderStroke(1.dp, colors.cardBorder),
-            tonalElevation = 4.dp,
+                .background(if (showHomeBackdrop) colors.canvasObsidian else Color.Transparent),
+            sheetModifier = Modifier.testTag("model-picker-sheet"),
+            enableBackHandler = !showUsagePage,
+            backdrop = if (showHomeBackdrop) {
+                {
+                    AgentsHomeScreen(
+                        coordinator = coordinator,
+                        onOpenSidebar = {},
+                        onOpenConversation = {},
+                        showGreeting = false,
+                        showNeedsApprovalBanner = false,
+                        showSearchAction = false,
+                        showHostChevron = false,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                null
+            },
         ) {
             val bodyScrollState = rememberScrollState()
             LaunchedEffect(showUsagePage) {
                 bodyScrollState.scrollTo(0)
             }
-            Column(
+
+            // Material 3 Header: Model (or `< Model` + `Usage`) + Refresh + FilledTonal Done
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding(),
+                    .padding(start = if (showUsagePage) 10.dp else 24.dp, end = 16.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Drag Handle
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 12.dp, bottom = 10.dp)
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(100.dp))
-                        .background(colors.sheetHandle),
-                )
-
-                // Header: Model (or `< Model` + `Usage`) + live Refresh + Done
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = if (showUsagePage) 12.dp else 24.dp, end = 14.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (showUsagePage) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showUsagePage = false }
-                                .padding(horizontal = 8.dp, vertical = 8.dp)
-                                .testTag("btn-usage-back"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronLeft,
-                                contentDescription = tr("Back to models", "返回模型"),
-                                tint = colors.accentPeriwinkle,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = tr("Model", "模型"),
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = colors.accentPeriwinkle,
-                            )
-                        }
-                        Text(
-                            text = tr("Usage", "用量"),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = colors.inkReading,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 10.dp),
+                if (showUsagePage) {
+                    TextButton(
+                        onClick = { showUsagePage = false },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("btn-usage-back"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = tr("Back to models", "返回模型"),
+                            tint = colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
                         )
-                    } else {
                         Text(
                             text = tr("Model", "模型"),
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = 23.sp,
-                                fontWeight = FontWeight.Normal,
-                            ),
-                            color = colors.inkReading,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (isLivePairedMode) {
-                        IconButton(
-                            onClick = {
-                                coroutineScope.launch {
-                                    try {
-                                        coordinator.refreshModelCatalog(forceRefresh = true)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Throwable) {
-                                        // Non-fatal manual refresh failure.
-                                    }
-                                }
-                            },
-                            enabled = !settingsState.isRefreshingModels,
-                            modifier = Modifier.testTag("btn-refresh-models"),
-                        ) {
-                            if (settingsState.isRefreshingModels) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.accentPeriwinkle,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = tr("Refresh models", "刷新模型列表"),
-                                    tint = colors.accentPeriwinkle,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("btn-model-done"),
-                    ) {
-                        Text(
-                            text = tr("Done", "完成"),
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                             ),
-                            color = colors.accentPeriwinkle,
+                            color = colorScheme.primary,
                         )
                     }
+                    Text(
+                        text = tr("Usage", "用量"),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 6.dp),
+                    )
+                } else {
+                    Text(
+                        text = tr("Model", "模型"),
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(bodyScrollState)
-                        .padding(bottom = 22.dp),
+                if (isLivePairedMode) {
+                    IconButton(
+                        onClick = {
+                            coroutineScope.launch {
+                                try {
+                                    coordinator.refreshModelCatalog(forceRefresh = true)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // Non-fatal manual refresh failure.
+                                }
+                            }
+                        },
+                        enabled = !settingsState.isRefreshingModels,
+                        modifier = Modifier.testTag("btn-refresh-models"),
+                    ) {
+                        if (settingsState.isRefreshingModels) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = colorScheme.primary,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = tr("Refresh models", "刷新模型列表"),
+                                tint = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag("btn-model-done"),
                 ) {
+                    Text(
+                        text = tr("Done", "完成"),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(bodyScrollState)
+                    .padding(bottom = 22.dp),
+            ) {
                 if (showUsagePage) {
                     Column(
                         modifier = Modifier
@@ -416,9 +393,11 @@ fun ModelAndModeSheetScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (orchestratorSelected) colors.surfaceElevated else Color.Transparent)
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (orchestratorSelected) colorScheme.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
                             .clickable { coordinator.settingsStore.selectModel(activeOrchestrator.modelId) }
-                            .padding(horizontal = 24.dp, vertical = 12.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                             .testTag("model-row-orchestrator"),
                         verticalArrangement = Arrangement.spacedBy(if (orchestratorSelected && orchestratorModels.size > 1) 10.dp else 2.dp),
                     ) {
@@ -449,47 +428,36 @@ fun ModelAndModeSheetScreen(
                         }
 
                         if (orchestratorSelected && orchestratorModels.size > 1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                orchestratorModels.forEach { preset ->
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                orchestratorModels.forEachIndexed { index, preset ->
                                     val presetSelected = preset.containsModelId(selectedModelId)
                                     val roleLabel = preset.shortOrchestratorRoleLabel
-                                    Surface(
+                                    SegmentedButton(
+                                        selected = presetSelected,
                                         onClick = { coordinator.settingsStore.selectModel(preset.modelId) },
-                                        modifier = Modifier.testTag("orchestrator-chip-${roleLabel.lowercase()}"),
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (presetSelected) colors.surfaceActiveTab else Color.Transparent,
-                                        border = BorderStroke(
-                                            width = 1.dp,
-                                            color = if (presetSelected) colors.surfaceActiveTab else colors.cardBorder,
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = index,
+                                            count = orchestratorModels.size,
                                         ),
+                                        colors = SegmentedButtonDefaults.colors(
+                                            activeContainerColor = colorScheme.secondaryContainer,
+                                            activeContentColor = colorScheme.onSecondaryContainer,
+                                            inactiveContainerColor = Color.Transparent,
+                                            inactiveContentColor = colorScheme.onSurfaceVariant,
+                                            activeBorderColor = colorScheme.outlineVariant,
+                                            inactiveBorderColor = colorScheme.outlineVariant,
+                                        ),
+                                        modifier = Modifier.testTag("orchestrator-chip-${roleLabel.lowercase()}"),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            if (presetSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = colors.pillActiveForeground,
-                                                    modifier = Modifier.size(15.dp),
-                                                )
-                                            }
-                                            Text(
-                                                text = roleLabel,
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontSize = 13.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                ),
-                                                color = if (presetSelected) colors.pillActiveForeground else colors.inkReading,
-                                                maxLines = 1,
-                                            )
-                                        }
+                                        Text(
+                                            text = roleLabel,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
                             }
@@ -699,7 +667,6 @@ fun ModelAndModeSheetScreen(
                     }
                 }
                 }
-                }
             }
         }
 
@@ -708,7 +675,7 @@ fun ModelAndModeSheetScreen(
             AlertDialog(
                 onDismissRequest = { selectedLockedModelForNotice = null },
                 modifier = Modifier.testTag("third-party-subscription-dialog"),
-                containerColor = colors.surfaceSheet,
+                containerColor = colorScheme.surfaceContainerHigh,
                 title = {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
@@ -820,6 +787,7 @@ private fun openPlayStoreApp(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModelPickerRow(
     model: CascadeModelConfig,
@@ -829,6 +797,7 @@ private fun ModelPickerRow(
     onSelectEffort: (ThinkingEffortLevel) -> Unit,
 ) {
     val colors = LocalAntigravityColors.current
+    val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
     val cleanName = model.canonicalDisplayName
     val supportsEffort = model.supportsEffortAdjustment
@@ -837,9 +806,11 @@ private fun ModelPickerRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (isSelected) colors.surfaceElevated else Color.Transparent)
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isSelected) colorScheme.secondaryContainer.copy(alpha = 0.55f) else Color.Transparent)
             .clickable(onClick = onSelectModel)
-            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .padding(horizontal = 14.dp, vertical = 13.dp)
             .testTag("model-row-${model.modelId}"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -849,28 +820,31 @@ private fun ModelPickerRow(
         ) {
             Text(
                 text = cleanName,
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.5.sp),
-                color = colors.inkReading,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 16.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = colorScheme.onSurface,
             )
             if (model.isNewBadge && !model.isDisabled) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = colors.surfaceActiveTab,
+                    shape = RoundedCornerShape(8.dp),
+                    color = colorScheme.primaryContainer,
                 ) {
                     Text(
                         text = tr("New", "新"),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                         ),
-                        color = colors.pillActiveForeground,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        color = colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
                     )
                 }
             } else if (nonNewTag != null) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = colors.surfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    color = colorScheme.surfaceContainerHighest,
                 ) {
                     Text(
                         text = nonNewTag,
@@ -878,8 +852,8 @@ private fun ModelPickerRow(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = colors.inkSecondary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        color = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
                     )
                 }
             }
@@ -887,54 +861,44 @@ private fun ModelPickerRow(
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = tr("Selected", "已选"),
-                    tint = colors.accentPeriwinkle,
+                    tint = colorScheme.primary,
                     modifier = Modifier.size(19.dp),
                 )
             }
         }
 
         if (isSelected && supportsEffort) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                model.supportedEfforts.forEach { level ->
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                model.supportedEfforts.forEachIndexed { index, level ->
                     val label = effortDisplayLabel(level, lang)
                     val chipSelected = selectedEffort == level
-                    Surface(
+                    SegmentedButton(
+                        selected = chipSelected,
                         onClick = { onSelectEffort(level) },
-                        modifier = Modifier.testTag("effort-chip-${level.name.lowercase()}"),
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (chipSelected) colors.surfaceActiveTab else Color.Transparent,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (chipSelected) colors.surfaceActiveTab else colors.cardBorder,
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = model.supportedEfforts.size,
                         ),
+                        icon = {},
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = colorScheme.primaryContainer,
+                            activeContentColor = colorScheme.onPrimaryContainer,
+                            inactiveContainerColor = Color.Transparent,
+                            inactiveContentColor = colorScheme.onSurfaceVariant,
+                            activeBorderColor = colorScheme.outlineVariant,
+                            inactiveBorderColor = colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.testTag("effort-chip-${level.name.lowercase()}"),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (chipSelected) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = colors.pillActiveForeground,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                color = if (chipSelected) colors.pillActiveForeground else colors.inkReading,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -955,37 +919,32 @@ private fun QuotaProgressBarRow(
     trailing: String,
     fraction: Float,
 ) {
-    val colors = LocalAntigravityColors.current
+    val colorScheme = MaterialTheme.colorScheme
     val clamped = fraction.coerceIn(0f, 1f)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
-                color = colors.inkSecondary,
+                color = colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = trailing,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = colors.inkSecondary,
+                color = colorScheme.onSurfaceVariant,
             )
         }
-        Box(
+        LinearProgressIndicator(
+            progress = { clamped },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(4.dp)
-                .clip(RoundedCornerShape(100.dp))
-                .background(colors.ringTrack),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(clamped)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(100.dp))
-                    .background(colors.accentPeriwinkle),
-            )
-        }
+                .height(6.dp)
+                .clip(RoundedCornerShape(100.dp)),
+            color = colorScheme.primary,
+            trackColor = colorScheme.surfaceContainerHighest,
+            strokeCap = StrokeCap.Round,
+        )
     }
 }
 
@@ -1000,13 +959,8 @@ private fun UsagePoolCard(
     fiveHourResetText: String?,
     tagPrefix: String,
 ) {
-    val colors = LocalAntigravityColors.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = colors.surfaceElevated,
-        border = BorderStroke(1.dp, colors.cardBorder),
-    ) {
+    val colorScheme = MaterialTheme.colorScheme
+    AntigravityMaterialSheetGroupCard(cornerRadius = 20.dp) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = title,
@@ -1014,10 +968,10 @@ private fun UsagePoolCard(
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
                 ),
-                color = colors.inkReading,
+                color = colorScheme.onSurface,
                 modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 12.dp),
             )
-            HorizontalDivider(color = colors.subtleDivider)
+            HorizontalDivider(color = colorScheme.outlineVariant)
             UsageLimitMetricRow(
                 label = tr("Weekly limit", "每周额度"),
                 resetText = weeklyResetText,
@@ -1027,7 +981,7 @@ private fun UsagePoolCard(
             )
             HorizontalDivider(
                 modifier = Modifier.padding(start = 18.dp),
-                color = colors.subtleDivider,
+                color = colorScheme.outlineVariant,
             )
             UsageLimitMetricRow(
                 label = tr("5h limit", "5 小时额度"),

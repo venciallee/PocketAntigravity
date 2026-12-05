@@ -40,6 +40,7 @@ import dev.antigravity.shared.model.SidecarManageAction
 import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.model.WorkspaceInfo
+import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -170,6 +171,7 @@ public class AntigravityKmpRpcClient(
     ),
     httpClientOverride: HttpClient? = null,
     private val onSetCookieReceived: (suspend (String, List<String>) -> Unit)? = null,
+    private val onSilentSessionRenew: (suspend (originUrl: String, reason: String) -> SilentCookieRenewalResult?)? = null,
 ) {
     public companion object {
         public const val SERVICE_PREFIX: String = "/exa.language_server_pb.LanguageServerService"
@@ -456,6 +458,11 @@ public class AntigravityKmpRpcClient(
     private var didRunOriginApiKeyDiscovery: Boolean = false
     private val apiKeyDiscoveryMutex = Mutex()
     internal var apiKeyDiscoveryTimeoutMs: Long = 10_000L
+    private val silentRenewalMutex = Mutex()
+    private var lastSilentRenewalAttemptAtMs: Long = 0L
+    private var lastCookieFreshAtMs: Long = currentTimeMillis()
+    private var earliestCookieExpiryAtMs: Long? = null
+    internal var silentRenewalCooldownMs: Long = 60_000L
     private var cachedRelayInstances: List<RelayInstanceInfo> = emptyList()
     private val lastEndToEndVerifiedAtMsByUuid = linkedMapOf<String, Long>()
     private val consecutiveTransientProbeFailuresByUuid = linkedMapOf<String, Int>()
@@ -569,16 +576,135 @@ public class AntigravityKmpRpcClient(
     public suspend fun currentSessionCookieHeader(): String? =
         stateMutex.withLock { activeSessionCookie }
 
+    @Throws(Throwable::class)
+    public suspend fun lastCookieFreshEpochMs(): Long =
+        stateMutex.withLock { lastCookieFreshAtMs }
+
+    @Throws(Throwable::class)
+    public suspend fun earliestCookieExpiryEpochMs(): Long? =
+        stateMutex.withLock { earliestCookieExpiryAtMs }
+
+    /**
+     * Applies freshly rotated Google cookies (and optional refreshed `X-Goog-Api-Key` / `authUser`)
+     * captured from a headless WebView renewal directly into the in-memory session state.
+     */
+    @Throws(Throwable::class)
+    public suspend fun applyRenewedSession(
+        cookieHeader: String,
+        relayApiKey: String? = null,
+        authUser: String? = null,
+        earliestCookieExpiresAtEpochMs: Long? = null,
+    ): Boolean {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
+        val sanitized = SapisidHashGenerator.sanitizeGoogleRelayCookieHeader(cookieHeader)
+        if (!SapisidHashGenerator.hasRequiredGoogleAuthCookies(sanitized)) return false
+        val trimmedKey = relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmedUser = authUser?.trim()?.takeIf { it.isNotEmpty() }
+        val nowMs = currentTimeMillis()
+        stateMutex.withLock {
+            activeSessionCookie = sanitized
+            lastCookieFreshAtMs = nowMs
+            val existingExpiry = earliestCookieExpiryAtMs
+            if (earliestCookieExpiresAtEpochMs != null && earliestCookieExpiresAtEpochMs > nowMs) {
+                earliestCookieExpiryAtMs = earliestCookieExpiresAtEpochMs
+            } else if (existingExpiry != null && existingExpiry <= nowMs + 60L * 60L * 1_000L) {
+                // Cleared stale near-expiry marker until fresh Set-Cookie or Cookie Jar reports a new expiry.
+                earliestCookieExpiryAtMs = null
+            }
+            if (trimmedKey != null && trimmedKey !in rejectedRelayApiKeys) {
+                currentRelayApiKey = trimmedKey
+                handshakeKeySource = "renewed(len=${trimmedKey.length})"
+            }
+            if (explicitAuthUser == null && trimmedUser != null) {
+                currentAuthUser = trimmedUser
+            }
+            directOnePlatformCloudUnsupported = false
+        }
+        return true
+    }
+
+    /**
+     * Single-flight, cooldown-bounded silent headless browser renewal triggered on HTTP 401/403
+     * (or proactive foreground keep-alive). Concurrent callers coalesce behind `silentRenewalMutex`:
+     * if another caller already refreshed `activeSessionCookie`, waiting callers immediately return `true`
+     * without launching a second headless WebView.
+     */
+    internal suspend fun attemptSilentSessionRenewal(
+        reason: String,
+        force: Boolean = false,
+    ): Boolean {
+        if (channel != RemoteConnectionChannel.CLOUD_RELAY) return false
+        val renewer = onSilentSessionRenew ?: return false
+        val cookieBeforeWait = currentSessionCookieHeader()
+        return silentRenewalMutex.withLock {
+            val currentCookie = currentSessionCookieHeader()
+            if (!force && !currentCookie.isNullOrEmpty() && currentCookie != cookieBeforeWait) {
+                return@withLock true
+            }
+            val nowMs = currentTimeMillis()
+            if (!force && lastSilentRenewalAttemptAtMs > 0L && (nowMs - lastSilentRenewalAttemptAtMs) < silentRenewalCooldownMs) {
+                return@withLock false
+            }
+            lastSilentRenewalAttemptAtMs = nowMs
+            recordHandshakeTrace("silentRenew:$reason")
+            val outcome = try {
+                renewer(relayOrigin, reason)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            val renewedCookie = outcome?.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+            if (outcome != null && !outcome.requiresInteractiveSignIn && renewedCookie != null) {
+                val applied = applyRenewedSession(
+                    cookieHeader = renewedCookie,
+                    relayApiKey = outcome.relayApiKey,
+                    authUser = outcome.authUser,
+                    earliestCookieExpiresAtEpochMs = outcome.earliestCookieExpiresAtEpochMs,
+                )
+                recordHandshakeTrace("silentRenew:${if (applied) "ok" else "invalid"}")
+                applied
+            } else {
+                recordHandshakeTrace(
+                    "silentRenew:${if (outcome?.requiresInteractiveSignIn == true) "interactive" else "fail"}"
+                )
+                false
+            }
+        }
+    }
+
     private suspend fun recordResponseSetCookies(originUrl: String, response: HttpResponse) {
         if (channel != RemoteConnectionChannel.CLOUD_RELAY) return
-        val setCookies = response.headers.getAll(io.ktor.http.HttpHeaders.SetCookie)
+        val rawSetCookies = response.headers.getAll(io.ktor.http.HttpHeaders.SetCookie)
             ?.filter { it.isNotBlank() }
             .orEmpty()
+        if (rawSetCookies.isEmpty()) return
+        val setCookies = rawSetCookies.flatMap(SapisidHashGenerator::splitFoldedSetCookieHeader)
         if (setCookies.isEmpty()) return
+        val nowMs = currentTimeMillis()
+        val observedExpiryMs = SapisidHashGenerator.earliestAuthCookieExpiryEpochMs(setCookies, nowEpochMs = nowMs)
         stateMutex.withLock {
-            val updated = SapisidHashGenerator.applySetCookieHeaders(activeSessionCookie.orEmpty(), setCookies)
+            val previous = activeSessionCookie.orEmpty()
+            val updated = SapisidHashGenerator.applySetCookieHeaders(previous, setCookies)
             if (updated.isNotEmpty()) {
                 activeSessionCookie = updated
+                // Only bump full session freshness when Google rotates PSIDTS directly; SIDCC-only
+                // rotations still need periodic headless RotateCookies keep-alive for __Secure-1PSIDTS.
+                val rotatedPsidts = setCookies.any { raw ->
+                    val name = raw.substringBefore('=').trim()
+                    name == "__Secure-1PSIDTS" || name == "__Secure-3PSIDTS"
+                }
+                if (rotatedPsidts && updated != previous) {
+                    lastCookieFreshAtMs = nowMs
+                }
+            }
+            if (observedExpiryMs != null) {
+                val existing = earliestCookieExpiryAtMs
+                earliestCookieExpiryAtMs = if (existing == null || existing <= nowMs) {
+                    observedExpiryMs
+                } else {
+                    minOf(existing, observedExpiryMs)
+                }
             }
         }
         try {
@@ -1493,6 +1619,19 @@ public class AntigravityKmpRpcClient(
                     }
                 }
             }
+        }
+
+        if ((statusCode == 401 || statusCode == 403) &&
+            attemptSilentSessionRenewal(reason = "http-$statusCode-ListInstances")
+        ) {
+            val renewedKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+            val retry = perform(renewedKey)
+            response = retry.first
+            rawBytes = retry.second
+            statusCode = response.status.value
+            respHeaders = response.flattenHeaders()
+            activeApiKey = renewedKey
+            recordHandshakeTrace("list(u=$activeAuthUser):renew_http$statusCode")
         }
 
         if (statusCode == 401 || statusCode == 403) {
@@ -2816,6 +2955,18 @@ public class AntigravityKmpRpcClient(
                         }
                     }
                 }
+            }
+
+            if ((code == 401 || code == 403) &&
+                attemptSilentSessionRenewal(reason = "http-$code-ProxyCommand/$method")
+            ) {
+                val renewedKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                val retry = postWithKey(renewedKey)
+                response = retry.first
+                rawBytes = retry.second
+                code = response.status.value
+                respHeaders = response.flattenHeaders()
+                activeApiKey = renewedKey
             }
 
             if (code == 401 || code == 403) {
@@ -4955,6 +5106,7 @@ public class AntigravityKmpRpcClient(
 
         val effectiveMaxRetries = maxOf(0, maxRetries)
         var lastResult: DirectOnePlatformUnaryResult = DirectOnePlatformUnaryResult.Unavailable("timeout")
+        var attemptedSilentRenewal = false
 
         for (attempt in 0..effectiveMaxRetries) {
             var response: HttpResponse? = null
@@ -5033,11 +5185,33 @@ public class AntigravityKmpRpcClient(
                             null
                         }
                         if (retryResp != null) {
+                            recordResponseSetCookies(aicodeOrigin, retryResp)
                             response = retryResp
                             statusCode = retryResp.status.value
                             data = retryResp.bodyAsBytes()
                         }
                     }
+                }
+            }
+
+            if ((statusCode == 401 || statusCode == 403) &&
+                !attemptedSilentRenewal &&
+                attemptSilentSessionRenewal(reason = "http-$statusCode-DirectCloud/$rpcMethod")
+            ) {
+                attemptedSilentRenewal = true
+                activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                val renewedResp = try {
+                    withSafeTimeoutOrNull(perCallTimeoutMs) { executeOnce(activeApiKey) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (renewedResp != null) {
+                    recordResponseSetCookies(aicodeOrigin, renewedResp)
+                    response = renewedResp
+                    statusCode = renewedResp.status.value
+                    data = renewedResp.bodyAsBytes()
                 }
             }
 
@@ -6193,9 +6367,10 @@ public class AntigravityKmpRpcClient(
             var tryNextCandidate = false
             var abortDirect = false
             var retryWithNewKey = false
+            var retryWithRenewedSession = false
             var retryableFailure = false
 
-            suspend fun runOnce(apiKey: String?, allowKeyRefresh: Boolean) {
+            suspend fun runOnce(apiKey: String?, allowKeyRefresh: Boolean, allowSilentRenewal: Boolean) {
                 val headersMap = SapisidHashGenerator.buildRemoteAgentOnePlatformHeaders(
                     cookieHeader = currentSessionCookieHeader().orEmpty(),
                     origin = normalizedRelayOrigin,
@@ -6232,6 +6407,11 @@ public class AntigravityKmpRpcClient(
                             }
                         }
                         if (statusCode == 403) {
+                            if (allowSilentRenewal && attemptSilentSessionRenewal(reason = "http-403-DirectCloudStream")) {
+                                activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                                retryWithRenewedSession = true
+                                return@execute
+                            }
                             if (allowDesktopFallback) {
                                 stateMutex.withLock { unsupportedDirectOnePlatformMethods.add("StreamAgentStateUpdates") }
                             }
@@ -6244,6 +6424,11 @@ public class AntigravityKmpRpcClient(
                         }
                     }
                     if (statusCode == 403) {
+                        if (allowSilentRenewal && attemptSilentSessionRenewal(reason = "http-403-DirectCloudStream")) {
+                            activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                            retryWithRenewedSession = true
+                            return@execute
+                        }
                         if (allowDesktopFallback) {
                             stateMutex.withLock { unsupportedDirectOnePlatformMethods.add("StreamAgentStateUpdates") }
                         }
@@ -6251,6 +6436,11 @@ public class AntigravityKmpRpcClient(
                         return@execute
                     }
                     if (statusCode == 401) {
+                        if (allowSilentRenewal && attemptSilentSessionRenewal(reason = "http-401-DirectCloudStream")) {
+                            activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                            retryWithRenewedSession = true
+                            return@execute
+                        }
                         abortDirect = true
                         return@execute
                     }
@@ -6410,11 +6600,22 @@ public class AntigravityKmpRpcClient(
                 tryNextCandidate = false
                 abortDirect = false
                 retryableFailure = false
+                retryWithRenewedSession = false
                 try {
-                    runOnce(activeApiKey, allowKeyRefresh = streamAttempt == 0)
-                    if (retryWithNewKey) {
+                    runOnce(
+                        apiKey = activeApiKey,
+                        allowKeyRefresh = streamAttempt == 0,
+                        allowSilentRenewal = streamAttempt == 0,
+                    )
+                    if (retryWithNewKey || retryWithRenewedSession) {
+                        val wasKeyRetry = retryWithNewKey
                         retryWithNewKey = false
-                        runOnce(activeApiKey, allowKeyRefresh = false)
+                        retryWithRenewedSession = false
+                        runOnce(
+                            apiKey = activeApiKey,
+                            allowKeyRefresh = false,
+                            allowSilentRenewal = wasKeyRetry,
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -12345,7 +12546,11 @@ public class AntigravityKmpRpcClient(
             val streamClient = if (method == "StreamAgentStateUpdates") interactiveStreamHttpClient else streamingHttpClient
             val cidTag = ((body["conversationId"] as? JsonPrimitive)?.contentOrNull ?: "-").take(16)
 
-            suspend fun executeCloudStreamOnce(apiKey: String?, allowKeyRefreshRetry: Boolean): Boolean {
+            suspend fun executeCloudStreamOnce(
+                apiKey: String?,
+                allowKeyRefreshRetry: Boolean,
+                allowSilentRenewalRetry: Boolean,
+            ): Pair<Boolean, Boolean> {
                 val traceStream = method == "StreamAgentStateUpdates"
                 val streamStartMs = currentTimeMillis()
                 val headers = SapisidHashGenerator.buildApiServiceHeaders(
@@ -12357,6 +12562,7 @@ public class AntigravityKmpRpcClient(
                     timestampSeconds = currentTimeMillis() / 1000L,
                 )
                 var retryWithRefreshedKey = false
+                var retryWithRenewedSession = false
                 try {
                     streamClient.preparePost(url) {
                         for ((k, v) in headers) {
@@ -12390,6 +12596,13 @@ public class AntigravityKmpRpcClient(
                                 }
                             }
                             if (code == 403) {
+                                if (allowSilentRenewalRetry &&
+                                    attemptSilentSessionRenewal(reason = "http-403-StreamProxyCommand/$method")
+                                ) {
+                                    activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                                    retryWithRenewedSession = true
+                                    return@execute
+                                }
                                 throw AntigravityRpcError.Unauthorized(
                                     buildUnauthorizedDiagnostic(
                                         operation = "StreamProxyCommand/$method",
@@ -12407,6 +12620,13 @@ public class AntigravityKmpRpcClient(
                             )
                         }
                         if (code == 401 || code == 403) {
+                            if (allowSilentRenewalRetry &&
+                                attemptSilentSessionRenewal(reason = "http-$code-StreamProxyCommand/$method")
+                            ) {
+                                activeApiKey = stateMutex.withLock { currentRelayApiKey } ?: activeApiKey
+                                retryWithRenewedSession = true
+                                return@execute
+                            }
                             val errBytes = runCatching { response.bodyAsBytes() }.getOrDefault(ByteArray(0))
                             throw AntigravityRpcError.Unauthorized(
                                 buildUnauthorizedDiagnostic(
@@ -12618,11 +12838,20 @@ public class AntigravityKmpRpcClient(
                     }
                     throw e
                 }
-                return retryWithRefreshedKey
+                return retryWithRefreshedKey to retryWithRenewedSession
             }
 
-            if (executeCloudStreamOnce(activeApiKey, allowKeyRefreshRetry = true)) {
-                executeCloudStreamOnce(activeApiKey, allowKeyRefreshRetry = false)
+            val (needsKeyRetry, needsRenewalRetry) = executeCloudStreamOnce(
+                apiKey = activeApiKey,
+                allowKeyRefreshRetry = true,
+                allowSilentRenewalRetry = true,
+            )
+            if (needsKeyRetry || needsRenewalRetry) {
+                executeCloudStreamOnce(
+                    apiKey = activeApiKey,
+                    allowKeyRefreshRetry = false,
+                    allowSilentRenewalRetry = needsKeyRetry && !needsRenewalRetry,
+                )
             }
         } else {
             val url = "$endpointBaseUrl$SERVICE_PREFIX/$method"

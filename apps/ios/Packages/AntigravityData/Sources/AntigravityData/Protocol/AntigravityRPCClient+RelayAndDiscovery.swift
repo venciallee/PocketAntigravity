@@ -126,6 +126,16 @@ extension AntigravityRPCClient {
             }
         }
 
+        if (http.statusCode == 401 || http.statusCode == 403),
+           await self.attemptSilentSessionRenewal(reason: "http-\(http.statusCode)-ListInstances") {
+            let renewedKey = self.relayApiKey ?? activeApiKey
+            let retry = try await performRequest(apiKey: renewedKey)
+            data = retry.0
+            http = retry.1
+            activeApiKey = renewedKey
+            handshakeDiagBox.record("list(u=\(activeAuthUser)):renew_http\(http.statusCode)")
+        }
+
         if http.statusCode == 401 || http.statusCode == 403 {
             let unwrapped = CloudRelayJSPBCodec.unwrapGoogleRPCBody(data, responseHeaders: http.allHeaderFields)
             let text = String(data: unwrapped, encoding: .utf8)

@@ -533,8 +533,8 @@ class DesignSystemAndPlatformUnitTest {
 
         val loaded = secretStore.loadCredentials()
         assertNotNull(loaded)
-        assertEquals(
-            "SAPISID=raw_secret_cookie; SID=raw_sid",
+        assertNull(
+            "AndroidSecretStore must keep Cloud Relay cookies exclusively in CookieManager (never duplicated in Encrypted Keystore)",
             loaded!!.sessionCookie,
         )
         assertNull("AndroidSecretStore must strip csrfToken on Cloud Relay credentials", loaded.csrfToken)
@@ -543,6 +543,33 @@ class DesignSystemAndPlatformUnitTest {
         // OAuth Bearer / ya29.* tokens are completely rejected and scrubbed to null
         secretStore.saveCredentials(loaded.copy(sessionCookie = "Bearer ya29.a0AfH6SM_oauth"))
         assertNull(secretStore.loadCredentials()?.sessionCookie)
+
+        // Verify headless renewer distinguishes interactive Google Sign-In pages from passive cookie bounces & relay pages
+        assertTrue(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertTrue(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/CheckCookie?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/RotateCookiesPage?origin=https://antigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://antigravity.google.com/",
+            ),
+        )
 
         // Verify SharedPreferences NEVER contains unencrypted `v1:b64:` or raw cookie values on disk
         for ((_, rawVal) in rawPrefs.all) {

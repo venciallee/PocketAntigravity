@@ -10,6 +10,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -2007,6 +2009,186 @@ class CloudRelayAuthAndSyncRegressionTest {
             client.resetTransportConnectionPool(reason = "reconnectNow", force = true)
             assertEquals(2, client.transportPoolResetCount, "Forced pool reset must execute immediately")
             client.close()
+        }
+    }
+
+    @Test
+    fun testFoldedDarwinSetCookieSplittingAndSingleFlightSilentHeadlessRenewalOn401() = runTest {
+        withContext(Dispatchers.Default) {
+            // 1. Comma-folded Set-Cookie header from Ktor Darwin / NSHTTPURLResponse.allHeaderFields
+            //    must split cleanly without breaking on `Expires=Sat, 04-Dec-2027 08:00:00 GMT`.
+            val foldedHeader =
+                "SIDCC=sidcc_v2; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/; domain=.google.com; priority=high, " +
+                    "__Secure-1PSIDCC=psidcc1_v2; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/; domain=.google.com; Secure; HttpOnly, " +
+                    "__Secure-3PSIDCC=psidcc3_v2; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/; domain=.google.com; Secure; HttpOnly; SameSite=none, " +
+                    "__Secure-1PSIDTS=; Max-Age=0; path=/"
+            val split = SapisidHashGenerator.splitFoldedSetCookieHeader(foldedHeader)
+            assertEquals(4, split.size, "Folded header must split into 4 individual Set-Cookie directives: $split")
+
+            val rotated = SapisidHashGenerator.applySetCookieHeaders(
+                currentCookieHeader = "SAPISID=sap_1; SID=sid_1; SIDCC=sidcc_v1; __Secure-1PSIDCC=psidcc1_v1; __Secure-1PSIDTS=old_ts",
+                setCookieHeaders = listOf(foldedHeader),
+            )
+            assertEquals(
+                "SAPISID=sap_1; SID=sid_1; SIDCC=sidcc_v2; __Secure-1PSIDCC=psidcc1_v2; __Secure-3PSIDCC=psidcc3_v2",
+                rotated,
+                "All folded rotating cookies must update and Max-Age=0 deletions must apply",
+            )
+
+            // 2. Reactive 401 on ListInstances triggers single-flight silent headless renewal & retries cleanly
+            val validKey = "AI" + "zaSySILENTRENEW000000000000000000000"
+            val refreshedKey = "AI" + "zaSySILENTRENEWNEWKEY000000000000000"
+            val hostUuid = "a1b2c3d4-0001-4000-8000-000000000009-v2"
+            var renewCalls = 0
+            val observedCookies = mutableListOf<String>()
+
+            val engine = MockEngine { request ->
+                val cookie = request.headers["Cookie"].orEmpty()
+                observedCookies.add(cookie)
+                if (cookie.contains("psidts_fresh")) {
+                    respond(
+                        content = """[[["$hostUuid",["Mac Studio","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(
+                            HttpHeaders.ContentType to listOf("application/json+protobuf"),
+                            HttpHeaders.SetCookie to listOf(
+                                "SIDCC=sidcc_post_renew; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/, __Secure-1PSIDCC=p1_post_renew; path=/",
+                            ),
+                        ),
+                    )
+                } else {
+                    respond(
+                        content = """{"error":{"code":401,"message":"UNAUTHENTICATED"}}""",
+                        status = HttpStatusCode.Unauthorized,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+
+            val host = RemoteHostInstance(
+                instanceId = hostUuid,
+                hostname = "Mac Studio",
+                channel = RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/$hostUuid",
+                isOnline = true,
+            )
+            val forwardedSetCookies = mutableListOf<String>()
+            val client = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live; __Secure-1PSIDTS=psidts_stale",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(engine),
+                onSetCookieReceived = { _, hdrs -> forwardedSetCookies.addAll(hdrs) },
+                onSilentSessionRenew = { _, _ ->
+                    renewCalls += 1
+                    delay(40)
+                    dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                        cookieHeader = "SAPISID=sap_live; SID=sid_live; __Secure-1PSIDTS=psidts_fresh; SIDCC=sidcc_fresh",
+                        relayApiKey = refreshedKey,
+                        requiresInteractiveSignIn = false,
+                    )
+                },
+            )
+
+            // Two concurrent ListInstances hitting 401 must coalesce into ONE headless WebView renewal
+            val (firstRes, secondRes) = coroutineScope {
+                val a = async { client.listRelayInstances() }
+                val b = async { client.listRelayInstances() }
+                a.await() to b.await()
+            }
+            assertEquals(1, firstRes.size)
+            assertEquals(1, secondRes.size)
+            assertEquals(1, renewCalls, "Concurrent 401s must coalesce into a single headless renewal call")
+            assertEquals(refreshedKey, client.currentRelayApiKey())
+            assertTrue(
+                client.currentSessionCookieHeader().orEmpty().contains("__Secure-1PSIDCC=p1_post_renew"),
+                "Folded Set-Cookie response after retry must update both SIDCC and __Secure-1PSIDCC",
+            )
+            assertTrue(
+                forwardedSetCookies.any { it.startsWith("__Secure-1PSIDCC=p1_post_renew") },
+                "Expanded individual Set-Cookie directives must be forwarded to live cookie store",
+            )
+            client.close()
+
+            // 3. When headless renewal reports requiresInteractiveSignIn=true, 401 propagates cleanly
+            val interactiveEngine = MockEngine {
+                respond(
+                    content = """{"error":{"code":401,"message":"UNAUTHENTICATED"}}""",
+                    status = HttpStatusCode.Unauthorized,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val interactiveClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_dead; SID=sid_dead",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(interactiveEngine),
+                onSilentSessionRenew = { _, _ ->
+                    dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                        requiresInteractiveSignIn = true,
+                        failureReason = "interactive-signin-required",
+                    )
+                },
+            )
+            var threwUnauthorized = false
+            try {
+                interactiveClient.listRelayInstances()
+            } catch (_: AntigravityRpcError.Unauthorized) {
+                threwUnauthorized = true
+            }
+            assertTrue(threwUnauthorized, "Interactive sign-in requirement must propagate AntigravityRpcError.Unauthorized")
+            interactiveClient.close()
+
+            // 4. RFC 6265 cookie expiry parsing (Expires + Max-Age precedence + deletion skip) & HTTP 403 silent renewal
+            assertEquals(
+                1_827_907_200_000L,
+                SapisidHashGenerator.parseHttpCookieDateEpochMs("Sat, 04-Dec-2027 08:00:00 GMT"),
+            )
+            val refNowMs = 1_764_800_000_000L
+            assertEquals(
+                refNowMs + 1_800_000L,
+                SapisidHashGenerator.earliestAuthCookieExpiryEpochMs(
+                    setCookieHeaders = listOf(
+                        "SIDCC=v1; Max-Age=7200; path=/, __Secure-1PSIDTS=v2; Max-Age=1800; path=/, __Secure-3PSIDTS=; Max-Age=0; path=/",
+                    ),
+                    nowEpochMs = refNowMs,
+                ),
+            )
+
+            var forbiddenRenewCalls = 0
+            val forbiddenEngine = MockEngine { request ->
+                val cookie = request.headers[HttpHeaders.Cookie].orEmpty()
+                if (cookie.contains("psidts_after_403")) {
+                    respond(
+                        content = """[[["$hostUuid",["Mac Studio","2.36.0",true],1,[1740000000,0]]],5]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json+protobuf"),
+                    )
+                } else {
+                    respond(
+                        content = """{"error":{"code":403,"message":"PERMISSION_DENIED"}}""",
+                        status = HttpStatusCode.Forbidden,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+            val forbiddenClient = AntigravityKmpRpcClient(
+                host = host,
+                sessionCookie = "SAPISID=sap_live; SID=sid_live; __Secure-1PSIDTS=psidts_expired_403",
+                relayApiKey = validKey,
+                httpClientOverride = HttpClient(forbiddenEngine),
+                onSilentSessionRenew = { _, _ ->
+                    forbiddenRenewCalls += 1
+                    dev.antigravity.shared.platform.SilentCookieRenewalResult(
+                        cookieHeader = "SAPISID=sap_live; SID=sid_live; __Secure-1PSIDTS=psidts_after_403",
+                        requiresInteractiveSignIn = false,
+                    )
+                },
+            )
+            val recoveredAfter403 = forbiddenClient.listRelayInstances()
+            assertEquals(1, recoveredAfter403.size)
+            assertEquals(1, forbiddenRenewCalls, "HTTP 403 must also trigger headless silent renewal and retry once")
+            forbiddenClient.close()
         }
     }
 }

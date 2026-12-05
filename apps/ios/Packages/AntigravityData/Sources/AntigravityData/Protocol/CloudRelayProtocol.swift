@@ -121,6 +121,32 @@ public struct RelayInstanceInfo: Codable, Sendable, Equatable, Identifiable {
 
 // MARK: - Google SAPISIDHASH & ApiService Header Builder
 
+/// Outcome of an on-demand headless `WKWebView` silent Google Cloud Relay session renewal.
+public struct CloudRelaySilentRenewalOutcome: Sendable, Equatable {
+    public let cookieHeader: String?
+    public let relayApiKey: String?
+    public let authUser: String?
+    public let requiresInteractiveSignIn: Bool
+    public let failureReason: String?
+    public let earliestCookieExpiresAtEpochMs: Int64?
+
+    public init(
+        cookieHeader: String? = nil,
+        relayApiKey: String? = nil,
+        authUser: String? = nil,
+        requiresInteractiveSignIn: Bool = false,
+        failureReason: String? = nil,
+        earliestCookieExpiresAtEpochMs: Int64? = nil
+    ) {
+        self.cookieHeader = cookieHeader
+        self.relayApiKey = relayApiKey
+        self.authUser = authUser
+        self.requiresInteractiveSignIn = requiresInteractiveSignIn
+        self.failureReason = failureReason
+        self.earliestCookieExpiresAtEpochMs = earliestCookieExpiresAtEpochMs
+    }
+}
+
 /// Computes Google `SAPISIDHASH` / `SAPISID1PHASH` / `SAPISID3PHASH` authorization headers
 /// and attaches required `devtools_jetski_boq_api_proto.ApiService` gRPC-Web / JSPB headers.
 public enum SAPISIDHashGenerator: Sendable {
@@ -535,8 +561,192 @@ public enum SAPISIDHashGenerator: Sendable {
         }.joined(separator: "; ")
     }
 
+    private static let setCookieAttributeNames: Set<String> = [
+        "expires",
+        "max-age",
+        "domain",
+        "path",
+        "samesite",
+        "priority"
+    ]
+
+    private static func isValidCookieNameToken(_ candidate: String) -> Bool {
+        guard !candidate.isEmpty else { return false }
+        for scalar in candidate.unicodeScalars {
+            let v = scalar.value
+            let isToken = (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+                || (v >= 0x30 && v <= 0x39)
+                || "!#$%&'*+-.^_`|~".unicodeScalars.contains(scalar)
+            if !isToken { return false }
+        }
+        return !setCookieAttributeNames.contains(candidate.lowercased())
+    }
+
+    /// Splits a single or comma-folded HTTP `Set-Cookie` header (such as `HTTPURLResponse.allHeaderFields`
+    /// joining multiple `Set-Cookie` headers with `, `) without splitting on commas inside `Expires=Wed, ...` dates.
+    public static func splitFoldedSetCookieHeader(_ rawHeader: String) -> [String] {
+        let trimmed = rawHeader.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let chars = Array(trimmed)
+        let count = chars.count
+        var result: [String] = []
+        var segmentStart = 0
+        var i = 0
+        while i < count {
+            if chars[i] == "," {
+                var nextStart = i + 1
+                while nextStart < count && chars[nextStart] == " " {
+                    nextStart += 1
+                }
+                var bound = nextStart
+                while bound < count && chars[bound] != ";" && chars[bound] != "," {
+                    bound += 1
+                }
+                var eqIdx: Int? = nil
+                var j = nextStart
+                while j < bound {
+                    if chars[j] == "=" {
+                        eqIdx = j
+                        break
+                    }
+                    j += 1
+                }
+                if let eq = eqIdx, eq > nextStart {
+                    let candidateName = String(chars[nextStart..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isValidCookieNameToken(candidateName) {
+                        let piece = String(chars[segmentStart..<i]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !piece.isEmpty {
+                            result.append(piece)
+                        }
+                        segmentStart = nextStart
+                        i = nextStart
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        let tail = String(chars[segmentStart..<count]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty {
+            result.append(tail)
+        }
+        return result
+    }
+
+    private static let httpDateMonths: [String: Int] = [
+        "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+        "may": 5, "jun": 6, "jul": 7, "aug": 8,
+        "sep": 9, "oct": 10, "nov": 11, "dec": 12
+    ]
+
+    /// Parses RFC 6265 / RFC 1123 / RFC 850 HTTP cookie `Expires=` UTC dates
+    /// (e.g. `Sat, 04-Dec-2027 08:00:00 GMT`) into Unix epoch milliseconds deterministically.
+    public static func parseHttpCookieDateEpochMs(_ rawDate: String) -> Int64? {
+        let trimmed = rawDate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let regex = try? NSRegularExpression(
+                pattern: #"(?:[A-Za-z]{3,9},?\s+)?(\d{1,2})[\s-]+([A-Za-z]{3})[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*(?:GMT|UTC)?"#,
+                options: [.caseInsensitive]
+              ) else {
+            return nil
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard let match = regex.firstMatch(in: trimmed, options: [], range: range),
+              match.numberOfRanges >= 7 else {
+            return nil
+        }
+        func group(_ idx: Int) -> String? {
+            guard let r = Range(match.range(at: idx), in: trimmed) else { return nil }
+            return String(trimmed[r])
+        }
+        guard let day = group(1).flatMap(Int.init),
+              let month = group(2).flatMap({ httpDateMonths[$0.lowercased()] }),
+              let rawYear = group(3).flatMap(Int.init),
+              let hour = group(4).flatMap(Int.init),
+              let minute = group(5).flatMap(Int.init),
+              let second = group(6).flatMap(Int.init),
+              (1...31).contains(day),
+              (0...23).contains(hour),
+              (0...59).contains(minute),
+              (0...59).contains(second) else {
+            return nil
+        }
+        let year: Int
+        if (0...69).contains(rawYear) {
+            year = 2000 + rawYear
+        } else if (70...99).contains(rawYear) {
+            year = 1900 + rawYear
+        } else if rawYear >= 1970 {
+            year = rawYear
+        } else {
+            return nil
+        }
+        let y = Int64(year) - (month <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * Int64(month + (month > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let daysSinceEpoch = era * 146097 + doe - 719468
+        let epochSeconds = daysSinceEpoch * 86_400 + Int64(hour) * 3_600 + Int64(minute) * 60 + Int64(second)
+        return epochSeconds * 1_000
+    }
+
+    /// Extracts the earliest future expiry timestamp (epoch ms) across allowlisted Google auth cookies
+    /// carried in `Set-Cookie` headers (handling comma-folded headers and RFC 6265 `Max-Age` precedence).
+    public static func earliestAuthCookieExpiryEpochMs(
+        from setCookieHeaders: [String],
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> Int64? {
+        guard !setCookieHeaders.isEmpty else { return nil }
+        var earliest: Int64? = nil
+        let expandedHeaders = setCookieHeaders.flatMap { splitFoldedSetCookieHeader($0) }
+        for rawSetCookie in expandedHeaders {
+            let segments = rawSetCookie.split(separator: ";", omittingEmptySubsequences: false)
+            guard let first = segments.first else { continue }
+            let nameVal = first.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let eqIdx = nameVal.firstIndex(of: "=") else { continue }
+            let name = String(nameVal[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(nameVal[nameVal.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard googleAuthCookieAllowlist.contains(name),
+                  !value.isEmpty,
+                  value.caseInsensitiveCompare("deleted") != .orderedSame else {
+                continue
+            }
+            var maxAgeSeconds: Int64? = nil
+            var expiresEpochMs: Int64? = nil
+            for attr in segments.dropFirst() {
+                let trimmedAttr = attr.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let attrEq = trimmedAttr.firstIndex(of: "=") else { continue }
+                let attrName = String(trimmedAttr[..<attrEq]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let attrVal = String(trimmedAttr[trimmedAttr.index(after: attrEq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if attrName == "max-age" {
+                    maxAgeSeconds = Int64(attrVal)
+                } else if attrName == "expires" {
+                    expiresEpochMs = parseHttpCookieDateEpochMs(attrVal)
+                }
+            }
+            let effectiveExpiry: Int64?
+            if let maxAge = maxAgeSeconds {
+                effectiveExpiry = maxAge > 0 ? (nowEpochMs + maxAge * 1_000) : nil
+            } else if let exp = expiresEpochMs {
+                effectiveExpiry = exp > nowEpochMs ? exp : nil
+            } else {
+                effectiveExpiry = nil
+            }
+            if let effectiveExpiry {
+                if let existing = earliest {
+                    if effectiveExpiry < existing { earliest = effectiveExpiry }
+                } else {
+                    earliest = effectiveExpiry
+                }
+            }
+        }
+        return earliest
+    }
+
     /// Applies `Set-Cookie` rotation headers (`SIDCC`, `__Secure-1PSIDCC`, `__Secure-3PSIDCC`, `__Secure-1PSIDTS`, etc.)
-    /// to `currentCookieHeader` so subsequent requests never replay stale continuity cookies.
+    /// to `currentCookieHeader`, handling both unfolded lists and comma-folded Darwin `Set-Cookie` strings.
     public static func applySetCookieHeaders(
         currentCookieHeader: String,
         setCookieHeaders: [String]
@@ -561,7 +771,8 @@ public enum SAPISIDHashGenerator: Sendable {
             }
         }
 
-        for rawSetCookie in setCookieHeaders {
+        let expandedHeaders = setCookieHeaders.flatMap { splitFoldedSetCookieHeader($0) }
+        for rawSetCookie in expandedHeaders {
             let segments = rawSetCookie.split(separator: ";", omittingEmptySubsequences: false)
             guard let firstSegment = segments.first else { continue }
             let nameVal = firstSegment.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -618,10 +829,68 @@ public enum SAPISIDHashGenerator: Sendable {
                 if cookie.value.isEmpty || cookie.value.caseInsensitiveCompare("deleted") == .orderedSame {
                     return "\(cookie.name)=; Max-Age=0"
                 }
+                if let exp = cookie.expiresDate {
+                    let remainingSec = Int64(exp.timeIntervalSince(now))
+                    if remainingSec > 0 {
+                        return "\(cookie.name)=\(cookie.value); Max-Age=\(remainingSec)"
+                    }
+                }
                 return "\(cookie.name)=\(cookie.value)"
             }
         }
         return [rawSetCookieValue]
+    }
+
+    /// Returns the earliest future `expiresDate` across allowlisted Google auth cookies applicable
+    /// to `targetHost` (used to proactively trigger headless renewal 1 hour before expiry).
+    public static func earliestAuthCookieExpiryDate(
+        from cookies: [RelayCookieDescriptor],
+        forHost targetHost: String = "antigravity.google.com",
+        now: Date = Date()
+    ) -> Date? {
+        let normalizedHost = targetHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var bestByName: [String: (cookie: RelayCookieDescriptor, isExactHost: Bool, domainLength: Int, pathLength: Int)] = [:]
+        for cookie in cookies {
+            let trimmedName = cookie.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedValue = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty,
+                  !trimmedValue.isEmpty,
+                  googleAuthCookieAllowlist.contains(trimmedName) else {
+                continue
+            }
+            if let expires = cookie.expiresDate, expires <= now {
+                continue
+            }
+            guard cookieDomain(cookie.domain, appliesToHost: normalizedHost),
+                  cookiePath(cookie.path, appliesToRequestPath: "/$rpc") else {
+                continue
+            }
+            let cleanDomain = cookie.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let isExactHost = (cleanDomain == normalizedHost)
+            let candidate = (cookie: cookie, isExactHost: isExactHost, domainLength: cleanDomain.count, pathLength: cookie.path.count)
+            if let existing = bestByName[trimmedName] {
+                let candidateWins: Bool
+                if candidate.isExactHost != existing.isExactHost {
+                    candidateWins = candidate.isExactHost
+                } else if candidate.domainLength != existing.domainLength {
+                    candidateWins = candidate.domainLength > existing.domainLength
+                } else if candidate.pathLength != existing.pathLength {
+                    candidateWins = candidate.pathLength > existing.pathLength
+                } else {
+                    let candExp = candidate.cookie.expiresDate?.timeIntervalSince1970 ?? Double.greatestFiniteMagnitude
+                    let existExp = existing.cookie.expiresDate?.timeIntervalSince1970 ?? Double.greatestFiniteMagnitude
+                    candidateWins = candExp > existExp
+                }
+                if candidateWins {
+                    bestByName[trimmedName] = candidate
+                }
+            } else {
+                bestByName[trimmedName] = candidate
+            }
+        }
+        return bestByName.values.compactMap { $0.cookie.expiresDate }.min()
     }
 
     /// Builds a deduplicated `Cookie` header strictly scoped to `targetHost` (default `antigravity.google.com`)

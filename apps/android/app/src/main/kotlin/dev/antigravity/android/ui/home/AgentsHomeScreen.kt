@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -70,6 +71,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -118,6 +121,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSearchBarPill
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.components.StatusDot
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
@@ -596,7 +601,8 @@ fun AgentsHomeScreen(
                         DropdownMenu(
                             expanded = hostMenuExpanded,
                             onDismissRequest = { hostMenuExpanded = false },
-                            containerColor = colors.surfacePopover,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp),
                         ) {
                             if (!coordinator.isVerificationMode && connectionState.hasPairedBackend) {
                                 if (!isHostOnline && !isConnectingToHost) {
@@ -946,26 +952,11 @@ fun AgentsHomeScreen(
                 }
             }
 
-            if (isSearchOpen) {
-                GlobalSearchSection(
-                    coordinator = coordinator,
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    summaries = scopedSummaries,
-                    onSelectConversation = { cascadeId ->
-                        isSearchOpen = false
-                        onOpenConversation(cascadeId)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         // Center Greeting Canvas
                         Box(
@@ -1124,7 +1115,8 @@ fun AgentsHomeScreen(
                                 DropdownMenu(
                                     expanded = projectMenuExpanded,
                                     onDismissRequest = { projectMenuExpanded = false },
-                                    containerColor = colors.surfacePopover,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp),
                                 ) {
                                     if (allProjects.isEmpty() && !coordinator.isVerificationMode) {
                                         DropdownMenuItem(
@@ -1334,7 +1326,8 @@ fun AgentsHomeScreen(
                                 DropdownMenu(
                                     expanded = branchMenuExpanded,
                                     onDismissRequest = { branchMenuExpanded = false },
-                                    containerColor = colors.surfacePopover,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp),
                                 ) {
                                     listOf(
                                         "Repo default" to tr("Repo default", "仓库默认"),
@@ -1658,111 +1651,199 @@ fun AgentsHomeScreen(
                                 .padding(bottom = composerOffsetDp + 22.dp),
                         )
                     }
-                }
             }
+        }
+
+        if (isSearchOpen) {
+            GlobalSearchModalSheet(
+                coordinator = coordinator,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                summaries = scopedSummaries,
+                onSelectConversation = { cascadeId ->
+                    isSearchOpen = false
+                    onOpenConversation(cascadeId)
+                },
+                onDismiss = { isSearchOpen = false },
+            )
         }
     }
 }
 
 @Composable
-private fun GlobalSearchSection(
+private fun GlobalSearchModalSheet(
     coordinator: AntigravityCoreCoordinator,
     query: String,
     onQueryChange: (String) -> Unit,
     summaries: List<CascadeSummary>,
     onSelectConversation: (String) -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
+    val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
-    val filtered = remember(summaries, query) {
-        val q = query.trim().lowercase()
-        summaries.filter { !it.isArchived }.filter { s ->
-            q.isEmpty() ||
+    val trimmedQuery = query.trim()
+    val filtered = remember(summaries, trimmedQuery) {
+        val q = trimmedQuery.lowercase()
+        val nonArchived = summaries.filter { !it.isArchived }
+        if (q.isEmpty()) {
+            nonArchived.take(12)
+        } else {
+            nonArchived.filter { s ->
                 coordinator.displayTitleForSummary(s).lowercase().contains(q) ||
-                s.projectSlug.lowercase().contains(q) ||
-                s.statusSubtitle.lowercase().contains(q)
+                    s.projectSlug.lowercase().contains(q) ||
+                    s.statusSubtitle.lowercase().contains(q)
+            }
         }
     }
 
-    Column(
-        modifier = modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+    AntigravityMaterialSheetContainer(
+        onDismiss = onDismiss,
+        modifier = modifier,
+        sheetModifier = Modifier
+            .fillMaxHeight(0.84f)
+            .testTag("global-search-sheet"),
+        scrimTestTag = "global-search-scrim",
     ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = colors.surfaceCard,
-            border = BorderStroke(1.dp, colors.cardBorder),
-        ) {
-            Row(
+        AntigravityMaterialSearchBarPill(
+            query = query,
+            onQueryChange = onQueryChange,
+            placeholder = tr("Search conversations & projects", "搜索会话与项目"),
+            inputTestTag = "search-input",
+            onBackClick = onDismiss,
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 12.dp),
+        )
+
+        HorizontalDivider(color = colorScheme.outlineVariant)
+
+        if (filtered.isEmpty()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .weight(1f)
+                    .padding(horizontal = 32.dp, vertical = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
-                val searchPlaceholder = tr("Search conversations, projects...", "搜索会话、项目…")
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("search-input"),
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.inkReading),
-                    cursorBrush = SolidColor(colors.accentPeriwinkle),
-                    decorationBox = { inner ->
-                        if (query.isEmpty()) {
-                            Text(searchPlaceholder, color = colors.inkMuted)
-                        }
-                        inner()
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(32.dp),
+                )
+                Text(
+                    text = if (trimmedQuery.isEmpty()) {
+                        tr("No recent conversations", "暂无最近会话")
+                    } else {
+                        tr("No results for \"$trimmedQuery\"", "未找到与“$trimmedQuery”匹配的会话")
                     },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
             }
-        }
+        } else {
+            Text(
+                text = if (trimmedQuery.isEmpty()) {
+                    tr("RECENT", "最近")
+                } else {
+                    tr("RESULTS (${filtered.size})", "匹配结果（${filtered.size}）")
+                },
+                style = MaterialTheme.typography.labelMedium.copy(
+                    letterSpacing = 0.6.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp),
+            )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items(filtered, key = { it.cascadeId }) { item ->
-                val displayTitle = coordinator.displayTitleForSummary(item)
-                LaunchedEffect(item.cascadeId, item.hasResolvedTitle) {
-                    if (!coordinator.isVerificationMode) {
-                        coordinator.prioritizeConversationPreload(item.cascadeId)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                itemsIndexed(filtered, key = { _, item -> item.cascadeId }) { index, item ->
+                    val displayTitle = coordinator.displayTitleForSummary(item)
+                    val displayProject = AntigravityCloudDetector.displayProjectLabel(
+                        rawSlug = item.projectSlug,
+                        fallback = tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
+                    )
+                    LaunchedEffect(item.cascadeId, item.hasResolvedTitle) {
+                        if (!coordinator.isVerificationMode) {
+                            coordinator.prioritizeConversationPreload(item.cascadeId)
+                        }
                     }
-                }
-                Surface(
-                    onClick = { onSelectConversation(item.cascadeId) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceCard,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(displayTitle, color = colors.inkReading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val displayProject = AntigravityCloudDetector.displayProjectLabel(
-                                rawSlug = item.projectSlug,
-                                fallback = tr(AntigravityCloudDetector.NO_PROJECT_DISPLAY_NAME, "最近"),
-                            )
+
+                    ListItem(
+                        headlineContent = {
                             Text(
-                                "$displayProject · ${item.statusSubtitle}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
+                                text = displayTitle,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        Text(
-                            AppLocalizationFormatter.localizeRelativeTime(item.relativeTimeLabel, lang),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted,
+                        },
+                        supportingContent = {
+                            Text(
+                                text = "$displayProject · ${item.statusSubtitle}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingContent = {
+                            Box(
+                                modifier = Modifier.size(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    item.status == CortexStepStatus.WAITING -> {
+                                        StatusDot(color = colors.statusWaiting, size = 9.dp, glow = false)
+                                    }
+                                    item.status == CortexStepStatus.IN_PROGRESS || item.status == CortexStepStatus.PENDING -> {
+                                        StatusDot(color = colors.statusRunning, size = 9.dp, glow = false)
+                                    }
+                                    item.isUnread -> {
+                                        StatusDot(color = colorScheme.primary, size = 9.dp, glow = false)
+                                    }
+                                    else -> {
+                                        Icon(
+                                            imageVector = if (item.isCloud) Icons.Outlined.Cloud else Icons.Rounded.ChatBubbleOutline,
+                                            contentDescription = null,
+                                            tint = colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        trailingContent = {
+                            Text(
+                                text = AppLocalizationFormatter.localizeRelativeTime(item.relativeTimeLabel, lang),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectConversation(item.cascadeId) }
+                            .testTag("search-result-${item.cascadeId}"),
+                    )
+
+                    if (index < filtered.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 56.dp, end = 16.dp),
+                            color = colorScheme.outlineVariant.copy(alpha = 0.65f),
                         )
                     }
                 }
@@ -2376,7 +2457,8 @@ fun AgentsSidebarDrawerContent(
                         DropdownMenu(
                             expanded = recentsMenuExpanded,
                             onDismissRequest = { recentsMenuExpanded = false },
-                            containerColor = colors.surfacePopover,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.testTag("project-context-menu-$recentsGroupId"),
                         ) {
                             DropdownMenuItem(
@@ -2656,7 +2738,8 @@ private fun LazyListScope.drawerProjectGroupItems(
             DropdownMenu(
                 expanded = projectMenuExpanded,
                 onDismissRequest = { projectMenuExpanded = false },
-                containerColor = colors.surfacePopover,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.testTag("project-context-menu-${project.id}"),
             ) {
                 DropdownMenuItem(

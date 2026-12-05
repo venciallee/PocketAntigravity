@@ -66,17 +66,27 @@ public struct AntigravityLiquidGlassSurfaceModifier<GlassShape: InsettableShape>
 
     public var shape: GlassShape
     public var isInteractive: Bool
+    public var tint: Color?
 
-    public init(shape: GlassShape, isInteractive: Bool = true) {
+    public init(shape: GlassShape, isInteractive: Bool = true, tint: Color? = nil) {
         self.shape = shape
         self.isInteractive = isInteractive
+        self.tint = tint
     }
 
     public func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !reduceTransparency {
-            content
-                .glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
+            if let tint {
+                content
+                    .glassEffect(
+                        isInteractive ? .regular.tint(tint).interactive() : .regular.tint(tint),
+                        in: shape
+                    )
+            } else {
+                content
+                    .glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
+            }
         } else {
             fallbackGlassSurface(content)
         }
@@ -89,7 +99,7 @@ public struct AntigravityLiquidGlassSurfaceModifier<GlassShape: InsettableShape>
     private func fallbackGlassSurface(_ content: Content) -> some View {
         if reduceTransparency {
             content
-                .background(shape.fill(AntigravityTheme.surfacePopover))
+                .background(shape.fill(tint ?? AntigravityTheme.surfacePopover))
                 .overlay(shape.strokeBorder(AntigravityTheme.glassHairline, lineWidth: 1))
                 .shadow(
                     color: AntigravityTheme.glassShadow,
@@ -98,9 +108,14 @@ public struct AntigravityLiquidGlassSurfaceModifier<GlassShape: InsettableShape>
                     y: colorScheme == .dark ? 4 : 3
                 )
         } else {
-            let tintOverlay = colorScheme == .dark
-                ? Color.white.opacity(0.06)
-                : Color.white.opacity(0.46)
+            let tintOverlay: Color = {
+                if let tint {
+                    return tint.opacity(colorScheme == .dark ? 0.24 : 0.18)
+                }
+                return colorScheme == .dark
+                    ? Color.white.opacity(0.06)
+                    : Color.white.opacity(0.46)
+            }()
             let topSpecular = colorScheme == .dark
                 ? Color.white.opacity(0.28)
                 : Color.white.opacity(0.88)
@@ -141,9 +156,10 @@ public extension View {
     /// for iOS 18–25 and Reduce Transparency accessibility mode.
     func antigravityLiquidGlass<S: InsettableShape>(
         in shape: S,
-        isInteractive: Bool = true
+        isInteractive: Bool = true,
+        tint: Color? = nil
     ) -> some View {
-        modifier(AntigravityLiquidGlassSurfaceModifier(shape: shape, isInteractive: isInteractive))
+        modifier(AntigravityLiquidGlassSurfaceModifier(shape: shape, isInteractive: isInteractive, tint: tint))
     }
 }
 
