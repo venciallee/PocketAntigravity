@@ -213,9 +213,11 @@
       "swiftController": "TurnDiffReviewViewController",
       "claimId": "CLAIM-12",
       "requiredSelectors": [
+        "[data-testid='btn-back-from-diff']",
         "[data-testid='diff-summary-pill']",
         "[data-testid='diff-file-switcher']",
         "[data-testid='diff-file-chip-0']",
+        "[data-testid='diff-file-chip-1']",
         "[data-testid='diff-active-file-bar']",
         "[data-testid='diff-line-29']",
         "[data-testid='diff-tap-line-hint']"

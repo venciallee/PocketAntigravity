@@ -142,6 +142,7 @@ fun TurnDiffReviewScreen(
     }
 
     var isLoadingDiffs by remember { mutableStateOf(false) }
+    var hostSupportsTurnDiff by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeCascadeId) {
         if (!isVerify && activeCascadeId.isNotBlank()) {
@@ -149,6 +150,8 @@ fun TurnDiffReviewScreen(
             isLoadingDiffs = true
             try {
                 val client = coordinator.connectionStore.activeClient()
+                hostSupportsTurnDiff = client?.capabilityProfile()?.supportState(HostCapability.TURN_DIFF) ==
+                    CapabilitySupportState.SUPPORTED
                 coordinator.reviewStore.refreshTurnDiff(
                     client = client,
                     cascadeId = activeCascadeId,
@@ -176,12 +179,7 @@ fun TurnDiffReviewScreen(
     val totalAdditions = remember(diffs) { diffs.sumOf { it.additions.coerceAtLeast(0) } }
     val totalDeletions = remember(diffs) { diffs.sumOf { it.deletions.coerceAtLeast(0) } }
 
-    val canRevertActiveLiveFile = remember(isVerify, activeDiff) {
-        !isVerify && activeDiff != null &&
-            coordinator.connectionStore.activeClient()
-                ?.capabilityProfile()
-                ?.supportState(HostCapability.TURN_DIFF) == CapabilitySupportState.SUPPORTED
-    }
+    val canRevertActiveLiveFile = !isVerify && activeDiff != null && hostSupportsTurnDiff
 
     var selectedCommentLine by remember(activeCascadeId, fileIndex) { mutableStateOf<Int?>(null) }
     var lineCommentDraft by remember(activeCascadeId, fileIndex) { mutableStateOf("") }
