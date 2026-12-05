@@ -1301,6 +1301,21 @@ public object DirectOnePlatformCodec {
                     }.toByteArray()
                     ProtoWriter().apply { writeMessageField(23, conv) }.toByteArray()
                 }
+                ComposerAttachmentChip.Kind.RULE_MENTION,
+                ComposerAttachmentChip.Kind.PLUGIN_MENTION,
+                ComposerAttachmentChip.Kind.SKILL,
+                ComposerAttachmentChip.Kind.WORKFLOW -> {
+                    // Direct Cloud OnePlatform proto has no dedicated rule/plugin scope message;
+                    // preserve the typed mention cleanly as an explicit text context item instead of misclassifying it as a file.
+                    val tag = when (chip.kind) {
+                        ComposerAttachmentChip.Kind.RULE_MENTION -> "rule"
+                        ComposerAttachmentChip.Kind.PLUGIN_MENTION -> "plugin"
+                        ComposerAttachmentChip.Kind.SKILL -> "skill"
+                        else -> "workflow"
+                    }
+                    out.add(ProtoWriter().apply { writeStringField(1, "[Attached $tag: ${chip.label}]") }.toByteArray())
+                    ByteArray(0)
+                }
                 else -> {
                     val fileMsg = ProtoWriter().apply { writeStringField(5, uri) }.toByteArray()
                     ProtoWriter().apply { writeMessageField(1, fileMsg) }.toByteArray()

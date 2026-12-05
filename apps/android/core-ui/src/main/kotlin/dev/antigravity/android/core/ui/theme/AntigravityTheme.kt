@@ -564,7 +564,9 @@ fun AntigravityTheme(
         darkTheme = resolvedDark,
     )
 
-    val colorScheme = if (useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val designProfile = AntigravityDesignProfile.forSdkInt()
+
+    val colorScheme = if (useDynamicColor && designProfile.supportsDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val context = LocalContext.current
         val dynamicScheme = if (resolvedDark) {
             dynamicDarkColorScheme(context)
@@ -582,6 +584,7 @@ fun AntigravityTheme(
 
     CompositionLocalProvider(
         LocalAntigravityColors provides extendedColors,
+        LocalAntigravityDesignProfile provides designProfile,
         LocalAppLanguage provides language,
     ) {
         MaterialTheme(

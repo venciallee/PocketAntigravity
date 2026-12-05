@@ -127,6 +127,7 @@ import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
 import dev.antigravity.android.ui.chat.ComposerAttachmentsStrip
 import dev.antigravity.android.ui.chat.ComposerMorphingToolbar
+import dev.antigravity.android.ui.chat.MentionAutocompletePopup
 import dev.antigravity.android.ui.chat.SlashCommandAutocompletePopup
 import dev.antigravity.android.ui.chat.VoiceLanguageDropdownMenu
 import dev.antigravity.android.ui.chat.formatComposerModelPillParts
@@ -352,6 +353,10 @@ fun AgentsHomeScreen(
     val permissionLabel = activePermissionPreset.localizedTitle(lang)
 
     var isSlashPopupDismissed by remember { mutableStateOf(false) }
+    var isMentionPopupDismissed by remember { mutableStateOf(false) }
+    var mentionBrowseFilter by remember { mutableStateOf<dev.antigravity.shared.model.MentionBrowseCategory?>(null) }
+    var mentionHostSearchResult by remember { mutableStateOf(dev.antigravity.shared.model.WorkspaceFileSearchResult.empty) }
+    var isSearchingMentionHostFiles by remember { mutableStateOf(false) }
     var homeComposerHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
 
@@ -1408,6 +1413,7 @@ fun AgentsHomeScreen(
                                         voiceController.handleUserDraftChanged(updated)
                                         draftText = updated
                                         isSlashPopupDismissed = false
+                                        isMentionPopupDismissed = false
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1606,6 +1612,63 @@ fun AgentsHomeScreen(
                     }
                     }
 
+                    val homeMentionContext = remember(draftText, composerDraftOverride, isMentionPopupDismissed, homeSlashMatches) {
+                        if (composerDraftOverride != null || isMentionPopupDismissed || homeSlashMatches.isNotEmpty()) {
+                            null
+                        } else {
+                            dev.antigravity.shared.model.MentionContextEngine.activeMentionContext(draftText)
+                        }
+                    }
+                    LaunchedEffect(homeMentionContext?.query, selectedProject?.workspaceUri, isSelectedProjectCloud, selectedProject?.originInstanceUuid) {
+                        val ctx = homeMentionContext
+                        if (ctx == null || isSelectedProjectCloud) {
+                            isSearchingMentionHostFiles = false
+                            if (ctx == null) {
+                                mentionBrowseFilter = null
+                                mentionHostSearchResult = dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                            }
+                            return@LaunchedEffect
+                        }
+                        isSearchingMentionHostFiles = true
+                        if (ctx.query.isNotEmpty()) {
+                            kotlinx.coroutines.delay(180L)
+                        }
+                        mentionHostSearchResult = try {
+                            coordinator.searchWorkspaceFilesForMention(
+                                query = ctx.query,
+                                workspaceUri = selectedProject?.workspaceUri,
+                                isCloudSession = isSelectedProjectCloud,
+                                instanceUuidOverride = selectedProject?.originInstanceUuid,
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+                        }
+                        isSearchingMentionHostFiles = false
+                    }
+                    val homeMentionCandidates = remember(
+                        homeMentionContext,
+                        isSelectedProjectCloud,
+                        selectedProject?.workspaceUri,
+                        mentionHostSearchResult,
+                        mentionBrowseFilter,
+                        syncState.summaries,
+                        syncState.workspaces,
+                        settingsState.customizations,
+                        workspaceState.contextCandidates,
+                    ) {
+                        val ctx = homeMentionContext ?: return@remember emptyList()
+                        coordinator.filteredMentionCandidates(
+                            query = ctx.query,
+                            isCloudSession = isSelectedProjectCloud,
+                            workspaceUri = selectedProject?.workspaceUri.orEmpty(),
+                            hostSearchFiles = mentionHostSearchResult.files,
+                            activeCascadeId = "",
+                            browseFilter = if (ctx.query.isEmpty()) mentionBrowseFilter else null,
+                        )
+                    }
+
                     // Floating `/` Slash Command & Skill Autocomplete directly above home-composer-card
                     if (homeSlashMatches.isNotEmpty()) {
                         val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
@@ -1617,6 +1680,30 @@ fun AgentsHomeScreen(
                                 }
                             },
                             onDismiss = { isSlashPopupDismissed = true },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = composerOffsetDp + 22.dp),
+                        )
+                    } else if (homeMentionContext != null) {
+                        val composerOffsetDp = with(density) { homeComposerHeightPx.toDp() }.coerceAtLeast(148.dp)
+                        MentionAutocompletePopup(
+                            query = homeMentionContext.query,
+                            candidates = homeMentionCandidates,
+                            isCloudSession = isSelectedProjectCloud,
+                            isSearchingHostFiles = isSearchingMentionHostFiles,
+                            hostSearchUnsupportedMessage = mentionHostSearchResult.unsupportedMessage,
+                            activeBrowseFilter = mentionBrowseFilter,
+                            onSelectBrowseFilter = { mentionBrowseFilter = it },
+                            onSelectCandidate = { candidate ->
+                                val chip = dev.antigravity.shared.model.MentionContextEngine.toAttachmentChip(
+                                    candidate = candidate,
+                                    workspaceUri = selectedProject?.workspaceUri.orEmpty(),
+                                )
+                                coordinator.workspaceStore.addComposerChip(chip)
+                                draftText = dev.antigravity.shared.model.MentionContextEngine.applySelection(draftText)
+                            },
+                            onDismiss = { isMentionPopupDismissed = true },
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .padding(horizontal = 14.dp)

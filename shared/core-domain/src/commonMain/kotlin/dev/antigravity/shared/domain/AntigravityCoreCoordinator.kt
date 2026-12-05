@@ -328,6 +328,84 @@ public class AntigravityCoreCoordinator(
         isNewConversation = isNewConversation,
     )
 
+    public fun filteredMentionCandidates(
+        query: String,
+        isCloudSession: Boolean,
+        workspaceUri: String = "",
+        hostSearchFiles: List<dev.antigravity.shared.model.WorkspaceFileSearchItem> = emptyList(),
+        activeCascadeId: String = chatStore.state.value.activeCascadeId,
+        browseFilter: dev.antigravity.shared.model.MentionBrowseCategory? = null,
+    ): List<dev.antigravity.shared.model.ContextCandidateItem> {
+        val conn = connectionStore.state.value
+        val settings = settingsStore.state.value
+        val isLive = !isVerificationMode && (conn.hasPairedBackend || conn.isConnected)
+        val liveRules = if (isLive && !settings.hasLiveCustomizationsCatalog) {
+            emptyList()
+        } else {
+            settings.customizations.rules
+        }
+        val livePlugins = if (isLive && !settings.hasLiveCustomizationsCatalog) {
+            emptyList()
+        } else {
+            settings.customizations.plugins
+        }
+        val indexedFiles = if (isCloudSession) {
+            emptyList()
+        } else {
+            val allWorkspaces = conversationSyncStore.state.value.workspaces
+            val targetWs = workspaceUri.trim()
+            val matching = if (targetWs.isNotEmpty()) {
+                allWorkspaces.filter { it.workspaceUri.equals(targetWs, ignoreCase = true) }
+            } else {
+                allWorkspaces
+            }
+            (matching.ifEmpty { allWorkspaces }).flatMap { it.indexedFiles }
+        }
+        val fixtures = if (isVerificationMode) {
+            workspaceStore.state.value.contextCandidates
+        } else {
+            emptyList()
+        }
+        return dev.antigravity.shared.model.MentionContextEngine.buildCandidates(
+            query = query,
+            isCloudSession = isCloudSession,
+            hostSearchFiles = hostSearchFiles,
+            workspaceIndexedFiles = indexedFiles,
+            workspaceUri = workspaceUri,
+            rules = liveRules,
+            conversations = conversationSyncStore.state.value.summaries,
+            plugins = livePlugins,
+            fixtureCandidates = fixtures,
+            activeCascadeId = activeCascadeId,
+            browseFilter = browseFilter,
+        )
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun searchWorkspaceFilesForMention(
+        query: String,
+        workspaceUri: String? = null,
+        isCloudSession: Boolean = false,
+        instanceUuidOverride: String? = null,
+        limit: Int = 20,
+    ): dev.antigravity.shared.model.WorkspaceFileSearchResult {
+        if (isVerificationMode || isCloudSession) {
+            return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+        }
+        val cleanedWs = workspaceUri?.trim().orEmpty()
+        if (cleanedWs.startsWith("cloud://")) {
+            return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+        }
+        val client = connectionStore.activeClient()
+            ?: return dev.antigravity.shared.model.WorkspaceFileSearchResult.empty
+        return client.searchWorkspaceFiles(
+            query = query,
+            workspaceUri = cleanedWs.takeIf { it.isNotEmpty() },
+            limit = limit,
+            instanceUuidOverride = instanceUuidOverride,
+        )
+    }
+
     @Throws(Throwable::class)
     public suspend fun refreshCustomizations(): CustomizationsCatalog {
         val client = connectionStore.activeClient() ?: return settingsStore.state.value.customizations

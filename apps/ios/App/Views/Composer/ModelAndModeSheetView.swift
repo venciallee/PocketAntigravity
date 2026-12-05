@@ -15,6 +15,7 @@ public struct ModelAndModeSheetView: View {
     public static let sheetSurfaceColor = AntigravityTheme.surfaceSheet
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var showMoreModels: Bool = false
     @State private var showUsagePage: Bool = false
@@ -272,7 +273,7 @@ public struct ModelAndModeSheetView: View {
             if let orch = activeOrchestrator {
                 VStack(alignment: .leading, spacing: 12) {
                     Button {
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
                             selectModelOption(orch)
                         }
                     } label: {
@@ -334,6 +335,7 @@ public struct ModelAndModeSheetView: View {
                             Capsule()
                                 .fill(Color.primary.opacity(0.08))
                         )
+                        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -365,7 +367,7 @@ public struct ModelAndModeSheetView: View {
 
                 // More models expandable footer row
                 Button {
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
                         showMoreModels.toggle()
                     }
                 } label: {
@@ -406,7 +408,7 @@ public struct ModelAndModeSheetView: View {
 
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                withAnimation(.easeOut(duration: 0.18)) {
+                withAnimation(AntigravityMotion.disclosure(reduceMotion: reduceMotion)) {
                     selectModelOption(model)
                 }
             } label: {
@@ -485,6 +487,7 @@ public struct ModelAndModeSheetView: View {
                     Capsule()
                         .fill(Color.primary.opacity(0.08))
                 )
+                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
         }
         .padding(.horizontal, 18)
@@ -679,7 +682,7 @@ public struct ModelAndModeSheetView: View {
                         .foregroundStyle(AntigravityTheme.inkSecondary)
                     Spacer()
                     Button {
-                        withAnimation(.spring(duration: 0.26, bounce: 0.0)) {
+                        withAnimation(AntigravityMotion.sheetSubpage(reduceMotion: reduceMotion)) {
                             showUsagePage = true
                         }
                         if isLivePairedMode {

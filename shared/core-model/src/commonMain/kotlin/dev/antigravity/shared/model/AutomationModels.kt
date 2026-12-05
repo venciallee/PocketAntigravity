@@ -107,13 +107,15 @@ public data class AutomationItem(
 )
 
 /**
- * Category entries in the Add Context popover & picker (`UE08`).
+ * Category entries in the Add Context popover & `@` mention picker (`UE08`).
  */
 @Serializable(with = ContextCandidateCategorySerializer::class)
 public enum class ContextCandidateCategory(public val displayTitle: String) {
     FILES("Files"),
     FOLDER("Folder"),
     MENTIONS("Mentions"),
+    RULES("Rules"),
+    PLUGINS("Plugins"),
     ACTIONS("Actions"),
     DRIVE("Drive"),
     SKILLS("Skills"),
@@ -130,7 +132,7 @@ public object ContextCandidateCategorySerializer : ResilientEnumSerializer<Conte
 )
 
 /**
- * Selectable file, folder, mention, action, drive, or skill item in Add Context (`UE08`).
+ * Selectable file, folder, conversation, rule, plugin, action, drive, or skill item in Add Context & `@` mentions (`UE08`).
  */
 @Serializable
 public data class ContextCandidateItem(
@@ -141,6 +143,8 @@ public data class ContextCandidateItem(
     public val chipLabel: String,
     public val isActionTrigger: Boolean = false,
     public val isSelected: Boolean = false,
+    public val targetUri: String? = null,
+    public val isRecent: Boolean = false,
 ) {
     public val attachmentKind: ComposerAttachmentChip.Kind
         get() = when (category) {
@@ -149,6 +153,8 @@ public data class ContextCandidateItem(
             ContextCandidateCategory.MENTIONS ->
                 if (title.lowercase().contains("terminal")) ComposerAttachmentChip.Kind.TERMINAL_LOG
                 else ComposerAttachmentChip.Kind.CONVERSATION_MENTION
+            ContextCandidateCategory.RULES -> ComposerAttachmentChip.Kind.RULE_MENTION
+            ContextCandidateCategory.PLUGINS -> ComposerAttachmentChip.Kind.PLUGIN_MENTION
             ContextCandidateCategory.ACTIONS -> ComposerAttachmentChip.Kind.WORKFLOW
             ContextCandidateCategory.DRIVE -> ComposerAttachmentChip.Kind.FILE_MENTION
             ContextCandidateCategory.SKILLS -> ComposerAttachmentChip.Kind.SKILL
