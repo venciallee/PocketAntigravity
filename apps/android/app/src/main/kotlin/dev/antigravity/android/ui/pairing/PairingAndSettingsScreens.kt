@@ -97,11 +97,12 @@ fun WelcomeAndPairingScreen(
     errorText: String? = null,
     isSessionExpired: Boolean = false,
     onCancelConnecting: () -> Unit = {},
+    initialShowConnectSheet: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
     val lang = LocalAppLanguage.current
-    var showConnectSheet by rememberSaveable { mutableStateOf(false) }
+    var showConnectSheet by rememberSaveable(initialShowConnectSheet) { mutableStateOf(initialShowConnectSheet) }
     var sheetDragOffsetPx by remember { mutableFloatStateOf(0f) }
 
     val resolvedExpired = isSessionExpired ||

@@ -193,6 +193,7 @@ public struct AntigravityInteractiveRowButtonStyle: ButtonStyle {
 public struct AntigravityRootContainerView: View {
     @Bindable public var store: AntigravitySessionStore
     @Binding public var activeVerifyCase: ESDDVerifySceneCase?
+    public var activeShowcaseCase: ShowcaseSceneCase?
 
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.antigravityDesignProfile) private var designProfile
@@ -230,10 +231,12 @@ public struct AntigravityRootContainerView: View {
 
     public init(
         store: AntigravitySessionStore,
-        activeVerifyCase: Binding<ESDDVerifySceneCase?>
+        activeVerifyCase: Binding<ESDDVerifySceneCase?>,
+        activeShowcaseCase: ShowcaseSceneCase? = nil
     ) {
         self.store = store
         self._activeVerifyCase = activeVerifyCase
+        self.activeShowcaseCase = activeShowcaseCase
         self._selectedTab = State(initialValue: ShellTab(primaryTab: store.selectedTab))
     }
 
@@ -241,6 +244,8 @@ public struct AntigravityRootContainerView: View {
         Group {
             if let verifyCase = activeVerifyCase {
                 isolatedESDDSceneView(for: verifyCase)
+            } else if let showcaseCase = activeShowcaseCase {
+                isolatedShowcaseSceneView(for: showcaseCase)
             } else {
                 interactiveNavigationView
             }
@@ -520,24 +525,24 @@ public struct AntigravityRootContainerView: View {
                             isRemoteOverride: store.activeRoute == .tabRoot
                                 ? store.isHomeSelectedProjectCloud
                                 : store.isActiveSessionCloud,
+                            conversationCascadeId: store.activeRoute == .tabRoot ? "" : store.activeCascadeId,
                             onDismiss: { store.presentedSheet = nil }
                         )
+                        .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
                     case .slashMenu:
                         SlashCommandMenuOverlayView(
                             store: store,
                             showHomeBackdrop: false,
                             onDismiss: { store.presentedSheet = nil }
                         )
+                        .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
                     case .modelAndMode, .modelConfigPicker:
                         ModelAndModeSheetView(
                             store: store,
                             isPresentedAsNativeSheet: true,
                             onDismiss: { store.presentedSheet = nil }
                         )
-                        .antigravityAdaptiveSheet(
-                            detents: [.fraction(0.80), .large],
-                            fallbackBackground: ModelAndModeSheetView.sheetSurfaceColor
-                        )
+                        .antigravityLiquidGlassSheet(detents: [.fraction(0.80), .large], dragIndicator: .visible)
                     case .addContext, .fileMentionPicker:
                         AddContextSheetView(
                             store: store,
@@ -546,16 +551,28 @@ public struct AntigravityRootContainerView: View {
                             isPresentedAsNativeSheet: true,
                             onDismiss: { store.presentedSheet = nil }
                         )
-                        .antigravityAdaptiveSheet(
-                            detents: [.fraction(0.86), .large],
-                            fallbackBackground: AntigravityTheme.surfaceSheet
-                        )
+                        .antigravityLiquidGlassSheet(detents: [.fraction(0.86), .large], dragIndicator: .visible)
                     case .displayOptions:
-                        DisplayOptionsSheetView(store: store, onDismiss: { store.presentedSheet = nil })
+                        DisplayOptionsSheetView(
+                            store: store,
+                            isPresentedAsNativeSheet: true,
+                            onDismiss: { store.presentedSheet = nil }
+                        )
+                        .antigravityLiquidGlassSheet(detents: [.fraction(0.76), .large], dragIndicator: .visible)
                     case .createProject:
-                        CreateProjectSheetView(store: store, onDismiss: { store.presentedSheet = nil })
-                    case .contextMenuPreview:
-                        ConversationContextPreviewMenu(store: store, onDismiss: { store.presentedSheet = nil })
+                        CreateProjectSheetView(
+                            store: store,
+                            isPresentedAsNativeSheet: true,
+                            onDismiss: { store.presentedSheet = nil }
+                        )
+                        .antigravityLiquidGlassSheet(detents: [.large], dragIndicator: .visible)
+                    case .contextMenuPreview(let cid):
+                        ConversationContextPreviewMenu(
+                            store: store,
+                            targetCascadeId: cid.isEmpty ? "cas-flaky-settlement" : cid,
+                            onDismiss: { store.presentedSheet = nil }
+                        )
+                        .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
                     case .permissionGate(let stepIndex):
                         InteractionGateSheetController(store: store, mode: .permissionGate, stepIndex: stepIndex)
                     case .askQuestion, .newCascadeSheet:
@@ -600,18 +617,23 @@ public struct AntigravityRootContainerView: View {
             case .displayOptions:
                 DisplayOptionsSheetView(
                     store: store,
+                    isPresentedAsNativeSheet: true,
                     onDismiss: { activeModalSheet = nil }
                 )
+                .antigravityLiquidGlassSheet(detents: [.fraction(0.76), .large], dragIndicator: .visible)
             case .createProject:
                 CreateProjectSheetView(
                     store: store,
+                    isPresentedAsNativeSheet: true,
                     onDismiss: { activeModalSheet = nil }
                 )
+                .antigravityLiquidGlassSheet(detents: [.large], dragIndicator: .visible)
             case .contextMenuPreview:
                 ConversationContextPreviewMenu(
                     store: store,
                     onDismiss: { activeModalSheet = nil }
                 )
+                .antigravityLiquidGlassSheet(detents: [.medium, .large], dragIndicator: .visible)
             }
         }
     }
@@ -1057,6 +1079,27 @@ public struct AntigravityRootContainerView: View {
             CustomizationsSettingsView(store: store, projectName: "ledger-svc")
         case .settings:
             RemotePairingViewController(store: store)
+        }
+    }
+
+    @ViewBuilder
+    private func isolatedShowcaseSceneView(for showcaseCase: ShowcaseSceneCase) -> some View {
+        switch showcaseCase {
+        case .welcome:
+            AntigravityWelcomeView(store: store)
+        case .connectHost:
+            AntigravityWelcomeView(store: store, initialShowConnectSheet: true)
+        case .globalSearch:
+            AgentsHomeViewController(store: store, initialShowGlobalSearch: true)
+        case .conversationOverview:
+            ConversationOverviewSheetView(store: store)
+        case .modelUsage:
+            ModelAndModeSheetView(store: store, initialShowUsagePage: true)
+        case .liveActivityLive:
+            CascadeChatViewController(store: store)
+                .onAppear {
+                    LiveActivityCoordinator.shared.startShowcaseDemoActivity()
+                }
         }
     }
 }

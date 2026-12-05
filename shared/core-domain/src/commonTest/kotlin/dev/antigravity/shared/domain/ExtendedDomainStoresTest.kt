@@ -25,6 +25,8 @@ import dev.antigravity.shared.model.UserGreetingFormatter
 import dev.antigravity.shared.model.localizedTitle
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -606,6 +608,67 @@ class ExtendedDomainStoresTest {
     }
 
     @Test
+    fun alwaysOnAutomationPauseResumeAndRestartPreserveSectionAndSendSidecarAction() = runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val actions = mutableListOf<String>()
+            val engine = io.ktor.client.engine.mock.MockEngine { req ->
+                val bodyText = when (val b = req.body) {
+                    is io.ktor.http.content.ByteArrayContent -> b.bytes().decodeToString()
+                    is io.ktor.http.content.TextContent -> b.text
+                    else -> ""
+                }
+                actions.add("${req.url.encodedPath}:$bodyText")
+                respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val client = dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                host = dev.antigravity.shared.model.RemoteHostInstance(
+                    instanceId = "host-local-sidecar",
+                    hostname = "demo-mac",
+                    endpointUrl = "http://127.0.0.1:42100",
+                    channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+                    isOnline = true,
+                ),
+                httpClientOverride = io.ktor.client.HttpClient(engine),
+            )
+            val ws = WorkspaceAndAutomationStore()
+            ws.seedFixture(
+                projects = emptyList(),
+                automations = listOf(
+                    dev.antigravity.shared.model.AutomationItem(
+                        id = "auto-pr-listener",
+                        title = "PR Listener",
+                        projectSlug = "sample-svc",
+                        scheduleSummary = "sample-svc · Always On · listener",
+                        section = AutomationSectionKind.ALWAYS_ON,
+                        nextRunText = "Listening",
+                        lastRunText = "Active",
+                        isEnabled = true,
+                        isScheduleBuiltin = false,
+                        originInstanceUuid = "11111111-2222-3333-4444-555555555555",
+                    ),
+                ),
+                availableRepos = emptyList(),
+                contextCandidates = emptyList(),
+            )
+
+            ws.pauseAutomation(client = client, automationId = "auto-pr-listener")
+            assertEquals(AutomationSectionKind.PAUSED, ws.state.value.automations.single().section)
+
+            ws.resumeAutomation(client = client, automationId = "auto-pr-listener")
+            assertEquals(AutomationSectionKind.ALWAYS_ON, ws.state.value.automations.single().section)
+            assertEquals("Listening", ws.state.value.automations.single().nextRunText)
+
+            ws.restartAutomation(client = client, automationId = "auto-pr-listener")
+            assertEquals("Restarting...", ws.state.value.automations.single().lastRunText)
+            assertTrue(actions.any { it.contains("ManageSidecar") && it.contains("SIDECAR_ACTION_RESTART") })
+        }
+    }
+
+    @Test
     fun liveGitHubPrResolutionUpdatesOnForegroundAndSkipsVerificationMode() = runTest {
         var mergedOnGitHub = false
         var apiCalls = 0
@@ -1074,6 +1137,545 @@ class ExtendedDomainStoresTest {
         store2.resetModelCatalogForSignOut()
         assertFalse(store2.state.value.hasLiveModelCatalog)
         assertEquals(null, prefs.getString(SettingsAndCustomizationStore.KEY_CACHED_MODEL_CATALOG))
+    }
+
+    @Test
+    fun sidebarContextMenuMutationsPinProjectUnreadRenameArchiveStopAndRollback() = runTest {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            // 1. Persisted pinnedProjectIds survives cold-start reload via KeyValuePreferencesStore
+            val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+            val ws1 = WorkspaceAndAutomationStore(preferencesStore = prefs)
+            assertFalse(ws1.isProjectPinned("sample-svc"))
+            ws1.toggleProjectPinned("sample-svc")
+            assertTrue(ws1.isProjectPinned("sample-svc"))
+            assertTrue("sample-svc" in ws1.state.value.pinnedProjectIds)
+
+            val ws2 = WorkspaceAndAutomationStore(preferencesStore = prefs)
+            assertTrue(ws2.isProjectPinned("sample-svc"))
+            ws2.toggleProjectPinned("sample-svc")
+            assertFalse(ws2.isProjectPinned("sample-svc"))
+
+            // 2. ISO-8601 UTC formatter & markedAsUnread JSON decoding
+            assertEquals(
+                "2026-01-15T12:30:45.123Z",
+                dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.formatIso8601Utc(1_768_480_245_123L),
+            )
+            val unreadSummaryJson = kotlinx.serialization.json.Json.parseToJsonElement(
+                """{"summary":"Unread Sync Task","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","annotations":{"markedAsUnread":true}}""",
+            ) as kotlinx.serialization.json.JsonObject
+            val decodedUnread = assertNotNull(
+                dev.antigravity.shared.protocol.JsonStepAndSummaryDecoder.decodeTrajectorySummaryEntry(
+                    cascadeId = "11111111-2222-3333-4444-555555555555",
+                    value = unreadSummaryJson,
+                ),
+            )
+            assertTrue(decodedUnread.isUnread, "annotations.markedAsUnread=true must decode as unread")
+
+            // 3. Live backend sync for Rename, Mark Unread (incl. 400 fallback), Unarchive, and Stop
+            val serverId = "22222222-3333-4444-5555-666666666666"
+            val rpcLog = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+            val rejectMarkedAsUnreadOnce = MutableStateFlow(true)
+            val failNextRename = MutableStateFlow(false)
+
+            val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+                val path = request.url.encodedPath
+                val body = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+                val method = path.substringAfterLast('/')
+                rpcLog.update { it + (method to body) }
+                val jsonHeaders = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json")
+                when {
+                    path.endsWith("/GetAllCascadeTrajectories") -> respond(
+                        content = """{"trajectorySummaries":{"$serverId":{"summary":"Initial Task","stepCount":2,"status":"CASCADE_RUN_STATUS_RUNNING","lastModifiedTime":"2026-06-01T10:00:00Z","workspaces":[{"workspaceFolderAbsoluteUri":"file:///Users/dev/sample-svc"}],"annotations":{"pinned":false,"archived":false,"lastUserViewTime":"2026-06-01T10:05:00Z"}}}}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                    path.endsWith("/GetWorkspaceInfos") -> respond(
+                        content = """{"workspaceInfos":[{"workspaceUri":"file:///Users/dev/sample-svc","displayName":"sample-svc","activeBranch":"main"}]}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                    path.endsWith("/RenameCascade") -> {
+                        if (failNextRename.value) {
+                            respond(
+                                content = """{"code":"internal","message":"Simulated rename failure"}""",
+                                status = io.ktor.http.HttpStatusCode.InternalServerError,
+                                headers = jsonHeaders,
+                            )
+                        } else {
+                            respond(
+                                content = "{}",
+                                status = io.ktor.http.HttpStatusCode.OK,
+                                headers = jsonHeaders,
+                            )
+                        }
+                    }
+                    path.endsWith("/UpdateConversationAnnotations") -> {
+                        if (body.contains("markedAsUnread") && rejectMarkedAsUnreadOnce.compareAndSet(true, false)) {
+                            respond(
+                                content = """{"code":"invalid_argument","message":"unknown field markedAsUnread"}""",
+                                status = io.ktor.http.HttpStatusCode.BadRequest,
+                                headers = jsonHeaders,
+                            )
+                        } else {
+                            respond(
+                                content = "{}",
+                                status = io.ktor.http.HttpStatusCode.OK,
+                                headers = jsonHeaders,
+                            )
+                        }
+                    }
+                    else -> respond(
+                        content = "{}",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+            }
+
+            val coordinator = AntigravityCoreCoordinator(
+                autoPreloadConversations = false,
+                enableForegroundHeartbeatLoop = false,
+                clientFactory = { host, csrf, cookie, authUser, resolvedUuid, relayApiKey, tlsConfig ->
+                    dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+                        host = host,
+                        csrfToken = csrf,
+                        sessionCookie = cookie,
+                        authUser = authUser,
+                        resolvedInstanceUuid = resolvedUuid,
+                        relayApiKey = relayApiKey,
+                        tlsConfig = tlsConfig,
+                        httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+                    )
+                },
+            )
+            try {
+                coordinator.connectDirectLan(
+                    endpointUrlString = "http://127.0.0.1:18499",
+                    csrfToken = "test-csrf",
+                    hostName = "Dev Mac",
+                    startSummaryStream = false,
+                )
+                assertEquals(1, coordinator.syncState.value.summaries.size)
+
+                // Rename succeeds and persists remotely
+                coordinator.renameConversation(serverId, "Refactored Sync Loop")
+                for (i in 0 until 60) {
+                    if (rpcLog.value.any { it.first == "RenameCascade" }) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertEquals(
+                    "Refactored Sync Loop",
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.title,
+                )
+
+                // Rename failure rolls back to previous title
+                failNextRename.value = true
+                coordinator.renameConversation(serverId, "Broken Title")
+                for (i in 0 until 60) {
+                    if (coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.title == "Refactored Sync Loop") break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertEquals(
+                    "Refactored Sync Loop",
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.title,
+                )
+                failNextRename.value = false
+
+                // Stop running conversation dispatches CancelCascadeInvocation and marks CANCELLED
+                coordinator.stopConversation(serverId)
+                for (i in 0 until 60) {
+                    if (rpcLog.value.any { it.first == "CancelCascadeInvocation" }) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertEquals(
+                    CortexStepStatus.CANCELLED,
+                    coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.status,
+                )
+                assertTrue(rpcLog.value.any { it.first == "CancelCascadeInvocation" && it.second.contains(serverId) })
+
+                // Mark Unread sends UpdateConversationAnnotations(markedAsUnread=true) and falls back cleanly on HTTP 400
+                coordinator.toggleConversationUnread(serverId)
+                for (i in 0 until 60) {
+                    if (rpcLog.value.count { it.first == "UpdateConversationAnnotations" } >= 2) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.isUnread)
+                val annotBodies = rpcLog.value.filter { it.first == "UpdateConversationAnnotations" }.map { it.second }
+                assertTrue(annotBodies.any { it.contains("markedAsUnread") })
+                assertTrue(annotBodies.any { it.contains("lastUserViewTime") })
+
+                // Archive then wait before Unarchive (deterministic ordering, zero concurrent races)
+                coordinator.setConversationArchived(serverId, isArchived = true)
+                assertTrue(coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.isArchived)
+                for (i in 0 until 60) {
+                    if (rpcLog.value.count { it.first == "ArchiveCascade" } >= 1) break
+                    kotlinx.coroutines.delay(25)
+                }
+                coordinator.setConversationArchived(serverId, isArchived = false)
+                assertFalse(coordinator.syncState.value.summaries.first { it.cascadeId == serverId }.isArchived)
+                for (i in 0 until 60) {
+                    if (rpcLog.value.count { it.first == "ArchiveCascade" } >= 2) break
+                    kotlinx.coroutines.delay(25)
+                }
+                assertTrue(rpcLog.value.any { it.first == "ArchiveCascade" && it.second.contains("\"isArchived\":false") })
+            } finally {
+                coordinator.close()
+            }
+        }
+    }
+
+    @Test
+    fun newProjectTargetResolverFollowsZeroOneMultiOnlineDeviceRulesAndPathResolution() {
+        // 0 online devices + Cloud online -> defaults to Cloud, never a fake "MacBook Pro"
+        val offlineStateCloudOnline = ConnectionState(
+            hasPairedBackend = true,
+            isConnected = false,
+            isDeviceNetworkReachable = true,
+            isCloudOnline = true,
+            activeHost = dev.antigravity.shared.model.RemoteHostInstance(
+                instanceId = "win-pc-1",
+                hostname = "Windows-Workstation",
+                channel = dev.antigravity.shared.model.RemoteConnectionChannel.CLOUD_RELAY,
+                endpointUrl = "https://antigravity.google.com/r/win-pc-1",
+                isOnline = false,
+            ),
+            availableRelayInstances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "win-pc-1",
+                    name = "Windows-Workstation",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
+            ),
+        )
+        val res0 = offlineStateCloudOnline.resolveNewProjectTargets(isVerificationMode = false)
+        assertTrue(res0.onlineHosts.isEmpty())
+        assertTrue(res0.isCloudAvailable)
+        assertTrue(res0.hasAnyAvailableTarget)
+        assertEquals(ProjectRuntimeTarget.CLOUD, res0.defaultRuntime)
+        assertEquals(null, res0.defaultHost)
+
+        // 0 online devices + Cloud offline -> no targets available
+        val allOffline = offlineStateCloudOnline.copy(isCloudOnline = false)
+        val resNone = allOffline.resolveNewProjectTargets(isVerificationMode = false)
+        assertFalse(resNone.hasAnyAvailableTarget)
+        assertEquals(null, resNone.defaultRuntime)
+
+        // 1 online Windows device + 1 offline device -> selects the single online Windows device by default
+        val singleOnlineState = offlineStateCloudOnline.copy(
+            availableRelayInstances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "win-pc-1",
+                    name = "Windows-Workstation",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                ),
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "old-laptop",
+                    name = "Old-Laptop",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
+            ),
+            selectedHostScope = dev.antigravity.shared.model.AgentsHostFilterScope.AllHosts,
+        )
+        val res1 = singleOnlineState.resolveNewProjectTargets(isVerificationMode = false)
+        assertEquals(1, res1.onlineHosts.size)
+        assertEquals("Windows-Workstation", res1.onlineHosts.first().displayName)
+        assertEquals(ProjectRuntimeTarget.MAC_BOOK_PRO, res1.defaultRuntime)
+        assertEquals("win-pc-1", res1.defaultHost?.instanceId)
+        assertFalse(res1.canSwitchLocalHosts)
+
+        // Scoped to Cloud with 1 online device -> honors Cloud default while keeping online device switchable
+        val res1CloudScope = singleOnlineState.copy(
+            selectedHostScope = dev.antigravity.shared.model.AgentsHostFilterScope.AntigravityCloud,
+        ).resolveNewProjectTargets(isVerificationMode = false)
+        assertEquals(ProjectRuntimeTarget.CLOUD, res1CloudScope.defaultRuntime)
+        assertEquals("Windows-Workstation", res1CloudScope.defaultHost?.displayName)
+
+        // Multiple online devices -> defaults to scoped online device (or first), switchable among online hosts only
+        val multiOnlineState = singleOnlineState.copy(
+            availableRelayInstances = listOf(
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "win-pc-1",
+                    name = "Windows-Workstation",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                ),
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "linux-box-2",
+                    name = "Linux-DevBox",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.CONNECTED,
+                ),
+                dev.antigravity.shared.protocol.RelayInstanceInfo(
+                    uuid = "offline-3",
+                    name = "Offline-Desktop",
+                    status = dev.antigravity.shared.protocol.RelayInstanceStatus.DISCONNECTED,
+                ),
+            ),
+            selectedHostScope = dev.antigravity.shared.model.AgentsHostFilterScope.LocalHost(
+                id = "linux-box-2",
+                name = "Linux-DevBox",
+            ),
+        )
+        val resMulti = multiOnlineState.resolveNewProjectTargets(isVerificationMode = false)
+        assertEquals(listOf("Windows-Workstation", "Linux-DevBox"), resMulti.onlineHosts.map { it.displayName })
+        assertTrue(resMulti.canSwitchLocalHosts)
+        assertEquals(ProjectRuntimeTarget.MAC_BOOK_PRO, resMulti.defaultRuntime)
+        assertEquals("linux-box-2", resMulti.defaultHost?.instanceId)
+
+        // Draft path & name resolution for Windows and Unix folder paths
+        val winDraft = NewProjectDraft(
+            runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            projectName = "",
+            localFolderPath = """C:\Users\dev\repos\sample-svc""",
+            targetHostId = "win-pc-1",
+            targetHostName = "Windows-Workstation",
+        )
+        assertEquals("sample-svc", winDraft.resolvedProjectName())
+        assertEquals("file:///C:/Users/dev/repos/sample-svc", winDraft.resolvedLocalWorkspaceUri())
+
+        val unixDraft = NewProjectDraft(
+            runsOn = ProjectRuntimeTarget.MAC_BOOK_PRO,
+            projectName = "",
+            localFolderPath = "/Users/dev/code/demo-agent/",
+        )
+        assertEquals("demo-agent", unixDraft.resolvedProjectName())
+        assertEquals("file:///Users/dev/code/demo-agent/", unixDraft.resolvedLocalWorkspaceUri())
+    }
+
+    @Test
+    fun desktopAndRemotePermissionSettingsBidirectionalSyncAndConversationAnnotations() = runTest {
+        var serverUserSettings = mutableMapOf<String, Any>(
+            "enableTerminalSandbox" to true,
+            "autoExecutionPolicy" to 2, // AUTO
+            "nonWorkspaceFileAccessPolicy" to 2, // ASK
+            "permissionPreset" to 6, // AUTO
+        )
+        var serverRemotePreset = 1 // DEFAULT
+        var failNextWrite = false
+        val jetboxWriteBodies = mutableListOf<String>()
+        val remoteWriteBodies = mutableListOf<String>()
+        val annotationBodies = mutableListOf<String>()
+
+        val mockEngine = io.ktor.client.engine.mock.MockEngine { request ->
+            val path = request.url.encodedPath
+            val bodyText = runCatching { request.body.toByteArray().decodeToString() }.getOrDefault("")
+            when {
+                path.endsWith("/JetboxReadUserConfig") -> {
+                    val json = """{"userConfig":{"userSettings":{"enableTerminalSandbox":${serverUserSettings["enableTerminalSandbox"]},"autoExecutionPolicy":${serverUserSettings["autoExecutionPolicy"]},"nonWorkspaceFileAccessPolicy":${serverUserSettings["nonWorkspaceFileAccessPolicy"]},"permissionPreset":${serverUserSettings["permissionPreset"]}}}}"""
+                    respond(
+                        content = json,
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                path.endsWith("/GetPermissionSettings") -> {
+                    respond(
+                        content = """{"globalPreset":$serverRemotePreset}""",
+                        status = io.ktor.http.HttpStatusCode.OK,
+                        headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+                path.endsWith("/JetboxWriteState") -> {
+                    if (failNextWrite) {
+                        respond(
+                            content = """{"code":"internal","message":"desktop config locked"}""",
+                            status = io.ktor.http.HttpStatusCode.InternalServerError,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        jetboxWriteBodies.add(bodyText)
+                        val obj = kotlinx.serialization.json.Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonObject
+                        val us = (obj["userConfig"] as? kotlinx.serialization.json.JsonObject)
+                            ?.get("userSettings") as? kotlinx.serialization.json.JsonObject
+                        us?.forEach { (k, v) ->
+                            val prim = v as? kotlinx.serialization.json.JsonPrimitive
+                            if (prim != null) {
+                                serverUserSettings[k] = when {
+                                    prim.content == "true" -> true
+                                    prim.content == "false" -> false
+                                    else -> prim.content.toIntOrNull() ?: prim.content
+                                }
+                            }
+                        }
+                        respond(
+                            content = """{}""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                path.endsWith("/UpdatePermissionSettings") -> {
+                    if (failNextWrite) {
+                        respond(
+                            content = """{"code":"internal","message":"remote settings unavailable"}""",
+                            status = io.ktor.http.HttpStatusCode.InternalServerError,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        remoteWriteBodies.add(bodyText)
+                        val obj = kotlinx.serialization.json.Json.parseToJsonElement(bodyText) as kotlinx.serialization.json.JsonObject
+                        val presetVal = (obj["preset"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                        if (presetVal != null) serverRemotePreset = presetVal
+                        respond(
+                            content = """{}""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                path.endsWith("/UpdateConversationAnnotations") -> {
+                    if (failNextWrite) {
+                        respond(
+                            content = """{"code":"internal","message":"annotation write rejected"}""",
+                            status = io.ktor.http.HttpStatusCode.InternalServerError,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    } else {
+                        annotationBodies.add(bodyText)
+                        respond(
+                            content = """{}""",
+                            status = io.ktor.http.HttpStatusCode.OK,
+                            headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                        )
+                    }
+                }
+                else -> respond(
+                    content = """{}""",
+                    status = io.ktor.http.HttpStatusCode.OK,
+                    headers = io.ktor.http.headersOf(io.ktor.http.HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        }
+
+        val host = dev.antigravity.shared.model.RemoteHostInstance(
+            instanceId = "demo-host-1",
+            hostname = "demo-mac",
+            version = "2.37.0",
+            channel = dev.antigravity.shared.model.RemoteConnectionChannel.DIRECT_HOST,
+            endpointUrl = "http://127.0.0.1:42100",
+            isOnline = true,
+        )
+        val client = dev.antigravity.shared.protocol.AntigravityKmpRpcClient(
+            host = host,
+            csrfToken = "demo-csrf",
+            httpClientOverride = io.ktor.client.HttpClient(mockEngine),
+        )
+        val prefs = dev.antigravity.shared.platform.InMemoryPreferencesStore()
+        val store = SettingsAndCustomizationStore(preferencesStore = prefs)
+
+        // 1. Pull synced settings from PC (local = AUTO, remote = DEFAULT)
+        val snapshot = store.refreshPermissionSettingsFromHost(client = client, originHostName = "demo-mac")
+        assertNotNull(snapshot)
+        assertTrue(snapshot.localSyncedFromHost)
+        assertTrue(snapshot.remoteSyncedFromHost)
+        assertEquals(AgentPermissionPreset.AUTO, store.state.value.localPermissionPreset)
+        assertEquals(AgentPermissionPreset.DEFAULT_POLICY, store.state.value.remotePermissionPreset)
+        assertTrue(store.state.value.localPermissionSyncedFromHost)
+        assertTrue(store.state.value.remotePermissionSyncedFromHost)
+        assertEquals("demo-mac", store.state.value.syncedPermissionHostName)
+
+        // 2. Write Local (This Computer) -> Turbo fires 4 sequential JetboxWriteState calls
+        val localOk = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.TURBO,
+            isRemote = false,
+            isHostOnline = true,
+            isLiveMode = true,
+        )
+        assertTrue(localOk.succeeded)
+        assertEquals(4, jetboxWriteBodies.size)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertEquals(3, serverUserSettings["permissionPreset"])
+        assertEquals(3, serverUserSettings["autoExecutionPolicy"])
+        assertEquals(false, serverUserSettings["enableTerminalSandbox"])
+
+        // 3. Write Remote -> Request Review fires UpdatePermissionSettings({"preset":2})
+        val remoteOk = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.REQUEST_REVIEW,
+            isRemote = true,
+            isHostOnline = true,
+            isLiveMode = true,
+        )
+        assertTrue(remoteOk.succeeded)
+        assertEquals(1, remoteWriteBodies.size)
+        assertTrue(remoteWriteBodies.single().contains(""""preset":2"""))
+        assertEquals(AgentPermissionPreset.REQUEST_REVIEW, store.state.value.remotePermissionPreset)
+
+        // 4. Write failure rolls back optimistic state and surfaces error
+        failNextWrite = true
+        val failedLocal = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.REQUEST_REVIEW,
+            isRemote = false,
+            isHostOnline = true,
+            isLiveMode = true,
+        )
+        assertFalse(failedLocal.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertTrue(!store.state.value.permissionSyncError.isNullOrBlank())
+
+        // 5. Offline PC rejects global Settings write without silently pretending it synced
+        failNextWrite = false
+        val offlineRes = store.updateGlobalPermissionPreset(
+            client = client,
+            preset = AgentPermissionPreset.AUTO,
+            isRemote = false,
+            isHostOnline = false,
+            isLiveMode = true,
+        )
+        assertFalse(offlineRes.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+
+        // 6. Per-conversation draft override does NOT mutate global Settings
+        val draftRes = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = null,
+            preset = AgentPermissionPreset.AUTO,
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertTrue(draftRes.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertEquals(AgentPermissionPreset.AUTO, store.state.value.effectivePermissionPresetFor(cascadeId = null, isRemote = false))
+        assertEquals(0, annotationBodies.size)
+
+        // 7. Existing conversation writes UpdateConversationAnnotations without mutating global Settings, and reverts to 0
+        val convRes = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = "conv-sync-42",
+            preset = AgentPermissionPreset.REQUEST_REVIEW,
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertTrue(convRes.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.localPermissionPreset)
+        assertEquals(AgentPermissionPreset.REQUEST_REVIEW, store.state.value.effectivePermissionPresetFor(cascadeId = "conv-sync-42", isRemote = false))
+        assertEquals(1, annotationBodies.size)
+        assertTrue(annotationBodies[0].contains(""""cascadeIds":["conv-sync-42"]"""))
+        assertTrue(annotationBodies[0].contains(""""permissionPreset":2"""))
+
+        val clearRes = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = "conv-sync-42",
+            preset = AgentPermissionPreset.TURBO, // matches global default -> clear override to 0
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertTrue(clearRes.succeeded)
+        assertFalse(store.state.value.hasConversationPermissionOverride(cascadeId = "conv-sync-42", isRemote = false))
+        assertEquals(2, annotationBodies.size)
+        assertTrue(annotationBodies[1].contains(""""permissionPreset":0"""))
+
+        // 8. Live annotation failure rolls back per-conversation override
+        failNextWrite = true
+        val convFail = store.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = "conv-sync-42",
+            preset = AgentPermissionPreset.AUTO,
+            isRemote = false,
+            isLiveMode = true,
+        )
+        assertFalse(convFail.succeeded)
+        assertEquals(AgentPermissionPreset.TURBO, store.state.value.effectivePermissionPresetFor(cascadeId = "conv-sync-42", isRemote = false))
     }
 
     private fun WorkspaceAndAutomationState.filterScopeLabelOrDefault(): String =

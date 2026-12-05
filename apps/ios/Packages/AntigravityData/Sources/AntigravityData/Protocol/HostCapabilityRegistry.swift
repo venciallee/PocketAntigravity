@@ -157,7 +157,15 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
         case .conversationOverview: return ["GetConversationOverview"]
         case .sideQuestion: return ["SendSideQuestion"]
         case .revertToStep: return ["RevertConversationToStep"]
-        case .permissionPreset: return ["SetPermissionPreset"]
+        case .permissionPreset:
+            return [
+                "JetboxReadUserConfig",
+                "JetboxSubscribeToState",
+                "JetboxWriteState",
+                "GetPermissionSettings",
+                "UpdatePermissionSettings",
+                "SetPermissionPreset"
+            ]
         case .customizationsCatalog: return ["GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin"]
         case .fullTextSearch: return ["SearchAllConversations"]
         case .backgroundTaskControl: return ["CancelBackgroundTask", "StopSubagent"]
@@ -187,7 +195,12 @@ public enum HostCapability: String, Codable, Sendable, CaseIterable, Hashable {
             return .sideQuestion
         case "RevertConversationToStep":
             return .revertToStep
-        case "SetPermissionPreset":
+        case "JetboxReadUserConfig",
+             "JetboxSubscribeToState",
+             "JetboxWriteState",
+             "GetPermissionSettings",
+             "UpdatePermissionSettings",
+             "SetPermissionPreset":
             return .permissionPreset
         case "GetAllPlugins", "GetCustomizationsCatalog", "RestartMcpServer", "TogglePlugin", "InstallPlugin":
             return .customizationsCatalog

@@ -2,6 +2,11 @@ package dev.antigravity.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.android.core.platform.AndroidLiveUpdateBuilder
 import dev.antigravity.android.core.platform.AndroidPreferencesStore
@@ -11,6 +16,7 @@ import dev.antigravity.android.core.platform.BiometricApprovalPolicy
 import dev.antigravity.android.core.platform.LiveUpdateDismissTracker
 import dev.antigravity.android.core.ui.icons.toMaterialIcon
 import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
+import dev.antigravity.shared.model.AgentPermissionPreset
 import dev.antigravity.shared.model.AppThemePreset
 import dev.antigravity.shared.model.CortexStepStatus
 import dev.antigravity.shared.model.LiveProgressPhase
@@ -38,6 +44,21 @@ class DesignSystemAndPlatformUnitTest {
             val vector = icon.toMaterialIcon()
             assertNotNull("Missing Material icon mapping for $icon", vector)
         }
+    }
+
+    @Test
+    fun concretePermissionPresetsMapToDistinctMaterialIcons() {
+        assertEquals(Icons.Rounded.Visibility, AgentPermissionPreset.REQUEST_REVIEW.semanticIcon.toMaterialIcon())
+        assertEquals(Icons.Rounded.Lock, AgentPermissionPreset.DEFAULT_POLICY.semanticIcon.toMaterialIcon())
+        assertEquals(Icons.Rounded.VerifiedUser, AgentPermissionPreset.AUTO.semanticIcon.toMaterialIcon())
+        assertEquals(Icons.Rounded.GppMaybe, AgentPermissionPreset.TURBO.semanticIcon.toMaterialIcon())
+        val uniqueIcons = listOf(
+            AgentPermissionPreset.REQUEST_REVIEW,
+            AgentPermissionPreset.DEFAULT_POLICY,
+            AgentPermissionPreset.AUTO,
+            AgentPermissionPreset.TURBO,
+        ).map { it.semanticIcon.toMaterialIcon() }.toSet()
+        assertEquals(4, uniqueIcons.size)
     }
 
     @Test
@@ -512,8 +533,8 @@ class DesignSystemAndPlatformUnitTest {
 
         val loaded = secretStore.loadCredentials()
         assertNotNull(loaded)
-        assertEquals(
-            "SAPISID=raw_secret_cookie; SID=raw_sid",
+        assertNull(
+            "AndroidSecretStore must keep Cloud Relay cookies exclusively in CookieManager (never duplicated in Encrypted Keystore)",
             loaded!!.sessionCookie,
         )
         assertNull("AndroidSecretStore must strip csrfToken on Cloud Relay credentials", loaded.csrfToken)
@@ -522,6 +543,33 @@ class DesignSystemAndPlatformUnitTest {
         // OAuth Bearer / ya29.* tokens are completely rejected and scrubbed to null
         secretStore.saveCredentials(loaded.copy(sessionCookie = "Bearer ya29.a0AfH6SM_oauth"))
         assertNull(secretStore.loadCredentials()?.sessionCookie)
+
+        // Verify headless renewer distinguishes interactive Google Sign-In pages from passive cookie bounces & relay pages
+        assertTrue(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertTrue(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/CheckCookie?continue=https%3A%2F%2Fantigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://accounts.google.com/RotateCookiesPage?origin=https://antigravity.google.com",
+            ),
+        )
+        assertFalse(
+            dev.antigravity.android.core.platform.AndroidHeadlessCookieRenewer.isInteractiveGoogleSignInUrl(
+                "https://antigravity.google.com/",
+            ),
+        )
 
         // Verify SharedPreferences NEVER contains unencrypted `v1:b64:` or raw cookie values on disk
         for ((_, rawVal) in rawPrefs.all) {

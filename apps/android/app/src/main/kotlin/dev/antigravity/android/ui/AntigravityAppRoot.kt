@@ -133,6 +133,15 @@ private enum class ChatOverlaySheet {
     VOICE_MODE,
 }
 
+enum class AndroidShowcaseScene(val rawValue: String) {
+    WELCOME("UE00_WELCOME"),
+    CONNECT_HOST("UE00B_CONNECT_HOST"),
+    GLOBAL_SEARCH("UE01C_GLOBAL_SEARCH"),
+    CONVERSATION_OVERVIEW("UE07C_CONVERSATION_OVERVIEW"),
+    MODEL_USAGE("UE09B_MODEL_USAGE"),
+    LIVE_UPDATE_NOTIFICATION("UE13B_LIVE_UPDATE_NOTIFICATION"),
+}
+
 /**
  * Root Jetpack Compose application shell routing across all 20 aligned UE states (`UE01`..`UE15`),
  * New Conversation Home + Interactive Left Modal Navigation Drawer (with left-to-right swipe open
@@ -142,17 +151,26 @@ private enum class ChatOverlaySheet {
 fun AntigravityAppRoot(
     coordinator: AntigravityCoreCoordinator,
     initialVerifyScene: EsddVerifySceneCase? = null,
+    initialShowcaseScene: AndroidShowcaseScene? = null,
     darkThemeOverride: Boolean? = null,
     themePresetOverride: AppThemePreset? = null,
     onResolvedDarkThemeChanged: (Boolean) -> Unit = {},
     onBiometricPrompt: (title: String, onSuccess: () -> Unit) -> Unit = { _, onSuccess -> onSuccess() },
 ) {
     // Synchronously configure coordinator for deterministic ESDD verification scenes before Frame 0
-    remember(coordinator, initialVerifyScene) {
+    remember(coordinator, initialVerifyScene, initialShowcaseScene) {
         if (initialVerifyScene != null) {
             EsddVerificationFixtures.configureCoordinatorForVerifyScene(coordinator, initialVerifyScene)
+        } else if (initialShowcaseScene != null) {
+            val baseScene = when (initialShowcaseScene) {
+                AndroidShowcaseScene.CONVERSATION_OVERVIEW,
+                AndroidShowcaseScene.LIVE_UPDATE_NOTIFICATION -> EsddVerifySceneCase.CHAT_AND_COMPOSER
+                AndroidShowcaseScene.MODEL_USAGE -> EsddVerifySceneCase.MODEL_AND_MODE
+                else -> EsddVerifySceneCase.AGENTS_HOME
+            }
+            EsddVerificationFixtures.configureCoordinatorForVerifyScene(coordinator, baseScene)
         }
-        initialVerifyScene
+        initialVerifyScene ?: initialShowcaseScene
     }
 
     val settingsState by coordinator.settingsStore.state.collectAsState()
@@ -176,9 +194,11 @@ fun AntigravityAppRoot(
     }
 
     val startsWithSidebarOpen = initialVerifyScene == EsddVerifySceneCase.SIDEBAR_DRAWER
-    val defaultStartRoute = remember(initialVerifyScene, connectionState.hasPairedBackend, syncState.summaries.isEmpty()) {
+    val defaultStartRoute = remember(initialVerifyScene, initialShowcaseScene, connectionState.hasPairedBackend, syncState.summaries.isEmpty()) {
         if (initialVerifyScene != null) {
             routeForVerifyScene(initialVerifyScene)
+        } else if (initialShowcaseScene != null) {
+            routeForShowcaseScene(initialShowcaseScene)
         } else if (!connectionState.hasPairedBackend && !coordinator.isVerificationMode && syncState.summaries.isEmpty()) {
             AppRoute.Pairing
         } else {
@@ -186,15 +206,23 @@ fun AntigravityAppRoot(
         }
     }
 
-    var currentRoute by remember(initialVerifyScene) { mutableStateOf(defaultStartRoute) }
-    var previousRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
-    var chatOriginRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
-    var settingsOriginRoute by remember(initialVerifyScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
-    var activeChatOverlay by remember(initialVerifyScene) { mutableStateOf(ChatOverlaySheet.NONE) }
-    var previewFileDiffTarget by remember(initialVerifyScene) { mutableStateOf<Pair<String, Int?>?>(null) }
-    var isDrawerOpen by remember(initialVerifyScene) { mutableStateOf(startsWithSidebarOpen) }
-    val drawerProgress = remember(initialVerifyScene) { Animatable(if (startsWithSidebarOpen) 1f else 0f) }
-    var dragDrawerProgress by remember(initialVerifyScene) { mutableStateOf<Float?>(null) }
+    var currentRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf(defaultStartRoute) }
+    var previousRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
+    var chatOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
+    var settingsOriginRoute by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<AppRoute>(AppRoute.NewConversationHome) }
+    var activeChatOverlay by remember(initialVerifyScene, initialShowcaseScene) {
+        mutableStateOf(
+            if (initialShowcaseScene == AndroidShowcaseScene.CONVERSATION_OVERVIEW) {
+                ChatOverlaySheet.OVERVIEW
+            } else {
+                ChatOverlaySheet.NONE
+            },
+        )
+    }
+    var previewFileDiffTarget by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<Pair<String, Int?>?>(null) }
+    var isDrawerOpen by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf(startsWithSidebarOpen) }
+    val drawerProgress = remember(initialVerifyScene, initialShowcaseScene) { Animatable(if (startsWithSidebarOpen) 1f else 0f) }
+    var dragDrawerProgress by remember(initialVerifyScene, initialShowcaseScene) { mutableStateOf<Float?>(null) }
     var showRemoteLinkDialog by remember { mutableStateOf(false) }
     var userExplicitlyOpenedPairing by remember { mutableStateOf(false) }
     var hasAutoOpenedCloudReauth by remember { mutableStateOf(false) }
@@ -272,11 +300,13 @@ fun AntigravityAppRoot(
 
     LaunchedEffect(
         initialVerifyScene,
+        initialShowcaseScene,
         connectionState.hasPairedBackend,
         connectionState.isConnected,
         syncState.summaries.isNotEmpty(),
     ) {
         if (initialVerifyScene == null &&
+            initialShowcaseScene == null &&
             !userExplicitlyOpenedPairing &&
             currentRoute == AppRoute.Pairing &&
             (connectionState.isConnected || connectionState.hasPairedBackend || syncState.summaries.isNotEmpty())
@@ -824,6 +854,7 @@ fun AntigravityAppRoot(
                                 }
                             },
                             showNeedsApprovalBanner = !startsWithSidebarOpen,
+                            initialSearchOpen = initialShowcaseScene == AndroidShowcaseScene.GLOBAL_SEARCH,
                         )
                     }
 
@@ -953,6 +984,7 @@ fun AntigravityAppRoot(
                                         onDismiss = { activeChatOverlay = ChatOverlaySheet.NONE },
                                         onOpenSettings = { navigateTo(AppRoute.Settings) },
                                         isRemote = isCloudConversation(route.cascadeId, activeChatSummary),
+                                        cascadeId = route.cascadeId,
                                         showHomeBackdrop = false,
                                     )
                                 }
@@ -1054,6 +1086,7 @@ fun AntigravityAppRoot(
                             coordinator = coordinator,
                             onDismiss = { navigateTo(AppRoute.NewConversationHome) },
                             showHomeBackdrop = true,
+                            initialShowUsagePage = initialShowcaseScene == AndroidShowcaseScene.MODEL_USAGE,
                         )
                     }
 
@@ -1141,6 +1174,7 @@ fun AntigravityAppRoot(
                             errorText = connectionState.errorText,
                             isSessionExpired = isWelcomeSessionExpired,
                             onCancelConnecting = { coordinator.cancelPendingConnectionAttempt() },
+                            initialShowConnectSheet = initialShowcaseScene == AndroidShowcaseScene.CONNECT_HOST,
                         )
                     }
 
@@ -1358,7 +1392,7 @@ private fun routeForVerifyScene(scene: EsddVerifySceneCase): AppRoute = when (sc
     EsddVerifySceneCase.DISPLAY_OPTIONS -> AppRoute.DisplayOptions(expandSortMenu = true)
     EsddVerifySceneCase.CONTEXT_MENU_PIN -> AppRoute.ContextMenu("cas-flaky-settlement")
     EsddVerifySceneCase.CREATE_PROJECT -> AppRoute.CreateProject
-    EsddVerifySceneCase.AUTOMATIONS -> AppRoute.Automations(expandedMenuId = "auto-nightly-audit")
+    EsddVerifySceneCase.AUTOMATIONS -> AppRoute.Automations()
     EsddVerifySceneCase.AUTOMATION_DETAIL -> AppRoute.AutomationDetail("auto-nightly-audit")
     EsddVerifySceneCase.AUTOMATION_EDIT -> AppRoute.AutomationEdit("auto-nightly-audit")
     EsddVerifySceneCase.CHAT_AND_COMPOSER -> AppRoute.CascadeChat("cas-rate-limiter")
@@ -1372,4 +1406,13 @@ private fun routeForVerifyScene(scene: EsddVerifySceneCase): AppRoute = when (sc
     EsddVerifySceneCase.LIVE_ACTIVITY_SPEC -> AppRoute.LiveUpdatesSpec
     EsddVerifySceneCase.RULES_AND_SKILLS -> AppRoute.RulesAndSkills("ledger-svc")
     EsddVerifySceneCase.SETTINGS -> AppRoute.Settings
+}
+
+private fun routeForShowcaseScene(scene: AndroidShowcaseScene): AppRoute = when (scene) {
+    AndroidShowcaseScene.WELCOME,
+    AndroidShowcaseScene.CONNECT_HOST -> AppRoute.Pairing
+    AndroidShowcaseScene.GLOBAL_SEARCH -> AppRoute.NewConversationHome
+    AndroidShowcaseScene.CONVERSATION_OVERVIEW,
+    AndroidShowcaseScene.LIVE_UPDATE_NOTIFICATION -> AppRoute.CascadeChat("cas-rate-limiter")
+    AndroidShowcaseScene.MODEL_USAGE -> AppRoute.ModelAndMode
 }

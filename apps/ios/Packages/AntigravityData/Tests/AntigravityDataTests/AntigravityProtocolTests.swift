@@ -2026,6 +2026,37 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertFalse(decodedAlwaysOn.isScheduleBuiltin)
         XCTAssertEqual(decodedAlwaysOn.projectSlug, "All projects")
 
+        // Unresolved raw UUID projectId must not leak into scheduleSummary; fall back to workspace basename or "This Computer".
+        let rawUuidProjectObj: [String: JSONValue] = [
+            "sidecarId": .string("hydration-reminder"),
+            "status": .string("SIDECAR_STATUS_RUNNING"),
+            "config": .object([
+                "builtin": .string("schedule"),
+                "displayName": .string("Hydration Reminder"),
+                "args": .array([
+                    .string("CRON_TZ=UTC 0 21 * * *"),
+                    .string("agentapi"),
+                    .string("new-conversation"),
+                    .string("--"),
+                    .string("Remind me to drink water")
+                ])
+            ]),
+            "userConfig": .object([
+                "enabled": .bool(true),
+                "projectId": .string("11111111-2222-3333-4444-555555555555")
+            ])
+        ]
+        let decodedRawUuid = try XCTUnwrap(
+            AntigravityRPCClient.decodeSidecarStatusInfo(
+                rawUuidProjectObj,
+                projectNameById: [:],
+                now: fixedNow
+            )
+        )
+        XCTAssertEqual(decodedRawUuid.projectSlug, "This Computer")
+        XCTAssertFalse(decodedRawUuid.scheduleSummary.contains("11111111-2222"))
+        XCTAssertTrue(decodedRawUuid.scheduleSummary.hasPrefix("This Computer · "))
+
         // 5. `GetSidecarEvents` decoding & `ManageSidecar` payload building
         let eventObj: [String: JSONValue] = [
             "timestampMs": .string("1763625600000"),
@@ -2229,6 +2260,13 @@ final class AntigravityProtocolTests: XCTestCase {
         XCTAssertEqual(AgentPermissionPreset.defaultPreset(isRemote: true), .turbo)
         XCTAssertEqual(AgentPermissionPreset.defaultPreset(isRemote: false), .defaultPolicy)
 
+        // Every concrete permission preset maps to a distinct SemanticIcon for composer & sheet parity
+        XCTAssertEqual(AgentPermissionPreset.requestReview.semanticIcon, .permissionReview)
+        XCTAssertEqual(AgentPermissionPreset.defaultPolicy.semanticIcon, .permissionSandbox)
+        XCTAssertEqual(AgentPermissionPreset.auto.semanticIcon, .permissionAuto)
+        XCTAssertEqual(AgentPermissionPreset.turbo.semanticIcon, .permissionTurbo)
+        XCTAssertEqual(Set(AgentPermissionPreset.concretePresets.map(\.semanticIcon)).count, 4)
+
         let store = AntigravitySessionStore.makeESDDVerificationStore()
         // Verification store defaults to local MacBook Pro (`cas-rate-limiter`)
         XCTAssertFalse(store.isActiveSessionCloud)
@@ -2322,6 +2360,191 @@ final class AntigravityProtocolTests: XCTestCase {
         store.setActivePermissionPreset(.auto, isRemoteOverride: false)
         XCTAssertNil(store.conversationPermissionPresets[localChat.cascadeId])
         XCTAssertEqual(store.effectivePermissionPreset(for: localChat.cascadeId, isRemoteOverride: false), .auto)
+    }
+
+    @MainActor
+    func testDesktopAndRemotePermissionSettingsBidirectionalSyncAndConversationAnnotations() async throws {
+        // 1. Protojson decoding (int + prefixed/unprefixed string + fallback autoExecutionPolicy)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawInt: 1), .defaultPolicy)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawString: "AGENT_PERMISSION_PRESET_REQUEST_REVIEW"), .requestReview)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawString: "PERMISSION_PRESET_TURBO"), .turbo)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawInt: 6), .auto)
+        XCTAssertEqual(AgentPermissionPreset.fromProtoValue(rawString: "AGENT_PERMISSION_PRESET_VETTED"), .auto)
+        XCTAssertNil(AgentPermissionPreset.fromProtoValue(rawInt: 0))
+        XCTAssertNil(AgentPermissionPreset.fromProtoValue(rawString: "AGENT_PERMISSION_PRESET_UNSPECIFIED"))
+
+        let explicitUserCfg = try JSONDecoder().decode(
+            [String: JSONValue].self,
+            from: Data(#"{"userConfig":{"userSettings":{"permissionPreset":"AGENT_PERMISSION_PRESET_AUTO","autoExecutionPolicy":1}}}"#.utf8)
+        )
+        XCTAssertEqual(AntigravityRPCClient.decodeLocalPermissionPresetFromUserConfig(explicitUserCfg), .auto)
+
+        let fallbackReviewCfg = try JSONDecoder().decode(
+            [String: JSONValue].self,
+            from: Data(#"{"userConfig":{"userSettings":{"enableTerminalSandbox":false,"autoExecutionPolicy":"CASCADE_COMMANDS_AUTO_EXECUTION_OFF"}}}"#.utf8)
+        )
+        XCTAssertEqual(AntigravityRPCClient.decodeLocalPermissionPresetFromUserConfig(fallbackReviewCfg), .requestReview)
+
+        let remoteEmpty = try JSONDecoder().decode([String: JSONValue].self, from: Data("{}".utf8))
+        XCTAssertEqual(AntigravityRPCClient.decodeRemotePermissionPresetFromSettings(remoteEmpty), .turbo)
+
+        // Summary annotations.permissionPreset decoding
+        let summaryVal = try JSONDecoder().decode(
+            JSONValue.self,
+            from: Data(#"{"summary":"Perm Sync Chat","stepCount":2,"status":"CASCADE_RUN_STATUS_IDLE","annotations":{"pinned":true,"permissionPreset":2}}"#.utf8)
+        )
+        let decodedSum = AntigravityRPCClient.decodeTrajectorySummaryEntry(cascadeId: "cid-perm-sync", value: summaryVal)
+        XCTAssertEqual(decodedSum?.permissionPreset, .requestReview)
+
+        // 2. Live bidirectional sync via MockRelayURLProtocol
+        final class PermSyncBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var jetboxWrites: [String] = []
+            var remoteWrites: [String] = []
+            var annotationWrites: [String] = []
+            var failWrites = false
+            var serverLocalPresetInt = 6 // AUTO
+            var serverRemotePresetInt = 1 // DEFAULT
+
+            func withLock<T>(_ body: (PermSyncBox) -> T) -> T {
+                lock.lock()
+                defer { lock.unlock() }
+                return body(self)
+            }
+        }
+        let box = PermSyncBox()
+        MockRelayURLProtocol.state.setResponder { urlString, _, body in
+            let bodyText = String(data: body, encoding: .utf8) ?? ""
+            if urlString.hasSuffix("/JetboxReadUserConfig") {
+                let p = box.withLock { $0.serverLocalPresetInt }
+                let json = #"{"userConfig":{"userSettings":{"enableTerminalSandbox":true,"autoExecutionPolicy":2,"nonWorkspaceFileAccessPolicy":2,"permissionPreset":\#(p)}}}"#
+                return (200, ["Content-Type": "application/json"], Data(json.utf8))
+            }
+            if urlString.hasSuffix("/GetPermissionSettings") {
+                let p = box.withLock { $0.serverRemotePresetInt }
+                return (200, ["Content-Type": "application/json"], Data(#"{"globalPreset":\#(p)}"#.utf8))
+            }
+            if urlString.hasSuffix("/JetboxWriteState") {
+                let shouldFail = box.withLock { state -> Bool in
+                    if state.failWrites { return true }
+                    state.jetboxWrites.append(bodyText)
+                    if bodyText.contains("\"permissionPreset\":3") { state.serverLocalPresetInt = 3 }
+                    return false
+                }
+                if shouldFail {
+                    return (500, ["Content-Type": "application/json"], Data(#"{"message":"desktop write failed"}"#.utf8))
+                }
+                return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+            }
+            if urlString.hasSuffix("/UpdatePermissionSettings") {
+                let shouldFail = box.withLock { state -> Bool in
+                    if state.failWrites { return true }
+                    state.remoteWrites.append(bodyText)
+                    if bodyText.contains("\"preset\":2") { state.serverRemotePresetInt = 2 }
+                    return false
+                }
+                if shouldFail {
+                    return (500, ["Content-Type": "application/json"], Data(#"{"message":"remote write failed"}"#.utf8))
+                }
+                return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+            }
+            if urlString.hasSuffix("/UpdateConversationAnnotations") {
+                let shouldFail = box.withLock { state -> Bool in
+                    if state.failWrites { return true }
+                    state.annotationWrites.append(bodyText)
+                    return false
+                }
+                if shouldFail {
+                    return (500, ["Content-Type": "application/json"], Data(#"{"message":"annotation rejected"}"#.utf8))
+                }
+                return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+            }
+            return (200, ["Content-Type": "application/json"], Data("{}".utf8))
+        }
+        defer { MockRelayURLProtocol.state.setResponder(nil) }
+
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.protocolClasses = [MockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: sessionCfg)
+
+        let host = RemoteHostInstance(
+            instanceId: "demo-host-ios",
+            hostname: "demo-mac",
+            version: "2.37.0",
+            channel: .directHost,
+            endpointURL: URL(string: "http://127.0.0.1:42100")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            csrfToken: "demo-csrf",
+            urlSession: mockSession
+        )
+        let prefs = InMemoryPreferencesStore()
+        let store = AntigravitySessionStore.makeLiveStore(preferencesStore: prefs)
+        store.isVerificationMode = false
+        store.hasPairedBackend = true
+        store.isLiveBackendConnected = true
+        store.activeHost = host
+        store.rpcClient = client
+
+        // Pull from PC (local = AUTO, remote = DEFAULT)
+        await store.refreshPermissionSettings()
+        XCTAssertTrue(store.localPermissionSyncedFromHost)
+        XCTAssertTrue(store.remotePermissionSyncedFromHost)
+        XCTAssertEqual(store.localPermissionPreset, .auto)
+        XCTAssertEqual(store.remotePermissionPreset, .defaultPolicy)
+        XCTAssertEqual(store.syncedPermissionHostName, "demo-mac")
+
+        // Write Local (This Computer) -> Turbo sends 4 sequential JetboxWriteState requests
+        let localWriteOk = await store.updateGlobalPermissionPreset(.turbo, isRemote: false)
+        XCTAssertTrue(localWriteOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertEqual(box.withLock { $0.jetboxWrites.count }, 4)
+
+        // Write Remote -> Request Review sends UpdatePermissionSettings({"preset":2})
+        let remoteWriteOk = await store.updateGlobalPermissionPreset(.requestReview, isRemote: true)
+        XCTAssertTrue(remoteWriteOk)
+        XCTAssertEqual(store.remotePermissionPreset, .requestReview)
+        XCTAssertEqual(box.withLock { $0.remoteWrites.count }, 1)
+        XCTAssertTrue(box.withLock { $0.remoteWrites[0].contains("\"preset\":2") })
+
+        // Write failure rolls back local preset and surfaces transparent permissionSyncError
+        box.withLock { $0.failWrites = true }
+        let failedOk = await store.updateGlobalPermissionPreset(.requestReview, isRemote: false)
+        XCTAssertFalse(failedOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertNotNil(store.permissionSyncError)
+
+        // Offline host rejects global write without silently mutating
+        box.withLock { $0.failWrites = false }
+        store.isLiveBackendConnected = false
+        store.activeHost.isOnline = false
+        let offlineOk = await store.updateGlobalPermissionPreset(.auto, isRemote: false)
+        XCTAssertFalse(offlineOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+
+        // Restore online: draft override does NOT mutate global Settings; existing conversation writes UpdateConversationAnnotations
+        store.isLiveBackendConnected = true
+        store.activeHost.isOnline = true
+        let draftOk = await store.updateConversationPermissionPreset(.auto, for: "", isRemoteOverride: false)
+        XCTAssertTrue(draftOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertEqual(store.effectivePermissionPreset(for: "", isRemoteOverride: false), .auto)
+        XCTAssertEqual(box.withLock { $0.annotationWrites.count }, 0)
+
+        let convOk = await store.updateConversationPermissionPreset(.requestReview, for: "conv-ios-sync-1", isRemoteOverride: false)
+        XCTAssertTrue(convOk)
+        XCTAssertEqual(store.localPermissionPreset, .turbo)
+        XCTAssertEqual(store.effectivePermissionPreset(for: "conv-ios-sync-1", isRemoteOverride: false), .requestReview)
+        XCTAssertEqual(box.withLock { $0.annotationWrites.count }, 1)
+        XCTAssertTrue(box.withLock { $0.annotationWrites[0].contains("\"permissionPreset\":2") })
+
+        let clearOk = await store.updateConversationPermissionPreset(.turbo, for: "conv-ios-sync-1", isRemoteOverride: false)
+        XCTAssertTrue(clearOk)
+        XCTAssertFalse(store.hasConversationPermissionOverride(for: "conv-ios-sync-1", isRemoteOverride: false))
+        XCTAssertEqual(box.withLock { $0.annotationWrites.count }, 2)
+        XCTAssertTrue(box.withLock { $0.annotationWrites[1].contains("\"permissionPreset\":0") })
     }
 
     @MainActor
@@ -5381,6 +5604,228 @@ final class AntigravityProtocolTests: XCTestCase {
     }
 
     @MainActor
+    func testFoldedDarwinSetCookieSplittingSilentHeadlessRenewalAndReauthStateConsistency() async throws {
+        // 1. Comma-folded Set-Cookie header splitting matches KMP SapisidHashGenerator
+        let foldedHeader =
+            "SIDCC=sidcc_v2; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/; domain=.google.com; priority=high, " +
+            "__Secure-1PSIDCC=psidcc1_v2; expires=Sat, 04-Dec-2027 08:00:00 GMT; path=/; domain=.google.com; Secure; HttpOnly, " +
+            "__Secure-3PSIDCC=psidcc3_v2; path=/; SameSite=none, " +
+            "__Secure-1PSIDTS=; Max-Age=0; path=/"
+        let split = SAPISIDHashGenerator.splitFoldedSetCookieHeader(foldedHeader)
+        XCTAssertEqual(split.count, 4, "Folded Darwin Set-Cookie must split into 4 directives")
+
+        let rotated = SAPISIDHashGenerator.applySetCookieHeaders(
+            currentCookieHeader: "SAPISID=sap_1; SID=sid_1; SIDCC=sidcc_v1; __Secure-1PSIDCC=psidcc1_v1; __Secure-1PSIDTS=old_ts",
+            setCookieHeaders: [foldedHeader]
+        )
+        XCTAssertEqual(
+            rotated,
+            "SAPISID=sap_1; SID=sid_1; SIDCC=sidcc_v2; __Secure-1PSIDCC=psidcc1_v2; __Secure-3PSIDCC=psidcc3_v2"
+        )
+
+        // 2. AntigravityRPCClient reactive 401 -> headless silent renewal -> automatic retry succeeds
+        let renewHostUuid = "a1b2c3d4-0001-4000-8000-000000000011-v2"
+        let initialKey = "AI" + "zaSySWIFTRENEW0000000000000000000000"
+        let refreshedKey = "AI" + "zaSySWIFTRENEWNEW0000000000000000000"
+        let renewCalls = AtomicTestInt(0)
+
+        HostIsolationMockRelayURLProtocol.storage.setHandler { req in
+            let url = req.url ?? URL(string: "https://antigravity.google.com")!
+            let cookie = req.value(forHTTPHeaderField: "Cookie") ?? ""
+            if cookie.contains("psidts_fresh") {
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json+protobuf"]
+                )!
+                return (
+                    resp,
+                    Data(#"[[["\#(renewHostUuid)",["Mac Studio","2.36.0",true],1,[1740000000,0]]],5]"#.utf8)
+                )
+            }
+            let resp = HTTPURLResponse(
+                url: url,
+                statusCode: 401,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (
+                resp,
+                Data(#"{"error":{"code":401,"message":"UNAUTHENTICATED"}}"#.utf8)
+            )
+        }
+        defer { HostIsolationMockRelayURLProtocol.storage.setHandler(nil) }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [HostIsolationMockRelayURLProtocol.self]
+        let mockSession = URLSession(configuration: cfg)
+        let host = RemoteHostInstance(
+            instanceId: renewHostUuid,
+            hostname: "Mac Studio",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/\(renewHostUuid)")!,
+            isOnline: true
+        )
+        let client = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=psidts_stale",
+            relayApiKey: initialKey,
+            urlSession: mockSession,
+            onSilentSessionRenew: { _, _ in
+                renewCalls.increment()
+                return CloudRelaySilentRenewalOutcome(
+                    cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=psidts_fresh; SIDCC=sidcc_fresh",
+                    relayApiKey: refreshedKey,
+                    requiresInteractiveSignIn: false
+                )
+            }
+        )
+        let instances = try await client.listRelayInstances()
+        XCTAssertEqual(instances.count, 1)
+        XCTAssertEqual(renewCalls.get(), 1)
+        let activeKeyAfterRenew = await client.currentRelayApiKey()
+        XCTAssertEqual(activeKeyAfterRenew, refreshedKey)
+
+        // 3. Reauth state consistency: isCloudReauthRequired=true must NEVER show local host green dot,
+        //    and KMP snapshot / probe recovery must clear isCloudReauthRequired cleanly.
+        let store = AntigravitySessionStore.makeLiveStore(secretStore: InMemorySecretStore())
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isLiveBackendConnected = true
+        store.isCloudOnline = true
+        store.activeHost = host
+        store.hosts = [host]
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: renewHostUuid, name: "Mac Studio", version: "2.36.0", status: .connected)
+        ]
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"))
+        XCTAssertTrue(store.hasAnyOnlineLocalHost)
+
+        store.isCloudReauthRequired = true
+        XCTAssertFalse(
+            store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"),
+            "Expired Google session must never display green dot for Cloud Relay host"
+        )
+        XCTAssertFalse(store.hasAnyOnlineLocalHost)
+
+        // Bridging KMP recovery snapshot (`requiresCloudSignIn == false` + `isConnected == true`) clears reauth banner
+        store.applyKmpConnectionStateSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: true,
+                isCloudOnline: true,
+                isConnecting: false,
+                requiresCloudSignIn: false,
+                statusText: "Connected · Mac Studio",
+                activeHostInstanceId: renewHostUuid,
+                activeHostName: "Mac Studio",
+                activeHostIsOnline: true,
+                isCloudRelay: true,
+                availableRelayInstances: store.availableRelayInstances
+            )
+        )
+        XCTAssertFalse(store.isCloudReauthRequired)
+        XCTAssertTrue(store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"))
+
+        // Bridging KMP expiry snapshot (`requiresCloudSignIn == true`) turns both banner ON and host dot OFF
+        store.applyKmpConnectionStateSnapshot(
+            KmpConnectionStateSnapshot(
+                hasPairedBackend: true,
+                isConnected: false,
+                isCloudOnline: false,
+                isConnecting: false,
+                requiresCloudSignIn: true,
+                statusText: "Google Sign-In Expired",
+                errorText: "HTTP 401",
+                activeHostInstanceId: renewHostUuid,
+                activeHostName: "Mac Studio",
+                activeHostIsOnline: false,
+                isCloudRelay: true,
+                availableRelayInstances: []
+            )
+        )
+        XCTAssertTrue(store.isCloudReauthRequired)
+        XCTAssertFalse(store.shouldClearCookiesOnNextCloudReauth, "Must preserve accounts.google.com SSO cookies on reauth")
+        XCTAssertFalse(store.isLocalHostOnline(instanceId: renewHostUuid, hostname: "Mac Studio"))
+        XCTAssertEqual(store.connectionStatusText, "Google Sign-In Expired")
+
+        // 4. Proactive 1-hour pre-expiry cookie tracking & renewal (Swift parity with KMP)
+        let nowMs: Int64 = 1_764_800_000_000 // 2025-12-03T22:13:20Z
+        let parsedSat = SAPISIDHashGenerator.parseHttpCookieDateEpochMs("Sat, 04-Dec-2027 08:00:00 GMT")
+        XCTAssertNotNil(parsedSat)
+        XCTAssertEqual(parsedSat, 1_827_907_200_000)
+
+        let earliestFromHeaders = SAPISIDHashGenerator.earliestAuthCookieExpiryEpochMs(
+            from: [
+                "SIDCC=a; Max-Age=7200; path=/, __Secure-1PSIDTS=b; Max-Age=1800; path=/, __Secure-3PSIDTS=; Max-Age=0; path=/"
+            ],
+            nowEpochMs: nowMs
+        )
+        XCTAssertEqual(earliestFromHeaders, nowMs + 1_800_000, "Must pick shortest positive auth cookie expiry and ignore deletion Max-Age=0")
+
+        let nowDate = Date()
+        let descriptors = [
+            SAPISIDHashGenerator.RelayCookieDescriptor(
+                name: "SAPISID",
+                value: "sap_1",
+                domain: ".google.com",
+                path: "/",
+                expiresDate: nowDate.addingTimeInterval(3 * 3600)
+            ),
+            SAPISIDHashGenerator.RelayCookieDescriptor(
+                name: "__Secure-1PSIDTS",
+                value: "ts_1",
+                domain: ".google.com",
+                path: "/",
+                expiresDate: nowDate.addingTimeInterval(25 * 60)
+            )
+        ]
+        let earliestDate = SAPISIDHashGenerator.earliestAuthCookieExpiryDate(from: descriptors, now: nowDate)
+        XCTAssertNotNil(earliestDate)
+        XCTAssertLessThan(abs((earliestDate?.timeIntervalSince(nowDate) ?? 0) - 25 * 60), 1.0)
+
+        let expiryStore = AntigravitySessionStore.makeLiveStore(secretStore: InMemorySecretStore())
+        expiryStore.hasPairedBackend = true
+        expiryStore.isDeviceNetworkReachable = true
+        expiryStore.isLiveBackendConnected = true
+        expiryStore.activeHost = host
+        let proactiveReasons = AtomicTestString("")
+        let expiryClient = AntigravityRPCClient(
+            host: host,
+            sessionCookie: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_near",
+            relayApiKey: initialKey,
+            urlSession: mockSession
+        )
+        // Far expiry (3h) + fresh cookie (< 12 min) -> must NOT renew yet
+        _ = await expiryClient.applyRenewedSession(
+            cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_far",
+            earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(3 * 3600).timeIntervalSince1970 * 1000)
+        )
+        expiryStore.rpcClient = expiryClient
+        expiryStore.liveSessionRenewer = { _, reason in
+            proactiveReasons.set(reason)
+            return CloudRelaySilentRenewalOutcome(
+                cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_renewed_1h",
+                requiresInteractiveSignIn: false,
+                earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(24 * 3600).timeIntervalSince1970 * 1000)
+            )
+        }
+        await expiryStore.triggerProactiveCloudSessionRenewalIfStale(force: false)
+        XCTAssertEqual(proactiveReasons.get(), "", "Cookie expiring in 3h must not trigger early 1h renewal")
+
+        // Near expiry (30 min <= 1h) -> MUST trigger headless renewal immediately with reason expiring-within-1h!
+        _ = await expiryClient.applyRenewedSession(
+            cookieHeader: "SAPISID=sap_swift; SID=sid_swift; __Secure-1PSIDTS=ts_near_30m",
+            earliestCookieExpiresAtEpochMs: Int64(Date().addingTimeInterval(30 * 60).timeIntervalSince1970 * 1000)
+        )
+        await expiryStore.triggerProactiveCloudSessionRenewalIfStale(force: false)
+        XCTAssertEqual(proactiveReasons.get(), "expiring-within-1h")
+        let updatedHeader = await expiryClient.currentSessionCookieHeader()
+        XCTAssertTrue(updatedHeader?.contains("__Secure-1PSIDTS=ts_renewed_1h") == true)
+    }
+
+    @MainActor
     func testNewConversationClearsPreviousLoadingAndNeverShowsLoadingOnForceRefreshOrForeground() async {
         let store = AntigravitySessionStore.makeLiveStore()
         store.hasPairedBackend = true
@@ -5989,6 +6434,96 @@ final class AntigravityProtocolTests: XCTestCase {
         } catch {
             XCTFail("Expected .unauthorized HTTP 403, got \(error)")
         }
+    }
+
+    @MainActor
+    func testNewProjectTargetResolutionHandlesZeroOneMultiOnlineDevicesAndRealHostnames() {
+        let store = AntigravitySessionStore.makeLiveStore(
+            projectionStore: LocalProjectionStore(storageDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("new-proj-\(UUID().uuidString)")),
+            secretStore: InMemorySecretStore(),
+            networkMonitor: NoopNetworkReachabilityMonitor(),
+            powerStateProvider: StaticPowerStateProvider(),
+            preferencesStore: InMemoryPreferencesStore()
+        )
+        let winHost = RemoteHostInstance(
+            instanceId: "win-pc-1",
+            hostname: "Windows-Workstation",
+            channel: .cloudRelay,
+            endpointURL: URL(string: "https://antigravity.google.com/r/win-pc-1")!,
+            isOnline: false
+        )
+        store.hosts = [winHost]
+        store.activeHost = winHost
+        store.hasPairedBackend = true
+        store.isDeviceNetworkReachable = true
+        store.isCloudOnline = true
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "win-pc-1", name: "Windows-Workstation", version: "2.37.0", status: .disconnected)
+        ]
+
+        // 0 online devices + Cloud online -> defaults to Cloud, never exposes a fake "MacBook Pro"
+        let res0 = store.resolveNewProjectTargets()
+        XCTAssertTrue(res0.onlineHosts.isEmpty)
+        XCTAssertTrue(res0.isCloudAvailable)
+        XCTAssertEqual(res0.defaultRuntime, .cloud)
+        XCTAssertNil(res0.defaultHost)
+
+        // 0 online devices + Cloud offline -> no targets available
+        store.isCloudOnline = false
+        let resNone = store.resolveNewProjectTargets()
+        XCTAssertFalse(resNone.hasAnyAvailableTarget)
+        XCTAssertNil(resNone.defaultRuntime)
+
+        // 1 online Windows device + 1 offline device -> selects the single online Windows device by default
+        store.isCloudOnline = true
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "win-pc-1", name: "Windows-Workstation", version: "2.37.0", status: .connected),
+            RelayInstanceInfo(uuid: "old-laptop", name: "Old-Laptop", version: "2.36.0", status: .disconnected)
+        ]
+        store.selectedHostScope = .allHosts
+        let res1 = store.resolveNewProjectTargets()
+        XCTAssertEqual(res1.onlineHosts.map(\.displayName), ["Windows-Workstation"])
+        XCTAssertEqual(res1.defaultRuntime, .macBookPro)
+        XCTAssertEqual(res1.defaultHost?.instanceId, "win-pc-1")
+        XCTAssertFalse(res1.canSwitchLocalHosts)
+
+        // Multiple online devices -> switchable among online devices only, honors active local scope
+        store.availableRelayInstances = [
+            RelayInstanceInfo(uuid: "win-pc-1", name: "Windows-Workstation", version: "2.37.0", status: .connected),
+            RelayInstanceInfo(uuid: "linux-box-2", name: "Linux-DevBox", version: "2.37.0", status: .connected),
+            RelayInstanceInfo(uuid: "offline-3", name: "Offline-Desktop", version: "2.36.0", status: .disconnected)
+        ]
+        store.selectedHostScope = .localHost(id: "linux-box-2", name: "Linux-DevBox")
+        let resMulti = store.resolveNewProjectTargets()
+        XCTAssertEqual(resMulti.onlineHosts.map(\.displayName), ["Windows-Workstation", "Linux-DevBox"])
+        XCTAssertTrue(resMulti.canSwitchLocalHosts)
+        XCTAssertEqual(resMulti.defaultRuntime, .macBookPro)
+        XCTAssertEqual(resMulti.defaultHost?.instanceId, "linux-box-2")
+
+        // Creating a local project records the real target host name, instance UUID, and Windows path cleanly
+        let createdLocal = store.createNewProject(
+            name: "",
+            runtime: .macBookPro,
+            source: .noResource,
+            targetHostId: "win-pc-1",
+            targetHostName: "Windows-Workstation",
+            localFolderPath: #"C:\Users\dev\repos\sample-svc"#
+        )
+        XCTAssertEqual(createdLocal.name, "sample-svc")
+        XCTAssertEqual(createdLocal.hostName, "Windows-Workstation")
+        XCTAssertEqual(createdLocal.originInstanceUuid, "win-pc-1")
+        XCTAssertEqual(createdLocal.workspaceUri, "file:///C:/Users/dev/repos/sample-svc")
+
+        // Creating a Cloud project with no attached resource works cleanly (mirrors browser Skip -> Name -> Create)
+        let createdCloud = store.createNewProject(
+            name: "cloud-scratch",
+            runtime: .cloud,
+            source: .noResource
+        )
+        XCTAssertEqual(createdCloud.name, "cloud-scratch")
+        XCTAssertEqual(createdCloud.runtime, .cloud)
+        XCTAssertEqual(createdCloud.hostName, "Antigravity")
+        XCTAssertEqual(createdCloud.workspaceUri, "cloud://cloud-scratch")
     }
 
     @MainActor

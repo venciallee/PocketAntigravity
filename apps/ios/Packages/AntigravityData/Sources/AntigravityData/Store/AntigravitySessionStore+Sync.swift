@@ -736,6 +736,11 @@ extension AntigravitySessionStore {
             }
         }
         let isOnlineNow = probe.isSelectedHostOnline && activeHost.isOnline
+        if isOnlineNow || (activeHost.channel == .cloudRelay && probe.isCloudReachable) {
+            isCloudReauthRequired = false
+            isAutomationsAuthExpired = false
+            shouldClearCookiesOnNextCloudReauth = false
+        }
         let cloudOnlineNow = (activeHost.channel == .cloudRelay)
             ? ((probe.isCloudReachable || isOnlineNow) && !isCloudReauthRequired)
             : isOnlineNow
@@ -853,6 +858,11 @@ extension AntigravitySessionStore {
                     )
                 }
             }
+            if isRelay && !isCloudReauthRequired {
+                Task { [weak self] in
+                    await self?.triggerProactiveCloudSessionRenewalIfStale()
+                }
+            }
         } catch {
             guard self.hostSwitchGeneration == generation else { return }
             if Self.isBackendOfflineError(error) {
@@ -865,6 +875,62 @@ extension AntigravitySessionStore {
                     markBackendOffline(error: error)
                 }
             }
+        }
+    }
+
+    /// Triggers foreground-only proactive headless browser renewal when rotating Google Cloud Relay
+    /// cookies (`__Secure-1PSIDTS`, `SIDCC`) are older than 12 minutes. Zero background activity.
+    public func triggerProactiveCloudSessionRenewalIfStale(force: Bool = false) async {
+        guard !isVerificationMode,
+              !isNetworkingSuspended,
+              isDeviceNetworkReachable,
+              hasPairedBackend,
+              activeHost.channel == .cloudRelay,
+              !isCloudReauthRequired else {
+            return
+        }
+        if let kmpEngine {
+            _ = await kmpEngine.renewCloudSessionIfStale(force: force)
+            return
+        }
+        guard let client = rpcClient, let renewer = liveSessionRenewer else { return }
+        let intervalSeconds: TimeInterval = 12 * 60
+        let expiryLeadSeconds: TimeInterval = 60 * 60
+        let expiryRetryCooldownSeconds: TimeInterval = 5 * 60
+        let now = Date()
+        let freshAt = await client.lastCookieFreshDate()
+        let earliestExpiry = await client.earliestCookieExpiryDate()
+        let elapsedSinceAttempt = now.timeIntervalSince(lastProactiveCloudRenewalCheckAt)
+        let dueByExpiryLead = earliestExpiry.map { $0.timeIntervalSince(now) <= expiryLeadSeconds } == true
+            && elapsedSinceAttempt >= expiryRetryCooldownSeconds
+        let dueByRotationKeepAlive = now.timeIntervalSince(freshAt) >= intervalSeconds
+            && elapsedSinceAttempt >= intervalSeconds
+        if !force && !dueByExpiryLead && !dueByRotationKeepAlive {
+            return
+        }
+        let renewalReason: String = force
+            ? "forced-keepalive"
+            : (dueByExpiryLead ? "expiring-within-1h" : "proactive-keepalive")
+        lastProactiveCloudRenewalCheckAt = now
+        let originPrefix = RemoteHostInstance.parseRemoteControlTarget(activeHost.endpointURL.absoluteString)?.relayOrigin
+            ?? SAPISIDHashGenerator.defaultOrigin
+        guard let outcome = await renewer(originPrefix, renewalReason),
+              !outcome.requiresInteractiveSignIn,
+              let freshCookie = outcome.cookieHeader,
+              !freshCookie.isEmpty else {
+            return
+        }
+        let applied = await client.applyRenewedSession(
+            cookieHeader: freshCookie,
+            relayApiKey: outcome.relayApiKey,
+            authUser: outcome.authUser,
+            earliestCookieExpiresAtEpochMs: outcome.earliestCookieExpiresAtEpochMs
+        )
+        if applied,
+           let newKey = outcome.relayApiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !newKey.isEmpty,
+           !SAPISIDHashGenerator.isLoopbackOrigin(originPrefix) {
+            await secretStore.saveRelayWebApiKey(newKey, forOrigin: originPrefix)
         }
     }
 
@@ -971,6 +1037,10 @@ extension AntigravitySessionStore {
                 connectionErrorText = ProtocolCompatibilityEngine.formatUserFacingRpcError(error)
                 if case AntigravityRPCError.unauthorized = error {
                     // Auth expired requires user re-sign-in; immediately cap backoff to avoid noisy 401 retries
+                    if isRelay {
+                        isCloudReauthRequired = true
+                        shouldClearCookiesOnNextCloudReauth = false
+                    }
                     isCloudOnline = false
                     reconnectAttemptCount = ConnectionPowerPolicy.offlineBackoffScheduleSeconds.count
                     connectionStatusText = isRelay ? "Google Sign-In Expired" : "Offline · \(activeHost.hostname) (Auth Expired)"
@@ -1041,6 +1111,10 @@ extension AntigravitySessionStore {
                         existingArchived: existing.isArchived,
                         incoming: decoded
                     )
+                    merged.permissionPreset = resolveMergedPermissionPreset(
+                        existingPreset: existing.permissionPreset,
+                        incoming: decoded
+                    )
                     merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || decoded.hasAuthoritativeAnnotations
                     merged.stepCount = max(prevStepCount, decoded.stepCount)
                     merged.currentStepIndex = max(1, merged.stepCount)
@@ -1105,6 +1179,12 @@ extension AntigravitySessionStore {
                     if let localViewed = locallyViewedAtByCascadeId[cid], merged.updatedAt <= localViewed {
                         merged.isUnread = false
                     }
+                    merged.isUnread = resolveMergedUnreadState(
+                        cascadeId: cid,
+                        fallbackUnread: merged.isUnread,
+                        incoming: decoded,
+                        now: now
+                    )
 
                     merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                         status: merged.status,
@@ -2039,7 +2119,8 @@ extension AntigravitySessionStore {
                         if case let AntigravityRPCError.unauthorized(reason) = error,
                            self.activeHost.channel == .cloudRelay {
                             self.isCloudReauthRequired = true
-                            self.shouldClearCookiesOnNextCloudReauth = true
+                            self.shouldClearCookiesOnNextCloudReauth = false
+                            self.markBackendOffline(error: error)
                             self.connectionStatusText = "Google Sign-In Expired"
                             self.connectionErrorText = "Google session unauthorized: please sign in again. (\(reason))"
                             if !self.isVerificationMode && self.hasPairedBackend {

@@ -174,6 +174,15 @@ public final class AntigravitySessionStore {
     public var upgradeSubscriptionUri: String? = nil
     public var localPermissionPreset: AgentPermissionPreset = .defaultPolicy
     public var remotePermissionPreset: AgentPermissionPreset = .turbo
+    public var draftLocalPermissionOverride: AgentPermissionPreset? = nil
+    public var draftRemotePermissionOverride: AgentPermissionPreset? = nil
+    public var isSyncingPermissions: Bool = false
+    public var isUpdatingLocalPermission: Bool = false
+    public var isUpdatingRemotePermission: Bool = false
+    public var localPermissionSyncedFromHost: Bool = false
+    public var remotePermissionSyncedFromHost: Bool = false
+    public var syncedPermissionHostName: String? = nil
+    public var permissionSyncError: String? = nil
     public var isSlashPopupDismissedManually: Bool = false
 
     internal static let localPermissionDefaultsKey = "antigravity.ios.permissionPreset.local"
@@ -393,6 +402,7 @@ public final class AntigravitySessionStore {
     public var hasAnyOnlineLocalHost: Bool {
         guard hasPairedBackend, isDeviceNetworkReachable else { return false }
         if activeHost.channel == .cloudRelay {
+            guard !isCloudReauthRequired else { return false }
             return availableRelayInstances.contains(where: \.status.isReachable)
                 || (isLiveBackendConnected && activeHost.isOnline)
         }
@@ -617,6 +627,11 @@ public final class AntigravitySessionStore {
         let expiresAt: Date
     }
 
+    internal struct PendingUnreadOverride: Sendable {
+        let isUnread: Bool
+        let expiresAt: Date
+    }
+
     internal let projectionStore: LocalProjectionStore
     internal let secretStore: any SecretStore
     internal let networkMonitor: any NetworkReachabilityMonitoring
@@ -632,7 +647,10 @@ public final class AntigravitySessionStore {
     @ObservationIgnored public var liveCookieSetter: (@Sendable (String, [String]) async -> Void)? = nil
     @ObservationIgnored public var liveCookieSeeder: (@Sendable (String, String) async -> Void)? = nil
     @ObservationIgnored public var liveCookieCleaner: (@Sendable () async -> Void)? = nil
+    @ObservationIgnored public var liveSessionRenewer: (@Sendable (String, String) async -> CloudRelaySilentRenewalOutcome?)? = nil
+    @ObservationIgnored internal var lastProactiveCloudRenewalCheckAt: Date = .distantPast
     internal var pendingPinOverrideByCascadeId: [String: PendingPinOverride] = [:]
+    internal var pendingUnreadOverrideByCascadeId: [String: PendingUnreadOverride] = [:]
     internal var kmpSummaryStreamTask: Task<Void, Never>? = nil
     internal var kmpLiveChatStreamTask: Task<Void, Never>? = nil
     internal var kmpConnectionStateTask: Task<Void, Never>? = nil
@@ -921,7 +939,35 @@ public final class AntigravitySessionStore {
             lastPingLatencyMs = kmpLatency
         }
 
-        let nextCloudOnline: Bool = (snapshot.isCloudRelay || activeHost.channel == .cloudRelay)
+        let isRelaySnapshot = snapshot.isCloudRelay || activeHost.channel == .cloudRelay
+        if isRelaySnapshot && snapshot.requiresCloudSignIn {
+            isCloudReauthRequired = true
+            shouldClearCookiesOnNextCloudReauth = false
+            isCloudOnline = false
+            isLiveBackendConnected = false
+            var offlineHost = activeHost
+            offlineHost.isOnline = false
+            activeHost = offlineHost
+            for idx in hosts.indices where hosts[idx].channel == .cloudRelay {
+                hosts[idx].isOnline = false
+            }
+            if !availableRelayInstances.isEmpty {
+                availableRelayInstances = availableRelayInstances.map { $0.withStatus(.disconnected) }
+            }
+            connectionStatusText = snapshot.statusText ?? "Google Sign-In Expired"
+            if let err = snapshot.errorText, !err.isEmpty {
+                connectionErrorText = err
+            }
+            return
+        }
+
+        if isRelaySnapshot && !snapshot.requiresCloudSignIn && (snapshot.isConnected || snapshot.isCloudOnline) {
+            isCloudReauthRequired = false
+            isAutomationsAuthExpired = false
+            shouldClearCookiesOnNextCloudReauth = false
+        }
+
+        let nextCloudOnline: Bool = isRelaySnapshot
             ? (snapshot.isCloudOnline && !isCloudReauthRequired)
             : (snapshot.isConnected && snapshot.activeHostIsOnline)
         isCloudOnline = nextCloudOnline
@@ -1311,6 +1357,10 @@ public final class AntigravitySessionStore {
                             existingArchived: existing.isArchived,
                             incoming: incoming
                         )
+                        merged.permissionPreset = self.resolveMergedPermissionPreset(
+                            existingPreset: existing.permissionPreset,
+                            incoming: incoming
+                        )
                         merged.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || incoming.hasAuthoritativeAnnotations
                         merged.stepCount = max(existing.stepCount, incoming.stepCount)
                         merged.currentStepIndex = max(1, merged.stepCount)
@@ -1370,6 +1420,12 @@ public final class AntigravitySessionStore {
                         if let localViewed = self.locallyViewedAtByCascadeId[preferredCid] ?? self.locallyViewedAtByCascadeId[matchedKey], merged.updatedAt <= localViewed {
                             merged.isUnread = false
                         }
+                        merged.isUnread = self.resolveMergedUnreadState(
+                            cascadeId: preferredCid,
+                            fallbackUnread: merged.isUnread,
+                            incoming: incoming,
+                            now: now
+                        )
 
                         merged.statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
                             status: merged.status,
@@ -1587,6 +1643,59 @@ public final class AntigravitySessionStore {
         incoming: CascadeSummary
     ) -> Bool {
         incoming.hasAuthoritativeAnnotations ? incoming.isArchived : (existingArchived || incoming.isArchived)
+    }
+
+    internal func recordPendingUnreadOverride(
+        cascadeId: String,
+        isUnread: Bool,
+        ttl: TimeInterval = 45.0
+    ) {
+        guard !cascadeId.isEmpty else { return }
+        pendingUnreadOverrideByCascadeId[cascadeId] = PendingUnreadOverride(
+            isUnread: isUnread,
+            expiresAt: Date().addingTimeInterval(ttl)
+        )
+    }
+
+    internal func clearPendingUnreadOverride(cascadeId: String) {
+        guard !cascadeId.isEmpty else { return }
+        let keysToRemove = pendingUnreadOverrideByCascadeId.keys.filter { key in
+            key == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(key, cascadeId)
+        }
+        for key in keysToRemove {
+            pendingUnreadOverrideByCascadeId.removeValue(forKey: key)
+        }
+    }
+
+    internal func resolveMergedUnreadState(
+        cascadeId: String,
+        fallbackUnread: Bool,
+        incoming: CascadeSummary,
+        now: Date = Date()
+    ) -> Bool {
+        if !pendingUnreadOverrideByCascadeId.isEmpty {
+            let matchedKey: String? = pendingUnreadOverrideByCascadeId[cascadeId] != nil
+                ? cascadeId
+                : pendingUnreadOverrideByCascadeId.keys.first(where: {
+                    AntigravityCloudDetector.matchesCascadeIdentifier($0, cascadeId)
+                })
+            if let matchedKey, let override = pendingUnreadOverrideByCascadeId[matchedKey] {
+                if override.expiresAt <= now
+                    || (incoming.hasAuthoritativeAnnotations && incoming.isUnread == override.isUnread) {
+                    pendingUnreadOverrideByCascadeId.removeValue(forKey: matchedKey)
+                } else {
+                    return override.isUnread
+                }
+            }
+        }
+        return fallbackUnread
+    }
+
+    internal func resolveMergedPermissionPreset(
+        existingPreset: AgentPermissionPreset?,
+        incoming: CascadeSummary
+    ) -> AgentPermissionPreset? {
+        incoming.hasAuthoritativeAnnotations ? incoming.permissionPreset : (incoming.permissionPreset ?? existingPreset)
     }
 
     internal func syncAutoPinToBackend(

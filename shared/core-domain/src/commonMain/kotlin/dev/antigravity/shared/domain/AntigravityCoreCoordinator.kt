@@ -24,6 +24,7 @@ import dev.antigravity.shared.model.LiveProgressPhase
 import dev.antigravity.shared.model.LiveProgressSnapshot
 import dev.antigravity.shared.model.MessageDeliveryStrategy
 import dev.antigravity.shared.model.MessageFeedbackKind
+import dev.antigravity.shared.model.PermissionPresetWriteResult
 import dev.antigravity.shared.model.ProjectRuntimeTarget
 import dev.antigravity.shared.model.ProjectWorkspace
 import dev.antigravity.shared.model.QueuedMessageItem
@@ -31,6 +32,7 @@ import dev.antigravity.shared.model.RemoteConnectionChannel
 import dev.antigravity.shared.model.RemoteHostInstance
 import dev.antigravity.shared.model.SkillSummary
 import dev.antigravity.shared.model.SlashCommandItem
+import dev.antigravity.shared.model.SyncedPermissionSettingsSnapshot
 import dev.antigravity.shared.model.ThinkingEffortLevel
 import dev.antigravity.shared.platform.InMemoryPreferencesStore
 import dev.antigravity.shared.platform.InMemorySecretStore
@@ -40,6 +42,7 @@ import dev.antigravity.shared.platform.NetworkReachabilityMonitoring
 import dev.antigravity.shared.platform.NoopNetworkReachabilityMonitor
 import dev.antigravity.shared.platform.PowerStateProviding
 import dev.antigravity.shared.platform.SecretStore
+import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import dev.antigravity.shared.platform.StaticPowerStateProvider
 import dev.antigravity.shared.protocol.AgentStateLiveUpdate
 import dev.antigravity.shared.protocol.AntigravityKmpRpcClient
@@ -54,6 +57,7 @@ import dev.antigravity.shared.protocol.HostReachabilityProbeResult
 import dev.antigravity.shared.protocol.ProtocolCompatibilityEngine
 import dev.antigravity.shared.protocol.RelayInstanceInfo
 import dev.antigravity.shared.protocol.RelayInstanceStatus
+import dev.antigravity.shared.protocol.SapisidHashGenerator
 import dev.antigravity.shared.protocol.TlsEngineConfig
 import dev.antigravity.shared.protocol.currentTimeMillis
 import kotlinx.coroutines.CancellationException
@@ -99,7 +103,7 @@ import kotlin.Throws
  * - [SettingsAndCustomizationStore]: Model/Mode/Effort/Agent catalog, Quota, Permissions, Customizations, Appearance
  */
 public class AntigravityCoreCoordinator(
-    secretStore: SecretStore = InMemorySecretStore(),
+    private val secretStore: SecretStore = InMemorySecretStore(),
     networkMonitor: NetworkReachabilityMonitoring = NoopNetworkReachabilityMonitor(),
     private val powerStateProvider: PowerStateProviding = StaticPowerStateProvider(),
     preferencesStore: KeyValuePreferencesStore = InMemoryPreferencesStore(),
@@ -132,6 +136,9 @@ public class AntigravityCoreCoordinator(
             onSetCookieReceived = { originUrl, setCookies ->
                 liveCookieProvider?.applySetCookieHeaders(originUrl, setCookies)
             },
+            onSilentSessionRenew = { originUrl, reason ->
+                liveCookieProvider?.renewSessionSilently(originUrl, reason)
+            },
         )
     },
 ) {
@@ -142,6 +149,12 @@ public class AntigravityCoreCoordinator(
     private var postConnectSyncJob: Job? = null
     private var cloudBackfillJob: Job? = null
     private var connectivityHeartbeatJob: Job? = null
+    private var proactiveCookieRenewalJob: Job? = null
+    private val proactiveCookieRenewalMutex = Mutex()
+    private var lastProactiveCookieRenewalAttemptAtMs: Long = 0L
+    internal var proactiveCookieRenewalIntervalMs: Long = DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS
+    internal var cookieExpiryLeadTimeMs: Long = DEFAULT_COOKIE_EXPIRY_LEAD_TIME_MS
+    internal var proactiveExpiryRetryCooldownMs: Long = DEFAULT_EXPIRY_RETRY_COOLDOWN_MS
     private var streamErrorProbeJob: Job? = null
     private var outboxAutoReplayJob: Job? = null
     private var summaryStreamEnabled: Boolean = true
@@ -456,7 +469,7 @@ public class AntigravityCoreCoordinator(
         endpointUrlString: String,
         csrfToken: String,
         certSha256: String? = null,
-        hostName: String = "MacBook Pro",
+        hostName: String = "Desktop",
         isRestoringSavedSession: Boolean = false,
         startSummaryStream: Boolean = true,
     ): BackendHandshakeResult {
@@ -1167,6 +1180,7 @@ public class AntigravityCoreCoordinator(
         }
 
         reconcileSelectedProjectForScope(effectiveScope)
+        settingsStore.syncConversationPermissionPresetsFromSummaries(conversationSyncStore.state.value.summaries)
         conversationSyncStore.resetSettledEmptyTitles()
         scheduleConversationPreload()
         val connAfterSync = connectionStore.state.value
@@ -1182,6 +1196,17 @@ public class AntigravityCoreCoordinator(
                     throw e
                 } catch (_: Throwable) {
                     // Best-effort profile refresh; greeting falls back cleanly without failing sync.
+                }
+            }
+        }
+        if (!isVerificationMode && !settingsStore.state.value.localPermissionSyncedFromHost && canQueryLocalMetadataAfterSync) {
+            scope.launch {
+                try {
+                    refreshPermissionSettings()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort permissions sync; Settings refreshes again on open.
                 }
             }
         }
@@ -2869,6 +2894,22 @@ public class AntigravityCoreCoordinator(
                     instanceUuid = instanceUuidOverride,
                 )
         }
+        val isBrandNewConversation = isOptimisticDraft ||
+            cascadeId.isBlank() ||
+            cascadeId.startsWith("cas-") ||
+            cascadeId.startsWith("cascade-new-")
+        val pendingDraftPermissionOverride: AgentPermissionPreset? = if (isBrandNewConversation) {
+            val s = settingsStore.state.value
+            val explicitDraft = if (effectiveIsCloud) s.draftRemotePermissionOverride else s.draftLocalPermissionOverride
+            val fromDraftKey = cascadeId.takeIf { it.isNotBlank() }?.let { s.conversationPermissionPresets[it] }
+            val candidate = explicitDraft ?: fromDraftKey
+            val globalPreset = s.permissionPresetFor(isRemote = effectiveIsCloud)
+            candidate?.resolveForRuntime(isRemote = effectiveIsCloud)?.takeIf { it != globalPreset }
+        } else {
+            null
+        }
+        val resolvedPermissionPreset = permissionPreset
+            ?: effectivePermissionPresetFor(cascadeId = cascadeId.ifBlank { null }, isRemote = effectiveIsCloud)
         if (cascadeId.isNotBlank()) {
             if (effectiveIsCloud) {
                 knownCloudCascadeIds.update { it + cascadeId }
@@ -2904,7 +2945,7 @@ public class AntigravityCoreCoordinator(
             isCloud = effectiveIsCloud,
             cloudProjectId = cloudProjectId,
             localProjectId = effectiveLocalProjectId,
-            permissionPreset = permissionPreset,
+            permissionPreset = resolvedPermissionPreset,
             instanceUuidOverride = instanceUuidOverride,
             isDeviceNetworkReachable = isReachable,
             isOptimisticDraft = isOptimisticDraft,
@@ -2927,6 +2968,7 @@ public class AntigravityCoreCoordinator(
             autoPinEnabled = autoPinEnabled,
             shouldSyncAutoPin = autoPinEnabled && !wasAlreadyPinnedOnServer,
             previousPinned = wasAlreadyPinnedOnServer,
+            draftPermissionOverrideToSync = pendingDraftPermissionOverride,
         )
         return outcome
     }
@@ -3011,7 +3053,7 @@ public class AntigravityCoreCoordinator(
             agentPersona = agentPersona,
             isCloud = resolvedCloud,
             cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
-            permissionPreset = permissionPreset ?: settingsStore.state.value.permissionPresetFor(isRemote = resolvedCloud),
+            permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
             instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
             isOptimisticDraft = false,
             deliveryStrategy = strategy,
@@ -3064,7 +3106,7 @@ public class AntigravityCoreCoordinator(
             agentPersona = agentPersona,
             isCloud = resolvedCloud,
             cloudProjectId = cloudProjectId ?: summary?.cloudProjectId,
-            permissionPreset = permissionPreset ?: settingsStore.state.value.permissionPresetFor(isRemote = resolvedCloud),
+            permissionPreset = permissionPreset ?: effectivePermissionPresetFor(cascadeId = targetCid, isRemote = resolvedCloud),
             instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
             isOptimisticDraft = false,
             deliveryStrategy = MessageDeliveryStrategy.UNSPECIFIED,
@@ -3169,6 +3211,7 @@ public class AntigravityCoreCoordinator(
         autoPinEnabled: Boolean = false,
         shouldSyncAutoPin: Boolean = false,
         previousPinned: Boolean = false,
+        draftPermissionOverrideToSync: AgentPermissionPreset? = null,
     ) {
         if (outcome.resolvedCascadeId.isNotBlank() && outcome.resolvedCascadeId != originalCascadeId) {
             conversationSyncStore.replaceCascadeId(originalCascadeId, outcome.resolvedCascadeId)
@@ -3182,6 +3225,14 @@ public class AntigravityCoreCoordinator(
             }
         }
         val effectiveCid = outcome.resolvedCascadeId.ifBlank { originalCascadeId }
+        if (draftPermissionOverrideToSync != null && effectiveCid.isNotBlank()) {
+            settingsStore.recordConversationPermissionOverride(effectiveCid, draftPermissionOverrideToSync)
+            if (originalCascadeId.isNotBlank() && originalCascadeId != effectiveCid) {
+                settingsStore.recordConversationPermissionOverride(originalCascadeId, null)
+            }
+            conversationSyncStore.setPermissionPreset(effectiveCid, draftPermissionOverrideToSync)
+            settingsStore.clearDraftPermissionOverride(isRemote = isCloud)
+        }
         if (effectiveCid.isNotBlank()) {
             if (isCloud) {
                 knownCloudCascadeIds.update { it + effectiveCid }
@@ -3199,13 +3250,15 @@ public class AntigravityCoreCoordinator(
         val existingSummary = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == effectiveCid }
         if (existingSummary != null) {
             val basePinned = existingSummary.isPinned || autoPinEnabled
-            val baseAuth = existingSummary.hasAuthoritativeAnnotations || autoPinEnabled
+            val baseAuth = existingSummary.hasAuthoritativeAnnotations || autoPinEnabled || draftPermissionOverrideToSync != null
+            val basePerm = draftPermissionOverrideToSync ?: existingSummary.permissionPreset
             val updatedSummary = when {
                 outcome.dispatchedLive -> existingSummary.copy(
                     status = CortexStepStatus.IN_PROGRESS,
                     statusSubtitle = "Running...",
                     updatedAtEpochMs = currentTimeMillis(),
                     isPinned = basePinned,
+                    permissionPreset = basePerm,
                     hasAuthoritativeAnnotations = baseAuth,
                 )
                 outcome.queuedInOutbox -> existingSummary.copy(
@@ -3213,6 +3266,7 @@ public class AntigravityCoreCoordinator(
                     statusSubtitle = "Queued · Will send when back online",
                     updatedAtEpochMs = currentTimeMillis(),
                     isPinned = basePinned,
+                    permissionPreset = basePerm,
                     hasAuthoritativeAnnotations = baseAuth,
                 )
                 !isVerificationMode && !outcome.errorMessage.isNullOrBlank() -> existingSummary.copy(
@@ -3220,10 +3274,12 @@ public class AntigravityCoreCoordinator(
                     statusSubtitle = "Send failed · Tap to retry",
                     updatedAtEpochMs = currentTimeMillis(),
                     isPinned = basePinned,
+                    permissionPreset = basePerm,
                     hasAuthoritativeAnnotations = baseAuth,
                 )
                 autoPinEnabled && !existingSummary.isPinned -> existingSummary.copy(
                     isPinned = true,
+                    permissionPreset = basePerm,
                     hasAuthoritativeAnnotations = true,
                 )
                 else -> existingSummary
@@ -3231,6 +3287,19 @@ public class AntigravityCoreCoordinator(
             if (updatedSummary != existingSummary) {
                 conversationSyncStore.upsertSummary(updatedSummary)
             }
+        }
+        if (draftPermissionOverrideToSync != null &&
+            outcome.dispatchedLive &&
+            !isVerificationMode &&
+            effectiveCid.isNotBlank() &&
+            !effectiveCid.startsWith("cas-") &&
+            !effectiveCid.startsWith("cascade-new-")
+        ) {
+            dispatchConversationPermissionAnnotationWrite(
+                cascadeId = effectiveCid,
+                preset = draftPermissionOverrideToSync,
+                instanceUuidOverride = instanceUuidOverride ?: existingSummary?.originInstanceUuid,
+            )
         }
         if (shouldSyncAutoPin &&
             outcome.dispatchedLive &&
@@ -3565,6 +3634,7 @@ public class AntigravityCoreCoordinator(
         val host = connectionStore.state.value.activeHost
         if (summaryStreamEnabled && client != null && host != null && host.isOnline) {
             startManagedSummaryStream(client, host)
+            settingsStore.markPermissionsHostDisconnected()
             scope.launch {
                 try {
                     refreshModelCatalog(forceRefresh = false)
@@ -3574,7 +3644,17 @@ public class AntigravityCoreCoordinator(
                     // Best-effort model catalog refresh on host switch.
                 }
             }
+            scope.launch {
+                try {
+                    refreshPermissionSettings(instanceUuidOverride = instance.uuid)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort permission settings sync on host switch.
+                }
+            }
         } else {
+            settingsStore.markPermissionsHostDisconnected()
             conversationSyncStore.stopSummarySubscriptionStream()
         }
         if (summaryStreamEnabled) {
@@ -3753,6 +3833,37 @@ public class AntigravityCoreCoordinator(
         }
     }
 
+    private fun dispatchConversationPermissionAnnotationWrite(
+        cascadeId: String,
+        preset: AgentPermissionPreset?,
+        instanceUuidOverride: String?,
+    ) {
+        scope.launch {
+            try {
+                val client = awaitActiveClientIfConnecting() ?: return@launch
+                performLiveCapabilityWrite(
+                    client = client,
+                    capability = HostCapability.CONVERSATION_ANNOTATIONS,
+                    onUnsupported = ::reportCapabilityError,
+                    rollback = {
+                        settingsStore.recordConversationPermissionOverride(cascadeId, null)
+                        conversationSyncStore.setPermissionPreset(cascadeId, null)
+                    },
+                ) { rpc ->
+                    rpc.setConversationPermissionPresetAnnotation(
+                        cascadeId = cascadeId,
+                        preset = preset,
+                        instanceUuidOverride = instanceUuidOverride,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportCapabilityError(e.message ?: "Failed to sync conversation permission preset")
+            }
+        }
+    }
+
     public fun toggleConversationPinned(cascadeId: String) {
         val existing = conversationSyncStore.state.value.summaries.firstOrNull {
             it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
@@ -3788,19 +3899,234 @@ public class AntigravityCoreCoordinator(
         }
     }
 
-    public fun toggleConversationUnread(cascadeId: String) {
-        conversationSyncStore.toggleUnread(cascadeId)
+    public fun isProjectPinned(projectId: String): Boolean =
+        workspaceStore.isProjectPinned(projectId)
+
+    public fun toggleProjectPinned(projectId: String) {
+        workspaceStore.toggleProjectPinned(projectId = projectId, persist = !isVerificationMode)
     }
 
-    public fun archiveConversation(cascadeId: String) {
-        val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
-        conversationSyncStore.archiveConversation(cascadeId)
+    @Throws(Throwable::class)
+    public suspend fun renameConversationRemote(
+        cascadeId: String,
+        newTitle: String,
+        instanceUuidOverride: String? = null,
+    ) {
+        val trimmed = newTitle.trim()
+        if (cascadeId.isBlank() || trimmed.isEmpty()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.renameConversation(cascadeId, trimmed)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.renameCascade(
+                cascadeId = cascadeId,
+                newTitle = trimmed,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            }
+            throw e
+        }
+    }
+
+    public fun renameConversation(cascadeId: String, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (cascadeId.isBlank() || trimmed.isEmpty()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        conversationSyncStore.renameConversation(cascadeId, trimmed)
         val conn = connectionStore.state.value
-        val canDispatch = conn.isConnected || (existing?.isCloud == true && conn.isCloudOnline)
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
         if (!isVerificationMode && existing != null && canDispatch) {
             scope.launch {
                 try {
-                    val client = connectionStore.activeClient() ?: return@launch
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
+                    performLiveCapabilityWrite(
+                        client = client,
+                        capability = HostCapability.CONVERSATION_ANNOTATIONS,
+                        onUnsupported = ::reportCapabilityError,
+                        rollback = { conversationSyncStore.upsertSummary(existing) },
+                    ) { rpc ->
+                        rpc.renameCascade(
+                            cascadeId = cascadeId,
+                            newTitle = trimmed,
+                            instanceUuidOverride = existing.originInstanceUuid,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    reportCapabilityError(e.message ?: "Failed to rename conversation")
+                }
+            }
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun setConversationUnread(
+        cascadeId: String,
+        isUnread: Boolean,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val previousUnread = existing?.isUnread ?: !isUnread
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.setUnread(cascadeId = cascadeId, isUnread = isUnread, recordOverride = true)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.setCascadeUnread(
+                cascadeId = cascadeId,
+                isUnread = isUnread,
+                updatedAtEpochMs = existing?.updatedAtEpochMs,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            conversationSyncStore.clearPendingUnreadOverride(cascadeId)
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            } else {
+                conversationSyncStore.setUnread(cascadeId = cascadeId, isUnread = previousUnread, recordOverride = false)
+            }
+            throw e
+        }
+    }
+
+    public fun toggleConversationUnread(cascadeId: String) {
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val nextUnread = !(existing?.isUnread ?: false)
+        conversationSyncStore.setUnread(cascadeId = cascadeId, isUnread = nextUnread, recordOverride = true)
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
+        if (!isVerificationMode && existing != null && canDispatch) {
+            scope.launch {
+                try {
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
+                    performLiveCapabilityWrite(
+                        client = client,
+                        capability = HostCapability.CONVERSATION_ANNOTATIONS,
+                        onUnsupported = ::reportCapabilityError,
+                        rollback = {
+                            conversationSyncStore.clearPendingUnreadOverride(cascadeId)
+                            conversationSyncStore.upsertSummary(existing)
+                        },
+                    ) { rpc ->
+                        rpc.setCascadeUnread(
+                            cascadeId = cascadeId,
+                            isUnread = nextUnread,
+                            updatedAtEpochMs = existing.updatedAtEpochMs,
+                            instanceUuidOverride = existing.originInstanceUuid,
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    reportCapabilityError(e.message ?: "Failed to update unread state")
+                }
+            }
+        }
+    }
+
+    public fun stopConversation(cascadeId: String) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        conversationSyncStore.markConversationCancelled(cascadeId)
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
+        scope.launch {
+            try {
+                if (isVerificationMode || !canDispatch) {
+                    chatStore.cancelActiveTurn(client = null, cascadeId = cascadeId)
+                    return@launch
+                }
+                val client = awaitActiveClientIfConnecting()
+                if (client == null) {
+                    chatStore.cancelActiveTurn(client = null, cascadeId = cascadeId)
+                    return@launch
+                }
+                performLiveCapabilityWrite(
+                    client = client,
+                    capability = HostCapability.BACKGROUND_TASK_CONTROL,
+                    onUnsupported = ::reportCapabilityError,
+                    rollback = {
+                        if (existing != null) {
+                            conversationSyncStore.upsertSummary(existing)
+                        }
+                    },
+                ) { rpc ->
+                    chatStore.cancelActiveTurn(
+                        client = rpc,
+                        cascadeId = cascadeId,
+                        instanceUuidOverride = existing?.originInstanceUuid,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportCapabilityError(e.message ?: "Failed to stop conversation")
+            }
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun setConversationArchivedRemote(
+        cascadeId: String,
+        isArchived: Boolean,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.setArchived(cascadeId = cascadeId, isArchived = isArchived)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.archiveCascade(
+                cascadeId = cascadeId,
+                isArchived = isArchived,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            }
+            throw e
+        }
+    }
+
+    public fun setConversationArchived(cascadeId: String, isArchived: Boolean) {
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        conversationSyncStore.setArchived(cascadeId = cascadeId, isArchived = isArchived)
+        val conn = connectionStore.state.value
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
+        if (!isVerificationMode && existing != null && canDispatch) {
+            scope.launch {
+                try {
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
                     performLiveCapabilityWrite(
                         client = client,
                         capability = HostCapability.CONVERSATION_ANNOTATIONS,
@@ -3809,28 +4135,62 @@ public class AntigravityCoreCoordinator(
                     ) { rpc ->
                         rpc.archiveCascade(
                             cascadeId = cascadeId,
-                            isArchived = true,
+                            isArchived = isArchived,
                             instanceUuidOverride = existing.originInstanceUuid,
                         )
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    reportCapabilityError(e.message ?: "Failed to archive conversation")
+                    reportCapabilityError(e.message ?: if (isArchived) "Failed to archive conversation" else "Failed to unarchive conversation")
                 }
             }
         }
     }
 
+    public fun archiveConversation(cascadeId: String) {
+        setConversationArchived(cascadeId = cascadeId, isArchived = true)
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun deleteConversationRemote(
+        cascadeId: String,
+        instanceUuidOverride: String? = null,
+    ) {
+        if (cascadeId.isBlank()) return
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
+        val resolvedUuid = instanceUuidOverride ?: existing?.originInstanceUuid
+        conversationSyncStore.deleteConversation(cascadeId)
+        if (isVerificationMode) return
+        val client = awaitActiveClientIfConnecting() ?: return
+        try {
+            client.deleteCascade(
+                cascadeId = cascadeId,
+                instanceUuidOverride = resolvedUuid,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (existing != null) {
+                conversationSyncStore.upsertSummary(existing)
+            }
+            throw e
+        }
+    }
+
     public fun deleteConversation(cascadeId: String) {
-        val existing = conversationSyncStore.state.value.summaries.firstOrNull { it.cascadeId == cascadeId }
+        val existing = conversationSyncStore.state.value.summaries.firstOrNull {
+            it.cascadeId == cascadeId || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cascadeId)
+        }
         conversationSyncStore.deleteConversation(cascadeId)
         val conn = connectionStore.state.value
-        val canDispatch = conn.isConnected || (existing?.isCloud == true && conn.isCloudOnline)
+        val canDispatch = conn.isConnected || conn.hasPairedBackend || (existing?.isCloud == true && conn.isCloudOnline)
         if (!isVerificationMode && existing != null && canDispatch) {
             scope.launch {
                 try {
-                    val client = connectionStore.activeClient() ?: return@launch
+                    val client = awaitActiveClientIfConnecting() ?: return@launch
                     performLiveCapabilityWrite(
                         client = client,
                         capability = HostCapability.CONVERSATION_ANNOTATIONS,
@@ -4054,7 +4414,7 @@ public class AntigravityCoreCoordinator(
                 LiveProgressAgentSummary(
                     id = summary.cascadeId,
                     title = summary.title,
-                    subtitle = "${summary.projectSlug} · ${summary.originHostName ?: "MacBook Pro"}",
+                    subtitle = "${summary.projectSlug} · ${summary.originHostName ?: "Desktop"}",
                     phase = itemPhase,
                     trailingLabel = trailing,
                 )
@@ -4063,7 +4423,7 @@ public class AntigravityCoreCoordinator(
         return LiveProgressSnapshot(
             cascadeId = target.cascadeId,
             cascadeTitle = target.title,
-            hostName = target.originHostName ?: connectionStore.state.value.activeHost?.hostname ?: "MacBook Pro",
+            hostName = target.originHostName ?: connectionStore.state.value.activeHost?.hostname ?: "Desktop",
             workspaceName = target.projectSlug.ifBlank { "workspace" },
             branchName = target.branchName.ifBlank { "main" },
             phase = phase,
@@ -4297,6 +4657,7 @@ public class AntigravityCoreCoordinator(
 
         if (client != null && conn.hasPairedBackend && conn.isDeviceNetworkReachable) {
             client.resetTransportConnectionPool(reason = "foreground", force = false)
+            scheduleProactiveCloudRenewalIfStale()
         }
 
         if (!enableForegroundHeartbeatLoop) {
@@ -4537,6 +4898,154 @@ public class AntigravityCoreCoordinator(
         }
         val client = connectionStore.activeClient() ?: return null
         return settingsStore.refreshModelCatalog(client = client, forceRefresh = forceRefresh)
+    }
+
+    /**
+     * Resolves the effective permission preset for a conversation (or new-conversation draft),
+     * combining per-conversation overrides (`annotations.permissionPreset` / in-memory draft) with
+     * the synced global `This Computer` / `Remote` preset.
+     */
+    public fun effectivePermissionPresetFor(
+        cascadeId: String?,
+        isRemote: Boolean,
+    ): AgentPermissionPreset {
+        val cid = cascadeId?.trim().orEmpty()
+        val summaryOverride = if (cid.isNotEmpty()) {
+            conversationSyncStore.state.value.summaries.firstOrNull {
+                it.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cid)
+            }?.permissionPreset
+        } else {
+            null
+        }
+        return settingsStore.state.value.effectivePermissionPresetFor(
+            cascadeId = cid.ifEmpty { null },
+            isRemote = isRemote,
+            summaryOverride = summaryOverride,
+        )
+    }
+
+    private fun resolveTargetOnlineDesktopForPermissions(
+        instanceUuidOverride: String? = null,
+    ): Pair<String?, String?>? {
+        val conn = connectionStore.state.value
+        val activeHost = conn.activeHost ?: return null
+        if (activeHost.channel != RemoteConnectionChannel.CLOUD_RELAY) {
+            return if (conn.isConnected || activeHost.isOnline) {
+                (instanceUuidOverride ?: activeHost.instanceId.takeIf { it.isNotBlank() && it != "unpaired" }) to activeHost.hostname
+            } else {
+                null
+            }
+        }
+        val reachable = conn.availableRelayInstances.filter { it.status.isReachable }
+        if (!instanceUuidOverride.isNullOrBlank()) {
+            val matched = reachable.firstOrNull { it.uuid == instanceUuidOverride }
+            if (matched != null) return matched.uuid to matched.name
+        }
+        val scopedLocal = conn.selectedHostScope as? AgentsHostFilterScope.LocalHost
+        if (scopedLocal != null) {
+            val matched = reachable.firstOrNull {
+                it.uuid == scopedLocal.id || it.name == scopedLocal.name || it.sameHostFamily(scopedLocal.name)
+            }
+            if (matched != null) return matched.uuid to matched.name
+            if (activeHost.isOnline && activeHost.instanceId == scopedLocal.id) {
+                return activeHost.instanceId to activeHost.hostname
+            }
+            return null
+        }
+        val activeMatch = reachable.firstOrNull { it.uuid == activeHost.instanceId }
+            ?: reachable.firstOrNull()
+        if (activeMatch != null) return activeMatch.uuid to activeMatch.name
+        if (conn.isConnected && activeHost.isOnline && activeHost.instanceId.isNotBlank() && activeHost.instanceId != "unpaired") {
+            return activeHost.instanceId to activeHost.hostname
+        }
+        return null
+    }
+
+    /**
+     * Fetches synced global `This Computer` (`JetboxReadUserConfig` / `JetboxSubscribeToState`) and
+     * `Remote` (`GetPermissionSettings`) permission presets from the paired Desktop host.
+     */
+    @Throws(Throwable::class)
+    public suspend fun refreshPermissionSettings(
+        instanceUuidOverride: String? = null,
+    ): SyncedPermissionSettingsSnapshot? {
+        val conn = connectionStore.state.value
+        if (isVerificationMode && !conn.hasPairedBackend) {
+            return null
+        }
+        val target = resolveTargetOnlineDesktopForPermissions(instanceUuidOverride)
+        if (target == null) {
+            settingsStore.markPermissionsHostDisconnected()
+            return null
+        }
+        val client = connectionStore.activeClient() ?: run {
+            settingsStore.markPermissionsHostDisconnected()
+            return null
+        }
+        return settingsStore.refreshPermissionSettingsFromHost(
+            client = client,
+            instanceUuidOverride = target.first,
+            originHostName = target.second,
+        )
+    }
+
+    /**
+     * Updates the global `This Computer` (`isRemote = false`) or `Remote` (`isRemote = true`)
+     * permission preset and syncs it to the paired Desktop host (`JetboxWriteState` / `UpdatePermissionSettings`).
+     */
+    @Throws(Throwable::class)
+    public suspend fun updateGlobalPermissionPreset(
+        preset: AgentPermissionPreset,
+        isRemote: Boolean,
+        instanceUuidOverride: String? = null,
+    ): PermissionPresetWriteResult {
+        val conn = connectionStore.state.value
+        val isLiveMode = !isVerificationMode && (conn.hasPairedBackend || conn.isConnected)
+        val target = if (isLiveMode) resolveTargetOnlineDesktopForPermissions(instanceUuidOverride) else null
+        val client = if (isLiveMode) connectionStore.activeClient() else null
+        return settingsStore.updateGlobalPermissionPreset(
+            client = client,
+            preset = preset,
+            isRemote = isRemote,
+            instanceUuidOverride = target?.first ?: instanceUuidOverride,
+            isHostOnline = target != null,
+            isLiveMode = isLiveMode,
+        )
+    }
+
+    /**
+     * Updates the per-conversation (or draft) permission preset without mutating global Settings.
+     * Existing conversations write `UpdateConversationAnnotations(annotations.permissionPreset)` with rollback on error.
+     */
+    @Throws(Throwable::class)
+    public suspend fun updateConversationPermissionPreset(
+        cascadeId: String?,
+        preset: AgentPermissionPreset,
+        isRemote: Boolean,
+        instanceUuidOverride: String? = null,
+    ): PermissionPresetWriteResult {
+        val conn = connectionStore.state.value
+        val isLiveMode = !isVerificationMode && (conn.hasPairedBackend || conn.isConnected)
+        val cid = cascadeId?.trim().orEmpty()
+        val summary = if (cid.isNotEmpty()) {
+            conversationSyncStore.state.value.summaries.firstOrNull {
+                it.cascadeId == cid || AntigravityCloudDetector.matchesCascadeIdentifier(it.cascadeId, cid)
+            }
+        } else {
+            null
+        }
+        val client = if (isLiveMode) connectionStore.activeClient() else null
+        return settingsStore.updateConversationPermissionPreset(
+            client = client,
+            cascadeId = cid.ifEmpty { null },
+            preset = preset,
+            isRemote = isRemote,
+            instanceUuidOverride = instanceUuidOverride ?: summary?.originInstanceUuid,
+            isLiveMode = isLiveMode,
+            onOptimisticApply = { targetCid, overridePreset ->
+                conversationSyncStore.setPermissionPreset(targetCid, overridePreset)
+            },
+        )
     }
 
     /**
@@ -4870,8 +5379,133 @@ public class AntigravityCoreCoordinator(
     private fun stopForegroundConnectivityLoop() {
         streamErrorProbeJob?.cancel()
         streamErrorProbeJob = null
+        proactiveCookieRenewalJob?.cancel()
+        proactiveCookieRenewalJob = null
         connectivityHeartbeatJob?.cancel()
         connectivityHeartbeatJob = null
+    }
+
+    /**
+     * Proactively refreshes Google Cloud Relay session cookies via the platform headless browser when
+     * foregrounded & network-reachable under either condition:
+     * 1. Any auth cookie is within [cookieExpiryLeadTimeMs] (**1 hour**) of its known `Expires`/`Max-Age`
+     *    timestamp (bounded by [proactiveExpiryRetryCooldownMs] to avoid spin on short-TTL cookies).
+     * 2. The in-memory rotating cookie (`__Secure-1PSIDTS` / `SIDCC`) is older than
+     *    [proactiveCookieRenewalIntervalMs] (**12 minutes**) to preempt Google's server-side rotation window.
+     * Zero background activity; non-fatal on failure (401/403 reactive renewal remains the fallback).
+     */
+    @Throws(Throwable::class)
+    public suspend fun renewCloudSessionIfStale(force: Boolean = false): SilentCookieRenewalResult? {
+        if (isVerificationMode) return null
+        val renewer = liveCookieProvider ?: return null
+        val conn = connectionStore.state.value
+        if (!conn.hasPairedBackend ||
+            conn.isNetworkingSuspended ||
+            !conn.isDeviceNetworkReachable ||
+            conn.requiresCloudSignIn ||
+            conn.activeHost?.channel != RemoteConnectionChannel.CLOUD_RELAY
+        ) {
+            return null
+        }
+        val client = connectionStore.activeClient() ?: return null
+        val intervalMs = proactiveCookieRenewalIntervalMs.coerceAtLeast(1_000L)
+        val leadTimeMs = cookieExpiryLeadTimeMs.coerceAtLeast(1_000L)
+        val expiryRetryCooldownMs = proactiveExpiryRetryCooldownMs.coerceAtLeast(1_000L)
+        val originPrefix = RemoteHostInstance.parseRemoteControlTarget(
+            conn.activeHost.endpointUrl,
+        )?.relayOrigin ?: SapisidHashGenerator.DEFAULT_ORIGIN
+        return proactiveCookieRenewalMutex.withLock {
+            val nowMs = currentTimeMillis()
+            val freshAtMs = client.lastCookieFreshEpochMs()
+            val elapsedSinceFresh = nowMs - freshAtMs
+            val elapsedSinceAttempt = if (lastProactiveCookieRenewalAttemptAtMs > 0L) {
+                nowMs - lastProactiveCookieRenewalAttemptAtMs
+            } else {
+                Long.MAX_VALUE
+            }
+            val clientExpiryMs = client.earliestCookieExpiryEpochMs()
+            val jarExpiryMs = try {
+                renewer.earliestAuthCookieExpiryEpochMs(originPrefix)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            val earliestExpiryMs = listOfNotNull(clientExpiryMs, jarExpiryMs).minOrNull()
+            val isExpiringWithinLeadTime = earliestExpiryMs != null && (earliestExpiryMs - nowMs) <= leadTimeMs
+            val dueByExpiryLead = isExpiringWithinLeadTime && elapsedSinceAttempt >= expiryRetryCooldownMs
+            val dueByRotationKeepAlive = elapsedSinceFresh >= intervalMs && elapsedSinceAttempt >= intervalMs
+            if (!force && !dueByExpiryLead && !dueByRotationKeepAlive) {
+                return@withLock null
+            }
+            val renewalReason = when {
+                force -> "forced-keepalive"
+                dueByExpiryLead -> "expiring-within-1h"
+                else -> "proactive-keepalive"
+            }
+            lastProactiveCookieRenewalAttemptAtMs = nowMs
+            val outcome = try {
+                renewer.renewSessionSilently(
+                    originUrl = originPrefix,
+                    reason = renewalReason,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return@withLock null
+            val renewedCookie = outcome.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+            if (outcome.requiresInteractiveSignIn || renewedCookie == null) {
+                return@withLock null
+            }
+            val applied = client.applyRenewedSession(
+                cookieHeader = renewedCookie,
+                relayApiKey = outcome.relayApiKey,
+                authUser = outcome.authUser,
+                earliestCookieExpiresAtEpochMs = outcome.earliestCookieExpiresAtEpochMs,
+            )
+            val newApiKey = outcome.relayApiKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (applied && newApiKey != null) {
+                try {
+                    val saved = secretStore.loadCredentials()
+                    if (saved != null && saved.channel == RemoteConnectionChannel.CLOUD_RELAY && saved.relayApiKey != newApiKey) {
+                        secretStore.saveCredentials(
+                            saved.copy(relayApiKey = newApiKey).sanitizedForCloudRelayStorage(stripSessionCookie = true),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Best-effort API key persistence; cookies stay exclusively in browser Cookie Jar & memory.
+                }
+            }
+            if (applied) outcome else null
+        }
+    }
+
+    private fun scheduleProactiveCloudRenewalIfStale() {
+        if (isVerificationMode || liveCookieProvider == null) return
+        if (proactiveCookieRenewalJob?.isActive == true) return
+        val conn = connectionStore.state.value
+        if (!conn.hasPairedBackend ||
+            conn.isNetworkingSuspended ||
+            !conn.isDeviceNetworkReachable ||
+            conn.requiresCloudSignIn ||
+            conn.activeHost?.channel != RemoteConnectionChannel.CLOUD_RELAY
+        ) {
+            return
+        }
+        proactiveCookieRenewalJob = scope.launch {
+            try {
+                renewCloudSessionIfStale(force = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Non-fatal proactive keep-alive; never disrupt active foreground connectivity.
+            } finally {
+                proactiveCookieRenewalJob = null
+            }
+        }
     }
 
     private fun startForegroundConnectivityLoopIfNeeded() {
@@ -4961,6 +5595,9 @@ public class AntigravityCoreCoordinator(
                                 if (probe.relayTopologyChanged || needsFullSync) {
                                     refreshWorkspacesAndSummaries(skipRelayListRefresh = true)
                                 }
+                            }
+                            if (activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                                scheduleProactiveCloudRenewalIfStale()
                             }
                         } catch (e: CancellationException) {
                             throw e
@@ -5063,6 +5700,9 @@ public class AntigravityCoreCoordinator(
                                         } catch (_: Throwable) {
                                             // Best-effort Cloud outbox replay.
                                         }
+                                    }
+                                    if (activeHost.channel == RemoteConnectionChannel.CLOUD_RELAY) {
+                                        scheduleProactiveCloudRenewalIfStale()
                                     }
                                 }
                                 false
@@ -5241,6 +5881,15 @@ public class AntigravityCoreCoordinator(
                         // Best-effort signed-in user profile hydration; greeting falls back cleanly without blocking handshake.
                     }
                 }
+                scope.launch {
+                    try {
+                        refreshPermissionSettings()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Best-effort synced permission settings hydration; Settings refreshes again on open.
+                    }
+                }
                 if (host.channel != RemoteConnectionChannel.CLOUD_RELAY) {
                     scope.launch {
                         try {
@@ -5273,6 +5922,9 @@ public class AntigravityCoreCoordinator(
                 }
             }
         }
+        if (host.channel == RemoteConnectionChannel.CLOUD_RELAY && hasAnyReachableBackend) {
+            scheduleProactiveCloudRenewalIfStale()
+        }
         if (startSummaryStream) {
             startForegroundConnectivityLoopIfNeeded()
         }
@@ -5298,6 +5950,9 @@ public class AntigravityCoreCoordinator(
         internal const val MAX_CLOUD_RELAY_PRELOAD_STEP_COUNT: Int = 120
         private const val PRELOAD_RETRY_COOLDOWN_MS: Long = 30_000L
         private const val OFFLINE_HOST_RECHECK_MIN_INTERVAL_MS: Long = 5_000L
+        public const val DEFAULT_PROACTIVE_COOKIE_RENEWAL_INTERVAL_MS: Long = 12L * 60L * 1_000L
+        public const val DEFAULT_COOKIE_EXPIRY_LEAD_TIME_MS: Long = 60L * 60L * 1_000L
+        public const val DEFAULT_EXPIRY_RETRY_COOLDOWN_MS: Long = 5L * 60L * 1_000L
 
         public fun createEsddVerificationCoordinator(): AntigravityCoreCoordinator =
             EsddVerificationFixtures.createVerificationCoordinator()

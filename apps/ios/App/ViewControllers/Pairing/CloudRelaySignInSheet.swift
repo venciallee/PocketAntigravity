@@ -14,6 +14,7 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
     public static let shared = CloudRelayLiveCookieCache()
     private let lock = NSLock()
     private var latestHeader: String?
+    private var earliestExpiryEpochMs: Int64?
 
     private init() {}
 
@@ -23,16 +24,32 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
         return latestHeader
     }
 
-    public func update(_ header: String?) {
+    public func currentEarliestExpiryEpochMs() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return earliestExpiryEpochMs
+    }
+
+    public func update(_ header: String?, earliestExpiryEpochMs: Int64? = nil) {
         let sanitized = header.map { SAPISIDHashGenerator.sanitizeGoogleRelayCookieHeader($0) }
         let normalized = (sanitized?.isEmpty == false) ? sanitized : nil
         lock.lock()
         latestHeader = normalized
+        if let earliestExpiryEpochMs {
+            self.earliestExpiryEpochMs = earliestExpiryEpochMs
+        } else if normalized == nil {
+            self.earliestExpiryEpochMs = nil
+        }
         lock.unlock()
     }
 
     public func applySetCookies(_ setCookieHeaders: [String]) {
         guard !setCookieHeaders.isEmpty else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let observedExpiry = SAPISIDHashGenerator.earliestAuthCookieExpiryEpochMs(
+            from: setCookieHeaders,
+            nowEpochMs: nowMs
+        )
         lock.lock()
         let updated = SAPISIDHashGenerator.applySetCookieHeaders(
             currentCookieHeader: latestHeader ?? "",
@@ -41,12 +58,20 @@ public final class CloudRelayLiveCookieCache: @unchecked Sendable {
         if !updated.isEmpty {
             latestHeader = updated
         }
+        if let observedExpiry {
+            if let existing = earliestExpiryEpochMs, existing > nowMs {
+                earliestExpiryEpochMs = min(existing, observedExpiry)
+            } else {
+                earliestExpiryEpochMs = observedExpiry
+            }
+        }
         lock.unlock()
     }
 
     public func clear() {
         lock.lock()
         latestHeader = nil
+        earliestExpiryEpochMs = nil
         lock.unlock()
     }
 }
@@ -79,7 +104,7 @@ public enum CloudRelayCookieExtractor {
         let normalizedTargetHost = RemoteHostInstance.canonicalRelayHost(targetHost)
         let effectiveHost = normalizedTargetHost.isEmpty ? "antigravity.google.com" : normalizedTargetHost
 
-        func buildHeader(from cookies: [HTTPCookie]) -> String? {
+        func buildSnapshot(from cookies: [HTTPCookie]) -> (header: String, earliestExpiryMs: Int64?)? {
             let descriptors = cookies.map { cookie in
                 SAPISIDHashGenerator.RelayCookieDescriptor(
                     name: cookie.name,
@@ -89,22 +114,41 @@ public enum CloudRelayCookieExtractor {
                     expiresDate: cookie.expiresDate
                 )
             }
-            return SAPISIDHashGenerator.buildCookieHeader(from: descriptors, forHost: effectiveHost)
+            guard let header = SAPISIDHashGenerator.buildCookieHeader(from: descriptors, forHost: effectiveHost) else {
+                return nil
+            }
+            let earliestExpiry = SAPISIDHashGenerator.earliestAuthCookieExpiryDate(
+                from: descriptors,
+                forHost: effectiveHost
+            )
+            let earliestMs = earliestExpiry.map { Int64($0.timeIntervalSince1970 * 1000) }
+            return (header, earliestMs)
         }
 
         var allCookies = await store.allCookies()
-        var header = buildHeader(from: allCookies)
-        if header == nil {
+        var snapshot = buildSnapshot(from: allCookies)
+        if snapshot == nil {
             // Cold-launch WebKit XPC warmup: `httpCookieStore.allCookies()` can return `[]` before
             // `com.apple.WebKit.Networking` mounts its persistent SQLite cookie store on disk.
-            _ = await dataStore.dataRecords(ofTypes: [WKWebsiteDataTypeCookies])
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            allCookies = await store.allCookies()
-            header = buildHeader(from: allCookies)
+            // Because browser Cookie Jar is the single persisted source of truth (no Keychain duplicate),
+            // allow up to 3 short warmup polls (~600ms max) when cold-starting.
+            let warmupDelaysNs: [UInt64] = [120_000_000, 200_000_000, 280_000_000]
+            for delayNs in warmupDelaysNs {
+                _ = await dataStore.dataRecords(ofTypes: [WKWebsiteDataTypeCookies])
+                try? await Task.sleep(nanoseconds: delayNs)
+                allCookies = await store.allCookies()
+                snapshot = buildSnapshot(from: allCookies)
+                if snapshot != nil {
+                    break
+                }
+            }
         }
-        if let header {
-            CloudRelayLiveCookieCache.shared.update(header)
-            return header
+        if let snapshot {
+            CloudRelayLiveCookieCache.shared.update(
+                snapshot.header,
+                earliestExpiryEpochMs: snapshot.earliestExpiryMs
+            )
+            return snapshot.header
         }
         return CloudRelayLiveCookieCache.shared.currentHeader()
         #else
@@ -139,12 +183,14 @@ public enum CloudRelayCookieExtractor {
 
     public static func applySetCookieHeaders(originURLString: String, setCookieHeaders: [String]) async {
         guard !setCookieHeaders.isEmpty else { return }
-        CloudRelayLiveCookieCache.shared.applySetCookies(setCookieHeaders)
+        let expandedHeaders = setCookieHeaders.flatMap { SAPISIDHashGenerator.splitFoldedSetCookieHeader($0) }
+        guard !expandedHeaders.isEmpty else { return }
+        CloudRelayLiveCookieCache.shared.applySetCookies(expandedHeaders)
         #if canImport(WebKit) && canImport(UIKit)
         let store = WKWebsiteDataStore.default().httpCookieStore
         let originURL = URL(string: originURLString) ?? URL(string: SAPISIDHashGenerator.defaultOrigin)!
         let now = Date()
-        for rawHeader in setCookieHeaders where !rawHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        for rawHeader in expandedHeaders where !rawHeader.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let parsed = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": rawHeader], for: originURL)
             if !parsed.isEmpty {
                 for cookie in parsed where SAPISIDHashGenerator.googleAuthCookieAllowlist.contains(cookie.name) {
@@ -548,8 +594,8 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
         case postLoadGrace
         case apiKeyVerifyGrace
     }
-    private static let apiKeyMessageHandlerName = "antigravityRelayApiKey"
-    private static let apiKeyCaptureUserScriptSource = """
+    fileprivate static let apiKeyMessageHandlerName = "antigravityRelayApiKey"
+    fileprivate static let apiKeyCaptureUserScriptSource = """
     (function() {
       var initialHost = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
       var onRelayOrigin = initialHost === 'antigravity.google.com'
@@ -763,7 +809,7 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
     })();
     """
 
-    private static let apiKeyInspectScriptSource = #"""
+    fileprivate static let apiKeyInspectScriptSource = #"""
     (function() {
       try {
         if (typeof window.__agApiServiceKey === 'string' && window.__agApiServiceKey.length >= 8) {
@@ -1176,6 +1222,411 @@ private final class CloudRelayWebAuthViewController: UIViewController, WKNavigat
                 scheduleFallbackTimer(mode: .postLoadGrace, delayNanoseconds: 5_500_000_000)
             }
         }
+    }
+}
+
+/// On-demand, zero-idle-memory headless `WKWebView` session renewer.
+///
+/// Shares `WKWebsiteDataStore.default()` (including Google's `accounts.google.com` SSO cookies) with
+/// `CloudRelaySignInSheet`. When rotating cookies (`__Secure-1PSIDTS`, `SIDCC`, etc.) expire or reach
+/// the 12-minute foreground keep-alive interval, it silently loads `antigravity.google.com` in a hidden
+/// `1x1` offscreen `WKWebView` so Google's native `accounts.google.com/RotateCookies` flow mints fresh
+/// cookies into memory & WebKit Cookie Jar, then immediately tears down the `WKWebView`.
+@MainActor
+public final class CloudRelayHeadlessSessionRenewer {
+    public static let shared = CloudRelayHeadlessSessionRenewer()
+
+    #if canImport(os)
+    private static let logger = Logger(
+        subsystem: "com.thousandtimes.pocketagy",
+        category: "CloudRelayHeadlessRenew"
+    )
+    #endif
+
+    private static func log(_ message: String) {
+        #if canImport(os)
+        logger.notice("\(message, privacy: .public)")
+        #endif
+    }
+
+    private var inFlightTask: Task<CloudRelaySilentRenewalOutcome, Never>?
+
+    private init() {}
+
+    public func renewSession(
+        originURLString: String,
+        reason: String
+    ) async -> CloudRelaySilentRenewalOutcome {
+        if let existing = inFlightTask {
+            return await existing.value
+        }
+        let normalizedOrigin = SAPISIDHashGenerator.normalizeOrigin(originURLString)
+        let targetURL = URL(string: "\(normalizedOrigin)/") ?? URL(string: "\(SAPISIDHashGenerator.defaultOrigin)/")!
+        let task = Task<CloudRelaySilentRenewalOutcome, Never> { @MainActor in
+            Self.log("Starting headless WKWebView renewal reason=\(reason) host=\(targetURL.host ?? "antigravity.google.com")")
+            let runner = HeadlessWebRenewalSession(targetURL: targetURL, reason: reason)
+            let outcome = await runner.run()
+            Self.log(
+                "Finished headless WKWebView renewal reason=\(reason) ok=\(outcome.cookieHeader != nil) interactive=\(outcome.requiresInteractiveSignIn) err=\(outcome.failureReason ?? "none")"
+            )
+            return outcome
+        }
+        inFlightTask = task
+        let outcome = await task.value
+        if inFlightTask == task {
+            inFlightTask = nil
+        }
+        return outcome
+    }
+}
+
+@MainActor
+private final class WeakHeadlessRelayScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var owner: HeadlessWebRenewalSession?
+
+    init(owner: HeadlessWebRenewalSession) {
+        self.owner = owner
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        if let dict = message.body as? [String: Any] {
+            let kind = (dict["kind"] as? String) ?? "fallbackKey"
+            let apiKey = dict["apiKey"] as? String
+            let authUser = dict["authUser"] as? String
+            owner?.recordSignal(kind: kind, apiKey: apiKey, authUser: authUser)
+        } else if let rawKey = message.body as? String {
+            owner?.recordSignal(kind: "fallbackKey", apiKey: rawKey, authUser: nil)
+        }
+    }
+}
+
+@MainActor
+private final class HeadlessWebRenewalSession: NSObject, WKNavigationDelegate, WKHTTPCookieStoreObserver {
+    private let targetURL: URL
+    private let reason: String
+    private var webView: WKWebView?
+    private var continuation: CheckedContinuation<CloudRelaySilentRenewalOutcome, Never>?
+    private var didFinish = false
+    private var isObservingCookies = false
+    private var verifiedApiKey: String?
+    private var fallbackApiKey: String?
+    private var capturedAuthUser: String?
+    private var baselineCookieHeader: String?
+    private var hardTimeoutTask: Task<Void, Never>?
+    private var postLoadGraceTask: Task<Void, Never>?
+    private var interactiveRedirectTask: Task<Void, Never>?
+
+    init(targetURL: URL, reason: String) {
+        self.targetURL = targetURL
+        self.reason = reason
+    }
+
+    func run() async -> CloudRelaySilentRenewalOutcome {
+        let host = targetURL.host ?? "antigravity.google.com"
+        baselineCookieHeader = await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: host)
+        return await withCheckedContinuation { cont in
+            self.continuation = cont
+            self.startWebView()
+        }
+    }
+
+    private func startWebView() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        let ucc = WKUserContentController()
+        ucc.addUserScript(
+            WKUserScript(
+                source: CloudRelayWebAuthViewController.apiKeyCaptureUserScriptSource,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+        )
+        ucc.add(
+            WeakHeadlessRelayScriptHandler(owner: self),
+            name: CloudRelayWebAuthViewController.apiKeyMessageHandlerName
+        )
+        config.userContentController = ucc
+
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
+        wv.navigationDelegate = self
+        wv.alpha = 0.0
+        wv.isUserInteractionEnabled = false
+        wv.isAccessibilityElement = false
+        wv.accessibilityElementsHidden = true
+        wv.customUserAgent = SAPISIDHashGenerator.mobileRemoteUserAgent
+        if let keyWindow = activeForegroundKeyWindow() {
+            keyWindow.addSubview(wv)
+        }
+        config.websiteDataStore.httpCookieStore.add(self)
+        self.isObservingCookies = true
+        self.webView = wv
+
+        hardTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard let self, !Task.isCancelled, !self.didFinish else { return }
+            let liveHost = self.webView?.url?.host?.lowercased() ?? ""
+            if RemoteHostInstance.isAntigravityRelayHost(liveHost),
+               let freshCookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: liveHost) {
+                let apiKey = await self.resolveApiKey()
+                self.finish(
+                    CloudRelaySilentRenewalOutcome(
+                        cookieHeader: freshCookie,
+                        relayApiKey: apiKey,
+                        authUser: self.capturedAuthUser,
+                        requiresInteractiveSignIn: false,
+                        earliestCookieExpiresAtEpochMs: CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs()
+                    )
+                )
+            } else if Self.isInteractiveGoogleSignInURL(self.webView?.url) {
+                self.finish(
+                    CloudRelaySilentRenewalOutcome(
+                        requiresInteractiveSignIn: true,
+                        failureReason: "interactive-signin-timeout"
+                    )
+                )
+            } else {
+                self.finish(
+                    CloudRelaySilentRenewalOutcome(
+                        requiresInteractiveSignIn: false,
+                        failureReason: "timeout"
+                    )
+                )
+            }
+        }
+
+        wv.load(URLRequest(url: targetURL))
+    }
+
+    private func activeForegroundKeyWindow() -> UIWindow? {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene,
+                  windowScene.activationState == .foregroundActive || windowScene.activationState == .foregroundInactive else {
+                continue
+            }
+            if let key = windowScene.windows.first(where: \.isKeyWindow) {
+                return key
+            }
+            if let first = windowScene.windows.first {
+                return first
+            }
+        }
+        return nil
+    }
+
+    func recordSignal(kind: String, apiKey: String?, authUser: String?) {
+        guard !didFinish else { return }
+        if let authUser {
+            let clean = authUser.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                capturedAuthUser = clean
+            }
+        }
+        if let apiKey {
+            let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 8, trimmed.count <= 128 {
+                let normalized = SAPISIDHashGenerator.extractWebApiKey(from: trimmed) ?? trimmed
+                if kind == "apiServiceKey" || kind == "apiServiceVerified" {
+                    verifiedApiKey = normalized
+                } else if fallbackApiKey == nil {
+                    fallbackApiKey = normalized
+                }
+            }
+        }
+        if kind == "apiServiceVerified" {
+            postLoadGraceTask?.cancel()
+            interactiveRedirectTask?.cancel()
+            Task { @MainActor [weak self] in
+                // Allow WKHTTPCookieStore a brief tick to commit Set-Cookie from the verified 2xx RPC.
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, !self.didFinish else { return }
+                let host = self.webView?.url?.host ?? self.targetURL.host ?? "antigravity.google.com"
+                if let freshCookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: host) {
+                    let parsed = self.webView?.url.flatMap { RemoteHostInstance.parseRemoteControlTarget($0.absoluteString) }
+                    self.finish(
+                        CloudRelaySilentRenewalOutcome(
+                            cookieHeader: freshCookie,
+                            relayApiKey: self.verifiedApiKey ?? self.fallbackApiKey,
+                            authUser: self.capturedAuthUser ?? parsed?.authUser,
+                            requiresInteractiveSignIn: false,
+                            earliestCookieExpiresAtEpochMs: CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        Task { @MainActor [weak self] in
+            guard let self, !self.didFinish else { return }
+            let liveHost = self.webView?.url?.host?.lowercased() ?? ""
+            guard RemoteHostInstance.isAntigravityRelayHost(liveHost) else { return }
+            if let updated = await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: liveHost),
+               updated != self.baselineCookieHeader {
+                // Cookies rotated while on relay host — allow a short 400ms coalesce for companion Set-Cookie headers.
+                self.schedulePostLoadGrace(delayNanoseconds: 400_000_000)
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard !didFinish else { return }
+        let host = webView.url?.host?.lowercased() ?? ""
+        if RemoteHostInstance.isAntigravityRelayHost(host) {
+            interactiveRedirectTask?.cancel()
+            interactiveRedirectTask = nil
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !didFinish else { return }
+        let currentURL = webView.url
+        let host = currentURL?.host?.lowercased() ?? ""
+        if RemoteHostInstance.isAntigravityRelayHost(host) {
+            interactiveRedirectTask?.cancel()
+            interactiveRedirectTask = nil
+            // Allow up to 3.5s for Google's SPA / RotateCookiesPage iframe to refresh __Secure-1PSIDTS
+            // and fire a verified 2xx ApiService RPC.
+            schedulePostLoadGrace(delayNanoseconds: 3_500_000_000)
+        } else if Self.isInteractiveGoogleSignInURL(currentURL) {
+            postLoadGraceTask?.cancel()
+            postLoadGraceTask = nil
+            // Give passive Google redirects (CheckCookie / PassiveLogin) 1.8s to bounce back to
+            // antigravity.google.com before concluding interactive sign-in is truly required.
+            interactiveRedirectTask?.cancel()
+            interactiveRedirectTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                guard let self, !Task.isCancelled, !self.didFinish else { return }
+                let settledHost = self.webView?.url?.host?.lowercased() ?? ""
+                if !RemoteHostInstance.isAntigravityRelayHost(settledHost) {
+                    self.finish(
+                        CloudRelaySilentRenewalOutcome(
+                            requiresInteractiveSignIn: true,
+                            failureReason: "interactive-signin-required"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleFailure(error)
+    }
+
+    private func handleFailure(_ error: Error) {
+        guard !didFinish else { return }
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled
+            || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) {
+            return
+        }
+        finish(
+            CloudRelaySilentRenewalOutcome(
+                requiresInteractiveSignIn: false,
+                failureReason: "nav-error-\(nsError.code)"
+            )
+        )
+    }
+
+    private func schedulePostLoadGrace(delayNanoseconds: UInt64) {
+        postLoadGraceTask?.cancel()
+        postLoadGraceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            guard let self, !Task.isCancelled, !self.didFinish else { return }
+            let liveURL = self.webView?.url
+            let liveHost = liveURL?.host?.lowercased() ?? ""
+            guard RemoteHostInstance.isAntigravityRelayHost(liveHost) else { return }
+            let apiKey = await self.resolveApiKey()
+            if let freshCookie = await CloudRelayCookieExtractor.readGoogleCookieHeader(forHost: liveHost) {
+                let parsed = liveURL.flatMap { RemoteHostInstance.parseRemoteControlTarget($0.absoluteString) }
+                self.finish(
+                    CloudRelaySilentRenewalOutcome(
+                        cookieHeader: freshCookie,
+                        relayApiKey: apiKey,
+                        authUser: self.capturedAuthUser ?? parsed?.authUser,
+                        requiresInteractiveSignIn: false,
+                        earliestCookieExpiresAtEpochMs: CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs()
+                    )
+                )
+            } else {
+                self.finish(
+                    CloudRelaySilentRenewalOutcome(
+                        requiresInteractiveSignIn: true,
+                        failureReason: "no-cookies-after-load"
+                    )
+                )
+            }
+        }
+    }
+
+    private func resolveApiKey() async -> String? {
+        if let verifiedApiKey, !verifiedApiKey.isEmpty {
+            return verifiedApiKey
+        }
+        guard let wv = webView,
+              let raw = (try? await wv.evaluateJavaScript(CloudRelayWebAuthViewController.apiKeyInspectScriptSource)) as? String else {
+            return fallbackApiKey
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fallbackApiKey }
+        return SAPISIDHashGenerator.extractWebApiKey(from: trimmed) ?? fallbackApiKey
+    }
+
+    private static func isInteractiveGoogleSignInURL(_ url: URL?) -> Bool {
+        guard let url, let host = url.host?.lowercased() else { return false }
+        guard host == "accounts.google.com" || host.hasSuffix(".accounts.google.com") else {
+            return false
+        }
+        let path = url.path.lowercased()
+        // Passive cookie bounces (`CheckCookie`, `RotateCookiesPage`) are not interactive login prompts.
+        if path.contains("checkcookie") || path.contains("rotatecookies") {
+            return false
+        }
+        return true
+    }
+
+    private func finish(_ outcome: CloudRelaySilentRenewalOutcome) {
+        guard !didFinish else { return }
+        didFinish = true
+        hardTimeoutTask?.cancel()
+        hardTimeoutTask = nil
+        postLoadGraceTask?.cancel()
+        postLoadGraceTask = nil
+        interactiveRedirectTask?.cancel()
+        interactiveRedirectTask = nil
+        if let wv = webView {
+            if isObservingCookies {
+                wv.configuration.websiteDataStore.httpCookieStore.remove(self)
+                isObservingCookies = false
+            }
+            wv.configuration.userContentController.removeScriptMessageHandler(
+                forName: CloudRelayWebAuthViewController.apiKeyMessageHandlerName
+            )
+            wv.navigationDelegate = nil
+            wv.stopLoading()
+            wv.removeFromSuperview()
+            webView = nil
+        }
+        let cont = continuation
+        continuation = nil
+        cont?.resume(returning: outcome)
+    }
+}
+#else
+@MainActor
+public final class CloudRelayHeadlessSessionRenewer {
+    public static let shared = CloudRelayHeadlessSessionRenewer()
+    private init() {}
+    public func renewSession(originURLString: String, reason: String) async -> CloudRelaySilentRenewalOutcome {
+        CloudRelaySilentRenewalOutcome(requiresInteractiveSignIn: false, failureReason: "webkit-unavailable")
     }
 }
 #endif

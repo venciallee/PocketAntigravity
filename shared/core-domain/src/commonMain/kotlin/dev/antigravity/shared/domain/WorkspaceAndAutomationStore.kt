@@ -34,6 +34,7 @@ public data class WorkspaceAndAutomationState(
     public val attachedComposerChips: List<ComposerAttachmentChip> = emptyList(),
     public val displayOptions: AgentDisplayOptions = AgentDisplayOptions(),
     public val collapsedProjectIds: Set<String> = emptySet(),
+    public val pinnedProjectIds: Set<String> = emptySet(),
     public val selectedProjectId: String = "ledger-svc",
     public val newProjectDraft: NewProjectDraft = NewProjectDraft(),
     public val lastCapabilityError: String? = null,
@@ -53,6 +54,7 @@ public class WorkspaceAndAutomationStore(
         WorkspaceAndAutomationState(
             displayOptions = loadPersistedDisplayOptions(preferencesStore),
             collapsedProjectIds = loadPersistedCollapsedProjectIds(preferencesStore),
+            pinnedProjectIds = loadPersistedPinnedProjectIds(preferencesStore),
         ),
     )
     public val state: StateFlow<WorkspaceAndAutomationState> = _state.asStateFlow()
@@ -75,8 +77,14 @@ public class WorkspaceAndAutomationStore(
                 attachedComposerChips = attachedComposerChips,
                 displayOptions = AgentDisplayOptions(),
                 collapsedProjectIds = emptySet(),
+                pinnedProjectIds = emptySet(),
                 selectedProjectId = selectedProjectId,
-                newProjectDraft = NewProjectDraft(selectedRepo = availableRepos.firstOrNull()),
+                newProjectDraft = NewProjectDraft(
+                    runsOn = ProjectRuntimeTarget.CLOUD,
+                    source = dev.antigravity.shared.model.ProjectSourceKind.GITHUB_REPO,
+                    selectedRepo = availableRepos.firstOrNull(),
+                    projectName = "ledger-svc-cloud",
+                ),
                 lastCapabilityError = null,
             )
         }
@@ -144,12 +152,40 @@ public class WorkspaceAndAutomationStore(
         }
     }
 
+    public fun isProjectPinned(projectId: String): Boolean =
+        projectId in _state.value.pinnedProjectIds
+
+    public fun toggleProjectPinned(projectId: String, persist: Boolean = true) {
+        if (projectId.isBlank()) return
+        var nextPinnedSnapshot: Set<String> = emptySet()
+        _state.update { prev ->
+            val nextPinned = if (projectId in prev.pinnedProjectIds) {
+                prev.pinnedProjectIds - projectId
+            } else {
+                prev.pinnedProjectIds + projectId
+            }
+            nextPinnedSnapshot = nextPinned
+            prev.copy(pinnedProjectIds = nextPinned)
+        }
+        if (persist && !isFixtureSeeded) {
+            persistPinnedProjectIds(nextPinnedSnapshot)
+        }
+    }
+
+    private fun persistPinnedProjectIds(ids: Set<String>) {
+        runCatching {
+            val encoded = Json.encodeToString(ids.sorted())
+            preferencesStore.putString(KEY_PINNED_PROJECT_IDS, encoded)
+        }
+    }
+
     public fun selectProject(projectId: String) {
         _state.update { it.copy(selectedProjectId = projectId) }
     }
 
     public companion object {
         internal const val KEY_COLLAPSED_PROJECT_IDS: String = "antigravity.kmp.collapsedProjectIds.v1"
+        internal const val KEY_PINNED_PROJECT_IDS: String = "antigravity.kmp.pinnedProjectIds.v1"
         internal const val KEY_DISPLAY_OPTIONS: String = "antigravity.kmp.displayOptions.v1"
         private val displayOptionsJson = Json {
             ignoreUnknownKeys = true
@@ -158,6 +194,13 @@ public class WorkspaceAndAutomationStore(
 
         private fun loadPersistedCollapsedProjectIds(preferencesStore: KeyValuePreferencesStore): Set<String> {
             val raw = preferencesStore.getString(KEY_COLLAPSED_PROJECT_IDS) ?: return emptySet()
+            return runCatching {
+                Json.decodeFromString<List<String>>(raw).toSet()
+            }.getOrDefault(emptySet())
+        }
+
+        private fun loadPersistedPinnedProjectIds(preferencesStore: KeyValuePreferencesStore): Set<String> {
+            val raw = preferencesStore.getString(KEY_PINNED_PROJECT_IDS) ?: return emptySet()
             return runCatching {
                 Json.decodeFromString<List<String>>(raw).toSet()
             }.getOrDefault(emptySet())
@@ -208,14 +251,27 @@ public class WorkspaceAndAutomationStore(
         client: AntigravityKmpRpcClient?,
         draft: NewProjectDraft = _state.value.newProjectDraft,
     ): ProjectWorkspace {
-        val slug = draft.projectName.trim().ifEmpty {
-            draft.selectedRepo?.fullName?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "new-project"
-        }
-        val repoPath = draft.selectedRepo?.fullName ?: "acme/$slug"
         val isCloud = draft.runsOn == ProjectRuntimeTarget.CLOUD
-        val pathDisplay = if (isCloud) "cloud://$repoPath" else "~/code/$slug"
-        val workspaceUri = if (isCloud) "cloud://$repoPath" else "file:///Users/wl/code/$slug"
-        val branch = draft.selectedRepo?.defaultBranch ?: "main"
+        val slug = draft.resolvedProjectName()
+        val effectiveRepo = if (isCloud && draft.source == dev.antigravity.shared.model.ProjectSourceKind.GITHUB_REPO) {
+            draft.selectedRepo
+        } else {
+            null
+        }
+        val repoPath = effectiveRepo?.fullName ?: slug
+        val pathDisplay = if (isCloud) "cloud://$repoPath" else draft.resolvedLocalPathDisplay(slug)
+        val workspaceUri = if (isCloud) "cloud://$repoPath" else draft.resolvedLocalWorkspaceUri(slug)
+        val branch = effectiveRepo?.defaultBranch ?: "main"
+        val resolvedHostName = if (isCloud) {
+            "Antigravity"
+        } else {
+            draft.targetHostName.trim().ifBlank { "Desktop" }
+        }
+        val resolvedInstanceUuid = if (isCloud) {
+            null
+        } else {
+            draft.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+        }
 
         val optimistic = ProjectWorkspace(
             id = slug,
@@ -223,11 +279,12 @@ public class WorkspaceAndAutomationStore(
             pathDisplay = pathDisplay,
             workspaceUri = workspaceUri,
             runtime = draft.runsOn,
-            hostName = if (isCloud) "Cloud" else draft.runsOn.displayTitle,
+            hostName = resolvedHostName,
             activeBranch = branch,
-            worktrees = listOf(branch, "worktree/$slug"),
+            worktrees = listOf(branch),
             isExpandedInHome = true,
             rulesAndSkillsCount = 4,
+            originInstanceUuid = resolvedInstanceUuid,
         )
 
         val previousProjects = _state.value.projects
@@ -369,13 +426,18 @@ public class WorkspaceAndAutomationStore(
             prev.copy(
                 automations = prev.automations.map { item ->
                     if (item.id == automationId) {
+                        val restoredSection = if (item.isScheduleBuiltin) {
+                            AutomationSectionKind.SCHEDULED
+                        } else {
+                            AutomationSectionKind.ALWAYS_ON
+                        }
                         item.copy(
-                            section = AutomationSectionKind.SCHEDULED,
+                            section = restoredSection,
                             isEnabled = true,
-                            nextRunText = if (item.nextRunText.equals("Paused", ignoreCase = true)) {
-                                "Tomorrow, 08:00"
-                            } else {
-                                item.nextRunText
+                            nextRunText = when {
+                                restoredSection == AutomationSectionKind.ALWAYS_ON -> "Listening"
+                                item.nextRunText.equals("Paused", ignoreCase = true) -> "Tomorrow, 08:00"
+                                else -> item.nextRunText
                             },
                             lastRunText = "Resumed",
                         )
@@ -435,6 +497,41 @@ public class WorkspaceAndAutomationStore(
             rpc.setAutomationPaused(
                 automationId = automationId,
                 paused = true,
+                instanceUuidOverride = targetOrigin,
+            )
+        }
+    }
+
+    @Throws(Throwable::class)
+    public suspend fun restartAutomation(
+        client: AntigravityKmpRpcClient?,
+        automationId: String,
+    ) {
+        val previous = _state.value.automations
+        _state.update { prev ->
+            prev.copy(
+                automations = prev.automations.map { item ->
+                    if (item.id == automationId) {
+                        item.copy(
+                            lastRunText = "Restarting...",
+                            needsReview = false,
+                        )
+                    } else {
+                        item
+                    }
+                },
+                lastCapabilityError = null,
+            )
+        }
+        val targetOrigin = previous.firstOrNull { it.id == automationId }?.originInstanceUuid
+        performLiveCapabilityWrite(
+            client = client,
+            capability = HostCapability.SIDECAR_AUTOMATIONS,
+            onUnsupported = ::recordCapabilityError,
+            rollback = { _state.update { it.copy(automations = previous) } },
+        ) { rpc ->
+            rpc.restartAutomation(
+                automationId = automationId,
                 instanceUuidOverride = targetOrigin,
             )
         }

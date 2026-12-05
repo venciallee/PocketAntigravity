@@ -1,11 +1,9 @@
 import SwiftUI
 import AntigravityData
 
-/// In-place Claude-inspired voice recording toolbar rendered inside `ChatComposerView`'s bottom row
-/// whenever live dictation is starting, recording, or flushing trailing words for direct send.
-///
-/// Layout (zero vertical jump vs `unifiedComposerToolbar`):
-/// `[ × Cancel & Restore ]   [ •••|||••||••• Scrolling Dot-Bar Waveform ]   [ ■ Stop ] [ → Send ]`
+/// Standalone Claude-inspired voice recording toolbar retained for reuse/previews.
+/// `ChatComposerView` uses `VoiceWaveformStripView` directly inside its persistent shared-anchor
+/// morphing toolbar so `+ ⇄ ×`, `mic ⇄ ■`, and pinned `→` transition with interruptible iOS springs.
 public struct VoiceRecordingToolbarView: View {
     public let samples: [Float]
     public let isStarting: Bool
@@ -57,7 +55,6 @@ public struct VoiceRecordingToolbarView: View {
 
     public var body: some View {
         HStack(spacing: 8) {
-            // 1. Left: Cancel & Restore Original Draft (`×`)
             Button {
                 onCancel()
             } label: {
@@ -65,9 +62,10 @@ public struct VoiceRecordingToolbarView: View {
                     Circle()
                         .fill(AntigravityTheme.surfaceBadge)
                         .frame(width: 36, height: 36)
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13.5, weight: .semibold))
+                    Image(systemName: "plus")
+                        .font(.system(size: 16.5, weight: .medium))
                         .foregroundStyle(AntigravityTheme.inkReading)
+                        .rotationEffect(.degrees(45))
                 }
                 .frame(width: 36, height: AntigravityTheme.minTouchTargetPt)
                 .contentShape(Rectangle())
@@ -76,11 +74,11 @@ public struct VoiceRecordingToolbarView: View {
             .accessibilityLabel(language.t("Cancel dictation", "取消语音输入"))
             .accessibilityIdentifier("composer-btn-voice-cancel")
 
-            // 2. Center: Scrolling Dot-Bar Live Waveform
             VoiceWaveformStripView(
                 samples: samples,
                 isStarting: isStarting,
-                isFlushing: isFinishingForSend
+                isFlushing: isFinishingForSend,
+                revealProgress: 1.0
             )
             .frame(maxWidth: .infinity)
             .frame(height: 30)
@@ -94,7 +92,6 @@ public struct VoiceRecordingToolbarView: View {
             )
             .accessibilityIdentifier("composer-voice-waveform")
 
-            // 3. Right: Stop-to-Edit (`■`) + Direct-Send (`→` / `⚡`)
             HStack(spacing: 6) {
                 Button {
                     onStopToEdit()
@@ -154,19 +151,39 @@ public struct VoiceRecordingToolbarView: View {
     }
 }
 
-/// GPU-backed `Canvas` rendering a scrolling dot-bar acoustic waveform:
-/// quiet moments form crisp minimal dots (`2.4pt`), speech expands into rounded vertical bars
-/// flowing smoothly right-to-left with subtle horizontal edge fade.
-private struct VoiceWaveformStripView: View {
-    let samples: [Float]
-    let isStarting: Bool
-    let isFlushing: Bool
+/// GPU-backed `Animatable` `Canvas` rendering a scrolling dot-bar acoustic waveform with
+/// iOS-native right-to-left staggered dot unfurl (`revealProgress: 0 -> 1`) and smooth vertical
+/// bar collapse + gather back toward the mic slot (`revealProgress: 1 -> 0`).
+nonisolated public struct VoiceWaveformStripView: View, Animatable {
+    public let samples: [Float]
+    public let isStarting: Bool
+    public let isFlushing: Bool
+    public var revealProgress: CGFloat
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isStarting)) { timeline in
+    public var animatableData: CGFloat {
+        get { revealProgress }
+        set { revealProgress = newValue }
+    }
+
+    public init(
+        samples: [Float],
+        isStarting: Bool,
+        isFlushing: Bool,
+        revealProgress: CGFloat = 1.0
+    ) {
+        self.samples = samples
+        self.isStarting = isStarting
+        self.isFlushing = isFlushing
+        self.revealProgress = revealProgress
+    }
+
+    @MainActor
+    public var body: some View {
+        let clampedReveal = min(max(revealProgress, 0), 1)
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isStarting || clampedReveal <= 0.01)) { timeline in
             let phase = isStarting ? timeline.date.timeIntervalSinceReferenceDate * 4.2 : 0.0
             Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, size in
-                guard size.width > 8, size.height > 4 else { return }
+                guard clampedReveal > 0.005, size.width > 8, size.height > 4 else { return }
 
                 let barWidth: CGFloat = 2.4
                 let minSpacing: CGFloat = 3.0
@@ -188,21 +205,33 @@ private struct VoiceWaveformStripView: View {
                 let baseColor = AntigravityTheme.inkReading
 
                 for idx in 0..<barCount {
-                    let amplitude: CGFloat
+                    // Right-to-left stagger emanating from the Mic/Stop anchor slot
+                    let distFromMic = CGFloat(barCount - 1 - idx) / CGFloat(max(1, barCount - 1))
+                    let delay = distFromMic * 0.36
+                    let localReveal = min(max((clampedReveal - delay) / (1.0 - delay), 0), 1)
+                    guard localReveal > 0.01 else { continue }
+
+                    let baseAmplitude: CGFloat
                     if isStarting {
                         let normPos = Double(idx) / Double(max(1, barCount - 1))
                         let wave = 0.5 + 0.5 * sin(phase - normPos * 5.2)
-                        amplitude = CGFloat(0.05 + 0.14 * wave)
+                        baseAmplitude = CGFloat(0.05 + 0.14 * wave)
                     } else if isFlushing {
-                        amplitude = 0.0
+                        baseAmplitude = 0.0
                     } else {
                         let sampleIdx = sourceStart + idx
                         let raw = sampleIdx < samples.count ? CGFloat(samples[sampleIdx]) : 0
-                        amplitude = min(max(raw, 0), 1)
+                        baseAmplitude = min(max(raw, 0), 1)
                     }
 
-                    let barHeight = minDotHeight + amplitude * (maxBarHeight - minDotHeight)
-                    let x = startX + CGFloat(idx) * (barWidth + actualGap)
+                    // Active bars flatten smoothly toward baseline dots before dots gather away
+                    let shapedAmplitude = baseAmplitude * pow(localReveal, 1.35)
+                    let barHeight = max(
+                        1.5,
+                        (minDotHeight + shapedAmplitude * (maxBarHeight - minDotHeight)) * (0.35 + 0.65 * localReveal)
+                    )
+                    let driftX = (1.0 - localReveal) * 8.0
+                    let x = startX + CGFloat(idx) * (barWidth + actualGap) + driftX
                     let y = midY - barHeight * 0.5
                     let rect = CGRect(x: x, y: y, width: barWidth, height: barHeight)
 
@@ -213,12 +242,12 @@ private struct VoiceWaveformStripView: View {
                     let intensityOpacity: Double
                     if isFlushing {
                         intensityOpacity = 0.24
-                    } else if amplitude > 0.12 {
-                        intensityOpacity = 0.48 + Double(amplitude) * 0.52
+                    } else if shapedAmplitude > 0.12 {
+                        intensityOpacity = 0.48 + Double(shapedAmplitude) * 0.52
                     } else {
                         intensityOpacity = 0.28
                     }
-                    let finalOpacity = intensityOpacity * (0.30 + 0.70 * Double(edgeFade))
+                    let finalOpacity = intensityOpacity * (0.30 + 0.70 * Double(edgeFade)) * Double(localReveal)
 
                     let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
                     context.fill(path, with: .color(baseColor.opacity(finalOpacity)))

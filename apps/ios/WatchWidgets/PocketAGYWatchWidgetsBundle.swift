@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 
 @main
-struct AGPocketWatchWidgetsBundle: WidgetBundle {
+struct PocketAGYWatchWidgetsBundle: WidgetBundle {
     var body: some Widget {
         PocketAGYVoiceComplication()
         PocketAGYStatusComplication()

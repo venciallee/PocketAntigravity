@@ -136,7 +136,12 @@ class AndroidUeScreenshotTest {
         capturePortraitScreen(
             scene = EsddVerifySceneCase.AUTOMATIONS,
             fileName = "UE06_AUTOMATIONS",
-            touchTargetTags = listOf("btn-create-automation", "automation-overflow-menu"),
+            touchTargetTags = listOf(
+                "btn-create-automation",
+                "btn-run-auto-nightly-audit",
+                "btn-overflow-auto-nightly-audit",
+                "toggle-automation-auto-nightly-audit",
+            ),
         )
     }
 

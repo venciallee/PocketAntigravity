@@ -1670,16 +1670,24 @@ public object DirectOnePlatformCodec {
         }
     }
 
-    private fun humanCronSummary(cron: String): String {
-        val parts = cron.trim().split(Regex("\\s+"))
+    internal fun humanCronSummary(cron: String): String {
+        val rawTokens = cron.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val parts = if (rawTokens.firstOrNull()?.let { it.startsWith("CRON_TZ=") || it.startsWith("TZ=") } == true) {
+            rawTokens.drop(1)
+        } else {
+            rawTokens
+        }
         if (parts.size < 5) return cron.ifEmpty { "Scheduled" }
         val min = parts[0]
         val hour = parts[1]
         val dow = parts[4]
+        if (hour == "*" && min.all { it.isDigit() }) {
+            return if (min == "0") "Hourly" else "Hourly :${min.padStart(2, '0')}"
+        }
         val timeStr = if (hour.all { it.isDigit() } && min.all { it.isDigit() }) {
             "${hour.padStart(2, '0')}:${min.padStart(2, '0')}"
         } else {
-            return cron
+            return parts.take(5).joinToString(" ")
         }
         return when (dow) {
             "*" -> "Daily $timeStr"

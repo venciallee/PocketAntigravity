@@ -183,4 +183,57 @@ public enum DebugSceneFactory {
             return nil
         }
     }
+
+    /// Resolves optional `--ui-showcase <case>` CLI argument for extra non-ESDD feature captures
+    /// (Welcome, Connect to Remote Host, Global Search, Conversation Overview, Model Usage, Real Dynamic Island).
+    public static func launchShowcaseCase(
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> ShowcaseSceneCase? {
+        for (index, arg) in arguments.enumerated() {
+            if arg == "--ui-showcase", index + 1 < arguments.count {
+                if let resolved = ShowcaseSceneCase.resolve(arguments[index + 1]) {
+                    return resolved
+                }
+            } else if arg.hasPrefix("--ui-showcase=") {
+                let value = String(arg.dropFirst("--ui-showcase=".count))
+                if let resolved = ShowcaseSceneCase.resolve(value) {
+                    return resolved
+                }
+            }
+        }
+        return nil
+    }
+}
+
+/// App-local showcase routes for capturing newer or system-integrated screens outside the 19 core ESDD boards.
+public enum ShowcaseSceneCase: String, CaseIterable, Sendable {
+    case welcome = "UE00_WELCOME"
+    case connectHost = "UE00B_CONNECT_HOST"
+    case globalSearch = "UE01C_GLOBAL_SEARCH"
+    case conversationOverview = "UE07C_CONVERSATION_OVERVIEW"
+    case modelUsage = "UE09B_MODEL_USAGE"
+    case liveActivityLive = "UE13B_LIVE_ACTIVITY_LIVE"
+
+    public static func resolve(_ raw: String) -> ShowcaseSceneCase? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let exact = ShowcaseSceneCase(rawValue: trimmed) ?? ShowcaseSceneCase(rawValue: trimmed.uppercased()) {
+            return exact
+        }
+        switch trimmed.lowercased() {
+        case "ue00", "welcome":
+            return .welcome
+        case "ue00b", "connect-host", "connect":
+            return .connectHost
+        case "ue01c", "global-search", "search":
+            return .globalSearch
+        case "ue07c", "conversation-overview", "overview":
+            return .conversationOverview
+        case "ue09b", "model-usage", "usage":
+            return .modelUsage
+        case "ue13b", "live-activity-live", "dynamic-island":
+            return .liveActivityLive
+        default:
+            return nil
+        }
+    }
 }

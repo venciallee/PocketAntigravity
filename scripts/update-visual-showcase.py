@@ -48,9 +48,12 @@ GIF_WATCH_WIDTH = 280
 
 # Canonical screen ordering and concise human titles
 PHONE_SCREEN_CATALOG: list[tuple[str, str, str]] = [
+    ("ue00-welcome", "Welcome & Get Started", "Clean onboarding & quick connect entry"),
+    ("ue00b-connect-host", "Connect to Remote Host", "QR pairing & offline demo floating card"),
     ("ue01-agents-home", "Agents Home", "Host switcher, approval banner & composer"),
     ("ue01-agents-home-light", "Agents Home (Light)", "Light appearance home & composer"),
     ("ue01b-sidebar-drawer", "Sidebar Drawer", "Local/Cloud projects, pinned & quick navigation"),
+    ("ue01c-global-search", "Global Search", "Liquid Glass / M3 conversation & project search"),
     ("ue02-display-options", "Display Options", "Grouping, sorting, filtering & unread controls"),
     ("ue03-context-menu-pin", "Context Menu & Swipe", "Preview card, pin, archive & quick actions"),
     ("ue05-create-project", "New Project (Local/Cloud)", "Local host or Cloud VM from GitHub / Drive"),
@@ -60,13 +63,19 @@ PHONE_SCREEN_CATALOG: list[tuple[str, str, str]] = [
     ("ue07-chat-and-composer", "Cascade Chat & Biometric", "7-segment progress & biometric command gate"),
     ("ue07-chat-and-composer-light", "Cascade Chat (Light)", "Light mode conversation & approval gate"),
     ("ue07b-permissions-preset", "Permissions Preset", "Per-conversation Request Review / Auto / Turbo"),
+    ("ue07c-conversation-overview", "Conversation Overview", "Modified files, PRs, subagents & artifacts"),
     ("ue08-add-context", "Add Context Menu", "Attach files, folders, mentions, actions & Drive"),
     ("ue08b-slash-menu", "/ Actions & Skills", "Slash command & project skill autocomplete"),
-    ("ue09-model-and-mode", "Model & Thinking Effort", "Orchestrator, 4-level effort & quota bars"),
+    ("ue09-model-and-mode", "Model & Thinking Effort", "Claude-style model sheet & effort chips"),
+    ("ue09b-model-usage", "Model Usage & Quotas", "5-hour & weekly remaining limit bars"),
     ("ue10-structured-question", "/plan Interview Card", "Multi-step multi-select interview prompt"),
     ("ue11-plan-review", "Implementation Plan", "Inline selection comments & Proceed gate"),
     ("ue12-turn-diff-review", "Turn Diff Review", "Line comments, revert hunk & accept file"),
-    ("ue13-live-activity-spec", "Live Activity / Live Updates", "Dynamic Island / Android 16 ProgressStyle"),
+    ("ue12-turn-diff-review-light", "Turn Diff Review (Light)", "Light mode code diff & inline review"),
+    ("ue13-live-activity-spec", "Live Activity / Live Updates", "7-state Dynamic Island / ProgressStyle showcase"),
+    ("ue13b-dynamic-island-compact", "Dynamic Island (Live Compact)", "Real system Dynamic Island on Home Screen"),
+    ("ue13c-dynamic-island-expanded", "Dynamic Island (Live Expanded)", "Real long-pressed Dynamic Island on Home Screen"),
+    ("ue13b-live-update-notification", "Live Update (System Shade)", "Real Android notification shade Live Update"),
     ("ue14-rules-and-skills", "Rules, Skills & Plugins", "Token budget & project plugin toggles"),
     ("ue15-settings", "Settings", "Hosts, appearance, themes, language & permissions"),
     ("ue15-settings-light", "Settings (Light)", "Light mode settings & theme presets"),
@@ -86,15 +95,15 @@ WATCH_SCREEN_CATALOG: list[tuple[str, str, str]] = [
 IOS_HERO_SLUGS = [
     ("ue01-agents-home", "Agents Home", "Host switcher, approval banner & composer"),
     ("ue07-chat-and-composer", "Cascade Chat & Face ID", "7-segment progress & command approval"),
-    ("ue11-plan-review", "Plan Review", "Inline selection comments & Proceed"),
+    ("ue13c-dynamic-island-expanded", "Dynamic Island (Live)", "Real ActivityKit island on Home Screen"),
     ("ue12-turn-diff-review", "Turn Diff Review", "Line comments, revert hunk & accept"),
 ]
 
 ANDROID_HERO_SLUGS = [
     ("ue01-agents-home", "Agents Home", "Material 3 greeting & composer"),
     ("ue07-chat-and-composer", "Cascade Chat & Biometric", "Progress bar & BiometricPrompt gate"),
-    ("ue13-live-activity-spec", "Android 16 Live Updates", "ProgressStyle shade & inline approval"),
-    ("ue15-settings", "Settings & Dynamic Color", "Multi-host, themes & Material You"),
+    ("ue13b-live-update-notification", "Live Update (System Shade)", "Real Android ProgressStyle notification"),
+    ("ue09-model-and-mode", "Model & Thinking Effort", "Claude-style model sheet & effort chips"),
 ]
 
 WATCH_HERO_SLUGS = [
@@ -140,7 +149,7 @@ def canonical_slug(filename: str) -> str | None:
     stem = Path(filename).stem
     if stem in SKIP_SOURCE_STEMS:
         return None
-    if any(tok in stem for tok in ("CMP_", "OVERVIEW", "COMPARISON", "REF_VS_")):
+    if any(tok in stem for tok in ("CMP_", "_SCREENS_OVERVIEW", "COMPARISON", "REF_VS_")):
         return None
     if stem == "SETTINGS_DARK":
         return "ue15-settings"
@@ -183,7 +192,7 @@ def is_blank_frame(img_path: Path) -> bool:
         if len(raw) < 24 or raw[:8] != b"\x89PNG\r\n\x1a\n":
             return True
         w, h = struct.unpack(">II", raw[16:24])
-        if w * h >= 1_000_000 and len(raw) < 85_000:
+        if w * h >= 1_000_000 and len(raw) < 45_000:
             return True
         return False
     except OSError:

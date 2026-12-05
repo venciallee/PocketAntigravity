@@ -535,7 +535,7 @@ if [[ -z "$DEVICE_LINE" ]]; then
   if [[ "$DEVICE_REPORT" == UNAVAILABLE\|* ]]; then
     echo "    Seen offline/unpaired iOS hardware: ${DEVICE_REPORT#UNAVAILABLE|}"
   fi
-  xcodebuild -project PocketAntigravity.xcodeproj -scheme AGPocket -showdestinations >"$DEST_INFO_FILE" 2>&1 || true
+  xcodebuild -project PocketAntigravity.xcodeproj -scheme PocketAGY -showdestinations >"$DEST_INFO_FILE" 2>&1 || true
   grep -E "platform:iOS[, }]" "$DEST_INFO_FILE" | grep -v "DVTiPhonePlaceholder" | sed 's/^/    Xcode destination: /' || true
   echo ""
   echo "    Please plug in & unlock your physical iPhone (trust this Mac + enable Settings > Privacy & Security > Developer Mode),"
@@ -566,7 +566,7 @@ while IFS='|' read -r -u 3 CAND_TEAM CAND_PREFIX CAND_REASON; do
   : >"$ATTEMPT_LOG"
   if xcodebuild \
     -project PocketAntigravity.xcodeproj \
-    -scheme AGPocket \
+    -scheme PocketAGY \
     -configuration Debug \
     -destination "platform=iOS,id=${DEVICE_UDID}" \
     -derivedDataPath "$DERIVED_DATA" \
@@ -632,11 +632,11 @@ if [[ "$BUILD_SUCCEEDED" -ne 1 ]]; then
   exit 1
 fi
 
-# Resolve actual AGPocket.app output location (handles Xcode Custom/Legacy Build Locations & Xcode 27 layouts)
+# Resolve actual PocketAGY.app output location (handles Xcode Custom/Legacy Build Locations & Xcode 27 layouts)
 SETTINGS_JSON_FILE="$(mktemp "${TMPDIR:-/tmp}/agy-buildsettings.XXXXXX")"
 if ! xcodebuild \
   -project PocketAntigravity.xcodeproj \
-  -scheme AGPocket \
+  -scheme PocketAGY \
   -configuration Debug \
   -destination "platform=iOS,id=${DEVICE_UDID}" \
   -derivedDataPath "$DERIVED_DATA" \
@@ -646,7 +646,7 @@ if ! xcodebuild \
   -json >"$SETTINGS_JSON_FILE" 2>/dev/null; then
   xcodebuild \
     -project PocketAntigravity.xcodeproj \
-    -scheme AGPocket \
+    -scheme PocketAGY \
     -configuration Debug \
     -destination "generic/platform=iOS" \
     -derivedDataPath "$DERIVED_DATA" \
@@ -690,9 +690,9 @@ try:
         for entry in entries:
             bs = entry.get("buildSettings") or {}
             target = entry.get("target", "")
-            wrapper = bs.get("WRAPPER_NAME") or bs.get("FULL_PRODUCT_NAME") or "AGPocket.app"
+            wrapper = bs.get("WRAPPER_NAME") or bs.get("FULL_PRODUCT_NAME") or "PocketAGY.app"
             product_type = bs.get("PRODUCT_TYPE", "")
-            if target == "AGPocket" or (product_type == "com.apple.product-type.application" and wrapper == "AGPocket.app"):
+            if target == "PocketAGY" or (product_type == "com.apple.product-type.application" and wrapper == "PocketAGY.app"):
                 for cand in (
                     bs.get("CODESIGNING_FOLDER_PATH"),
                     os.path.join(bs.get("TARGET_BUILD_DIR", ""), wrapper) if bs.get("TARGET_BUILD_DIR") else None,
@@ -732,7 +732,7 @@ seen = set()
 for root, filter_project_prefix in search_roots:
     if not os.path.isdir(root):
         continue
-    direct = os.path.join(root, "Debug-iphoneos", "AGPocket.app")
+    direct = os.path.join(root, "Debug-iphoneos", "PocketAGY.app")
     if direct not in seen and is_iphoneos_app(direct):
         seen.add(direct)
         found.append((os.path.getmtime(direct), direct))
@@ -749,9 +749,9 @@ for root, filter_project_prefix in search_roots:
                 and not d.endswith(".xctest")
                 and not d.endswith(".appex")
             ]
-        if "AGPocket.app" in dirnames:
-            cand = os.path.join(dirpath, "AGPocket.app")
-            dirnames.remove("AGPocket.app")
+        if "PocketAGY.app" in dirnames:
+            cand = os.path.join(dirpath, "PocketAGY.app")
+            dirnames.remove("PocketAGY.app")
             if cand not in seen and is_iphoneos_app(cand):
                 seen.add(cand)
                 found.append((os.path.getmtime(cand), cand))
@@ -762,7 +762,7 @@ if found:
 PY
 )"
 if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
-  echo "[!] Could not locate built iphoneos AGPocket.app bundle after xcodebuild succeeded."
+  echo "[!] Could not locate built iphoneos PocketAGY.app bundle after xcodebuild succeeded."
   grep -E '"(CODESIGNING_FOLDER_PATH|TARGET_BUILD_DIR|EFFECTIVE_PLATFORM_NAME)"' "$SETTINGS_JSON_FILE" | head -n 12 || true
   if [[ -d "$DERIVED_DATA" ]]; then
     echo "    App bundles currently inside $DERIVED_DATA:"
@@ -776,7 +776,7 @@ rm -f "$SETTINGS_JSON_FILE"
 
 ACTUAL_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist" 2>/dev/null || echo "${BUNDLE_PREFIX}")"
 echo "[+] Built app bundle  : ${APP_PATH} (${ACTUAL_BUNDLE_ID})"
-echo "[*] Installing AGPocket.app onto ${DEVICE_NAME}..."
+echo "[*] Installing PocketAGY.app onto ${DEVICE_NAME}..."
 xcrun devicectl device install app --device "$CORE_DEVICE_ID" "$APP_PATH"
 if ! xcrun devicectl device process launch --device "$CORE_DEVICE_ID" "$ACTUAL_BUNDLE_ID" >/dev/null 2>&1; then
   echo "[!] Installed on ${DEVICE_NAME}! If launch was blocked by iOS first-time signing trust:"
@@ -784,7 +784,7 @@ if ! xcrun devicectl device process launch --device "$CORE_DEVICE_ID" "$ACTUAL_B
 fi
 
 echo ""
-echo "[PASS] AGPocket.app installed on ${DEVICE_NAME}!"
+echo "[PASS] PocketAGY.app installed on ${DEVICE_NAME}!"
 echo "       1. In Antigravity Desktop on your Mac/PC, click 'Remote Control' to open the QR code."
 echo "       2. On your iPhone -> Settings tab -> tap 'Scan Remote Control QR Code' and sign in with Google."
 echo "       (No bridge script or Tailscale needed — works over Wi-Fi and 5G cellular!)"

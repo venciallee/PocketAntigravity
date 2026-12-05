@@ -1,19 +1,17 @@
 package dev.antigravity.android.ui.home
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,10 +21,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -46,7 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.antigravity.android.core.ui.theme.AntigravityDesignTokens
+import dev.antigravity.android.core.ui.components.AntigravityMaterialElevatedPopupSurface
+import dev.antigravity.android.core.ui.components.AntigravityMaterialSheetContainer
 import dev.antigravity.android.core.ui.theme.LocalAppLanguage
 import dev.antigravity.android.core.ui.theme.antigravityColors
 import dev.antigravity.android.core.ui.theme.tr
@@ -67,66 +66,45 @@ fun DisplayOptionsOverlayScreen(
     initialSortMenuExpanded: Boolean = false,
 ) {
     val colors = MaterialTheme.antigravityColors
-    val scrimColor = if (colors.isDark) Color.Black.copy(alpha = 0.56f) else Color.Black.copy(alpha = 0.34f)
     var sortMenuExpanded by remember(initialSortMenuExpanded) {
         mutableStateOf(initialSortMenuExpanded)
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.canvasObsidian),
-    ) {
-        // Dimmed Sidebar Drawer backdrop matching `and-display-options.png`
-        AgentsSidebarDrawerOverlay(
-            coordinator = coordinator,
-            onDismiss = {},
-            onNewConversation = {},
-            onOpenAutomations = {},
-            onOpenCustomizations = {},
-            onOpenDisplayOptions = {},
-            onOpenNewProject = {},
-            onOpenConversation = {},
-            onLongPressConversation = {},
-            onOpenSettings = {},
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrimColor)
-                .testTag("display-options-scrim")
-                .clickable {
-                    if (sortMenuExpanded) {
-                        sortMenuExpanded = false
-                    } else {
-                        onDismiss()
-                    }
-                },
-        )
-
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .testTag("display-options-sheet"),
-            shape = RoundedCornerShape(
-                topStart = AntigravityDesignTokens.SheetCornerRadius,
-                topEnd = AntigravityDesignTokens.SheetCornerRadius,
-            ),
-            color = colors.surfaceSheet,
-            border = BorderStroke(1.dp, colors.cardBorder),
-            tonalElevation = 4.dp,
-        ) {
-            DisplayOptionsSheetContent(
+    AntigravityMaterialSheetContainer(
+        onDismiss = {
+            if (sortMenuExpanded) {
+                sortMenuExpanded = false
+            } else {
+                onDismiss()
+            }
+        },
+        modifier = modifier.background(colors.canvasObsidian),
+        sheetModifier = Modifier.testTag("display-options-sheet"),
+        scrimTestTag = "display-options-scrim",
+        backdrop = {
+            // Dimmed Sidebar Drawer backdrop matching `and-display-options.png`
+            AgentsSidebarDrawerOverlay(
                 coordinator = coordinator,
-                onDismiss = onDismiss,
-                sortMenuExpanded = sortMenuExpanded,
-                onSortMenuExpandedChange = { sortMenuExpanded = it },
-                defaultAutoPinChecked = initialSortMenuExpanded,
+                onDismiss = {},
+                onNewConversation = {},
+                onOpenAutomations = {},
+                onOpenCustomizations = {},
+                onOpenDisplayOptions = {},
+                onOpenNewProject = {},
+                onOpenConversation = {},
+                onLongPressConversation = {},
+                onOpenSettings = {},
+                modifier = Modifier.fillMaxSize(),
             )
-        }
+        },
+    ) {
+        DisplayOptionsSheetContent(
+            coordinator = coordinator,
+            onDismiss = onDismiss,
+            sortMenuExpanded = sortMenuExpanded,
+            onSortMenuExpandedChange = { sortMenuExpanded = it },
+            defaultAutoPinChecked = initialSortMenuExpanded,
+        )
     }
 }
 
@@ -140,6 +118,7 @@ fun DisplayOptionsSheetContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.antigravityColors
+    val colorScheme = MaterialTheme.colorScheme
     val lang = LocalAppLanguage.current
     val workspaceState by coordinator.workspaceStore.state.collectAsStateWithLifecycle()
     val syncState by coordinator.syncState.collectAsStateWithLifecycle()
@@ -149,26 +128,12 @@ fun DisplayOptionsSheetContent(
     }
     val autoPinEnabled = options.autoPinOnMessage
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 24.dp),
         ) {
-            // Drag Handle
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 12.dp, bottom = 14.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(100.dp))
-                    .background(colors.sheetHandle),
-            )
-
             // Header: Display options (left) + Reset (right)
             Row(
                 modifier = Modifier
@@ -392,63 +357,58 @@ fun DisplayOptionsSheetContent(
                     color = colors.inkSecondary,
                     modifier = Modifier.weight(1f),
                 )
-                Surface(
+                FilledTonalButton(
                     onClick = {
                         coordinator.markAllConversationsRead()
                     },
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 42.dp)
                         .testTag("btn-mark-all-read"),
-                    shape = RoundedCornerShape(100.dp),
-                    color = colors.surfaceActiveTab,
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = tr("Mark all as read", "全部标为已读"),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = colors.pillActiveForeground,
-                        )
-                    }
+                    Text(
+                        text = tr("Mark all as read", "全部标为已读"),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                    )
                 }
             }
         }
 
         // Anchored M3 Sort Dropdown Popup over `Sort projects` / `Filter` rows (`and-display-options.png`)
         if (sortMenuExpanded) {
-            Surface(
+            AntigravityMaterialElevatedPopupSurface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 186.dp, end = 22.dp)
-                    .width(220.dp)
+                    .padding(top = 152.dp, end = 22.dp)
+                    .width(224.dp)
                     .zIndex(10f)
                     .testTag("sort-dropdown-menu"),
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfacePopover,
-                border = BorderStroke(1.dp, colors.cardBorder),
-                shadowElevation = 10.dp,
+                cornerRadius = 16.dp,
+                containerColor = colorScheme.surfaceContainerHighest,
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp,
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     listOf(
                         ConversationSortField.LAST_UPDATED to tr("Last updated", "最近更新"),
                         ConversationSortField.DATE_CREATED to tr("Date created", "创建时间"),
                         ConversationSortField.TITLE to tr("Title", "标题"),
-                    ).forEachIndexed { idx, (field, label) ->
+                    ).forEach { (field, label) ->
                         val selected = options.sortBy == field
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(if (selected) Color.White.copy(alpha = 0.05f) else Color.Transparent)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) colorScheme.secondaryContainer.copy(alpha = 0.72f) else Color.Transparent)
                                 .clickable {
                                     coordinator.workspaceStore.updateDisplayOptions { it.copy(sortBy = field) }
                                     onSortMenuExpandedChange(false)
                                 }
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
                                 .testTag("sort-option-${field.name.lowercase()}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -458,19 +418,19 @@ fun DisplayOptionsSheetContent(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = colors.accentPeriwinkle,
+                                        tint = colorScheme.primary,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
-                                color = colors.inkReading,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurface,
                             )
-                        }
-                        if (idx == 0) {
-                            HorizontalDivider(color = colors.subtleDivider)
                         }
                     }
                 }

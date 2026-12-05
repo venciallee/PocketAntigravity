@@ -363,7 +363,10 @@ final class AutomationSearchAndCloud403Tests: XCTestCase {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
         XCTAssertTrue(store.isCloudReauthRequired, "Genuine HTTP 401 MUST still trigger reauth")
-        XCTAssertTrue(store.shouldClearCookiesOnNextCloudReauth)
+        XCTAssertFalse(
+            store.shouldClearCookiesOnNextCloudReauth,
+            "Reauth must preserve accounts.google.com SSO cookies for headless renewal / 1-tap sign-in"
+        )
     }
 
     // MARK: - 4. iOS Cloud Eviction Respects `hasMoreCloudPages` (Not Hardcoded >= 20)

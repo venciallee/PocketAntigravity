@@ -223,8 +223,8 @@ def inspect_esdd_spec_and_swift_contracts(repo_root: Path, run_compat_guardrails
         errors.append("project.yml missing ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon")
     if 'CFBundleDisplayName: "Pocket AGY"' not in project_yml:
         errors.append('project.yml missing App Store 5.2.2 companion CFBundleDisplayName: "Pocket AGY"')
-    if 'PRODUCT_NAME: AGPocket' not in project_yml or 'CFBundleName: "AGPocket"' not in project_yml:
-        errors.append('project.yml missing explicit App Store 5.2.2 PRODUCT_NAME: AGPocket / CFBundleName: "AGPocket"')
+    if 'PRODUCT_NAME: PocketAGY' not in project_yml or 'CFBundleName: "PocketAGY"' not in project_yml:
+        errors.append('project.yml missing explicit App Store 5.2.2 PRODUCT_NAME: PocketAGY / CFBundleName: "PocketAGY"')
     if "dev.antigravity" in project_yml:
         errors.append("project.yml must not use third-party reverse domain dev.antigravity in Bundle IDs")
     if re.search(r"^\s*-\s*(?:antigravity|agpocket)\s*$", project_yml, flags=re.MULTILINE):
@@ -241,7 +241,7 @@ def inspect_esdd_spec_and_swift_contracts(repo_root: Path, run_compat_guardrails
     if (
         not missing_icons
         and 'CFBundleDisplayName: "Pocket AGY"' in project_yml
-        and 'PRODUCT_NAME: AGPocket' in project_yml
+        and 'PRODUCT_NAME: PocketAGY' in project_yml
         and "dev.antigravity" not in project_yml
     ):
         checks.append(

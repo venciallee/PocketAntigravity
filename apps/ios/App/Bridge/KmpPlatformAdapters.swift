@@ -78,10 +78,7 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
 
     func saveCredentialsSync(credentials: AntigravityShared.SavedBackendCredentials) {
         let swiftCreds = KmpModelConverters.toSwiftCredentials(credentials)
-            .sanitizedForCloudRelayStorage(stripSessionCookie: false)
-        if swiftCreds.channel == .cloudRelay, let cookie = swiftCreds.sessionCookie, !cookie.isEmpty {
-            CloudRelayLiveCookieCache.shared.update(cookie)
-        }
+            .sanitizedForCloudRelayStorage(stripSessionCookie: true)
         guard let encoded = try? JSONEncoder().encode(swiftCreds),
               let json = String(data: encoded, encoding: .utf8) else { return }
         storeSecretSync(value: json, key: Self.activeCredentialsAccount)
@@ -94,18 +91,9 @@ final class KmpKeychainSecretStore: NSObject, AntigravityShared.SyncSecretStore,
             return nil
         }
         if swiftCreds.channel == .cloudRelay {
-            let sanitized = swiftCreds.sanitizedForCloudRelayStorage(stripSessionCookie: false)
-            if sanitized != swiftCreds {
-                if let encoded = try? JSONEncoder().encode(sanitized),
-                   let sanitizedJson = String(data: encoded, encoding: .utf8) {
-                    storeSecretSync(value: sanitizedJson, key: Self.activeCredentialsAccount)
-                }
-                swiftCreds = sanitized
-            }
-            if CloudRelayLiveCookieCache.shared.currentHeader() == nil,
-               let cookie = swiftCreds.sessionCookie, !cookie.isEmpty {
-                CloudRelayLiveCookieCache.shared.update(cookie)
-            }
+            // Preserve any legacy cookie transiently so restoreSavedSessionInternal can migrate once
+            // if WebKit is empty, then immediately strip it from Keychain on save.
+            swiftCreds = swiftCreds.sanitizedForCloudRelayStorage(stripSessionCookie: false)
         }
         return KmpModelConverters.toKmpCredentials(swiftCreds)
     }
@@ -123,6 +111,10 @@ final class KmpWebKitCookieProvider: NSObject, AntigravityShared.SyncLiveCookieP
         CloudRelayLiveCookieCache.shared.currentHeader()
     }
 
+    func earliestAuthCookieExpiryEpochMsSync(targetOrigin: String) -> KotlinLong? {
+        CloudRelayLiveCookieCache.shared.currentEarliestExpiryEpochMs().map { KotlinLong(value: $0) }
+    }
+
     func applySetCookieHeadersSync(originUrl: String, setCookieHeaders: [String]) {
         guard !setCookieHeaders.isEmpty else { return }
         CloudRelayLiveCookieCache.shared.applySetCookies(setCookieHeaders)
@@ -138,6 +130,29 @@ final class KmpWebKitCookieProvider: NSObject, AntigravityShared.SyncLiveCookieP
         CloudRelayLiveCookieCache.shared.clear()
         Task { @MainActor in
             await CloudRelayCookieExtractor.clearGoogleCookies()
+        }
+    }
+
+    func renewSessionSilentlyAsync(
+        originUrl: String,
+        reason: String,
+        completion: @escaping (AntigravityShared.SilentCookieRenewalResult?) -> Void
+    ) {
+        let callbackBox = UncheckedCallbackBox(completion)
+        Task { @MainActor in
+            let outcome = await CloudRelayHeadlessSessionRenewer.shared.renewSession(
+                originURLString: originUrl,
+                reason: reason
+            )
+            let kmpResult = KmpBridgeHelpers.shared.makeSilentCookieRenewalResult(
+                cookieHeader: outcome.cookieHeader,
+                relayApiKey: outcome.relayApiKey,
+                authUser: outcome.authUser,
+                requiresInteractiveSignIn: outcome.requiresInteractiveSignIn,
+                failureReason: outcome.failureReason,
+                earliestCookieExpiresAtEpochMs: outcome.earliestCookieExpiresAtEpochMs.map { KotlinLong(value: $0) }
+            )
+            callbackBox.invoke(kmpResult)
         }
     }
 }

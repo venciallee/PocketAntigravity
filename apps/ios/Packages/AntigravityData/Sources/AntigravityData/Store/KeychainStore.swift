@@ -42,10 +42,11 @@ public struct SavedBackendCredentials: Codable, Sendable, Equatable {
 
     /// Enforces Cloud Relay credential hygiene before writing to iOS Hardware Keychain:
     /// - Always strips `csrfToken` (`nil` on Cloud Relay).
-    /// - Filters `sessionCookie` strictly through `googleAuthCookieAllowlist` (dropping analytics
-    ///   cookies and rejecting OAuth `Bearer`/`ya29.*`/`1//*` tokens), or strips it completely when
-    ///   `stripSessionCookie == true`.
-    public func sanitizedForCloudRelayStorage(stripSessionCookie: Bool = false) -> SavedBackendCredentials {
+    /// - Defaults to `stripSessionCookie = true` so `WKWebsiteDataStore.default().httpCookieStore`
+    ///   remains the single persisted source of truth while runtime RPCs read purely from memory.
+    /// - When `stripSessionCookie == false` (legacy migration / explicit tests), filters `sessionCookie`
+    ///   strictly through `googleAuthCookieAllowlist` and rejects OAuth `Bearer`/`ya29.*`/`1//*` tokens.
+    public func sanitizedForCloudRelayStorage(stripSessionCookie: Bool = true) -> SavedBackendCredentials {
         guard channel == .cloudRelay else { return self }
         var copy = self
         copy.csrfToken = nil

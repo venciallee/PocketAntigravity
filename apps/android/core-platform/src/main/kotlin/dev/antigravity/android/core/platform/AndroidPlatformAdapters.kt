@@ -7,9 +7,17 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Base64
+import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.core.content.IntentCompat
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
@@ -30,11 +38,16 @@ import dev.antigravity.shared.platform.NetworkReachabilityStatus
 import dev.antigravity.shared.platform.PowerStateProviding
 import dev.antigravity.shared.platform.SavedBackendCredentials
 import dev.antigravity.shared.platform.SecretStore
+import dev.antigravity.shared.platform.SilentCookieRenewalResult
 import dev.antigravity.shared.protocol.SapisidHashGenerator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -54,7 +67,7 @@ private val PlatformJson: Json = Json {
 class AndroidSecretStore(
     context: Context,
     prefsName: String = DEFAULT_PREFS_NAME,
-    private val stripCloudRelayCookies: Boolean = false,
+    private val stripCloudRelayCookies: Boolean = true,
 ) : SecretStore {
     private val appContext: Context = context.applicationContext
     private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -117,11 +130,9 @@ class AndroidSecretStore(
         val decoded = runCatching { PlatformJson.decodeFromString<SavedBackendCredentials>(raw) }.getOrNull()
             ?: return null
         if (decoded.channel == RemoteConnectionChannel.CLOUD_RELAY) {
-            val sanitized = decoded.sanitizedForCloudRelayStorage(stripSessionCookie = stripCloudRelayCookies)
-            if (sanitized != decoded) {
-                saveCredentials(sanitized)
-            }
-            return sanitized
+            // Preserve any legacy cookie transiently in memory so ConnectionDomainStore can
+            // perform a one-time migration if CookieManager is empty, then immediately strip on save.
+            return decoded.sanitizedForCloudRelayStorage(stripSessionCookie = false)
         }
         return decoded
     }
@@ -711,7 +722,8 @@ object CloudRelayCookieBridge {
         if (setCookieHeaders.isEmpty()) return
         val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
         val targetUrl = originUrl.trim().ifEmpty { SapisidHashGenerator.DEFAULT_ORIGIN }
-        for (header in setCookieHeaders) {
+        val expanded = setCookieHeaders.flatMap(SapisidHashGenerator::splitFoldedSetCookieHeader)
+        for (header in expanded) {
             if (header.isNotBlank()) {
                 runCatching { manager.setCookie(targetUrl, header) }
             }
@@ -785,12 +797,449 @@ object CloudRelayCookieBridge {
 }
 
 /**
- * Live [LiveCookieProvider] backed directly by Android `WebView` [CookieManager] so Google auth
- * cookies remain owned by the native browser Cookie Jar with rolling `SIDCC`/`PSIDTS` writeback.
+ * On-demand, zero-idle-memory offscreen Android `WebView` session renewer with 1:1 parity against
+ * iOS `CloudRelayHeadlessSessionRenewer`.
+ *
+ * Reuses Android's persistent `CookieManager` (including `accounts.google.com` SSO cookies) to
+ * silently load `antigravity.google.com` so Google's native `accounts.google.com/RotateCookies`
+ * flow mints fresh `__Secure-1PSIDTS` / `SIDCC` cookies, then immediately destroys the `WebView`.
  */
-class AndroidLiveCookieProvider : LiveCookieProvider {
+class AndroidHeadlessCookieRenewer(
+    context: Context,
+) {
+    private val appContext: Context = context.applicationContext
+    private val renewalMutex = Mutex()
+
+    @SuppressLint("SetJavaScriptEnabled")
+    suspend fun renewSession(
+        originUrl: String,
+        reason: String,
+    ): SilentCookieRenewalResult = renewalMutex.withLock {
+        val normalizedOrigin = SapisidHashGenerator.normalizeOrigin(originUrl)
+        val startUrl = "${normalizedOrigin.trimEnd('/')}/"
+        val targetHost = runCatching { Uri.parse(startUrl).host }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "antigravity.google.com"
+        val resultDeferred = CompletableDeferred<SilentCookieRenewalResult>()
+        val mainHandler = Handler(Looper.getMainLooper())
+        var webView: WebView? = null
+        var postLoadRunnable: Runnable? = null
+        var interactiveRunnable: Runnable? = null
+
+        fun cancelPendingRunnables() {
+            postLoadRunnable?.let { mainHandler.removeCallbacks(it) }
+            postLoadRunnable = null
+            interactiveRunnable?.let { mainHandler.removeCallbacks(it) }
+            interactiveRunnable = null
+        }
+
+        fun completeOnce(outcome: SilentCookieRenewalResult) {
+            cancelPendingRunnables()
+            resultDeferred.complete(outcome)
+        }
+
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                var verifiedApiKey: String? = null
+                var fallbackApiKey: String? = null
+                var capturedAuthUser: String? = null
+                var latestUrl: String = startUrl
+
+                val wv = WebView(appContext)
+                webView = wv
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    userAgentString = CloudRelayCookieBridge.sanitizeUserAgentForGoogleOAuth(userAgentString)
+                }
+                val cookieManager = runCatching { CookieManager.getInstance() }.getOrNull()
+                runCatching {
+                    cookieManager?.setAcceptCookie(true)
+                    cookieManager?.setAcceptThirdPartyCookies(wv, true)
+                }
+
+                fun extractFreshCookiesAndComplete(explicitKey: String? = null) {
+                    runCatching { cookieManager?.flush() }
+                    val host = runCatching { Uri.parse(latestUrl).host }.getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: targetHost
+                    val freshCookie = CloudRelayCookieBridge.extractSessionCookieHeaderForHost(host)
+                    if (!freshCookie.isNullOrBlank()) {
+                        val parsed = RemoteHostInstance.parseRemoteControlTarget(latestUrl)
+                        completeOnce(
+                            SilentCookieRenewalResult(
+                                cookieHeader = freshCookie,
+                                relayApiKey = explicitKey ?: verifiedApiKey ?: fallbackApiKey,
+                                authUser = capturedAuthUser ?: parsed?.authUser,
+                                requiresInteractiveSignIn = false,
+                            ),
+                        )
+                    } else {
+                        completeOnce(
+                            SilentCookieRenewalResult(
+                                requiresInteractiveSignIn = true,
+                                failureReason = "no-cookies-after-load",
+                            ),
+                        )
+                    }
+                }
+
+                val bridge = object {
+                    @JavascriptInterface
+                    fun onSignal(kind: String?, apiKey: String?, authUser: String?) {
+                        val cleanKind = kind?.trim().orEmpty()
+                        val cleanUser = authUser?.trim().orEmpty()
+                        val cleanKey = apiKey?.trim().orEmpty()
+                        mainHandler.post {
+                            if (resultDeferred.isCompleted) return@post
+                            if (cleanUser.isNotEmpty()) {
+                                capturedAuthUser = cleanUser
+                            }
+                            if (cleanKey.length in 8..128) {
+                                val extracted = SapisidHashGenerator.extractWebApiKey(cleanKey) ?: cleanKey
+                                if (cleanKind == "apiServiceKey" || cleanKind == "apiServiceVerified") {
+                                    verifiedApiKey = extracted
+                                } else if (fallbackApiKey == null) {
+                                    fallbackApiKey = extracted
+                                }
+                            }
+                            if (cleanKind == "apiServiceVerified") {
+                                cancelPendingRunnables()
+                                val verifiedRunnable = Runnable {
+                                    if (!resultDeferred.isCompleted) {
+                                        extractFreshCookiesAndComplete()
+                                    }
+                                }
+                                postLoadRunnable = verifiedRunnable
+                                mainHandler.postDelayed(verifiedRunnable, 150L)
+                            }
+                        }
+                    }
+                }
+                wv.addJavascriptInterface(bridge, JS_BRIDGE_NAME)
+
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        if (!url.isNullOrBlank()) {
+                            latestUrl = url
+                            val host = runCatching { Uri.parse(url).host }.getOrNull()?.lowercase().orEmpty()
+                            if (RemoteHostInstance.isAntigravityRelayHost(host)) {
+                                interactiveRunnable?.let { mainHandler.removeCallbacks(it) }
+                                interactiveRunnable = null
+                                runCatching { view?.evaluateJavascript(HEADLESS_API_KEY_HOOK_JS, null) }
+                            }
+                        }
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (resultDeferred.isCompleted) return
+                        val resolvedUrl = url?.takeIf { it.isNotBlank() } ?: latestUrl
+                        latestUrl = resolvedUrl
+                        val host = runCatching { Uri.parse(resolvedUrl).host }.getOrNull()?.lowercase().orEmpty()
+                        if (RemoteHostInstance.isAntigravityRelayHost(host)) {
+                            interactiveRunnable?.let { mainHandler.removeCallbacks(it) }
+                            interactiveRunnable = null
+                            runCatching { view?.evaluateJavascript(HEADLESS_API_KEY_HOOK_JS, null) }
+                            postLoadRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val grace = Runnable {
+                                if (resultDeferred.isCompleted) return@Runnable
+                                runCatching {
+                                    view?.evaluateJavascript(HEADLESS_DOM_KEY_INSPECT_JS) { raw ->
+                                        val unquoted = raw?.trim()?.trim('"')?.takeIf {
+                                            it.isNotEmpty() && !it.equals("null", ignoreCase = true)
+                                        }
+                                        val domKey = unquoted?.let { SapisidHashGenerator.extractWebApiKey(it) ?: it }
+                                        extractFreshCookiesAndComplete(explicitKey = verifiedApiKey ?: domKey)
+                                    }
+                                }.onFailure {
+                                    extractFreshCookiesAndComplete()
+                                }
+                            }
+                            postLoadRunnable = grace
+                            mainHandler.postDelayed(grace, 3_500L)
+                        } else if (isInteractiveGoogleSignInUrl(resolvedUrl)) {
+                            postLoadRunnable?.let { mainHandler.removeCallbacks(it) }
+                            postLoadRunnable = null
+                            interactiveRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val signInCheck = Runnable {
+                                if (resultDeferred.isCompleted) return@Runnable
+                                val settledHost = runCatching { Uri.parse(latestUrl).host }.getOrNull()?.lowercase().orEmpty()
+                                if (!RemoteHostInstance.isAntigravityRelayHost(settledHost)) {
+                                    completeOnce(
+                                        SilentCookieRenewalResult(
+                                            requiresInteractiveSignIn = true,
+                                            failureReason = "interactive-signin-required",
+                                        ),
+                                    )
+                                }
+                            }
+                            interactiveRunnable = signInCheck
+                            mainHandler.postDelayed(signInCheck, 1_800L)
+                        }
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame == true && !resultDeferred.isCompleted) {
+                            completeOnce(
+                                SilentCookieRenewalResult(
+                                    requiresInteractiveSignIn = false,
+                                    failureReason = "webview-error-${error?.errorCode ?: -1}",
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                runCatching {
+                    Log.d(TAG, "Starting headless WebView renewal reason=$reason host=$targetHost")
+                }
+                wv.loadUrl(startUrl)
+            }
+
+            withTimeoutOrNull(12_000L) {
+                resultDeferred.await()
+            } ?: run {
+                val finalCookies = CloudRelayCookieBridge.extractSessionCookieHeaderForHost(targetHost)
+                val settledHost = runCatching {
+                    withContext(Dispatchers.Main.immediate) { webView?.url }
+                }.getOrNull()
+                if (settledHost != null && isInteractiveGoogleSignInUrl(settledHost)) {
+                    SilentCookieRenewalResult(
+                        requiresInteractiveSignIn = true,
+                        failureReason = "interactive-signin-timeout",
+                    )
+                } else if (!finalCookies.isNullOrBlank() &&
+                    settledHost != null &&
+                    RemoteHostInstance.isAntigravityRelayHost(
+                        runCatching { Uri.parse(settledHost).host }.getOrNull()?.lowercase().orEmpty(),
+                    )
+                ) {
+                    SilentCookieRenewalResult(
+                        cookieHeader = finalCookies,
+                        requiresInteractiveSignIn = false,
+                    )
+                } else {
+                    SilentCookieRenewalResult(
+                        requiresInteractiveSignIn = false,
+                        failureReason = "timeout",
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            SilentCookieRenewalResult(
+                requiresInteractiveSignIn = false,
+                failureReason = "webview-unavailable:${t::class.simpleName}",
+            )
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                cancelPendingRunnables()
+                webView?.let { wv ->
+                    runCatching { wv.stopLoading() }
+                    runCatching { wv.removeJavascriptInterface(JS_BRIDGE_NAME) }
+                    runCatching { wv.webViewClient = WebViewClient() }
+                    runCatching { wv.destroy() }
+                }
+                webView = null
+                runCatching { CookieManager.getInstance().flush() }
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "CloudRelayHeadlessRenew"
+        private const val JS_BRIDGE_NAME = "AntigravityHeadlessBridge"
+
+        fun isInteractiveGoogleSignInUrl(rawUrl: String): Boolean {
+            val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+            val host = uri.host?.lowercase().orEmpty()
+            if (host != "accounts.google.com" && !host.endsWith(".accounts.google.com")) {
+                return false
+            }
+            val path = uri.path?.lowercase().orEmpty()
+            if (path.contains("checkcookie") || path.contains("rotatecookies")) {
+                return false
+            }
+            return true
+        }
+
+        private const val HEADLESS_API_KEY_HOOK_JS: String = """
+            (function() {
+              if (window.__agHeadlessHookInstalled) { return; }
+              window.__agHeadlessHookInstalled = true;
+              function isApiServiceUrl(rawUrl) {
+                if (!rawUrl || typeof rawUrl !== 'string') { return false; }
+                var lower = rawUrl.toLowerCase();
+                return lower.indexOf('/${'$'}rpc/') !== -1
+                  || lower.indexOf('/%24rpc/') !== -1
+                  || lower.indexOf('devtools_jetski_boq_api_proto') !== -1
+                  || lower.indexOf('apiservice/listinstances') !== -1
+                  || lower.indexOf('jetskiremoteagentproxyservice') !== -1;
+              }
+              function extractQueryKey(rawUrl) {
+                if (!rawUrl || typeof rawUrl !== 'string') { return ''; }
+                var m = rawUrl.match(/[?&]key=([A-Za-z0-9_.-]{16,128})/i);
+                return m && m[1] ? m[1] : '';
+              }
+              function postSignal(kind, apiKey, authUser) {
+                try {
+                  if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.onSignal === 'function') {
+                    window.$JS_BRIDGE_NAME.onSignal(kind || '', apiKey || '', authUser || '');
+                  }
+                } catch (_) {}
+              }
+              function extractHeader(headers, targetLower) {
+                if (!headers) { return ''; }
+                try {
+                  if (typeof headers.get === 'function') {
+                    var direct = headers.get(targetLower);
+                    if (direct) { return String(direct); }
+                  }
+                  if (Array.isArray(headers)) {
+                    for (var i = 0; i < headers.length; i++) {
+                      var pair = headers[i];
+                      if (Array.isArray(pair) && pair.length >= 2 && String(pair[0]).toLowerCase() === targetLower) {
+                        return String(pair[1]);
+                      }
+                    }
+                  } else if (typeof headers === 'object') {
+                    var keys = Object.keys(headers);
+                    for (var j = 0; j < keys.length; j++) {
+                      if (keys[j].toLowerCase() === targetLower) {
+                        return String(headers[keys[j]]);
+                      }
+                    }
+                  }
+                } catch (_) {}
+                return '';
+              }
+              var origOpen = XMLHttpRequest.prototype.open;
+              if (typeof origOpen === 'function') {
+                XMLHttpRequest.prototype.open = function(method, url) {
+                  try {
+                    this.__agReqUrl = (typeof url === 'string') ? url : String(url || '');
+                    this.__agReqHeaders = {};
+                  } catch (_) {}
+                  return origOpen.apply(this, arguments);
+                };
+              }
+              var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+              if (typeof origSetHeader === 'function') {
+                XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+                  try {
+                    if (typeof name === 'string') {
+                      var lowerName = name.toLowerCase();
+                      if (!this.__agReqHeaders) { this.__agReqHeaders = {}; }
+                      this.__agReqHeaders[lowerName] = String(value);
+                      if (lowerName === 'x-goog-api-key' && isApiServiceUrl(this.__agReqUrl || '')) {
+                        postSignal('apiServiceKey', String(value), this.__agReqHeaders['x-goog-authuser'] || '');
+                      }
+                    }
+                  } catch (_) {}
+                  return origSetHeader.apply(this, arguments);
+                };
+              }
+              var origSend = XMLHttpRequest.prototype.send;
+              if (typeof origSend === 'function') {
+                XMLHttpRequest.prototype.send = function() {
+                  try {
+                    var reqUrl = this.__agReqUrl || '';
+                    if (isApiServiceUrl(reqUrl)) {
+                      var hdrs = this.__agReqHeaders || {};
+                      var xhrKey = hdrs['x-goog-api-key'] || extractQueryKey(reqUrl);
+                      if (xhrKey) {
+                        postSignal('apiServiceKey', xhrKey, hdrs['x-goog-authuser'] || '');
+                      }
+                      this.addEventListener('load', function() {
+                        if (this.status >= 200 && this.status < 300) {
+                          var h = this.__agReqHeaders || {};
+                          var verifiedKey = h['x-goog-api-key'] || extractQueryKey(this.__agReqUrl || '') || '';
+                          postSignal('apiServiceVerified', verifiedKey, h['x-goog-authuser'] || '');
+                        }
+                      });
+                    }
+                  } catch (_) {}
+                  return origSend.apply(this, arguments);
+                };
+              }
+              if (typeof window.fetch === 'function') {
+                var origFetch = window.fetch;
+                window.fetch = function(input, init) {
+                  var reqUrl = '';
+                  var apiKey = '';
+                  var authUser = '';
+                  try {
+                    reqUrl = (typeof input === 'string') ? input : ((input && input.url) ? String(input.url) : '');
+                    if (init && init.headers) {
+                      apiKey = extractHeader(init.headers, 'x-goog-api-key');
+                      authUser = extractHeader(init.headers, 'x-goog-authuser');
+                    }
+                    if (!apiKey && input && typeof input === 'object' && input.headers) {
+                      apiKey = extractHeader(input.headers, 'x-goog-api-key');
+                      if (!authUser) { authUser = extractHeader(input.headers, 'x-goog-authuser'); }
+                    }
+                    if (!apiKey && isApiServiceUrl(reqUrl)) {
+                      apiKey = extractQueryKey(reqUrl);
+                    }
+                    if (apiKey && isApiServiceUrl(reqUrl)) {
+                      postSignal('apiServiceKey', apiKey, authUser);
+                    }
+                  } catch (_) {}
+                  var promise = origFetch.apply(this, arguments);
+                  if (isApiServiceUrl(reqUrl) && promise && typeof promise.then === 'function') {
+                    promise.then(function(resp) {
+                      if (resp && resp.status >= 200 && resp.status < 300) {
+                        postSignal('apiServiceVerified', apiKey || '', authUser || '');
+                      }
+                    }, function() {});
+                  }
+                  return promise;
+                };
+              }
+            })();
+        """
+
+        private const val HEADLESS_DOM_KEY_INSPECT_JS: String = """
+            (function() {
+              try {
+                var meta = document.querySelector('meta[name="antigravity-relay-api-key"]');
+                if (meta && meta.getAttribute('content')) { return meta.getAttribute('content'); }
+                var keyPattern = new RegExp("^AI" + "za[0-9A-Za-z_-]{35}$");
+                var wiz = window.WIZ_global_data;
+                if (wiz && typeof wiz === 'object') {
+                  var priority = ['WIu0Nc', 'QrtxK', 'P10xbc', 'apiKey', 'api_key', 'webApiKey'];
+                  for (var i = 0; i < priority.length; i++) {
+                    var v = wiz[priority[i]];
+                    if (typeof v === 'string' && keyPattern.test(v.trim())) { return v.trim(); }
+                  }
+                }
+              } catch (_) {}
+              return '';
+            })();
+        """
+    }
+}
+
+/**
+ * Live [LiveCookieProvider] backed directly by Android `WebView` [CookieManager] so Google auth
+ * cookies remain owned by the native browser Cookie Jar with rolling `SIDCC`/`PSIDTS` writeback
+ * and on-demand headless `WebView` silent session renewal.
+ */
+class AndroidLiveCookieProvider(
+    context: Context? = null,
+) : LiveCookieProvider {
+    private val headlessRenewer: AndroidHeadlessCookieRenewer? = context?.let { AndroidHeadlessCookieRenewer(it) }
+
     @Volatile
     private var cachedHeader: String? = null
+
+    @Volatile
+    private var earliestKnownExpiryEpochMs: Long? = null
 
     override suspend fun readCookieHeader(targetOrigin: String): String? = withContext(Dispatchers.IO) {
         val host = runCatching { Uri.parse(targetOrigin).host }
@@ -806,8 +1255,12 @@ class AndroidLiveCookieProvider : LiveCookieProvider {
         }
     }
 
+    override suspend fun earliestAuthCookieExpiryEpochMs(targetOrigin: String): Long? =
+        earliestKnownExpiryEpochMs
+
     override suspend fun applySetCookieHeaders(originUrl: String, setCookieHeaders: List<String>) {
         if (setCookieHeaders.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
         val updated = SapisidHashGenerator.applySetCookieHeaders(
             currentCookieHeader = cachedHeader.orEmpty(),
             setCookieHeaders = setCookieHeaders,
@@ -815,13 +1268,46 @@ class AndroidLiveCookieProvider : LiveCookieProvider {
         if (updated.isNotEmpty()) {
             cachedHeader = updated
         }
+        val observedExpiry = SapisidHashGenerator.earliestAuthCookieExpiryEpochMs(
+            setCookieHeaders = setCookieHeaders,
+            nowEpochMs = nowMs,
+        )
+        if (observedExpiry != null) {
+            val prev = earliestKnownExpiryEpochMs
+            earliestKnownExpiryEpochMs = if (prev == null || prev <= nowMs) {
+                observedExpiry
+            } else {
+                minOf(prev, observedExpiry)
+            }
+        }
         withContext(Dispatchers.IO) {
             CloudRelayCookieBridge.applySetCookieHeaders(originUrl, setCookieHeaders)
         }
     }
 
+    override suspend fun renewSessionSilently(
+        originUrl: String,
+        reason: String,
+    ): SilentCookieRenewalResult? {
+        val outcome = headlessRenewer?.renewSession(originUrl, reason)
+        val renewed = outcome?.cookieHeader?.trim()?.takeIf { it.isNotEmpty() }
+        if (renewed != null) {
+            cachedHeader = renewed
+            val refreshedExpiry = outcome.earliestCookieExpiresAtEpochMs
+            val nowMs = System.currentTimeMillis()
+            val existingExpiry = earliestKnownExpiryEpochMs
+            if (refreshedExpiry != null && refreshedExpiry > nowMs) {
+                earliestKnownExpiryEpochMs = refreshedExpiry
+            } else if (existingExpiry != null && existingExpiry <= nowMs + 60L * 60L * 1_000L) {
+                earliestKnownExpiryEpochMs = null
+            }
+        }
+        return outcome
+    }
+
     override suspend fun clearCookies() {
         cachedHeader = null
+        earliestKnownExpiryEpochMs = null
         withContext(Dispatchers.IO) {
             CloudRelayCookieBridge.clearGoogleCookies()
         }

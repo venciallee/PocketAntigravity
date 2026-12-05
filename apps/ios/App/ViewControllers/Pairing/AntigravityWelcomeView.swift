@@ -24,9 +24,11 @@ public struct AntigravityWelcomeView: View {
 
     public init(
         store: AntigravitySessionStore,
+        initialShowConnectSheet: Bool = false,
         onConnected: (() -> Void)? = nil
     ) {
         self.store = store
+        self._isShowingConnectSheet = State(initialValue: initialShowConnectSheet)
         self.onConnected = onConnected
     }
 
@@ -219,7 +221,7 @@ public struct AntigravityWelcomeView: View {
                !isShowingGoogleSignIn {
                 dismissConnectSheet()
                 pendingRelayURL = store.lastScannedRelayURL
-                shouldClearGoogleCookiesOnSignIn = true
+                shouldClearGoogleCookiesOnSignIn = false
                 isShowingGoogleSignIn = true
             }
         }
@@ -434,7 +436,7 @@ public struct AntigravityWelcomeView: View {
                     Button {
                         dismissConnectSheet()
                         pendingRelayURL = store.lastScannedRelayURL
-                        shouldClearGoogleCookiesOnSignIn = isSessionExpired
+                        shouldClearGoogleCookiesOnSignIn = false
                         isShowingGoogleSignIn = true
                     } label: {
                         HStack(spacing: 8) {
@@ -579,7 +581,7 @@ public struct AntigravityWelcomeView: View {
             let onConnectedCallback = onConnected
             if let comps = URLComponents(string: trimmed),
                let targetURL = comps.queryItems?.first(where: { $0.name == "url" })?.value {
-                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "MacBook Pro"
+                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value ?? "Desktop"
                 activeStore.beginOptimisticConnectingSession(
                     hostName: name,
                     channel: .directHost,
@@ -617,7 +619,7 @@ public struct AntigravityWelcomeView: View {
             }
             if store.connectionStatusText.contains("Expired")
                 || (store.connectionErrorText?.lowercased().contains("unauthorized") ?? false) {
-                shouldClearGoogleCookiesOnSignIn = true
+                shouldClearGoogleCookiesOnSignIn = false
                 isShowingGoogleSignIn = true
             }
             return

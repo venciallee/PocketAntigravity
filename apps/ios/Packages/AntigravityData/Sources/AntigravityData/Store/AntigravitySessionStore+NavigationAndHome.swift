@@ -33,10 +33,78 @@ extension AntigravitySessionStore {
         return result
     }
 
+    /// Online paired desktop hosts for New Project creation, with authoritative live names.
+    public func onlineLocalHostsForProjectCreation() -> [NewProjectOnlineHost] {
+        if !hasPairedBackend {
+            if isVerificationMode,
+               activeHost.instanceId != "unpaired",
+               activeHost.instanceId != "antigravity-cloud",
+               activeHost.hostname.lowercased() != "cloud" {
+                let name = activeHost.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+                return [
+                    NewProjectOnlineHost(
+                        instanceId: activeHost.instanceId,
+                        displayName: name.isEmpty ? "Desktop" : name
+                    )
+                ]
+            }
+            return []
+        }
+        guard isDeviceNetworkReachable else { return [] }
+
+        if activeHost.channel == .cloudRelay && !availableRelayInstances.isEmpty {
+            var seen = Set<String>()
+            return availableRelayInstances.compactMap { inst -> NewProjectOnlineHost? in
+                guard inst.status.isReachable else { return nil }
+                let uuid = inst.uuid.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !uuid.isEmpty, seen.insert(uuid).inserted else { return nil }
+                let rawName = inst.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = hosts.first(where: { $0.instanceId == uuid })?.hostname.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let resolved = rawName.isEmpty ? fallback : rawName
+                guard !resolved.isEmpty else { return nil }
+                return NewProjectOnlineHost(instanceId: uuid, displayName: resolved)
+            }
+        }
+
+        return pairedLocalHosts.compactMap { host -> NewProjectOnlineHost? in
+            guard isLocalHostOnline(instanceId: host.instanceId, hostname: host.hostname) else { return nil }
+            let resolved = resolvedHostName(forInstanceUuid: host.instanceId, fallback: host.hostname)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return NewProjectOnlineHost(
+                instanceId: host.instanceId,
+                displayName: resolved.isEmpty ? "Desktop" : resolved
+            )
+        }
+    }
+
+    /// Resolves available targets and default selection for `CreateProjectSheetView`:
+    /// - 0 online devices -> Cloud only (if online), never a fake "MacBook Pro"
+    /// - 1 online device  -> Selected by default (unless scoped to Cloud), showing real device name
+    /// - N online devices -> Default one selected (honoring active scope), switchable among online devices & Cloud
+    public func resolveNewProjectTargets() -> NewProjectTargetResolution {
+        let onlineHosts = onlineLocalHostsForProjectCreation()
+        let cloudAvailable: Bool = {
+            if !hasPairedBackend { return isVerificationMode }
+            guard isDeviceNetworkReachable else { return false }
+            if activeHost.channel == .cloudRelay {
+                return (isCloudOnline || hasAnyOnlineLocalHost) && !isCloudReauthRequired
+            }
+            return isLiveBackendConnected && activeHost.isOnline
+        }()
+        return NewProjectTargetResolver.resolve(
+            onlineHosts: onlineHosts,
+            isCloudAvailable: cloudAvailable,
+            preferredHostScope: selectedHostScope
+        )
+    }
+
     /// Evaluates whether a specific local host (by `instanceId` and/or `hostname`) is currently online,
     /// without falsely falling back to a different device's status.
     public func isLocalHostOnline(instanceId: String?, hostname: String?) -> Bool {
         guard isDeviceNetworkReachable else { return false }
+        if activeHost.channel == .cloudRelay && isCloudReauthRequired {
+            return false
+        }
         let trimmedId = instanceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedName = hostname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
@@ -1208,6 +1276,10 @@ extension AntigravitySessionStore {
                     existingArchived: existing.isArchived,
                     incoming: remote
                 )
+                copy.permissionPreset = resolveMergedPermissionPreset(
+                    existingPreset: existing.permissionPreset,
+                    incoming: remote
+                )
                 copy.hasAuthoritativeAnnotations = existing.hasAuthoritativeAnnotations || remote.hasAuthoritativeAnnotations
                 copy.stepCount = max(existing.stepCount, remote.stepCount)
                 copy.currentStepIndex = max(1, copy.stepCount)
@@ -1254,6 +1326,12 @@ extension AntigravitySessionStore {
                copy.updatedAt <= viewedAt {
                 copy.isUnread = false
             }
+            copy.isUnread = resolveMergedUnreadState(
+                cascadeId: copy.cascadeId,
+                fallbackUnread: copy.isUnread,
+                incoming: remote,
+                now: now
+            )
             if copy.isUnread != remote.isUnread
                 || copy.status != remote.status
                 || copy.stepCount != remote.stepCount {
@@ -1597,6 +1675,12 @@ extension AntigravitySessionStore {
             forceFullSync: true
         )
         guard self.hostSwitchGeneration == generation else { return false }
+        markPermissionsHostDisconnected()
+        if isLiveBackendConnected && activeHost.isOnline {
+            Task { [weak self] in
+                await self?.refreshPermissionSettings(instanceUuidOverride: host.instanceId)
+            }
+        }
         startSummarySubscriptionStream()
         return isLiveBackendConnected && activeHost.isOnline
     }
@@ -1794,15 +1878,22 @@ extension AntigravitySessionStore {
 
     public func toggleUnreadCascade(_ cascadeId: String) {
         guard let idx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) else { return }
+        let previousSummary = summaries[idx]
+        let previousViewedLocal = locallyViewedAtByCascadeId[cascadeId]
         summaries[idx].isUnread.toggle()
         let now = Date()
         let nowUnread = summaries[idx].isUnread
+        let updatedAt = summaries[idx].updatedAt
         let originUuid = summaries[idx].originInstanceUuid
+        recordPendingUnreadOverride(cascadeId: cascadeId, isUnread: nowUnread)
         if nowUnread {
             locallyViewedAtByCascadeId.removeValue(forKey: cascadeId)
+            let shifted = max(946_685_000.0, updatedAt.timeIntervalSince1970 - 60.0)
+            summaries[idx].lastUserViewTime = Date(timeIntervalSince1970: shifted)
         } else {
-            locallyViewedAtByCascadeId[cascadeId] = now
-            summaries[idx].lastUserViewTime = now
+            let viewedAt = max(now, updatedAt)
+            locallyViewedAtByCascadeId[cascadeId] = viewedAt
+            summaries[idx].lastUserViewTime = viewedAt
         }
         if hasPairedBackend || isLiveBackendConnected {
             summaries[idx].statusSubtitle = AntigravityRPCClient.buildLiveStatusSubtitle(
@@ -1813,24 +1904,46 @@ extension AntigravitySessionStore {
         }
         let snapshot = summaries
         let storeRef = projectionStore
-        let shouldSyncViewed = !nowUnread
-            && !isVerificationMode
-            && (hasPairedBackend || isLiveBackendConnected)
-            && activeHost.channel == .cloudRelay
-            && !cascadeId.hasPrefix("cas-")
-        let clientRef = shouldSyncViewed ? rpcClient : nil
+        let engineRef = kmpEngine
+        let clientRef = rpcClient
+        let isLive = isLiveBackendActive
+        let isVerify = isVerificationMode
         Task { [weak self] in
             await storeRef.saveProjectedSummaries(snapshot)
-            if let clientRef {
-                do {
-                    try await clientRef.markCascadeViewed(
+            guard !isVerify, !cascadeId.hasPrefix("cas-") else { return }
+            do {
+                if let engineRef, engineRef.supportsNativePinSync {
+                    try await engineRef.setConversationUnread(
                         cascadeId: cascadeId,
-                        viewedAt: now,
+                        isUnread: nowUnread,
                         instanceUuidOverride: originUuid
                     )
-                } catch {
+                } else if let activeClient = self?.rpcClient ?? clientRef {
+                    try await activeClient.setCascadeUnread(
+                        cascadeId: cascadeId,
+                        isUnread: nowUnread,
+                        updatedAt: updatedAt,
+                        instanceUuidOverride: originUuid
+                    )
                     await self?.refreshHostCapabilitiesFromClient()
                 }
+            } catch {
+                guard let self, isLive else { return }
+                self.clearPendingUnreadOverride(cascadeId: cascadeId)
+                if let previousViewedLocal {
+                    self.locallyViewedAtByCascadeId[cascadeId] = previousViewedLocal
+                } else {
+                    self.locallyViewedAtByCascadeId.removeValue(forKey: cascadeId)
+                }
+                if let rIdx = self.summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
+                    self.summaries[rIdx] = previousSummary
+                    await storeRef.saveProjectedSummaries(self.summaries)
+                }
+                await self.handleLiveCapabilityWriteError(
+                    error,
+                    capability: .conversationAnnotations,
+                    fallbackActionLabel: nowUnread ? "Marking conversation unread" : "Marking conversation read"
+                )
             }
         }
     }
@@ -1840,22 +1953,35 @@ extension AntigravitySessionStore {
         guard !trimmed.isEmpty,
               let idx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) else { return }
         let previousTitle = summaries[idx].title
+        let previousHasResolvedTitle = summaries[idx].hasResolvedTitle
         summaries[idx].title = trimmed
+        summaries[idx].hasResolvedTitle = true
         let originUuid = summaries[idx].originInstanceUuid
         let snapshot = summaries
         let storeRef = projectionStore
+        let engineRef = kmpEngine
         let clientRef = rpcClient
         let isLive = isLiveBackendActive
+        let isVerify = isVerificationMode
         Task { [weak self] in
             await storeRef.saveProjectedSummaries(snapshot)
-            guard let clientRef else { return }
+            guard !isVerify else { return }
             do {
-                try await clientRef.renameCascade(cascadeId: cascadeId, newTitle: trimmed, instanceUuidOverride: originUuid)
-                await self?.refreshHostCapabilitiesFromClient()
+                if let engineRef, engineRef.supportsNativePinSync {
+                    try await engineRef.renameConversation(
+                        cascadeId: cascadeId,
+                        newTitle: trimmed,
+                        instanceUuidOverride: originUuid
+                    )
+                } else if let activeClient = self?.rpcClient ?? clientRef {
+                    try await activeClient.renameCascade(cascadeId: cascadeId, newTitle: trimmed, instanceUuidOverride: originUuid)
+                    await self?.refreshHostCapabilitiesFromClient()
+                }
             } catch {
                 guard let self, isLive else { return }
                 if let rIdx = self.summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
                     self.summaries[rIdx].title = previousTitle
+                    self.summaries[rIdx].hasResolvedTitle = previousHasResolvedTitle
                     await storeRef.saveProjectedSummaries(self.summaries)
                 }
                 await self.handleLiveCapabilityWriteError(
@@ -1901,57 +2027,89 @@ extension AntigravitySessionStore {
         }
     }
 
-    public func archiveCascade(_ cascadeId: String) {
+    public func setCascadeArchived(_ cascadeId: String, isArchived: Bool) {
         guard let idx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) else { return }
         let previousArchived = summaries[idx].isArchived
-        summaries[idx].isArchived = true
+        let previousPinned = summaries[idx].isPinned
+        summaries[idx].isArchived = isArchived
+        if isArchived {
+            summaries[idx].isPinned = false
+            clearPendingPinOverride(cascadeId: cascadeId)
+        }
+        summaries[idx].hasAuthoritativeAnnotations = true
         let originUuid = summaries[idx].originInstanceUuid
-        if activeCascadeId == cascadeId, let next = filteredSummaries.first {
+        if isArchived, activeCascadeId == cascadeId, let next = filteredSummaries.first {
             activeCascadeId = next.cascadeId
         }
         let snapshot = summaries
         let storeRef = projectionStore
+        let engineRef = kmpEngine
         let clientRef = rpcClient
         let isLive = isLiveBackendActive
+        let isVerify = isVerificationMode
         Task { [weak self] in
             await storeRef.saveProjectedSummaries(snapshot)
-            guard let clientRef else { return }
+            guard !isVerify else { return }
             do {
-                try await clientRef.archiveCascade(cascadeId: cascadeId, isArchived: true, instanceUuidOverride: originUuid)
-                await self?.refreshHostCapabilitiesFromClient()
+                if let engineRef, engineRef.supportsNativePinSync {
+                    try await engineRef.setConversationArchived(
+                        cascadeId: cascadeId,
+                        isArchived: isArchived,
+                        instanceUuidOverride: originUuid
+                    )
+                } else if let activeClient = self?.rpcClient ?? clientRef {
+                    try await activeClient.archiveCascade(cascadeId: cascadeId, isArchived: isArchived, instanceUuidOverride: originUuid)
+                    await self?.refreshHostCapabilitiesFromClient()
+                }
             } catch {
                 guard let self, isLive else { return }
                 if let rIdx = self.summaries.firstIndex(where: { $0.cascadeId == cascadeId }) {
                     self.summaries[rIdx].isArchived = previousArchived
+                    self.summaries[rIdx].isPinned = previousPinned
                     await storeRef.saveProjectedSummaries(self.summaries)
                 }
                 await self.handleLiveCapabilityWriteError(
                     error,
                     capability: .conversationAnnotations,
-                    fallbackActionLabel: "Archiving conversation"
+                    fallbackActionLabel: isArchived ? "Archiving conversation" : "Unarchiving conversation"
                 )
             }
         }
+    }
+
+    public func archiveCascade(_ cascadeId: String) {
+        setCascadeArchived(cascadeId, isArchived: true)
     }
 
     public func deleteCascade(_ cascadeId: String) {
         guard let removedIdx = summaries.firstIndex(where: { $0.cascadeId == cascadeId }) else { return }
         let removedSummary = summaries.remove(at: removedIdx)
         let removedSteps = stepsByCascadeId.removeValue(forKey: cascadeId)
+        clearPendingPinOverride(cascadeId: cascadeId)
+        clearPendingUnreadOverride(cascadeId: cascadeId)
         let originUuid = removedSummary.originInstanceUuid
         if activeCascadeId == cascadeId, let next = filteredSummaries.first {
             activeCascadeId = next.cascadeId
         }
         let snapshot = summaries
         let storeRef = projectionStore
+        let engineRef = kmpEngine
         let clientRef = rpcClient
         let isLive = isLiveBackendActive
+        let isVerify = isVerificationMode
         Task { [weak self] in
             await storeRef.saveProjectedSummaries(snapshot)
-            guard let clientRef else { return }
+            guard !isVerify else { return }
             do {
-                try await clientRef.deleteCascade(cascadeId: cascadeId, instanceUuidOverride: originUuid)
-                await self?.refreshHostCapabilitiesFromClient()
+                if let engineRef, engineRef.supportsNativePinSync {
+                    try await engineRef.deleteConversation(
+                        cascadeId: cascadeId,
+                        instanceUuidOverride: originUuid
+                    )
+                } else if let activeClient = self?.rpcClient ?? clientRef {
+                    try await activeClient.deleteCascade(cascadeId: cascadeId, instanceUuidOverride: originUuid)
+                    await self?.refreshHostCapabilitiesFromClient()
+                }
             } catch {
                 guard let self, isLive else { return }
                 if !self.summaries.contains(where: { $0.cascadeId == cascadeId }) {
