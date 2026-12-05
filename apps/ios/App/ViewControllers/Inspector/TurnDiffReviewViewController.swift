@@ -189,9 +189,7 @@ public struct TurnDiffReviewViewController: View {
     }
 
     private var interactionAnimation: Animation {
-        reduceMotion
-            ? .easeInOut(duration: 0.14)
-            : .spring(response: 0.28, dampingFraction: 0.86)
+        AntigravityMotion.disclosure(reduceMotion: reduceMotion)
     }
 
     public var body: some View {
@@ -289,7 +287,8 @@ public struct TurnDiffReviewViewController: View {
     }
 
     private func selectFileIndex(_ newIndex: Int) {
-        withAnimation(interactionAnimation) {
+        AntigravityHaptics.selection()
+        withAnimation(AntigravityMotion.selectionPill(reduceMotion: reduceMotion)) {
             currentFileIndex = newIndex
             selectedCommentLineNumber = nil
             commentDraft = ""
@@ -303,6 +302,7 @@ public struct TurnDiffReviewViewController: View {
     }
 
     private func toggleLineSelection(_ lineNumber: Int) {
+        AntigravityHaptics.selection()
         withAnimation(interactionAnimation) {
             if selectedCommentLineNumber == lineNumber {
                 selectedCommentLineNumber = nil

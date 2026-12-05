@@ -12940,7 +12940,7 @@ public class AntigravityKmpRpcClient(
                 instanceUuidOverride = instanceUuidOverride,
                 perCallTimeoutMs = 4_000L,
             )
-            val items = AntigravityKmpRpcClientV233.parseSearchWorkspaceFilesResponse(
+            val items = V233RpcPayloadCodec.parseSearchWorkspaceFilesResponse(
                 resp = res,
                 workspaceUri = cleanedWorkspace,
             )

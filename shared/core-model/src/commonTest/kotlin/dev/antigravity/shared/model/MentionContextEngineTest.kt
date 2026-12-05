@@ -58,8 +58,10 @@ class MentionContextEngineTest {
             CascadeSummary(
                 cascadeId = "cas-123",
                 title = "Rate limiter design",
-                workspaceUri = "file:///Users/dev/app",
                 projectSlug = "app",
+                workspaceUri = "file:///Users/dev/app",
+                status = CortexStepStatus.DONE,
+                stepCount = 3,
             ),
         )
         val plugins = listOf(
