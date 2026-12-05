@@ -166,6 +166,7 @@ def launch_scene(scene_id: str, appearance: str, settle_sec: float, *, route_hos
 def capture_live_notification_shade(out_path: Path) -> tuple[int, int] | None:
     """Posts the real Android Live Update notification and captures the expanded system notification shade."""
     try:
+        _adb(["shell", "cmd", "uimode", "night", "yes"], check=False)
         _adb(["shell", "pm", "grant", APP_PACKAGE, "android.permission.POST_NOTIFICATIONS"], check=False)
         _adb(["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "notifications", "-e", "visible", "true"], check=False)
         launch_scene("UE13B_LIVE_UPDATE_NOTIFICATION", "dark", settle_sec=1.6, route_host="showcase")

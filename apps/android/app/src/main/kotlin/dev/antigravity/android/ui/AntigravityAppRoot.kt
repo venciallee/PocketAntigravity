@@ -297,11 +297,13 @@ fun AntigravityAppRoot(
 
     LaunchedEffect(
         initialVerifyScene,
+        initialShowcaseScene,
         connectionState.hasPairedBackend,
         connectionState.isConnected,
         syncState.summaries.isNotEmpty(),
     ) {
         if (initialVerifyScene == null &&
+            initialShowcaseScene == null &&
             !userExplicitlyOpenedPairing &&
             currentRoute == AppRoute.Pairing &&
             (connectionState.isConnected || connectionState.hasPairedBackend || syncState.summaries.isNotEmpty())
