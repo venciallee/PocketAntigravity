@@ -169,7 +169,7 @@ public final class NotificationCoordinator: NSObject {
             }
         case UNNotificationDefaultActionIdentifier:
             if !cascadeId.isEmpty {
-                store.activeRoute = .cascadeChat(cascadeId)
+                store.selectCascade(cascadeId, prioritizeLatestRefresh: true)
             }
         default:
             break

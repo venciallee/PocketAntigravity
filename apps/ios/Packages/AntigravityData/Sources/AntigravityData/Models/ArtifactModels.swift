@@ -85,6 +85,85 @@ public enum EmbedResourceSource: String, ResilientStringEnum, Equatable {
     public static var unknownFallback: EmbedResourceSource { .remoteHost }
 }
 
+/// Preview category of a host file. `ResolvedEmbedResource.fileCategory(for:)` resolves it from one extension
+/// table that also drives MIME inference, fetch size limits and embed kinds, so they cannot drift apart
+/// (1:1 parity with KMP `EmbedFileCategory`).
+public enum EmbedFileCategory: String, Sendable, Equatable {
+    case html
+    case svg
+    case image
+    case video
+    case audio
+    case pdf
+    case markdown
+    case mermaid
+    case text
+    case document
+}
+
+private struct EmbedFileType: Sendable {
+    let mimeType: String
+    let category: EmbedFileCategory
+}
+
+private let embedFileTypes: [String: EmbedFileType] = {
+    var table: [String: EmbedFileType] = [:]
+    func add(_ mimeType: String, _ category: EmbedFileCategory, _ extensions: String...) {
+        for ext in extensions {
+            table[ext] = EmbedFileType(mimeType: mimeType, category: category)
+        }
+    }
+    add("text/html", .html, "html", "htm")
+    add("image/svg+xml", .svg, "svg")
+    add("image/png", .image, "png")
+    add("image/jpeg", .image, "jpg", "jpeg")
+    add("image/webp", .image, "webp")
+    add("image/gif", .image, "gif")
+    add("image/heic", .image, "heic")
+    add("image/bmp", .image, "bmp")
+    add("image/x-icon", .image, "ico")
+    add("video/mp4", .video, "mp4", "m4v")
+    add("video/quicktime", .video, "mov")
+    add("video/webm", .video, "webm")
+    add("audio/mpeg", .audio, "mp3")
+    add("audio/wav", .audio, "wav")
+    add("audio/mp4", .audio, "m4a")
+    add("audio/aac", .audio, "aac")
+    add("audio/ogg", .audio, "ogg")
+    add("application/pdf", .pdf, "pdf")
+    // Office / iWork documents: previewed natively (iOS QuickLook) or handed to another app (Android).
+    // Keynote `.key` is deliberately absent: the extension is shared with private-key files.
+    add("application/vnd.openxmlformats-officedocument.wordprocessingml.document", .document, "docx")
+    add("application/msword", .document, "doc")
+    add("application/rtf", .document, "rtf")
+    add("application/vnd.oasis.opendocument.text", .document, "odt")
+    add("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", .document, "xlsx")
+    add("application/vnd.ms-excel", .document, "xls")
+    add("application/vnd.oasis.opendocument.spreadsheet", .document, "ods")
+    add("application/vnd.openxmlformats-officedocument.presentationml.presentation", .document, "pptx")
+    add("application/vnd.ms-powerpoint", .document, "ppt")
+    add("application/vnd.oasis.opendocument.presentation", .document, "odp")
+    add("application/vnd.apple.pages", .document, "pages")
+    add("application/vnd.apple.numbers", .document, "numbers")
+    add("text/markdown", .markdown, "md", "markdown")
+    add("text/plain", .mermaid, "mmd", "mermaid")
+    add("application/json", .text, "json")
+    add("application/xml", .text, "xml")
+    add("application/javascript", .text, "js", "mjs", "cjs")
+    add("text/css", .text, "css")
+    add("text/csv", .text, "csv")
+    add("text/tab-separated-values", .text, "tsv")
+    // Plain-text logs, configs and source code. Never add secret-bearing types (`env`, `pem`, `key`, `p12`).
+    add(
+        "text/plain", .text,
+        "txt", "log", "yaml", "yml", "toml", "ini", "cfg", "conf", "properties", "gradle", "kts",
+        "kt", "java", "swift", "m", "mm", "h", "hpp", "c", "cc", "cpp", "cs", "go", "rs", "py", "rb",
+        "php", "dart", "lua", "r", "scala", "ts", "tsx", "jsx", "vue", "svelte", "scss", "less",
+        "sh", "bash", "zsh", "fish", "ps1", "sql", "graphql", "proto", "diff", "patch"
+    )
+    return table
+}()
+
 /// Resolved content backing an `<agent-embed src="file:///...">`, standalone image, or artifact preview.
 public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
     public var uri: String
@@ -118,8 +197,34 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         mimeType.lowercased().contains("svg") || normalizedPath.lowercased().hasSuffix(".svg")
     }
 
+    private var pathCategory: EmbedFileCategory? {
+        Self.fileCategory(for: normalizedPath)
+    }
+
     public var isImage: Bool {
-        mimeType.lowercased().hasPrefix("image/")
+        (mimeType.lowercased().hasPrefix("image/") && !isSVG) || pathCategory == .image
+    }
+
+    public var isVideo: Bool {
+        mimeType.lowercased().hasPrefix("video/") || pathCategory == .video
+    }
+
+    public var isAudio: Bool {
+        mimeType.lowercased().hasPrefix("audio/") || pathCategory == .audio
+    }
+
+    public var isPDF: Bool {
+        mimeType.lowercased().contains("pdf") || pathCategory == .pdf
+    }
+
+    /// Office / iWork document (`.docx`, `.xlsx`, `.pptx`, `.pages`, ...).
+    public var isDocument: Bool {
+        pathCategory == .document
+    }
+
+    /// `.mmd` / `.mermaid` source, rendered through the existing Mermaid code-fence renderer.
+    public var isMermaid: Bool {
+        pathCategory == .mermaid
     }
 
     public static func normalizePath(_ raw: String) -> String {
@@ -139,19 +244,46 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
         return s
     }
 
+    public static func toFileURIIfLocalPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let noFrag = trimmed.split(separator: "#", maxSplits: 1).first.map(String.init) ?? trimmed
+        let cleaned = noFrag.split(separator: "?", maxSplits: 1).first.map(String.init) ?? noFrag
+        if cleaned.contains("://") {
+            return cleaned
+        }
+        return cleaned.hasPrefix("/") ? "file://\(cleaned)" : "file:///\(cleaned)"
+    }
+
+    /// Preview category by file extension; `nil` for unknown types and `data:` URIs.
+    public static func fileCategory(for rawPathOrURI: String) -> EmbedFileCategory? {
+        fileType(for: rawPathOrURI)?.category
+    }
+
+    private static func fileType(for rawPathOrURI: String) -> EmbedFileType? {
+        let trimmed = rawPathOrURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("data:") { return nil }
+        var path = normalizePath(trimmed)
+        while path.hasSuffix("/") { path.removeLast() }
+        let fileName = path.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? path
+        guard let dotIdx = fileName.lastIndex(of: ".") else { return nil }
+        let ext = fileName[fileName.index(after: dotIdx)...].lowercased()
+        guard !ext.isEmpty else { return nil }
+        return embedFileTypes[ext]
+    }
+
     public static func inferredMimeType(for rawPathOrURI: String) -> String {
-        let lower = normalizePath(rawPathOrURI).lowercased()
-        if lower.hasSuffix(".html") || lower.hasSuffix(".htm") { return "text/html" }
-        if lower.hasSuffix(".svg") { return "image/svg+xml" }
-        if lower.hasSuffix(".png") { return "image/png" }
-        if lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") { return "image/jpeg" }
-        if lower.hasSuffix(".webp") { return "image/webp" }
-        if lower.hasSuffix(".gif") { return "image/gif" }
-        if lower.hasSuffix(".md") || lower.hasSuffix(".markdown") { return "text/markdown" }
-        if lower.hasSuffix(".json") { return "application/json" }
-        if lower.hasSuffix(".css") { return "text/css" }
-        if lower.hasSuffix(".js") { return "application/javascript" }
-        return "text/plain"
+        fileType(for: rawPathOrURI)?.mimeType ?? "text/plain"
+    }
+
+    /// Fetch ceiling: 16 MB for media, PDFs and documents, 4 MB for text (mirrors the Companion Bridge limits).
+    public static func maxPreviewBytes(for rawPathOrURI: String) -> Int {
+        switch fileCategory(for: rawPathOrURI) {
+        case .svg, .image, .video, .audio, .pdf, .document:
+            return 16 * 1024 * 1024
+        default:
+            return 4 * 1024 * 1024
+        }
     }
 
     public static func isEmbeddableTextArtifactPath(_ rawPathOrURI: String) -> Bool {
@@ -164,6 +296,17 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
             || lower.hasSuffix(".mmd")
             || lower.hasSuffix(".mermaid")
             || lower.hasSuffix(".json")
+    }
+
+    public static func isPreviewableArtifactPath(_ rawPathOrURI: String) -> Bool {
+        fileCategory(for: rawPathOrURI) != nil
+    }
+
+    /// Strict UTF-8 decode for text previews. Returns `nil` for binary payloads (invalid UTF-8 or NUL bytes),
+    /// so files like `.docx` or `.zip` are never rendered as garbled text (parity with KMP `decodePreviewTextOrNull`).
+    public static func decodePreviewText(_ data: Data) -> String? {
+        guard !data.contains(0) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     /// Decodes a `data:<mime>[;base64],<payload>` URI directly into a `ResolvedEmbedResource`.
@@ -184,7 +327,7 @@ public struct ResolvedEmbedResource: Codable, Sendable, Equatable {
                 return nil
             }
             let text = mime.lowercased().hasPrefix("text/") || mime.lowercased().contains("svg")
-                ? String(data: data, encoding: .utf8)
+                ? decodePreviewText(data)
                 : nil
             return ResolvedEmbedResource(
                 uri: trimmed,

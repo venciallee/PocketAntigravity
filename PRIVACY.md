@@ -23,7 +23,7 @@ To maintain your session and preferences, Pocket AGY stores the following inform
 | Data Type | Storage Mechanism | Purpose |
 | :--- | :--- | :--- |
 | Host pairing endpoints, CSRF tokens, TLS certificate fingerprints, and session cookies | **Android:** Android Keystore + Google Tink AEAD encryption (`android:allowBackup="false"`)<br>**iOS:** Apple Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) | Authenticate directly to your paired Antigravity host or Cloud Relay without re-pairing on every launch. |
-| Cached conversation summaries, workspace metadata, and UI preferences (theme, language, display options) | Local app sandbox storage (`DataStore` / local projection cache) | Fast cold-start rendering, offline read access, and remembering your display settings. |
+| Cached conversation summaries, workspace metadata, and UI preferences (theme, language, display options) | Local app sandbox preferences & projection cache | Fast cold-start rendering, offline read access, and remembering your display settings. |
 | Pending offline outbox messages | Local app sandbox storage | Retry unsent user prompts when your network reconnects. |
 
 None of this locally stored data is ever transmitted to the Pocket AGY maintainers.
@@ -54,7 +54,7 @@ When you use **Offline Demo Mode**, Pocket AGY loads deterministic local sample 
 
 You remain in complete control of all local data at all times:
 
-1. **In-App Sign Out & Wipe:** Open **Settings → More → Sign out & disconnect host** (or **Disconnect Host** on iOS) to immediately delete all saved host credentials, session cookies, CSRF tokens, TLS pins, and cached projections from your device.
+1. **In-App Sign Out & Wipe:** Open **Settings → More → Sign out & disconnect host** (matching **Sign Out & Disconnect Host** on iOS) to immediately delete all saved host credentials, session cookies, CSRF tokens, TLS pins, and cached projections from your device.
 2. **Full Removal:** Uninstalling Pocket AGY removes all remaining local app sandbox files and preferences. Because Pocket AGY operates no developer servers, no remote data remains to be deleted.
 
 ---

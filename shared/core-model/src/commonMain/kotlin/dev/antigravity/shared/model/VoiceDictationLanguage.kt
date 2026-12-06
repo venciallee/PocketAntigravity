@@ -1,6 +1,7 @@
 package dev.antigravity.shared.model
 
 import kotlinx.serialization.Serializable
+import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
@@ -639,6 +640,7 @@ public class VoiceDictationDraftSession {
  */
 public object VoiceWaveformNormalizer {
     public const val DEFAULT_BAR_COUNT: Int = 36
+    public const val STEP_INTERVAL_SECONDS: Double = 0.055
 
     private const val LINEAR_NOISE_FLOOR_RMS: Double = 0.004
     private const val LINEAR_MIN_DB: Double = -50.0
@@ -646,6 +648,9 @@ public object VoiceWaveformNormalizer {
 
     private const val ANDROID_MIN_RMS_DB: Float = -0.5f
     private const val ANDROID_MAX_RMS_DB: Float = 10.0f
+
+    private const val ATTACK_TIME_CONSTANT_SECONDS: Double = 0.045
+    private const val RELEASE_TIME_CONSTANT_SECONDS: Double = 0.115
 
     public fun initialSamples(count: Int = DEFAULT_BAR_COUNT): List<Float> =
         if (count <= 0) emptyList() else List(count) { 0f }
@@ -682,6 +687,25 @@ public object VoiceWaveformNormalizer {
             prev * 0.62f + next * 0.38f
         }
         return if (blended < 0.02f) 0f else blended.coerceIn(0f, 1f)
+    }
+
+    /**
+     * Applies frame-rate-independent fast-attack / natural-decay envelope smoothing so 60Hz, 90Hz,
+     * and 120Hz displays converge along the same acoustic curve without stepping artifacts.
+     */
+    public fun smoothLevelForDelta(
+        previous: Float,
+        incoming: Float,
+        deltaSeconds: Double,
+    ): Float {
+        val prev = previous.coerceIn(0f, 1f)
+        val next = incoming.coerceIn(0f, 1f)
+        if (!deltaSeconds.isFinite() || deltaSeconds <= 0.0) return prev
+        val clampedDt = deltaSeconds.coerceIn(0.0, 0.25)
+        val tau = if (next >= prev) ATTACK_TIME_CONSTANT_SECONDS else RELEASE_TIME_CONSTANT_SECONDS
+        val alpha = (1.0 - exp(-clampedDt / tau)).toFloat().coerceIn(0f, 1f)
+        val blended = prev + (next - prev) * alpha
+        return if (blended < 0.015f && next <= 0.015f) 0f else blended.coerceIn(0f, 1f)
     }
 
     /**

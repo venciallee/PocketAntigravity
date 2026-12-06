@@ -18,6 +18,7 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
     private var recordedFeedbackEvents: [[String: String]] = []
     private var automationsRefreshCount = 0
     private var searchWorkspaceFilesRequests: [[String: String]] = []
+    private var searchWorkspaceFilesServerError = false
     private var searchWorkspaceFilesUnsupported = false
     private var recordedSentMessageBodies: [String] = []
 
@@ -25,6 +26,12 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return searchWorkspaceFilesRequests.count
+    }
+
+    func setSearchWorkspaceFilesServerError(_ failed: Bool) {
+        lock.lock()
+        searchWorkspaceFilesServerError = failed
+        lock.unlock()
     }
 
     func setSearchWorkspaceFilesUnsupported(_ unsupported: Bool) {
@@ -564,6 +571,10 @@ private final class EmbeddedDesktopMockServer: @unchecked Sendable {
             let query = ((jsonBody["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let wsUri = ((jsonBody["workspaceUri"] as? String) ?? "file:///Users/dev/sample_app_ai").trimmingCharacters(in: .whitespacesAndNewlines)
             searchWorkspaceFilesRequests.append(["query": query, "workspaceUri": wsUri])
+            if searchWorkspaceFilesServerError {
+                let errData = Data("{\"code\":\"internal\",\"message\":\"workspace index unavailable\"}".utf8)
+                return (500, "application/json", errData)
+            }
             if searchWorkspaceFilesUnsupported {
                 let errData = Data("{\"code\":\"unimplemented\",\"message\":\"SearchWorkspaceFiles not implemented\"}".utf8)
                 return (404, "application/json", errData)
@@ -1149,6 +1160,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
             sidebarButton.waitForExistence(timeout: 6),
             "Returning from chat must show Agents Home with btn-sidebar"
         )
+        XCTAssertTrue(
+            waitForNonExistence(app.keyboards.firstMatch, timeout: 4),
+            "Exiting conversation back to Home must collapse the software keyboard"
+        )
 
         let markdownTableTurnReply = """
         全部 6 个冲突 PR 已同步至最新提交 `8e4be30`（`./scripts/verify.py` 4/4 全绿，`0` 警告）。
@@ -1487,10 +1502,115 @@ final class AntigravityInteractiveUITests: XCTestCase {
         )
         attachScreenshot(named: "03_Opened_Live_Conversation_From_Sidebar")
 
+        // 4. Verify simplified Antigravity Browser-aligned chat `...` menu (no redundant legacy actions)
+        let chatMoreButton = app.buttons["btn-chat-more"]
+        XCTAssertTrue(
+            chatMoreButton.waitForExistence(timeout: 5),
+            "Chat header must expose top-right overflow menu button"
+        )
+        chatMoreButton.tap()
+        let overviewMenuItem = app.buttons["Conversation Overview"]
+        XCTAssertTrue(
+            overviewMenuItem.waitForExistence(timeout: 4),
+            "Chat overflow menu must include Conversation Overview"
+        )
+        XCTAssertTrue(app.buttons["Rename"].exists, "Chat overflow menu must include Rename")
+        XCTAssertTrue(app.buttons["Pin"].exists || app.buttons["Unpin"].exists, "Chat overflow menu must include Pin/Unpin")
+        XCTAssertTrue(app.buttons["Archive"].exists || app.buttons["Unarchive"].exists, "Chat overflow menu must include Archive/Unarchive")
+        XCTAssertTrue(app.buttons["Copy Conversation ID"].exists, "Chat overflow menu must include Copy Conversation ID")
+        for removedTitle in [
+            "Start Voice Mode",
+            "Open Implementation Plan",
+            "Review Turn Changes",
+            "Rules & Skills",
+            "Permissions",
+            "Refresh Trajectory Steps",
+        ] {
+            XCTAssertFalse(
+                app.buttons[removedTitle].exists,
+                "Simplified chat overflow menu must not contain legacy item '\(removedTitle)'"
+            )
+        }
+        // Toggle Pin -> reopen menu and verify it flips to Unpin, then open Overview sheet and close cleanly
+        if app.buttons["Pin"].exists {
+            app.buttons["Pin"].tap()
+            XCTAssertTrue(waitForNonExistence(overviewMenuItem, timeout: 3))
+            chatMoreButton.tap()
+            XCTAssertTrue(
+                app.buttons["Unpin"].waitForExistence(timeout: 4),
+                "Tapping Pin in chat overflow menu must flip the action to Unpin"
+            )
+        }
+        app.buttons["Conversation Overview"].tap()
+        let overviewSheet = app.descendants(matching: .any)["sheet_conversation_overview"].firstMatch
+        XCTAssertTrue(
+            overviewSheet.waitForExistence(timeout: 5),
+            "Tapping Conversation Overview in chat overflow menu must present Conversation Overview sheet"
+        )
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(waitForNonExistence(overviewSheet, timeout: 4))
+
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
             heroGreeting.waitForExistence(timeout: 5),
             "Edge-swipe back from Conversation must pop directly back to Home"
+        )
+    }
+
+    /// Domain: Sidebar Drawer (`UE01B`) — Pinned section defaults expanded and collapses/expands via both chevron and header tap.
+    func testSidebarPinnedSectionDefaultsExpandedAndSupportsCollapse() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-verify", "UE01B_SIDEBAR_DRAWER"]
+        app.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        app.launch()
+
+        let pinnedHeader = app.buttons["sidebar-section-pinned"]
+        let pinnedToggle = app.buttons["btn-toggle-pinned"]
+        let pinnedConvRow = app.buttons["drawer-conv-cas-release-checklist"]
+        let pinnedCollapsedBadge = app.descendants(matching: .any)["sidebar-pinned-collapsed-count"].firstMatch
+
+        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 8), "Pinned section header must exist in sidebar drawer")
+        XCTAssertTrue(pinnedToggle.waitForExistence(timeout: 4), "Pinned section must expose collapse/expand chevron toggle")
+        XCTAssertTrue(pinnedConvRow.waitForExistence(timeout: 4), "Pinned section must default to expanded")
+        XCTAssertFalse(pinnedCollapsedBadge.exists, "Collapsed count badge must be hidden while Pinned is expanded")
+
+        // Tap chevron toggle -> collapses Pinned section and shows count badge
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned collapse toggle must hide pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must display entry count badge"
+        )
+
+        // Tap chevron toggle again -> expands Pinned section back
+        pinnedToggle.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned collapse toggle a second time must expand pinned conversation rows back"
+        )
+        XCTAssertTrue(
+            waitForNonExistence(pinnedCollapsedBadge, timeout: 4),
+            "Expanding Pinned section must hide the collapsed count badge"
+        )
+
+        // Tap Pinned section header directly -> also collapses and expands cleanly
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            waitForNonExistence(pinnedConvRow, timeout: 4),
+            "Tapping Pinned section header directly must collapse pinned conversation rows"
+        )
+        XCTAssertTrue(
+            pinnedCollapsedBadge.waitForExistence(timeout: 4),
+            "Collapsed Pinned header must show count badge after tapping header"
+        )
+
+        pinnedHeader.tap()
+        XCTAssertTrue(
+            pinnedConvRow.waitForExistence(timeout: 4),
+            "Tapping Pinned section header a second time must expand pinned conversation rows back"
         )
     }
 
@@ -1793,13 +1913,27 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(homePermDone.waitForExistence(timeout: 5))
         homePermDone.tap()
 
-        // Switching to local project `sample_app_ai` must switch Home composer to local runtime & expose Auto permission mode
+        // Switching to "No Project" must hide branch selector, then switching to local project `sample_app_ai` restores it & exposes Auto permission mode
         let projectSelector = app.descendants(matching: .any)["home-project-selector"].firstMatch
         XCTAssertTrue(projectSelector.waitForExistence(timeout: 5))
+        projectSelector.tap()
+        let noProjectOption = app.buttons["No Project"].firstMatch
+        XCTAssertTrue(noProjectOption.waitForExistence(timeout: 5), "'No Project' must appear in Home project selector menu")
+        noProjectOption.tap()
+        let homeBranchSelector = app.descendants(matching: .any)["home-branch-selector"].firstMatch
+        XCTAssertTrue(
+            waitForNonExistence(homeBranchSelector, timeout: 4),
+            "Selecting 'No Project' must hide home-branch-selector"
+        )
+
         projectSelector.tap()
         let localProjectOption = app.buttons["sample_app_ai"].firstMatch
         XCTAssertTrue(localProjectOption.waitForExistence(timeout: 5), "Local project sample_app_ai must appear in project selector menu")
         localProjectOption.tap()
+        XCTAssertTrue(
+            homeBranchSelector.waitForExistence(timeout: 4),
+            "Selecting a named project must restore home-branch-selector"
+        )
 
         XCTAssertTrue(homePermPill.waitForExistence(timeout: 5))
         XCTAssertTrue(
@@ -2205,11 +2339,55 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Restoring System appearance mode must mark appearance-mode-system as selected"
         )
 
-        // 9. Verify native iOS left-edge interactive swipe-back pops pushed Settings back to Home
+        // 9. Verify native iOS left-edge AND content-area right-swipe pop pushed Settings back to Home
         performEdgeSwipeBack(in: app)
         XCTAssertTrue(
             sidebarButton.waitForExistence(timeout: 5),
             "Left-edge interactive swipe-back on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        sidebarButton.tap()
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 5))
+        settingsNav.tap()
+        XCTAssertTrue(
+            settingsBackBtn.waitForExistence(timeout: 5),
+            "Re-opening Settings from Sidebar must display pushed Settings screen"
+        )
+        performContentSwipeBack(in: app)
+        XCTAssertTrue(
+            sidebarButton.waitForExistence(timeout: 5),
+            "Content-area right-swipe on pushed Settings must pop cleanly back to Agents Home"
+        )
+
+        // 10. Verify Settings pushed from unpaired Welcome screen also supports both edge and content right-swipe back
+        let welcomeApp = XCUIApplication()
+        welcomeApp.launchArguments = ["--ui-showcase", "welcome"]
+        welcomeApp.launchEnvironment["ANTIGRAVITY_UITEST_SKIP_TCC_PROMPT"] = "1"
+        welcomeApp.launch()
+
+        let welcomeSettingsBtn = welcomeApp.buttons["btn-welcome-settings"]
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 8),
+            "Welcome screen must render bottom-left Settings button"
+        )
+        welcomeSettingsBtn.tap()
+        let welcomePushedSettingsBack = welcomeApp.buttons["btn-settings-back"]
+        XCTAssertTrue(
+            welcomePushedSettingsBack.waitForExistence(timeout: 5),
+            "Tapping Welcome Settings button must push Settings screen"
+        )
+        performEdgeSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Left-edge swipe-back on Settings pushed from Welcome must pop cleanly back to Welcome"
+        )
+
+        welcomeSettingsBtn.tap()
+        XCTAssertTrue(welcomePushedSettingsBack.waitForExistence(timeout: 5))
+        performContentSwipeBack(in: welcomeApp)
+        XCTAssertTrue(
+            welcomeSettingsBtn.waitForExistence(timeout: 5),
+            "Content-area right-swipe on Settings pushed from Welcome must pop cleanly back to Welcome"
         )
     }
 
@@ -2373,6 +2551,19 @@ final class AntigravityInteractiveUITests: XCTestCase {
         // 1. Home bare `/` floats above branch selector, shows Actions + enabled custom Skill, hides disabled skill & /compact & /new
         composerInput.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let softwareKeyboard = app.keyboards.firstMatch
+        if softwareKeyboard.exists && softwareKeyboard.frame.height > 80 {
+            XCTAssertLessThanOrEqual(
+                composerInput.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer text input must stay visible above the software keyboard"
+            )
+            XCTAssertLessThanOrEqual(
+                sendButton.frame.maxY,
+                softwareKeyboard.frame.minY + 4,
+                "Home composer toolbar must stay visible above the software keyboard"
+            )
+        }
         let branchMinYBeforeSlash = branchSelector.frame.minY
         composerInput.typeText("/")
         XCTAssertTrue(slashPopup.waitForExistence(timeout: 5), "Typing '/' on Home must open floating composer-slash-popup")
@@ -2575,6 +2766,25 @@ final class AntigravityInteractiveUITests: XCTestCase {
         }
         XCTAssertTrue(attachOnlySent, "Sending with only an attached @ mention chip must dispatch fallback context prompt + file item")
 
+        // Folder mention (`@tag/` -> `Kind.folder`) attach + live send wire verification
+        chatInput.tap()
+        chatInput.typeText("@tag/")
+        let folderRow = app.buttons["mention-row-file:internal/tag/"].firstMatch
+        XCTAssertTrue(folderRow.waitForExistence(timeout: 6), "Typing '@tag/' must list folder internal/tag/ via SearchWorkspaceFiles")
+        folderRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@tag/"].waitForExistence(timeout: 4), "Selecting folder must attach @tag/ chip")
+        chatInput.typeText("check folder")
+        let countBeforeFolderSend = server.sentMessageBodiesSnapshot().count
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+        let folderSent = waitUntilCondition(timeout: 8.0) {
+            let bodies = server.sentMessageBodiesSnapshot()
+            guard bodies.count > countBeforeFolderSend else { return false }
+            let latest = bodies.last ?? ""
+            return latest.contains("check folder") && latest.contains("internal/tag/")
+        }
+        XCTAssertTrue(folderSent, "Sending with attached @tag/ folder chip must transmit folder URI on wire")
+
         // Attach a chip then trigger `/new` in Chat -> must clear stale chips and start a fresh empty conversation
         chatInput.tap()
         chatInput.typeText("@READ")
@@ -2594,6 +2804,10 @@ final class AntigravityInteractiveUITests: XCTestCase {
         backToHome.tap()
         let sidebarBtn = app.buttons["btn-sidebar"].firstMatch
         XCTAssertTrue(sidebarBtn.waitForExistence(timeout: 6))
+        XCTAssertTrue(
+            waitForNonExistence(app.keyboards.firstMatch, timeout: 4),
+            "Exiting conversation back to Home after composer typing must collapse the software keyboard"
+        )
         sidebarBtn.tap()
         let cloudConvRow = app.buttons["drawer-conv-cid-arch-research"].firstMatch
         XCTAssertTrue(cloudConvRow.waitForExistence(timeout: 6))
@@ -2621,10 +2835,60 @@ final class AntigravityInteractiveUITests: XCTestCase {
             "Cloud session must make zero SearchWorkspaceFiles RPC calls"
         )
         attachScreenshot(named: "07d_Live_Cloud_Mention_Guard")
-        clearComposerText(chatInput)
 
-        // 6. Unsupported Host `SearchWorkspaceFiles` Graceful Degradation
-        server.setSearchWorkspaceFilesUnsupported(true)
+        // Cloud live compose with `@rule` + `@conv` chips while `cid-arch-research` is streaming ->
+        // Send queues follow-up into `composer-queued-messages-strip`, then Steer dispatches NEXT_INVOCATION + both chips
+        let cloudRuleRow = app.buttons["mention-row-rule:AGENTS.md"].firstMatch
+        XCTAssertTrue(cloudRuleRow.waitForExistence(timeout: 4), "Cloud mention popup must expose @rule:AGENTS.md")
+        cloudRuleRow.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@rule:AGENTS.md"].waitForExistence(timeout: 4))
+
+        chatInput.typeText("@Sam")
+        let cloudConvRowItem = app.buttons["mention-row-conv:cid-sample-review"].firstMatch
+        XCTAssertTrue(cloudConvRowItem.waitForExistence(timeout: 4), "Cloud mention popup must expose conversation mention")
+        cloudConvRowItem.tap()
+        XCTAssertTrue(app.buttons["composer-chip-@Sample Tag Code Review"].waitForExistence(timeout: 4))
+
+        chatInput.typeText("cloud steer")
+        let midTurnSteerBar = app.descendants(matching: .any)["composer-midturn-steer-bar"].firstMatch
+        XCTAssertTrue(midTurnSteerBar.waitForExistence(timeout: 5), "Streaming Cloud session with draft must display mid-turn Queue/Steer bar")
+        let countBeforeCloudQueue = server.sentMessageBodiesSnapshot().count
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 4) && sendButton.isEnabled)
+        sendButton.tap()
+
+        let queuedStrip = app.descendants(matching: .any)["composer-queued-messages-strip"].firstMatch
+        XCTAssertTrue(queuedStrip.waitForExistence(timeout: 5), "Mid-turn Send with default WHEN_IDLE must enqueue follow-up into queued strip")
+        XCTAssertEqual(
+            server.sentMessageBodiesSnapshot().count,
+            countBeforeCloudQueue,
+            "Queued mid-turn follow-up must not dispatch SendUserCascadeMessage before Steer"
+        )
+        let steerQueuedBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'btn-steer-queued-'")).firstMatch
+        XCTAssertTrue(steerQueuedBtn.waitForExistence(timeout: 4), "Queued strip must render btn-steer-queued button")
+        steerQueuedBtn.tap()
+
+        let cloudSteeredVerified = waitUntilCondition(timeout: 8.0) {
+            let bodies = server.sentMessageBodiesSnapshot()
+            guard bodies.count > countBeforeCloudQueue else { return false }
+            let latest = bodies.last ?? ""
+            return latest.contains("cloud steer")
+                && (latest.contains("rule_mention") || latest.contains("ruleMention"))
+                && (latest.contains("conversation_mention") || latest.contains("conversationMention"))
+                && latest.contains("MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION")
+        }
+        XCTAssertTrue(
+            cloudSteeredVerified,
+            "Steering queued Cloud follow-up must transmit NEXT_INVOCATION + @rule + @conv mentions (sent: \(server.sentMessageBodiesSnapshot()))"
+        )
+        XCTAssertEqual(
+            server.searchWorkspaceFilesCount(),
+            searchCountBeforeCloud,
+            "Cloud compose + queue + steer must still make zero SearchWorkspaceFiles RPC calls"
+        )
+
+        // 6. Local host `SearchWorkspaceFiles` error & unsupported degradation:
+        // verify HTTP 500 (`mention-host-error-banner`) FIRST before 404 negative-cache (`mention-host-unsupported-banner`)
+        server.setSearchWorkspaceFilesServerError(true)
         if backToHome.waitForExistence(timeout: 4) {
             backToHome.tap()
         }
@@ -2636,6 +2900,21 @@ final class AntigravityInteractiveUITests: XCTestCase {
         XCTAssertTrue(chatInput.waitForExistence(timeout: 6))
 
         chatInput.tap()
+        chatInput.typeText("@")
+        let errorBanner = app.descendants(matching: .any)["mention-host-error-banner"].firstMatch
+        XCTAssertTrue(
+            errorBanner.waitForExistence(timeout: 6),
+            "HTTP 500 on Desktop SearchWorkspaceFiles must display explicit mention-host-error-banner"
+        )
+        XCTAssertTrue(
+            app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
+            "Rules must remain selectable when SearchWorkspaceFiles returns a transient HTTP 500"
+        )
+        attachScreenshot(named: "07e_Live_Mention_Host_Error_Banner")
+
+        server.setSearchWorkspaceFilesServerError(false)
+        server.setSearchWorkspaceFilesUnsupported(true)
+        clearComposerText(chatInput)
         chatInput.typeText("@")
         let unsupportedBanner = app.descendants(matching: .any)["mention-host-unsupported-banner"].firstMatch
         XCTAssertTrue(
@@ -2650,7 +2929,92 @@ final class AntigravityInteractiveUITests: XCTestCase {
             app.buttons["mention-row-rule:AGENTS.md"].waitForExistence(timeout: 4),
             "Rules must remain selectable even when SearchWorkspaceFiles is unsupported (input=\(String(describing: chatInput.value)))"
         )
-        attachScreenshot(named: "07e_Live_Mention_Host_Unsupported_Banner")
+        attachScreenshot(named: "07f_Live_Mention_Host_Unsupported_Banner")
+    }
+
+    /// Regression test: pairing via modal `.sheet` on `AntigravityWelcomeView` must defer the root
+    /// `Welcome -> pairedShellView` transition until UIKit finishes dismissing the modal sheet,
+    /// ensuring zero orphaned touch-blocking overlay on Agents Home after first-time onboarding.
+    func testWelcomeSheetDismissAndPairingTransitionKeepsHomeInteractive() throws {
+        let server = try EmbeddedDesktopMockServer()
+        defer { server.stop() }
+
+        let app = launchLiveApp(serverPort: server.port)
+        let sidebarButton = app.buttons["btn-sidebar"]
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 8), "Initial live launch must reach Agents Home")
+
+        // 1. Disconnect cleanly to enter the unpaired Welcome screen deterministically
+        let settingsNav = app.buttons["drawer-nav-settings"]
+        for _ in 0..<2 {
+            sidebarButton.tap()
+            if settingsNav.waitForExistence(timeout: 4) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
+        XCTAssertTrue(settingsNav.waitForExistence(timeout: 5), "Sidebar must expose Settings nav")
+        settingsNav.tap()
+
+        let disconnectButton = app.buttons["btn-disconnect-host"]
+        scrollUntilHittable(disconnectButton, in: app, maxSwipes: 8)
+        XCTAssertTrue(disconnectButton.waitForExistence(timeout: 6), "Settings must expose Sign Out & Disconnect Host")
+        disconnectButton.tap()
+
+        let getStartedButton = app.buttons["btn-welcome-get-started"]
+        XCTAssertTrue(getStartedButton.waitForExistence(timeout: 8), "Disconnecting must present AntigravityWelcomeView")
+
+        // 2. Open and dismiss the QR scanner modal sheet on Welcome to verify single `.sheet(item:)` lifecycle
+        getStartedButton.tap()
+        let scanQRButton = app.buttons["btn-welcome-scan-qr"]
+        XCTAssertTrue(scanQRButton.waitForExistence(timeout: 5), "Get Started must reveal Pair via QR Code")
+        scanQRButton.tap()
+
+        let qrCloseButton = app.buttons["btn-qr-close"]
+        XCTAssertTrue(qrCloseButton.waitForExistence(timeout: 6), "Pair via QR Code must present QR scanner sheet")
+        qrCloseButton.tap()
+        XCTAssertTrue(waitForNonExistence(qrCloseButton, timeout: 5), "QR scanner sheet must dismiss cleanly")
+        XCTAssertTrue(getStartedButton.waitForExistence(timeout: 5) && getStartedButton.isHittable)
+
+        // 3. Pair through the QR scanner modal sheet and verify `Welcome -> pairedShellView` leaves Home fully hittable
+        getStartedButton.tap()
+        XCTAssertTrue(scanQRButton.waitForExistence(timeout: 5))
+        scanQRButton.tap()
+
+        let manualInput = app.textFields["input-qr-manual-link"]
+        XCTAssertTrue(manualInput.waitForExistence(timeout: 8), "Simulator QR scanner must show manual pairing link input")
+        manualInput.tap()
+        manualInput.typeText("antigravity://pair?url=http://127.0.0.1:\(server.port)&csrf=uitest-csrf-token&name=WelcomeSheetHost")
+
+        let connectButton = app.buttons["btn-qr-manual-connect"]
+        XCTAssertTrue(connectButton.waitForExistence(timeout: 4) && connectButton.isEnabled)
+        connectButton.tap()
+
+        // 4. Verify Agents Home is completely interactive (no orphaned UIKit modal layer swallowing touches)
+        XCTAssertTrue(sidebarButton.waitForExistence(timeout: 10), "Pairing via Welcome sheet must transition to Agents Home")
+        XCTAssertTrue(
+            waitUntilCondition(timeout: 6) { sidebarButton.isHittable },
+            "Agents Home btn-sidebar must be hittable immediately after Welcome sheet dismissal"
+        )
+        sidebarButton.tap()
+        let drawerPanel = app.descendants(matching: .any)["sidebar-drawer-panel"].firstMatch
+        XCTAssertTrue(
+            drawerPanel.waitForExistence(timeout: 5),
+            "Tapping btn-sidebar after Welcome modal transition must open Sidebar Drawer (no touch freeze)"
+        )
+        let drawerScrim = app.descendants(matching: .any)["sidebar-drawer-scrim"].firstMatch
+        if drawerScrim.waitForExistence(timeout: 3) && drawerScrim.isHittable {
+            drawerScrim.tap()
+        } else {
+            performSwipeCloseDrawer(in: app)
+        }
+        XCTAssertTrue(waitForNonExistence(drawerPanel, timeout: 5))
+
+        let searchButton = app.buttons["btn-global-search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 5) && searchButton.isHittable)
+        searchButton.tap()
+        let searchInput = app.descendants(matching: .any)["global-search-input"].firstMatch
+        XCTAssertTrue(
+            searchInput.waitForExistence(timeout: 5),
+            "Tapping btn-global-search after Welcome modal transition must open Global Search cleanly"
+        )
     }
 
     private func waitUntilCondition(timeout: TimeInterval = 4.0, predicate: () -> Bool) -> Bool {
@@ -2753,6 +3117,12 @@ final class AntigravityInteractiveUITests: XCTestCase {
     private func performEdgeSwipeBack(in app: XCUIApplication) {
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        start.press(forDuration: 0.02, thenDragTo: end)
+    }
+
+    private func performContentSwipeBack(in app: XCUIApplication) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
         start.press(forDuration: 0.02, thenDragTo: end)
     }
 

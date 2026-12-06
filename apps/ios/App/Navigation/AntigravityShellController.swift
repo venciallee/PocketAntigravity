@@ -202,6 +202,7 @@ public struct AntigravityRootContainerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: ShellTab
     @State private var activeModalSheet: ModalSheetDestination?
+    @State private var isOnboardingModalPresented: Bool = false
     @State private var navigationPath: [ShellPushDestination] = []
     @State private var settingsScannerTriggered: Bool = false
     @State private var drawerMounted: Bool = false
@@ -209,6 +210,7 @@ public struct AntigravityRootContainerView: View {
     @State private var isDraggingDrawer: Bool = false
     @State private var shellWidth: CGFloat = 393.0
     @State private var drawerAnimationGeneration: Int = 0
+    @State private var drawerDragSignpost: AntigravityPerfSignpost.IntervalState?
     #if canImport(UIKit)
     @State private var popGestureHandler = InteractivePopGestureHandler()
     @State private var sidebarGestureHandler = SidebarDrawerGestureHandler()
@@ -276,9 +278,16 @@ public struct AntigravityRootContainerView: View {
 
     // MARK: - Interactive Navigation Shell
 
+    private var shouldShowWelcomeShell: Bool {
+        if isOnboardingModalPresented {
+            return true
+        }
+        return !store.isVerificationMode && !store.hasPairedBackend && !store.isLiveBackendConnected
+    }
+
     @ViewBuilder
     private var interactiveNavigationView: some View {
-        if !store.isVerificationMode && !store.hasPairedBackend && !store.isLiveBackendConnected {
+        if shouldShowWelcomeShell {
             AntigravityWelcomeView(
                 store: store,
                 onConnected: {
@@ -288,6 +297,9 @@ public struct AntigravityRootContainerView: View {
                         store.activeRoute = .tabRoot
                         selectedTab = .agents
                     }
+                },
+                onModalPresentationChanged: { isPresented in
+                    isOnboardingModalPresented = isPresented
                 }
             )
         } else {
@@ -502,7 +514,10 @@ public struct AntigravityRootContainerView: View {
                 animateDrawerClosed()
             }
         }
-        .onChange(of: navigationPath) { _, newPath in
+        .onChange(of: navigationPath) { oldPath, newPath in
+            if oldPath != newPath {
+                dismissKeyboard()
+            }
             syncActiveRoute(from: newPath)
         }
         .background {
@@ -661,7 +676,7 @@ public struct AntigravityRootContainerView: View {
 
     private func dismissKeyboard() {
         #if canImport(UIKit)
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        dismissActiveKeyboard()
         #endif
     }
 
@@ -764,6 +779,9 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func handleSidebarDragBegan(_ startProgress: CGFloat) {
+        if drawerDragSignpost == nil {
+            drawerDragSignpost = AntigravityPerfSignpost.begin(AntigravityPerfSignpost.drawerDragSession)
+        }
         dismissKeyboard()
         drawerAnimationGeneration &+= 1
         isDraggingDrawer = true
@@ -783,6 +801,10 @@ public struct AntigravityRootContainerView: View {
     }
 
     private func handleSidebarDragEnded(shouldOpen: Bool, normalizedVelocity: CGFloat) {
+        if let activeSignpost = drawerDragSignpost {
+            AntigravityPerfSignpost.end(AntigravityPerfSignpost.drawerDragSession, activeSignpost)
+            drawerDragSignpost = nil
+        }
         isDraggingDrawer = false
         if shouldOpen {
             AntigravityHaptics.softImpact()
@@ -871,25 +893,23 @@ public struct AntigravityRootContainerView: View {
     @ViewBuilder
     private func withInteractivePopGesture<Content: View>(_ content: Content) -> some View {
         #if canImport(UIKit)
-        content.background {
-            InteractivePopGestureEnabler(
-                handler: popGestureHandler,
-                stackDepth: navigationPath.count,
-                allowsInteractivePop: canPopNavigation,
-                onPopFallback: {
-                    withAnimation(AntigravityMotion.navigationPop(reduceMotion: reduceMotion)) {
-                        popTopDestination()
-                    }
+        content.antigravityInteractivePopGesture(
+            handler: popGestureHandler,
+            stackDepth: navigationPath.count,
+            allowsInteractivePop: canPopNavigation,
+            onPopFallback: {
+                withAnimation(AntigravityMotion.navigationPop(reduceMotion: reduceMotion)) {
+                    popTopDestination()
                 }
-            )
-            .frame(width: 0, height: 0)
-        }
+            }
+        )
         #else
         content
         #endif
     }
 
     private func popTopDestination() {
+        dismissKeyboard()
         if !navigationPath.isEmpty {
             navigationPath.removeLast()
         } else {
@@ -1119,290 +1139,25 @@ public struct AntigravityRootContainerView: View {
 }
 
 #if canImport(UIKit)
-/// Dedicated `UIGestureRecognizerDelegate` that preserves native iOS left-edge interactive
-/// swipe-back (`interactivePopGestureRecognizer`) when SwiftUI hides the system navigation bar
-/// in favor of custom UE v2.0 top headers, while safely disabling edge-swipe at stack root.
+/// Resigns the active first responder and ends editing across windows; shared by shell gestures and
+/// `InteractivePopGestureSupport` so every pop/drawer path dismisses the keyboard.
 @MainActor
-private final class InteractivePopGestureHandler: NSObject, UIGestureRecognizerDelegate {
-    private weak var navigationController: UINavigationController?
-    private var gestureStartStackCount: Int = 0
-    private var nativeInteractivePopObservedInCurrentGesture: Bool = false
-    private lazy var edgeSwipeFallbackRecognizer: UIPanGestureRecognizer = {
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgeSwipeFallback(_:)))
-        pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = false
-        pan.delegate = self
-        return pan
-    }()
-    var allowsInteractivePop: Bool = false
-    var onPopFallback: (@MainActor () -> Void)?
-
-    override init() {
-        super.init()
-    }
-
-    func attach(to navController: UINavigationController) {
-        if self.navigationController !== navController {
-            if let previousView = edgeSwipeFallbackRecognizer.view {
-                previousView.removeGestureRecognizer(edgeSwipeFallbackRecognizer)
-            }
-            self.navigationController = navController
-            navController.view.backgroundColor = AntigravityTheme.canvasObsidianUIColor
-        }
-        if edgeSwipeFallbackRecognizer.view !== navController.view {
-            navController.view.addGestureRecognizer(edgeSwipeFallbackRecognizer)
-        }
-        if let popGesture = navController.interactivePopGestureRecognizer {
-            if popGesture.delegate !== self {
-                popGesture.delegate = self
-            }
-            if !popGesture.isEnabled {
-                popGesture.isEnabled = true
-            }
-            if popGesture.requiresExclusiveTouchType {
-                popGesture.requiresExclusiveTouchType = false
+func dismissActiveKeyboard(in window: UIWindow? = nil) {
+    UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder),
+        to: nil,
+        from: nil,
+        for: nil
+    )
+    if let window {
+        _ = window.endEditing(true)
+    } else {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for sceneWindow in windowScene.windows {
+                _ = sceneWindow.endEditing(true)
             }
         }
-    }
-
-    @objc
-    private func handleEdgeSwipeFallback(_ pan: UIPanGestureRecognizer) {
-        guard allowsInteractivePop, let nav = navigationController else { return }
-
-        switch pan.state {
-        case .began:
-            gestureStartStackCount = nav.viewControllers.count
-            nativeInteractivePopObservedInCurrentGesture = (nav.transitionCoordinator != nil)
-            if !nativeInteractivePopObservedInCurrentGesture && nav.viewControllers.count > 1 {
-                _ = nav.view.endEditing(true)
-            }
-            return
-
-        case .changed:
-            if nav.transitionCoordinator != nil || nav.viewControllers.count != gestureStartStackCount {
-                nativeInteractivePopObservedInCurrentGesture = true
-            }
-            return
-
-        case .ended:
-            defer {
-                gestureStartStackCount = 0
-                nativeInteractivePopObservedInCurrentGesture = false
-            }
-            guard !nativeInteractivePopObservedInCurrentGesture,
-                  nav.transitionCoordinator == nil,
-                  nav.presentedViewController == nil,
-                  nav.viewControllers.count > 1,
-                  nav.viewControllers.count == gestureStartStackCount else {
-                return
-            }
-
-            let translation = pan.translation(in: nav.view)
-            let velocity = pan.velocity(in: nav.view)
-            let isRTL = nav.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-            let dx = isRTL ? -translation.x : translation.x
-            let vx = isRTL ? -velocity.x : velocity.x
-            let dy = abs(translation.y)
-
-            let passedThreshold = (dx >= 60.0) || (dx >= 28.0 && vx >= 280.0)
-            guard passedThreshold && dx > dy * 1.15 else { return }
-
-            _ = nav.view.endEditing(true)
-            if let onPopFallback {
-                onPopFallback()
-            } else {
-                _ = nav.popViewController(animated: true)
-            }
-
-        default:
-            gestureStartStackCount = 0
-            nativeInteractivePopObservedInCurrentGesture = false
-        }
-    }
-
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard allowsInteractivePop else { return false }
-        guard let nav = navigationController else { return false }
-        guard nav.viewControllers.count > 1 else { return false }
-        guard nav.presentedViewController == nil else { return false }
-        guard nav.transitionCoordinator == nil else { return false }
-
-        if gestureRecognizer === edgeSwipeFallbackRecognizer,
-           let pan = gestureRecognizer as? UIPanGestureRecognizer {
-            let viewBounds = nav.view.bounds
-            let location = pan.location(in: nav.view)
-            let translation = pan.translation(in: nav.view)
-            let velocity = pan.velocity(in: nav.view)
-            let isRTL = nav.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-            let startX = location.x - translation.x
-            let edgeBand: CGFloat = 36.0
-            let startedInEdge = isRTL
-                ? (startX >= viewBounds.width - edgeBand)
-                : (startX <= edgeBand)
-            guard startedInEdge else { return false }
-
-            let horizontalTranslation = isRTL ? -translation.x : translation.x
-            let horizontalVelocity = isRTL ? -velocity.x : velocity.x
-            if horizontalTranslation < -4.0 || horizontalVelocity < -20.0 {
-                return false
-            }
-            if abs(velocity.y) > max(abs(velocity.x) * 1.25, 45.0) {
-                return false
-            }
-            return true
-        }
-
-        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
-            let velocity = pan.velocity(in: nav.view)
-            let isRTL = nav.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
-            let horizontalVelocity = isRTL ? -velocity.x : velocity.x
-            if horizontalVelocity < -10.0 {
-                return false
-            }
-            if abs(velocity.y) > abs(velocity.x) * 1.5 && abs(velocity.y) > 40 {
-                return false
-            }
-        }
-
-        Task { @MainActor [weak nav, weak gestureRecognizer] in
-            guard let gestureRecognizer,
-                  gestureRecognizer.state == .began || gestureRecognizer.state == .changed else {
-                return
-            }
-            _ = nav?.view.endEditing(true)
-        }
-
-        return true
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        guard allowsInteractivePop else { return false }
-        if gestureRecognizer === edgeSwipeFallbackRecognizer || otherGestureRecognizer === edgeSwipeFallbackRecognizer {
-            return true
-        }
-        return false
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool {
-        guard allowsInteractivePop else { return false }
-        guard let nav = navigationController else { return false }
-        guard nav.viewControllers.count > 1 else { return false }
-        guard nav.presentedViewController == nil else { return false }
-        if gestureRecognizer === edgeSwipeFallbackRecognizer {
-            return false
-        }
-        if otherGestureRecognizer === edgeSwipeFallbackRecognizer {
-            return false
-        }
-        return otherGestureRecognizer is UIPanGestureRecognizer
-    }
-}
-
-private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
-    let handler: InteractivePopGestureHandler
-    let stackDepth: Int
-    let allowsInteractivePop: Bool
-    let onPopFallback: @MainActor () -> Void
-
-    func makeUIViewController(context: Context) -> InteractivePopGestureAnchorViewController {
-        handler.allowsInteractivePop = allowsInteractivePop
-        handler.onPopFallback = onPopFallback
-        return InteractivePopGestureAnchorViewController(handler: handler)
-    }
-
-    func updateUIViewController(_ uiViewController: InteractivePopGestureAnchorViewController, context: Context) {
-        handler.allowsInteractivePop = allowsInteractivePop
-        handler.onPopFallback = onPopFallback
-        uiViewController.handler = handler
-        uiViewController.configureNavigationController()
-    }
-}
-
-@MainActor
-private final class InteractivePopGestureAnchorViewController: UIViewController {
-    var handler: InteractivePopGestureHandler
-
-    init(handler: InteractivePopGestureHandler) {
-        self.handler = handler
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func loadView() {
-        let anchorView = UIView(frame: .zero)
-        anchorView.backgroundColor = .clear
-        anchorView.isUserInteractionEnabled = false
-        anchorView.isAccessibilityElement = false
-        anchorView.accessibilityElementsHidden = true
-        self.view = anchorView
-    }
-
-    override func didMove(toParent parent: UIViewController?) {
-        super.didMove(toParent: parent)
-        configureNavigationController()
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        configureNavigationController()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        configureNavigationController()
-        Task { @MainActor [weak self] in
-            self?.configureNavigationController()
-        }
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        configureNavigationController()
-    }
-
-    private weak var lastAttachedNavController: UINavigationController?
-
-    func configureNavigationController() {
-        guard let navController = resolveNavigationController() else { return }
-        if lastAttachedNavController === navController && navController.interactivePopGestureRecognizer?.delegate === handler {
-            return
-        }
-        lastAttachedNavController = navController
-        handler.attach(to: navController)
-    }
-
-    private func resolveNavigationController() -> UINavigationController? {
-        if let nav = self.navigationController {
-            return nav
-        }
-        var currentParent = self.parent
-        while let parentVC = currentParent {
-            if let nav = parentVC as? UINavigationController {
-                return nav
-            }
-            if let nav = parentVC.navigationController {
-                return nav
-            }
-            currentParent = parentVC.parent
-        }
-        var responder: UIResponder? = self.view
-        while let current = responder {
-            if let nav = current as? UINavigationController {
-                return nav
-            }
-            responder = current.next
-        }
-        return nil
     }
 }
 
@@ -1479,6 +1234,7 @@ private final class SidebarDrawerGestureHandler: NSObject, UIGestureRecognizerDe
         case .began:
             cancelTrackedScrollPans()
             _ = containerView.endEditing(true)
+            dismissActiveKeyboard(in: containerView.window)
             let baseline = currentProgress?() ?? (isDrawerOpen ? 1.0 : 0.0)
             dragStartProgress = min(max(baseline, 0.0), 1.0)
             onDragBegan?(dragStartProgress)
